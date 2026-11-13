@@ -744,4 +744,17 @@ describe('LogsPage — run display (review 2026-11-12)', () => {
     expect(rows).toHaveLength(2);
     expect(screen.getByLabelText('Nach Status filtern')).toHaveValue('problems');
   });
+
+  it("Enter on a row's log icon is the icon's, not the row's (#67)", async () => {
+    mockFetchWith(sampleJobs, [uxLogRun({ id: 'r1' })]);
+    renderLogs();
+    await screen.findByRole('table');
+    const row = within(screen.getByRole('table')).getAllByRole('row')[1] as HTMLElement;
+    const icon = within(row).getByRole('button', { name: 'Ausführungslog' });
+    expect(fireEvent.keyDown(icon, { key: 'Enter' })).toBe(true);
+    expect(row).toHaveAttribute('aria-selected', 'false');
+    // Enter on the row itself still selects it.
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(row).toHaveAttribute('aria-selected', 'true');
+  });
 });

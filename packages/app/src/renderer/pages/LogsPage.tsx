@@ -493,6 +493,10 @@ export function LogsPage(): React.JSX.Element {
                       aria-selected={isSelected}
                       aria-expanded={isSelected}
                       onKeyDown={(e) => {
+                        // Review 2026-11-12 #67: keys on the log button inside
+                        // the row are the button's — preventing them here
+                        // cancelled its activation.
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
                           setSelectedRunId(isSelected ? null : run.id);

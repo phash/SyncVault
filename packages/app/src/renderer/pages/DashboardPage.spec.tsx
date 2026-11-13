@@ -2176,4 +2176,42 @@ describe('DashboardPage — run display (review 2026-11-12)', () => {
     fireEvent.click(card);
     expect(await screen.findByRole('dialog')).toHaveTextContent('Praxisdaten');
   });
+
+  // #67: the log icon in an activity row is a control of its own — Enter on
+  // it is not swallowed by the row, and no button sits inside a button.
+  it("Enter on an activity row's log icon is not taken over by the row (#67)", async () => {
+    stubUx({ jobs: [uxJob()], runs: [uxRun({ status: 'error' })] });
+    render(
+      <>
+        <DashboardPage />
+        <NavParamsProbe />
+      </>,
+      { wrapper: Wrapper },
+    );
+    await screen.findByText('Dashboard');
+    const feed = screen.getByRole('list', { name: 'Letzte Aktivität' });
+    const logButton = within(feed).getByRole('button', { name: 'Ausführungslog' });
+    expect(fireEvent.keyDown(logButton, { key: 'Enter' })).toBe(true);
+    expect(screen.getByTestId('nav-params')).toHaveTextContent(/^dashboard:/);
+    expect(document.querySelector('[role="button"] button')).toBeNull();
+    fireEvent.click(logButton);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-params')).toHaveTextContent(/^dashboard:/);
+  });
+
+  // #166: the clicked run opens in the Verlauf, not just the Verlauf.
+  it('an activity row opens the Verlauf on that run (#166)', async () => {
+    stubUx({ jobs: [uxJob()], runs: [uxRun({ id: 'run-7', status: 'error' })] });
+    render(
+      <>
+        <DashboardPage />
+        <NavParamsProbe />
+      </>,
+      { wrapper: Wrapper },
+    );
+    await screen.findByText('Dashboard');
+    const feed = screen.getByRole('list', { name: 'Letzte Aktivität' });
+    fireEvent.click(within(feed).getByRole('button', { name: /Praxisdaten — Fehler/ }));
+    expect(screen.getByTestId('nav-params')).toHaveTextContent('logs:{"runId":"run-7"}');
+  });
 });

@@ -1217,13 +1217,26 @@
   background: var(--sv-surface-sunken);
 }
 
-.sv-activity-feed__item--clickable {
+/* Review 2026-11-12 #67: the row's content is a real button; the log icon
+   is its sibling, not its child. */
+.sv-activity-feed__open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sv-space-3);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
-.sv-activity-feed__item--clickable:focus-visible {
+.sv-activity-feed__open:focus-visible {
   outline: 2px solid var(--sv-accent, #4a9eff);
-  outline-offset: -2px;
+  outline-offset: 2px;
   border-radius: var(--sv-radius-sm, 4px);
 }
 

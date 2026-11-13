@@ -1053,56 +1053,50 @@ export function DashboardPage(): React.JSX.Element {
                 const { labelKey, className } = statusLabel(run.status);
                 const text = t(labelKey);
                 return (
-                  /* eslint-disable jsx-a11y/no-noninteractive-element-to-interactive-role */
-                  <li
-                    key={run.id}
-                    className="sv-activity-feed__item sv-activity-feed__item--clickable"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => navigate('logs')}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        navigate('logs');
-                      }
-                    }}
-                    aria-label={`${runName} — ${text}`}
-                  >
-                    {/* eslint-enable jsx-a11y/no-noninteractive-element-to-interactive-role */}
-                    <span className={`sv-activity-feed__status ${className}`} aria-hidden="true">
-                      <span
-                        className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
-                        aria-hidden="true"
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: '50%',
-                          display: 'inline-block',
-                          marginRight: 4,
-                          flexShrink: 0,
-                        }}
-                      />
-                      {text}
-                    </span>
-                    <span className="sv-activity-feed__name" title={runName}>
-                      {runName}
-                    </span>
-                    <time
-                      className="sv-activity-feed__time"
-                      dateTime={new Date(run.startedAt).toISOString()}
+                  // Review 2026-11-12 #67: the row is a list item holding two
+                  // sibling buttons. As role="button" with the log button inside
+                  // it, the row's Enter/Space handler swallowed the log button's
+                  // keys and sent the user to the Verlauf instead of the log.
+                  <li key={run.id} className="sv-activity-feed__item">
+                    <button
+                      type="button"
+                      className="sv-activity-feed__open"
+                      // #166: the Verlauf opens on this run, not on page 1.
+                      onClick={() => navigate('logs', { runId: run.id })}
+                      aria-label={`${runName} — ${text}`}
                     >
-                      {formatDate(run.startedAt)}
-                    </time>
-                    <span className="sv-activity-feed__files">
-                      {run.filesCopied} / {run.filesScanned}
-                    </span>
+                      <span className={`sv-activity-feed__status ${className}`} aria-hidden="true">
+                        <span
+                          className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
+                          aria-hidden="true"
+                          style={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: '50%',
+                            display: 'inline-block',
+                            marginRight: 4,
+                            flexShrink: 0,
+                          }}
+                        />
+                        {text}
+                      </span>
+                      <span className="sv-activity-feed__name" title={runName}>
+                        {runName}
+                      </span>
+                      <time
+                        className="sv-activity-feed__time"
+                        dateTime={new Date(run.startedAt).toISOString()}
+                      >
+                        {formatDate(run.startedAt)}
+                      </time>
+                      <span className="sv-activity-feed__files">
+                        {run.filesCopied} / {run.filesScanned}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       className="sv-log-icon-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openLogForRun(run.id);
-                      }}
+                      onClick={() => openLogForRun(run.id)}
                       aria-label={t('runLog.title')}
                       title={t('runLog.title')}
                     >
