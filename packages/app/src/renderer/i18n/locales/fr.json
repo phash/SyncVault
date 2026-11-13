@@ -743,7 +743,10 @@
     "trustCertificate": "Installer le certificat (guide)",
     "manualDownloadHint": "Un problème avec la mise à jour automatique ?",
     "availableBadge": "Mise à jour {{version}} disponible",
-    "backupFailedNotice": "La sauvegarde de la configuration avant la mise à jour a échoué : {{message}}. La mise à jour continue quand même — créez une sauvegarde manuellement dans Paramètres › Sauvegarde."
+    "backupFailedNotice": "La sauvegarde de la configuration avant la mise à jour a échoué : {{message}}. La mise à jour continue quand même — créez une sauvegarde manuellement dans Paramètres › Sauvegarde.",
+    "portableTitle": "Version portable",
+    "portableDesc": "La version portable ne se met pas à jour toute seule. Téléchargez la nouvelle version sur la page de téléchargement et remplacez l’ancien fichier par celle-ci.",
+    "portableDownload": "Ouvrir la page de téléchargement"
   },
   "pipeline": {
     "toolbar": "Barre d’outils du pipeline",

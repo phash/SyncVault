@@ -743,7 +743,10 @@
     "trustCertificate": "Zertifikat einrichten (Anleitung)",
     "manualDownloadHint": "Probleme mit dem automatischen Update?",
     "availableBadge": "Update {{version}} verfügbar",
-    "backupFailedNotice": "Die Sicherung der Konfiguration vor dem Update ist fehlgeschlagen: {{message}}. Das Update läuft trotzdem weiter — bitte unter Einstellungen › Sicherung manuell ein Backup erstellen."
+    "backupFailedNotice": "Die Sicherung der Konfiguration vor dem Update ist fehlgeschlagen: {{message}}. Das Update läuft trotzdem weiter — bitte unter Einstellungen › Sicherung manuell ein Backup erstellen.",
+    "portableTitle": "Portable Version",
+    "portableDesc": "Die portable Version aktualisiert sich nicht selbst. Laden Sie die neue Version von der Download-Seite und ersetzen Sie damit die bisherige Datei.",
+    "portableDownload": "Download-Seite öffnen"
   },
   "pipeline": {
     "toolbar": "Pipeline-Werkzeugleiste",

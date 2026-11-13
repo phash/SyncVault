@@ -743,7 +743,10 @@
     "trustCertificate": "Configurar el certificado (guía)",
     "manualDownloadHint": "¿Problemas con la actualización automática?",
     "availableBadge": "Actualización {{version}} disponible",
-    "backupFailedNotice": "Falló la copia de seguridad de la configuración antes de la actualización: {{message}}. La actualización continúa igualmente: cree una copia manualmente en Configuración › Copia de seguridad."
+    "backupFailedNotice": "Falló la copia de seguridad de la configuración antes de la actualización: {{message}}. La actualización continúa igualmente: cree una copia manualmente en Configuración › Copia de seguridad.",
+    "portableTitle": "Versión portátil",
+    "portableDesc": "La versión portátil no se actualiza sola. Descarga la nueva versión desde la página de descargas y sustituye con ella el archivo anterior.",
+    "portableDownload": "Abrir la página de descargas"
   },
   "pipeline": {
     "toolbar": "Barra de herramientas de la canalización",

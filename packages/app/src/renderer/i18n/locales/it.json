@@ -743,7 +743,10 @@
     "trustCertificate": "Configura il certificato (guida)",
     "manualDownloadHint": "Problemi con l'aggiornamento automatico?",
     "availableBadge": "Aggiornamento {{version}} disponibile",
-    "backupFailedNotice": "Il backup della configurazione prima dell’aggiornamento non è riuscito: {{message}}. L’aggiornamento prosegue comunque: creare un backup manualmente in Impostazioni › Backup."
+    "backupFailedNotice": "Il backup della configurazione prima dell’aggiornamento non è riuscito: {{message}}. L’aggiornamento prosegue comunque: creare un backup manualmente in Impostazioni › Backup.",
+    "portableTitle": "Versione portatile",
+    "portableDesc": "La versione portatile non si aggiorna da sola. Scarica la nuova versione dalla pagina di download e sostituisci con essa il file precedente.",
+    "portableDownload": "Apri la pagina di download"
   },
   "pipeline": {
     "toolbar": "Barra degli strumenti pipeline",

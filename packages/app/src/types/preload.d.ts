@@ -1,5 +1,15 @@
 export interface UpdateStatusResult {
-  kind: 'idle' | 'checking' | 'not-available' | 'available' | 'downloading' | 'ready' | 'error';
+  kind:
+    | 'idle'
+    | 'checking'
+    | 'not-available'
+    | 'available'
+    | 'downloading'
+    | 'ready'
+    | 'error'
+    | 'unsupported';
+  /** With kind 'unsupported': why (review 2026-11-12 #113). */
+  reason?: 'portable';
   version?: string;
   releaseDate?: string;
   percent?: number;

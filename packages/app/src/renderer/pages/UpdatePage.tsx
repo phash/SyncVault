@@ -24,7 +24,8 @@ type UpdateStatus =
       bytesPerSecond: number;
     }
   | { kind: 'ready'; version: string }
-  | { kind: 'error'; message: string; category?: UpdateErrorCategory };
+  | { kind: 'error'; message: string; category?: UpdateErrorCategory }
+  | { kind: 'unsupported'; reason: 'portable' };
 
 // Where users can grab the installer by hand when the auto-updater can't finish
 // (e.g. the downloaded build fails code-signature verification). This is the
@@ -380,6 +381,28 @@ export function UpdatePage(): React.JSX.Element {
                 onClick={() => void handleCheck()}
               >
                 {t('update.checkNow')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Review 2026-11-12 #113: the portable build does not update itself. */}
+        {status.kind === 'unsupported' && (
+          <div className="sv-update-status-content" data-testid="update-portable">
+            <div className="sv-update-status-icon sv-update-status-icon--neutral">
+              <IconRefresh />
+            </div>
+            <div className="sv-update-status-body">
+              <p className="sv-update-status-title">{t('update.portableTitle')}</p>
+              <p className="sv-update-status-desc">{t('update.portableDesc')}</p>
+            </div>
+            <div className="sv-btn-group">
+              <button
+                type="button"
+                className="sv-btn sv-btn--primary"
+                onClick={handleManualDownload}
+              >
+                {t('update.portableDownload')}
               </button>
             </div>
           </div>
