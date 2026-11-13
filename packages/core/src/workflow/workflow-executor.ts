@@ -2325,13 +2325,11 @@ export class WorkflowExecutor extends EventEmitter {
                   this.emitStepLog(
                     runId,
                     step.id,
-                    phase === 'hash'
-                      ? 'Hashing the archive in the work folder'
-                      : phase === 'copy'
-                        ? `Copying the archive to the destination (${bytesTotal} bytes)`
-                        : phase === 'verify'
-                          ? 'Verifying the archive on the destination (reading it back)'
-                          : 'Checking the archive under its final name on the destination',
+                    phase === 'copy'
+                      ? `Copying the archive to the destination (${bytesTotal} bytes)`
+                      : phase === 'verify'
+                        ? 'Verifying the archive on the destination (reading it back)'
+                        : 'Checking the archive under its final name on the destination',
                   );
                 }
                 progressSample.currentFile = safeDest;

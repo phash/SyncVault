@@ -282,6 +282,82 @@ describe('createBackup with a work folder (0.10.4 §C)', () => {
     expect(result.recoveredMismatches).toBe(1);
   });
 
+  // Review 2026-11-12 #34: the built archive used to be read twice before a
+  // byte reached the destination — once to hash it, once to send it, both
+  // giving the same digest. For a 300 GB archive on a disk that is half an
+  // hour of pure local reading.
+  it('reads the locally built archive exactly once on a clean transfer', async () => {
+    await fsp.writeFile(path.join(src, 'big.bin'), Buffer.alloc(2 * 1024 * 1024, 7));
+    const ownRoot = path.join(fs.realpathSync(tmp), path.basename(staging));
+    let bytesFromBuilt = 0;
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (file, flags, mode) => {
+      const handle = await realOpen(file, flags, mode);
+      const p = String(file);
+      if (flags === 'r' && p.startsWith(ownRoot) && p.endsWith('.zip')) {
+        const realRead = handle.read.bind(handle) as (...a: unknown[]) => Promise<{
+          bytesRead: number;
+        }>;
+        Object.assign(handle, {
+          read: async (...a: unknown[]) => {
+            const r = await realRead(...a);
+            bytesFromBuilt += r.bytesRead;
+            return r;
+          },
+        });
+      }
+      return handle;
+    });
+
+    const result = await createBackup([...inputs(), path.join(src, 'big.bin')], options(), ctx);
+
+    expect(result.sha256).toBe(sha256Of(result.path));
+    expect(bytesFromBuilt).toBe(fs.statSync(result.path).size);
+  });
+
+  it('a local archive that changed between two attempts is still a mismatch (#34)', async () => {
+    const ownRoot = path.join(fs.realpathSync(tmp), path.basename(staging));
+    let passes = 0;
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (file, flags, mode) => {
+      const p = String(file);
+      // Attempt 1: the destination's read-back meets other bytes.
+      if (flags === 'r' && p.includes(`.zip.tmp${path.sep}`) && passes === 1) {
+        const bytes = await fsp.readFile(p);
+        bytes[0] = (bytes[0] ?? 0) ^ 0xff;
+        await fsp.writeFile(p, bytes);
+      }
+      const handle = await realOpen(file, flags, mode);
+      if (flags === 'r' && p.startsWith(ownRoot) && p.endsWith('.zip')) {
+        const realRead = handle.read.bind(handle) as (
+          buffer: Buffer,
+          offset: number,
+          length: number,
+          position: number,
+        ) => Promise<{ bytesRead: number; buffer: Buffer }>;
+        Object.assign(handle, {
+          read: async (buffer: Buffer, offset: number, length: number, position: number) => {
+            if (position === 0) passes += 1;
+            const r = await realRead(buffer, offset, length, position);
+            // From the second pass on, the local archive reads differently.
+            if (passes >= 2 && position === 0 && r.bytesRead > 0) {
+              buffer[offset] = (buffer[offset] ?? 0) ^ 0xff;
+            }
+            return r;
+          },
+        });
+      }
+      return handle;
+    });
+
+    await expect(createBackup(inputs(), options(), ctx)).rejects.toMatchObject({
+      code: 'BACKUP_VERIFY_MISMATCH',
+    });
+    expect(passes).toBeGreaterThanOrEqual(2);
+    expect(fs.readdirSync(dest)).toEqual([]);
+    expect(ownStagingEntries()).toEqual([]);
+  });
+
   it('a clean transfer reports no retry and no recovered mismatch', async () => {
     const retries: number[] = [];
     const result = await createBackup(inputs(), options(), {

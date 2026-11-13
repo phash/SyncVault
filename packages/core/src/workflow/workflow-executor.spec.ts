@@ -3037,7 +3037,9 @@ describe('transfer speed (backup)', () => {
     expect(lastCopy?.approximate).toBeUndefined();
   });
 
-  it('hash phase carries no speed', async () => {
+  // Review 2026-11-12 #34: the copy hashes what it sends; there is no
+  // separate pass that reads the whole local archive first.
+  it('emits no hash phase, and the confirm phase carries no speed', async () => {
     await writeFile(join(src, 'a.bin'), randomBytes(300_000));
     const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
     const { progress } = record(executor);
@@ -3045,9 +3047,7 @@ describe('transfer speed (backup)', () => {
     const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-hash');
 
     expect(result.success).toBe(true);
-    const hash = progress.filter((e) => e.phase === 'hash');
-    expect(hash.length).toBeGreaterThan(0);
-    expect(hash.every((e) => e.bytesPerSecond === undefined)).toBe(true);
+    expect(progress.filter((e) => e.phase === 'hash')).toEqual([]);
     const confirm = progress.filter((e) => e.phase === 'confirm');
     expect(confirm.every((e) => e.bytesPerSecond === undefined)).toBe(true);
   });
@@ -3175,7 +3175,7 @@ describe('transfer speed (backup)', () => {
     expect(progress.at(-1)?.runBytes).toBe(5000);
   });
 
-  it('staged zip pack adds its source bytes when the hash phase starts (R10)', async () => {
+  it('staged zip pack adds its source bytes when the copy phase starts (R10)', async () => {
     for (let i = 0; i < 5; i++) await writeFile(join(src, `f${i}.bin`), randomBytes(1000));
     const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
     const { progress } = record(executor);
@@ -3186,7 +3186,7 @@ describe('transfer speed (backup)', () => {
     const pack = progress.filter((e) => e.phase === 'pack');
     expect(pack.length).toBeGreaterThan(0);
     expect(pack.every((e) => (e.runBytes ?? 0) === 0)).toBe(true);
-    const firstAfter = progress.find((e) => e.phase === 'hash' || e.phase === 'copy');
+    const firstAfter = progress.find((e) => e.phase === 'copy');
     expect(firstAfter?.runBytes).toBe(5000);
   });
 

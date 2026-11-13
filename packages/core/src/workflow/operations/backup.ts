@@ -52,7 +52,6 @@ import {
   copyVerified,
   createPrivateStagingDir,
   hashFile,
-  hashOpenFile,
   prepareStagingWorkRoot,
   removeOwnFilesAndDir,
   reserveStagingSpace,
@@ -153,7 +152,7 @@ export interface BackupIoContext {
 }
 
 /** Phases of moving a finished archive to the destination (§C, B-1). */
-export type TransferPhase = 'hash' | 'copy' | 'verify' | 'confirm';
+export type TransferPhase = 'copy' | 'verify' | 'confirm';
 
 /**
  * Named `BackupArtifactResult`, not `BackupResult`: the latter is already
@@ -980,8 +979,8 @@ interface PackedVerification {
  * 0.10.4 §C — WITH `options.stagingRoot`: the archive is BUILT in a private
  * local folder (`createPrivateStagingDir`), and the `.tmp` directory at the
  * destination only ever receives the finished archive, in one piece, through
- * `transferVerified` (hash locally → copy while hashing → `datasync` → read
- * back from the destination → compare). The free-space reservation (7-Zip's
+ * `transferVerified` (copy while hashing → `datasync` → read back from the
+ * destination → compare). The free-space reservation (7-Zip's
  * per-append rewrite and concurrent builds included) runs before ANY write —
  * the destination `.tmp` included. A mismatch or a failed copy fails the run
  * like every other error here: the `finally` removes both the destination
@@ -1263,14 +1262,15 @@ const TRANSFER_ATTEMPTS = 3;
 const TRANSFER_RETRY_DELAY_MS = 1_000;
 
 /**
- * §C.2 steps 4–6: hash the locally built archive, copy it into the
- * destination's `.tmp` in ONE piece, read it back FROM THE DESTINATION and
- * compare. A failed or mismatching copy is repeated from the intact LOCAL
+ * §C.2 steps 4–6: copy the locally built archive into the destination's
+ * `.tmp` in ONE piece, hashing what is sent, read it back FROM THE
+ * DESTINATION and compare. A failed or mismatching copy is repeated from the intact LOCAL
  * archive; only after the last attempt the run fails.
  *
- * S-2: the archive is opened ONCE. The local hash and every copy read that
- * one handle, so the bytes hashed are the bytes sent; the folder identity is
- * checked after the open.
+ * S-2: the archive is opened ONCE. Every copy reads that one handle and
+ * hashes what it sends, so the bytes hashed are the bytes sent; the folder
+ * identity is checked after the open. The first attempt's digest is the
+ * reference for every retry (#34: there is no separate local hash pass).
  *
  * I-6: every failed attempt that is retried goes out through
  * `ctx.onTransferRetry` — never swallowed — and the mismatches among them are
@@ -1295,7 +1295,12 @@ async function transferVerified(
         throwIfAborted(ctx.signal);
         ctx.onTransfer?.(phase, done, total);
       };
-    const local = await hashOpenFile(source, tick('hash'));
+    // Review 2026-11-12 #34: no separate hash pass over the local archive.
+    // `copyVerified` hashes exactly the bytes it sends (S-2) and proves the
+    // destination read back the same, so the first digest it sees IS the
+    // archive's. It becomes the reference every later attempt must match —
+    // a local archive that changed between attempts is still a mismatch.
+    let reference: string | undefined;
     let mismatches = 0;
     for (let attempt = 1; ; attempt++) {
       tick('copy')(0);
@@ -1304,10 +1309,16 @@ async function transferVerified(
           onCopy: tick('copy'),
           onVerify: tick('verify'),
         });
-        if (sha256 !== local) throw new BackupVerifyMismatchError(destStaged, local, sha256);
-        return { sha256: local, bytes: total, recoveredMismatches: mismatches };
+        reference ??= sha256;
+        if (sha256 !== reference) {
+          throw new BackupVerifyMismatchError(destStaged, reference, sha256);
+        }
+        return { sha256, bytes: total, recoveredMismatches: mismatches };
       } catch (err) {
         if (err instanceof BackupAbortedError) throw err;
+        // A read-back mismatch still says what was SENT: that is the local
+        // archive's digest, and later attempts are held to it.
+        if (err instanceof BackupVerifyMismatchError) reference ??= err.expected;
         // The local archive is intact: copy it AGAIN instead of letting the
         // step's retry rebuild it from the sources (hours for a large backup).
         // By name, a file this run wrote; a failed unlink surfaces as the
