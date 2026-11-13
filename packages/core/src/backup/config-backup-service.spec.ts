@@ -1241,6 +1241,79 @@ describe('ConfigBackupService.restoreBackup', () => {
       expect(existsSync(dbPath)).toBe(false);
     });
 
+    // Review of fix run 4: a rollback rename that fails (a scanner holding
+    // the .pre-restore file at boot) was only logged; the start then created
+    // an empty database and the NEXT start deleted the journal as finished.
+    it("reports 'pending' and keeps the journal when the database cannot be put back", async () => {
+      const { crashDir, dbPath } = await crashStateBeforeFinalRename();
+      const realRename = fsp.rename.bind(fsp);
+      const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from).includes('.pre-restore-')) {
+          throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        }
+        return realRename(from, to);
+      });
+      try {
+        const outcome = await ConfigBackupService.recoverInterruptedRestore(
+          dbPath,
+          createConsoleLogger('test-restore'),
+        );
+        expect(outcome).toBe('pending');
+        expect(existsSync(dbPath)).toBe(false);
+        expect(existsSync(`${dbPath}.restore-pending`)).toBe(true);
+      } finally {
+        spy.mockRestore();
+        rmSync(crashDir, { recursive: true, force: true });
+      }
+    });
+
+    it("reports 'pending' when the journal exists but cannot be read", async () => {
+      const dbPath = join(tempDir, 'syncvault.db');
+      writeFileSync(`${dbPath}.restore-pending`, '{}');
+      const realRead = fsp.readFile.bind(fsp);
+      const spy = vi.spyOn(fsp, 'readFile').mockImplementation((async (
+        p: Parameters<typeof fsp.readFile>[0],
+        ...rest: unknown[]
+      ) => {
+        if (typeof p === 'string' && p.endsWith('.restore-pending')) {
+          throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        }
+        return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest);
+      }) as typeof fsp.readFile);
+      try {
+        const outcome = await ConfigBackupService.recoverInterruptedRestore(
+          dbPath,
+          createConsoleLogger('test-restore'),
+        );
+        expect(outcome).toBe('pending');
+        expect(existsSync(`${dbPath}.restore-pending`)).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('a temp copy that cannot be removed does not stop the recovery', async () => {
+      const { crashDir, dbPath } = await crashStateBeforeFinalRename();
+      const realRm = fsp.rm.bind(fsp);
+      const spy = vi.spyOn(fsp, 'rm').mockImplementation(async (p, opts) => {
+        if (String(p).includes('.restore-tmp-')) {
+          throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        }
+        return realRm(p, opts);
+      });
+      try {
+        const outcome = await ConfigBackupService.recoverInterruptedRestore(
+          dbPath,
+          createConsoleLogger('test-restore'),
+        );
+        expect(outcome).toBe('rolled-back');
+        expect(readSetting(dbPath, 'theme')).toBe('LIVE');
+      } finally {
+        spy.mockRestore();
+        rmSync(crashDir, { recursive: true, force: true });
+      }
+    });
+
     it('ignores a journal that names files outside the restore pattern', async () => {
       const dbPath = join(tempDir, 'syncvault.db');
       const outside = join(tempDir, 'elsewhere.db');

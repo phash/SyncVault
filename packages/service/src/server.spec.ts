@@ -553,4 +553,43 @@ describe('createServer on a data folder an interrupted restore left', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // Review of fix run 4: when the moved-aside database cannot be put back
+  // (a scanner holds it at boot), the open below created an EMPTY database
+  // and the next start deleted the journal as "finished" — the #72 loss.
+  it('opens nothing while the previous database cannot be put back', async () => {
+    const fs = await import('node:fs');
+    const fsp = (await import('node:fs/promises')).default;
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { vi } = await import('vitest');
+    const dir = fs.mkdtempSync(join(tmpdir(), 'svault-srv-restore-busy-'));
+    const realRename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(from).includes('.pre-restore-')) {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return realRename(from, to);
+    });
+    try {
+      const dbPath = join(dir, 'syncvault.db');
+      fs.writeFileSync(`${dbPath}.pre-restore-20261101-120000`, 'previous');
+      fs.writeFileSync(
+        `${dbPath}.restore-pending`,
+        JSON.stringify({
+          preRestore: 'syncvault.db.pre-restore-20261101-120000',
+          tmp: 'syncvault.db.restore-tmp-20261101-120000',
+        }),
+      );
+
+      await expect(createServer({ dbPath, logger: false })).rejects.toMatchObject({
+        code: 'DB_UNAVAILABLE',
+      });
+      expect(fs.existsSync(dbPath)).toBe(false);
+      expect(fs.existsSync(`${dbPath}.restore-pending`)).toBe(true);
+    } finally {
+      spy.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

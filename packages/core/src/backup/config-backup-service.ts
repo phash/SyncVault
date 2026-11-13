@@ -478,7 +478,17 @@ async function removeRestoreJournal(dbPath: string): Promise<void> {
 }
 
 /** What {@link ConfigBackupService.recoverInterruptedRestore} found. */
-export type InterruptedRestoreOutcome = 'none' | 'finished' | 'rolled-back' | 'unusable-journal';
+/**
+ * `pending`: a journal is there but could not be read, or the moved-aside
+ * database could not be put back. The journal stays; the caller must NOT open
+ * (and thereby create) the database — the next start tries again.
+ */
+export type InterruptedRestoreOutcome =
+  | 'none'
+  | 'finished'
+  | 'rolled-back'
+  | 'unusable-journal'
+  | 'pending';
 
 /** List backup folders under `dir`, newest first (by manifest.createdAt, mtime fallback). */
 function listBackupsIn(dir: string): BackupEntry[] {
@@ -811,9 +821,26 @@ export class ConfigBackupService {
     let raw: string;
     try {
       raw = await fsp.readFile(journalPath, 'utf-8');
-    } catch {
-      return 'none';
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'none';
+      logger.error('Config restore journal could not be read; the database stays unopened', {
+        journalPath,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return 'pending';
     }
+    // Best effort: a scanner holding a leftover must not stop the start —
+    // only putting the database back may.
+    const removeQuietly = async (p: string): Promise<void> => {
+      try {
+        await fsp.rm(p, { force: true });
+      } catch (err) {
+        logger.warn('Could not remove a leftover of an interrupted config restore', {
+          path: p,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    };
     const dir = path.dirname(dbPath);
     const base = escapeRegExp(path.basename(dbPath));
     let names: { preRestore: string; tmp: string } | null = null;
@@ -835,20 +862,20 @@ export class ConfigBackupService {
     }
     if (names === null) {
       logger.error('Config restore journal unusable; nothing was moved', { journalPath });
-      await fsp.rm(journalPath, { force: true });
+      await removeQuietly(journalPath);
       return 'unusable-journal';
     }
     const preRestore = path.join(dir, names.preRestore);
     const tmp = path.join(dir, names.tmp);
     const removeTmp = async (): Promise<void> => {
       for (const ext of ['', ...SIDECARS, '-journal']) {
-        await fsp.rm(`${tmp}${ext}`, { force: true });
+        await removeQuietly(`${tmp}${ext}`);
       }
     };
 
     if (fssync.existsSync(dbPath)) {
       await removeTmp();
-      await fsp.rm(journalPath, { force: true });
+      await removeQuietly(journalPath);
       return 'finished';
     }
     if (!fssync.existsSync(preRestore)) {
@@ -856,13 +883,15 @@ export class ConfigBackupService {
         dbPath,
         preRestore,
       });
-      await fsp.rm(journalPath, { force: true });
+      await removeQuietly(journalPath);
       return 'unusable-journal';
     }
     await ConfigBackupService.rollBackRestore(dbPath, preRestore, logger);
-    if (!fssync.existsSync(dbPath)) return 'unusable-journal';
+    // Not back in place: keep the journal so the next start tries again, and
+    // tell the caller not to create an empty database meanwhile.
+    if (!fssync.existsSync(dbPath)) return 'pending';
     await removeTmp();
-    await fsp.rm(journalPath, { force: true });
+    await removeQuietly(journalPath);
     logger.warn('An interrupted config restore was taken back; the previous database is in place', {
       dbPath,
     });

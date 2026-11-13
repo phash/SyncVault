@@ -2,6 +2,7 @@
 // SyncVault — Fastify Server Factory
 // ---------------------------------------------------------------------------
 
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyServerOptions } from 'fastify';
@@ -12,6 +13,7 @@ import { scrubTokenFromUrl, withRedactDefaults } from './logger-config.js';
 import { RATE_LIMIT_GLOBAL_MAX, RATE_LIMIT_WINDOW_MS, SERVICE_BASE_URL } from './constants.js';
 import {
   ConfigBackupService,
+  DatabaseAccessError,
   createDatabase,
   markCleanShutdown,
   JobRepository,
@@ -328,7 +330,17 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // aside left no syncvault.db; without this the open below would create an
   // empty one. Only acts on the restore's own journal.
   if (dbPath !== ':memory:') {
-    await ConfigBackupService.recoverInterruptedRestore(dbPath, startLogger);
+    const recovery = await ConfigBackupService.recoverInterruptedRestore(dbPath, startLogger);
+    // The previous database is still moved aside (or the journal unreadable):
+    // opening now would create an EMPTY database, and the next start would
+    // take the journal for a finished restore. Refuse; the next start retries.
+    if (recovery === 'pending' && !existsSync(dbPath)) {
+      throw new DatabaseAccessError(
+        dbPath,
+        'DB_UNAVAILABLE',
+        'an interrupted configuration restore could not put the previous database back yet',
+      );
+    }
   }
   const db = createDatabase(dbPath, {
     onHealthCheck: ({ ran, ms }) => {
