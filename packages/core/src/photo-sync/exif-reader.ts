@@ -2,7 +2,7 @@
 // SyncVault — EXIF Reader
 // ---------------------------------------------------------------------------
 
-import { readFile } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
 import ExifReaderLib from 'exifreader';
 import { PhotoSyncError } from '../models/errors.js';
 
@@ -25,6 +25,34 @@ export interface ExifData {
   gpsLongitude: string | undefined;
 }
 
+// ── Head reads (review 2026-11-12 #109) ─────────────────────────────────────
+
+/** JPEG APP1 and the IFD0/ExifIFD of CR2/NEF sit well inside this window. */
+const EXIF_HEAD_BYTES = 256 * 1024;
+/** Second look when the head held no date (HEIC iloc can point further). */
+const EXIF_RETRY_BYTES = 4 * 1024 * 1024;
+
+/** Read the first `length` bytes (fewer only at end of file). */
+async function readHead(handle: FileHandle, length: number): Promise<Buffer> {
+  const buf = Buffer.alloc(length);
+  let filled = 0;
+  while (filled < length) {
+    const { bytesRead } = await handle.read(buf, filled, length - filled, filled);
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  return filled === length ? buf : buf.subarray(0, filled);
+}
+
+/** Parse EXIF tags; a parse error means "no EXIF here", never a failure. */
+function parseTags(buf: Buffer): ExifReaderLib.Tags | undefined {
+  try {
+    return ExifReaderLib.load(buf);
+  } catch {
+    return undefined;
+  }
+}
+
 // ── ExifReader ──────────────────────────────────────────────────────────────
 
 /**
@@ -43,34 +71,44 @@ export class ExifReader {
    * @throws {PhotoSyncError} If the file cannot be read from disk.
    */
   async readExif(filePath: string): Promise<ExifData> {
-    let buffer: Buffer;
-
-    try {
-      buffer = await readFile(filePath);
-    } catch (err: unknown) {
+    const readError = (err: unknown): PhotoSyncError => {
       const message = err instanceof Error ? err.message : String(err);
-      throw new PhotoSyncError('read', `Failed to read file "${filePath}": ${message}`);
-    }
+      return new PhotoSyncError('read', `Failed to read file "${filePath}": ${message}`);
+    };
 
+    // Review 2026-11-12 #109: read only the head of the file. A RAW of
+    // 40 MB used to be buffered whole (8 at a time) just to find a date the
+    // first few KB hold — and the plan then streamed it again for the hash.
+    let handle: FileHandle;
     try {
-      const tags = ExifReaderLib.load(buffer);
-
+      handle = await open(filePath, 'r');
+    } catch (err: unknown) {
+      throw readError(err);
+    }
+    try {
+      let size: number;
+      let tags: ExifReaderLib.Tags | undefined;
+      try {
+        size = (await handle.stat()).size;
+        let window = Math.min(size, EXIF_HEAD_BYTES);
+        tags = parseTags(await readHead(handle, window));
+        // HEIC (iloc) and some TIFF-based RAWs can point further in.
+        if (tags?.DateTimeOriginal === undefined && size > window) {
+          window = Math.min(size, EXIF_RETRY_BYTES);
+          tags = parseTags(await readHead(handle, window));
+        }
+      } catch (err: unknown) {
+        throw readError(err);
+      }
       return {
-        dateTimeOriginal: tags.DateTimeOriginal?.description,
-        make: tags.Make?.description,
-        model: tags.Model?.description,
-        gpsLatitude: tags.GPSLatitude?.description,
-        gpsLongitude: tags.GPSLongitude?.description,
+        dateTimeOriginal: tags?.DateTimeOriginal?.description,
+        make: tags?.Make?.description,
+        model: tags?.Model?.description,
+        gpsLatitude: tags?.GPSLatitude?.description,
+        gpsLongitude: tags?.GPSLongitude?.description,
       };
-    } catch {
-      // EXIF parsing failed — return empty data rather than throwing
-      return {
-        dateTimeOriginal: undefined,
-        make: undefined,
-        model: undefined,
-        gpsLatitude: undefined,
-        gpsLongitude: undefined,
-      };
+    } finally {
+      await handle.close().catch(() => undefined);
     }
   }
 
