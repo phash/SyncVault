@@ -970,6 +970,7 @@
       "cycle": "Les connexions forment une boucle. Supprimez une connexion.",
       "needsDestination": "Copier, Déplacer et Compresser ont besoin d’une destination juste après. Reliez la destination directement à cette étape (sans filtre ni attente entre les deux).",
       "deletesOutput": "Cette étape de suppression supprimerait ce qu’une étape précédente vient de créer (copies, archive ou sauvegarde). Reliez la suppression directement à la source, ou utilisez « Déplacer » pour faire le ménage après une copie.",
+      "invalidValue": "Une valeur numérique de cette étape n'est pas valide. Saisissez un nombre entier dans la plage autorisée (p. ex. « Nombre de sauvegardes à conserver » au plus 999, « Temps d’attente » au plus 1440 minutes).",
       "isolatedGraph": "Certains nœuds forment des sous-graphes isolés qui ne sont accessibles depuis aucune source.",
       "panelLabel": "Erreurs dans le pipeline",
       "focusNode": "Afficher le nœud"
@@ -977,6 +978,7 @@
     "errorNoName": "Veuillez saisir un nom de tâche.",
     "errorInvalid": "Le pipeline contient des erreurs. Veuillez les corriger d’abord.",
     "errorSave": "Échec de l’enregistrement. Veuillez réessayer.",
+    "errorInvalidStepValue": "Une valeur dans l'une des étapes n'est pas acceptée. Vérifiez les réglages des étapes – réessayer n'y changera rien.",
     "errorCycle": "Les connexions forment une boucle : une étape s’attendrait elle-même. Supprimez l’une des connexions et enregistrez à nouveau.",
     "errorAdapterNotWired": "Ce type de dossier (FTP / SFTP) n’est plus pris en charge. Choisissez un dossier local ou un lecteur réseau (p. ex. M:).",
     "recommended": "Recommandé",

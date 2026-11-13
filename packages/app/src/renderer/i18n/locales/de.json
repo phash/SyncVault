@@ -970,6 +970,7 @@
       "cycle": "Die Verbindungen bilden eine Schleife. Bitte eine Verbindung entfernen.",
       "needsDestination": "Kopieren, Verschieben und Packen brauchen direkt danach ein Ziel. Bitte das Ziel direkt an diesen Schritt anschließen (ohne Filter oder Warten dazwischen).",
       "deletesOutput": "Dieser Löschschritt würde löschen, was ein Schritt davor gerade erstellt hat (Kopien, Archiv oder Sicherung). Bitte den Löschschritt direkt an die Quelle anschließen – oder zum Aufräumen nach dem Kopieren „Verschieben“ verwenden.",
+      "invalidValue": "Ein Zahlenwert in diesem Schritt ist ungültig. Bitte eine ganze Zahl im erlaubten Bereich eingeben (z. B. „Anzahl der behaltenen Sicherungen“ höchstens 999, „Wartezeit“ höchstens 1440 Minuten).",
       "isolatedGraph": "Einige Knoten bilden isolierte Teilgraphen, die von keiner Quelle erreichbar sind.",
       "panelLabel": "Fehler in der Pipeline",
       "focusNode": "Knoten anzeigen"
@@ -977,6 +978,7 @@
     "errorNoName": "Bitte einen Job-Namen eingeben.",
     "errorInvalid": "Die Pipeline enthält Fehler. Bitte zuerst beheben.",
     "errorSave": "Fehler beim Speichern. Bitte erneut versuchen.",
+    "errorInvalidStepValue": "Ein Wert in einem Schritt wird nicht angenommen. Bitte die Einstellungen der Schritte prüfen – ein erneuter Versuch ändert daran nichts.",
     "errorCycle": "Die Verbindungen bilden eine Schleife: ein Schritt würde auf sich selbst warten. Bitte eine der Verbindungen entfernen und erneut speichern.",
     "errorAdapterNotWired": "Dieser Ordnertyp (FTP / SFTP) wird nicht mehr unterstützt. Bitte einen lokalen Ordner oder ein Netzlaufwerk (z. B. M:) wählen.",
     "recommended": "Empfohlen",

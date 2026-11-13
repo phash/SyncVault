@@ -970,6 +970,7 @@
       "cycle": "Las conexiones forman un bucle. Quita una conexión.",
       "needsDestination": "Copiar, Mover y Comprimir necesitan un destino justo después. Conecta el destino directamente a este paso (sin filtro ni espera en medio).",
       "deletesOutput": "Este paso de eliminación borraría lo que un paso anterior acaba de crear (copias, archivo comprimido o copia de seguridad). Conecta la eliminación directamente al origen, o usa «Mover» para limpiar después de copiar.",
+      "invalidValue": "Un valor numérico de este paso no es válido. Introduce un número entero dentro del rango permitido (p. ej., «Número de copias de seguridad a conservar» como máximo 999, «Tiempo de espera» como máximo 1440 minutos).",
       "isolatedGraph": "Algunos nodos forman subgrafos aislados que no son accesibles desde ningún origen.",
       "panelLabel": "Errores en la canalización",
       "focusNode": "Mostrar nodo"
@@ -977,6 +978,7 @@
     "errorNoName": "Introduce un nombre para el trabajo.",
     "errorInvalid": "La canalización tiene errores. Corríjalos primero.",
     "errorSave": "Error al guardar. Inténtalo de nuevo.",
+    "errorInvalidStepValue": "Un valor de uno de los pasos no se acepta. Revisa los ajustes de los pasos: volver a intentarlo no cambia nada.",
     "errorCycle": "Las conexiones forman un bucle: un paso se esperaría a sí mismo. Quita una de las conexiones y vuelve a guardar.",
     "errorAdapterNotWired": "Este tipo de carpeta (FTP / SFTP) ya no es compatible. Elige una carpeta local o una unidad de red (p. ej., M:).",
     "recommended": "Recomendado",

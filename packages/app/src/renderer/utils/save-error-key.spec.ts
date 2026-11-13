@@ -43,3 +43,24 @@ describe('saveErrorKey', () => {
     expect(saveErrorKey(refusal({ code: 'something-new' }), 'x')).toBe('x');
   });
 });
+
+// Review 2026-11-12 (3) #80: a step value the schema refuses (a name
+// template, a regex over 100 characters, a number out of range) can never
+// succeed on a retry.
+describe('saveErrorKey — a refused step value (#80)', () => {
+  it('names a refused value in a step instead of "try again"', () => {
+    const err = refusal({
+      error: 'x',
+      details: [{ path: ['steps', 2, 'config', 'keepCount'], message: 'Too big' }],
+    });
+    expect(saveErrorKey(err, 'pipeline.errorSave')).toBe('pipeline.errorInvalidStepValue');
+  });
+
+  it('still names a refused folder path first', () => {
+    const err = refusal({
+      error: 'x',
+      details: [{ path: ['steps', 0, 'config', 'path'], message: 'UNC' }],
+    });
+    expect(saveErrorKey(err, 'pipeline.errorSave')).toBe('simpleJob.error.pathRejected');
+  });
+});

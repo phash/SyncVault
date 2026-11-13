@@ -101,6 +101,15 @@ export interface ConfigField {
    * an unset value).
    */
   hintKey?: string;
+  /**
+   * Review 2026-11-12 (3) #80: the range the step schema accepts for a
+   * `number` field (core `workflow-schemas.ts`). The input carries it, and
+   * `validatePipeline` marks a node whose value is outside it.
+   */
+  min?: number;
+  max?: number;
+  /** Whole numbers only. */
+  integer?: boolean;
   /** Only render this field when another field has a specific value. */
   dependsOn?: { key: string; value: unknown };
   /** If 'advanced', the field is placed in the collapsible Advanced section. */
@@ -141,6 +150,7 @@ export interface PipelineError {
     | 'legacy-adapter'
     | 'needs-destination'
     | 'deletes-output'
+    | 'invalid-value'
     | 'isolated-graph';
   nodeId?: string;
   messageKey: string;

@@ -970,6 +970,7 @@
       "cycle": "The connections form a loop. Please remove one connection.",
       "needsDestination": "Copy, Move and Pack need a destination right after them. Connect the destination directly to this step (no filter or wait in between).",
       "deletesOutput": "This delete step would delete what an earlier step just created (copies, archive or backup). Connect the delete step directly to the source – or use “Move” to clear up after copying.",
+      "invalidValue": "A number in this step is not valid. Please enter a whole number within the allowed range (e.g. \"Number of backups to keep\" at most 999, \"Wait time\" at most 1440 minutes).",
       "isolatedGraph": "Some nodes form isolated subgraphs that are not reachable from any source.",
       "panelLabel": "Pipeline errors",
       "focusNode": "Show node"
@@ -977,6 +978,7 @@
     "errorNoName": "Please enter a job name.",
     "errorInvalid": "The pipeline has errors. Please fix them first.",
     "errorSave": "Save failed. Please try again.",
+    "errorInvalidStepValue": "A value in one of the steps is not accepted. Please check the steps' settings – trying again will not change this.",
     "errorCycle": "The connections form a loop: a step would wait for itself. Please remove one of the connections and save again.",
     "errorAdapterNotWired": "This folder type (FTP / SFTP) is no longer supported. Please choose a local folder or a network drive (e.g. M:).",
     "recommended": "Recommended",

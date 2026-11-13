@@ -1400,3 +1400,69 @@ describe('no triggers on edges (#79)', () => {
     ]);
   });
 });
+
+// Review 2026-11-12 (3) #80: a value out of the schema's range was refused by
+// the service with only "try again", and no node was marked.
+describe('validatePipeline — number bounds (#80)', () => {
+  function single(nodeType: string, config: Record<string, unknown>) {
+    const node = makeNode('n1', 'action', nodeType, config);
+    return validatePipeline([node], []).filter((e) => e.type === 'invalid-value');
+  }
+
+  it.each([
+    ['retention-action', { keepCount: 1000 }],
+    ['wait-action', { waitMinutes: 2880 }],
+    ['delete-condition-action', { olderThanDays: 1.5 }],
+    ['delete-condition-action', { largerThanKb: -1 }],
+    ['filter', { minSize: -5 }],
+  ])('%s %j is marked on the node', (nodeType, config) => {
+    const errors = single(nodeType, config);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.nodeId).toBe('n1');
+    expect(errors[0]?.messageKey).toBe('pipeline.validation.invalidValue');
+  });
+
+  it.each([
+    ['retention-action', { keepCount: 999 }],
+    ['wait-action', { waitMinutes: 1440 }],
+    ['delete-condition-action', { olderThanDays: 0 }],
+    ['filter', { minSize: '' }],
+  ])('%s %j passes', (nodeType, config) => {
+    expect(single(nodeType, config)).toEqual([]);
+  });
+
+  it('every bound in the registry is one the real step schema agrees with', () => {
+    const ABS = process.platform === 'win32' ? 'C:\\data\\x' : '/data/x';
+    let checked = 0;
+    for (const def of NODE_REGISTRY) {
+      for (const field of def.configFields) {
+        if (field.type !== 'number' || (field.min === undefined && field.max === undefined)) {
+          continue;
+        }
+        const base: Record<string, unknown> = {};
+        for (const f of def.configFields) if (f.type === 'path') base[f.key] = ABS;
+        const parses = (value: number): boolean =>
+          WorkflowStepSchema.safeParse(
+            compileWorkflow(
+              [makeNode('n1', def.category, def.type, { ...base, [field.key]: value })],
+              [],
+              baseMeta,
+            ).steps[0],
+          ).success;
+        if (field.min !== undefined) {
+          expect(parses(field.min), `${def.type}.${field.key} = min`).toBe(true);
+          expect(parses(field.min - 1), `${def.type}.${field.key} below min`).toBe(false);
+        }
+        if (field.max !== undefined) {
+          expect(parses(field.max), `${def.type}.${field.key} = max`).toBe(true);
+          expect(parses(field.max + 1), `${def.type}.${field.key} above max`).toBe(false);
+        }
+        if (field.integer === true) {
+          expect(parses((field.min ?? 0) + 1.5), `${def.type}.${field.key} fraction`).toBe(false);
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(6);
+  });
+});

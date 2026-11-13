@@ -171,6 +171,9 @@ function renderFieldInput(
       className={`sv-node-config-panel__input${errorCls}`}
       type={field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'}
       value={configToStr(config[field.key] ?? field.defaultValue)}
+      min={field.type === 'number' ? field.min : undefined}
+      max={field.type === 'number' ? field.max : undefined}
+      step={field.type === 'number' && field.integer === true ? 1 : undefined}
       placeholder={field.placeholder}
       aria-describedby={describedBy}
       onChange={(e) =>

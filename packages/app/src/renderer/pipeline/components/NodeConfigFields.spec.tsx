@@ -516,3 +516,42 @@ describe('NodeConfigFields — folder access under a path field (#76)', () => {
     );
   });
 });
+
+// Review 2026-11-12 (3) #80: a number the service refuses (Aufbewahren 1000,
+// 1,5 Tage) was only answered with "try again".
+describe('NodeConfigFields — number bounds (#80)', () => {
+  it('gives a bounded whole-number field its min, max and step', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'retention-action',
+      category: 'action',
+      labelKey: 'x',
+      descriptionKey: 'x',
+      icon: 'trash',
+      configFields: [
+        {
+          key: 'keepCount',
+          labelKey: 'pipeline.config.keepCount',
+          type: 'number',
+          min: 0,
+          max: 999,
+          integer: true,
+        },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(
+      <NodeConfigFields
+        nodeId="n"
+        nodeType="retention-action"
+        config={{ keepCount: 3 }}
+        onChange={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    const input = screen.getByDisplayValue('3');
+    expect(input).toHaveAttribute('min', '0');
+    expect(input).toHaveAttribute('max', '999');
+    expect(input).toHaveAttribute('step', '1');
+  });
+});

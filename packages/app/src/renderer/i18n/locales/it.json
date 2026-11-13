@@ -970,6 +970,7 @@
       "cycle": "I collegamenti formano un ciclo. Rimuovi un collegamento.",
       "needsDestination": "Copia, Sposta e Comprimi hanno bisogno di una destinazione subito dopo. Collega la destinazione direttamente a questo passaggio (senza filtro o attesa in mezzo).",
       "deletesOutput": "Questo passaggio di eliminazione eliminerebbe ciò che un passaggio precedente ha appena creato (copie, archivio o backup). Collega l’eliminazione direttamente all’origine, oppure usa “Sposta” per fare pulizia dopo la copia.",
+      "invalidValue": "Un valore numerico in questo passaggio non è valido. Inserisci un numero intero nell'intervallo consentito (ad es. \"Numero di backup da mantenere\" al massimo 999, \"Tempo di attesa\" al massimo 1440 minuti).",
       "isolatedGraph": "Alcuni nodi formano sottografi isolati non raggiungibili da alcuna origine.",
       "panelLabel": "Errori nella pipeline",
       "focusNode": "Mostra nodo"
@@ -977,6 +978,7 @@
     "errorNoName": "Inserisci un nome per il job.",
     "errorInvalid": "La pipeline contiene errori. Correggerli prima di procedere.",
     "errorSave": "Salvataggio non riuscito. Riprova.",
+    "errorInvalidStepValue": "Un valore in uno dei passaggi non è accettato. Controlla le impostazioni dei passaggi: riprovare non cambia nulla.",
     "errorCycle": "I collegamenti formano un ciclo: un passaggio aspetterebbe sé stesso. Rimuovi uno dei collegamenti e salva di nuovo.",
     "errorAdapterNotWired": "Questo tipo di cartella (FTP / SFTP) non è più supportato. Scegli una cartella locale o un'unità di rete (ad es. M:).",
     "recommended": "Consigliato",

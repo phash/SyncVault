@@ -309,7 +309,39 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
 
   errors.push(...writingStepsWithoutDestination(realNodes, edges));
   errors.push(...deletesOfStepOutput(realNodes, edges));
+  errors.push(...valuesOutOfRange(realNodes));
 
+  return errors;
+}
+
+/**
+ * Review 2026-11-12 (3) #80: a number outside the range the step schema
+ * accepts (keep 1000, wait 2880 minutes, 1.5 days) was refused by the service
+ * with only "try again". The node is marked before the save instead. An empty
+ * field is "not set" and passes.
+ */
+function valuesOutOfRange(nodes: Node<PipelineNodeData>[]): PipelineError[] {
+  const errors: PipelineError[] = [];
+  for (const node of nodes) {
+    const fields = getNodeDefinition(node.data.nodeType)?.configFields ?? [];
+    const bad = fields.some((field) => {
+      if (field.type !== 'number') return false;
+      const value = finiteNumber(node.data.config[field.key]);
+      if (value === undefined) return false;
+      return (
+        (field.integer === true && !Number.isInteger(value)) ||
+        (field.min !== undefined && value < field.min) ||
+        (field.max !== undefined && value > field.max)
+      );
+    });
+    if (bad) {
+      errors.push({
+        type: 'invalid-value',
+        nodeId: node.id,
+        messageKey: 'pipeline.validation.invalidValue',
+      });
+    }
+  }
   return errors;
 }
 

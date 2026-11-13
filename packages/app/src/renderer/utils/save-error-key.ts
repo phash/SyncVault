@@ -24,6 +24,16 @@ function refusesAFolderPath(details: unknown): boolean {
   });
 }
 
+/** True when a Zod `details` list has an issue inside a workflow step's config. */
+function refusesAStepValue(details: unknown): boolean {
+  if (!Array.isArray(details)) return false;
+  return details.some((issue: unknown) => {
+    if (typeof issue !== 'object' || issue === null || !('path' in issue)) return false;
+    const where: unknown = issue.path;
+    return Array.isArray(where) && where[0] === 'steps' && where[2] === 'config';
+  });
+}
+
 /** The text key for a refused save, or `fallbackKey` when the reason is unknown. */
 export function saveErrorKey(err: unknown, fallbackKey: string): string {
   if (!(err instanceof ServiceApiError)) return fallbackKey;
@@ -46,6 +56,11 @@ export function saveErrorKey(err: unknown, fallbackKey: string): string {
   // device path) — retrying can never help, so do not say it would.
   if (err.status === 400 && refusesAFolderPath(err.body?.['details'])) {
     return 'simpleJob.error.pathRejected';
+  }
+  // Review 2026-11-12 (3) #80: any other value of a step the schema refuses
+  // (a name template, a long regex, a number out of range).
+  if (err.status === 400 && refusesAStepValue(err.body?.['details'])) {
+    return 'pipeline.errorInvalidStepValue';
   }
   return fallbackKey;
 }
