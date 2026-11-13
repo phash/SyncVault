@@ -33,7 +33,7 @@ import { findRunById, lastRunOf } from '../utils/run-utils.js';
 import { reuseUnchanged } from '../utils/reuse-unchanged.js';
 import { jobTypeLabelKey } from '../utils/job-type-label.js';
 import { scrollBehavior } from '../utils/reduced-motion.js';
-import { runStartErrorKey } from '../utils/run-start-error.js';
+import { START_SEEN_FALLBACK_MS, runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
 import { isSimpleBackup } from './simple-job-mapping.js';
 import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
@@ -52,11 +52,7 @@ const AiJobChatPanel = lazy(() =>
 
 type SortKey = 'name' | 'type' | 'status' | 'lastRun' | 'schedule';
 
-/**
- * Review 2026-11-12 #37: how long a start that returned stays "starting"
- * when no running state arrives (a run that ended at once, a lost event).
- */
-export const START_SEEN_FALLBACK_MS = 2000;
+export { START_SEEN_FALLBACK_MS };
 
 /**
  * Review 2026-11-12 #132: "Status" ascending lists what needs attention first.

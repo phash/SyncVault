@@ -32,7 +32,7 @@ import {
   formatEstimatedDuration,
 } from '../utils/cron-utils.js';
 import { findLastRun, findRunById, lastRunOf } from '../utils/run-utils.js';
-import { runStartErrorKey } from '../utils/run-start-error.js';
+import { START_SEEN_FALLBACK_MS, runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 import { describeWhen } from '../utils/job-summary.js';
@@ -429,8 +429,36 @@ export function DashboardPage(): React.JSX.Element {
 
   // Review 2026-11-12 #37: a start in flight disables its "Starten" — a
   // double click sent two starts and answered the second with "läuft schon".
+  // Kept after a successful start until the row is seen running, or
+  // START_SEEN_FALLBACK_MS — on 127.0.0.1 the reply beats a double click's
+  // second click, as on the Jobs page.
   const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(new Set());
   const startingRef = useRef(new Set<string>());
+  const startFallbackTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const dropStarting = useCallback((id: string): void => {
+    const timer = startFallbackTimers.current.get(id);
+    if (timer !== undefined) clearTimeout(timer);
+    startFallbackTimers.current.delete(id);
+    if (!startingRef.current.delete(id)) return;
+    setStartingIds(new Set(startingRef.current));
+  }, []);
+  useEffect(() => {
+    const timers = startFallbackTimers.current;
+    return (): void => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+  useEffect(() => {
+    for (const id of [...startingRef.current]) {
+      if (
+        startFallbackTimers.current.has(id) &&
+        (runningJobIds.has(id) || runningWorkflowIds.has(id))
+      ) {
+        dropStarting(id);
+      }
+    }
+  }, [runningJobIds, runningWorkflowIds, dropStarting]);
   const handleQuickRun = useCallback(
     async (id: string, isWorkflow: boolean) => {
       if (startingRef.current.has(id)) return;
@@ -442,6 +470,10 @@ export function DashboardPage(): React.JSX.Element {
         } else {
           await api.runJob(id);
         }
+        startFallbackTimers.current.set(
+          id,
+          setTimeout(() => dropStarting(id), START_SEEN_FALLBACK_MS),
+        );
       } catch (err) {
         // NOT silent. The user pressed "run now" on a backup job; if the call
         // failed there is no run, and without a word here they walk away
@@ -449,12 +481,10 @@ export function DashboardPage(): React.JSX.Element {
         // this from the start and was never wired up — the TODO that used to
         // sit here outlived several releases.
         setRunError(t(runStartErrorKey(err)));
-      } finally {
-        startingRef.current.delete(id);
-        setStartingIds(new Set(startingRef.current));
+        dropStarting(id);
       }
     },
-    [api, t],
+    [api, t, dropStarting],
   );
 
   /**

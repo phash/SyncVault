@@ -523,6 +523,40 @@ describe('DashboardPage — a double click starts once (#37)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(posts).toHaveLength(1);
   });
+
+  // Review of fix run 4: on 127.0.0.1 the POST answers in a few ms — much
+  // less than the gap of a double click. "Starten" must stay disabled until
+  // the run is seen running (or a fallback passes), not just until the reply.
+  it('a second click after an immediate reply does not start again', async () => {
+    const posts: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && /\/run$/.test(String(url))) {
+          posts.push(String(url));
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ runId: 'r' }),
+          });
+        }
+        const payload =
+          String(url).includes('/api/jobs') && !String(url).includes('/api/runs')
+            ? [uxJob({ name: 'Nightly' })]
+            : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const runButton = await screen.findByRole('button', { name: /Starten: Nightly/i });
+    fireEvent.click(runButton);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 30));
+    fireEvent.click(runButton);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posts).toHaveLength(1);
+    expect(runButton).toBeDisabled();
+  });
 });
 
 // ---------------------------------------------------------------------------

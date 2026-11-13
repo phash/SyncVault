@@ -2,6 +2,13 @@
 // SyncVault — which message a failed "start" gets
 // ---------------------------------------------------------------------------
 
+/**
+ * Review 2026-11-12 #37: how long a start that returned stays "starting"
+ * when no running state arrives (a run that ended at once, a lost event).
+ * Shared by the Jobs page and the Dashboard.
+ */
+export const START_SEEN_FALLBACK_MS = 2000;
+
 /** The service's code for "the cancelled run has not let go yet" (409). */
 const JOB_STOPPING = 'JOB_STOPPING';
 /**
