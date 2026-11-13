@@ -1320,6 +1320,14 @@
     "cancelled": "Detenido por el usuario.",
     "partial": "Algunos archivos no se copiaron. El registro de la ejecución indica cuáles.",
     "alreadyRunning": "Omitido: la ejecución anterior aún no había terminado.",
-    "missedSchedule": "Ejecución programada perdida: el equipo estaba en reposo u ocupado."
+    "missedSchedule": "Ejecución programada perdida: el equipo estaba en reposo u ocupado.",
+    "fileErrors": "Algunos archivos no se pudieron copiar. El registro de ejecución indica cuáles.",
+    "scanErrors": "Algunas carpetas o archivos no se pudieron leer y se omitieron. El registro de ejecución tiene los detalles.",
+    "conflicts": "Algunos archivos se modificaron en ambos lados y no se tocaron. Revise el registro de ejecución y decida usted.",
+    "withheldDeletes": "La carpeta de origen estaba vacía, así que no se eliminó nada en el destino. Compruebe que la unidad de origen esté conectada.",
+    "nothingDone": "No se pudo procesar ni un solo archivo. Compruebe que el destino sea accesible, se pueda escribir y tenga espacio libre.",
+    "serviceStopped": "Cancelado porque SyncVault se cerró.",
+    "destinationUnreachable": "No se puede acceder al destino. Compruebe que la unidad o el recurso compartido esté conectado.",
+    "nestedRoots": "El origen y el destino están uno dentro del otro. Elija dos carpetas separadas para la tarea."
   }
 }

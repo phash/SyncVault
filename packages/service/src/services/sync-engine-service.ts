@@ -33,6 +33,8 @@ import {
   probeUnlessAborted,
   volumeRootOf,
   RootUnreachableError,
+  ROOT_UNREACHABLE_CODE,
+  SyncVaultError,
   lateRunCronOptions,
   parseUndoRetention,
   collectJobLocalPaths,
@@ -237,6 +239,14 @@ export const RUN_REASON_CODES = {
   partial: 'RUN_PARTIAL',
   alreadyRunning: 'RUN_ALREADY_RUNNING',
   missedSchedule: 'RUN_MISSED_SCHEDULE',
+  // Review 2026-11-12 #58: the reasons of a plain sync job's run.
+  fileErrors: 'RUN_FILE_ERRORS',
+  scanErrors: 'RUN_SCAN_ERRORS',
+  conflicts: 'RUN_CONFLICTS',
+  withheldDeletes: 'RUN_WITHHELD_DELETES',
+  nothingDone: 'RUN_NOTHING_DONE',
+  serviceStopped: 'RUN_SERVICE_STOPPED',
+  destinationUnreachable: 'RUN_DESTINATION_UNREACHABLE',
 } as const;
 
 /**
@@ -1948,7 +1958,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     for (const [jobId, entry] of this.runningJobs) {
       entry.abortController.abort();
       try {
-        this.repos.runs.markAsFinished(entry.runId, RunStatus.Cancelled, 'Service stopped');
+        this.repos.runs.markAsFinished(
+          entry.runId,
+          RunStatus.Cancelled,
+          'Service stopped',
+          RUN_REASON_CODES.serviceStopped,
+        );
       } catch {
         // DB may already be closed during shutdown
       }
@@ -2292,6 +2307,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       message: string;
       filePath: string | null;
       timestamp: number;
+      code?: string;
     }> = [];
     const flushFileLogBuffer = (): void => {
       if (fileLogBuffer.length === 0) return;
@@ -2375,8 +2391,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     };
 
     // A run that cannot start at all (bad roots, policy). Error, logged.
-    const failEarly = (message: string): void => {
-      this.repos.runs.markAsFinished(run.id, RunStatus.Error, message);
+    // #58: `code` beside the English message, so the history and the job
+    // card can say the reason in the user's language.
+    const failEarly = (message: string, code?: string): void => {
+      this.repos.runs.markAsFinished(run.id, RunStatus.Error, message, code);
       // Logged AND persisted: the run's own log says why it never started.
       getFileLogger().error(`Job "${job.name}" could not start: ${message}`, {
         jobId: job.id,
@@ -2389,6 +2407,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           message,
           filePath: null,
           timestamp: Date.now(),
+          ...(code === undefined ? {} : { code }),
         });
       } catch (err) {
         this.app.log.warn({ err, runId: run.id }, 'Failed to persist the run start failure');
@@ -2446,7 +2465,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
       const silent = [sourceRoot, destRoot].find((root) => !drives.isReachable(root));
       if (silent !== undefined) {
-        failEarly(new RootUnreachableError(volumeRootOf(silent)).message);
+        failEarly(new RootUnreachableError(volumeRootOf(silent)).message, ROOT_UNREACHABLE_CODE);
         return;
       }
       // Narrowing only: an allowed folder on a silent drive is left out, so
@@ -2456,7 +2475,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         resolveSafePath(sourceRoot, { allowedRoots });
         resolveSafePath(destRoot, { allowedRoots });
       } catch (err) {
-        failEarly(err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy');
+        failEarly(
+          err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy',
+          err instanceof SyncVaultError ? err.code : undefined,
+        );
         return;
       }
 
@@ -2467,7 +2489,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // source files as destination "orphans" — and reported Success.
       const overlap = findSyncRootOverlap(sourceRoot, destRoot);
       if (overlap !== undefined) {
-        failEarly(`${describeOverlap(overlap)} (${SYNC_ROOTS_OVERLAP_CODE})`);
+        failEarly(
+          `${describeOverlap(overlap)} (${SYNC_ROOTS_OVERLAP_CODE})`,
+          SYNC_ROOTS_OVERLAP_CODE,
+        );
         return;
       }
 
@@ -2489,7 +2514,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         return;
       }
       if (destination.state === 'unreachable') {
-        failEarly(`Destination is not reachable: ${destRoot} (${destination.reason})`);
+        failEarly(
+          `Destination is not reachable: ${destRoot} (${destination.reason})`,
+          RUN_REASON_CODES.destinationUnreachable,
+        );
         return;
       }
 
@@ -2714,6 +2742,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           message: `Could not scan (${e.kind}): ${e.path} — ${e.message}`,
           filePath: e.path,
           timestamp: now,
+          code: RUN_REASON_CODES.scanErrors,
         })),
         ...conflicts.map((rel) => ({
           runId: run.id,
@@ -2721,6 +2750,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           message: `Conflict — changed on both sides, left untouched: ${rel}`,
           filePath: rel,
           timestamp: now,
+          code: RUN_REASON_CODES.conflicts,
         })),
         // ENG-3: links are deliberately not followed; say which ones.
         ...sourceTree.skippedLinks.map((rel) => ({
@@ -2738,6 +2768,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
                 message: `Source folder is empty — ${plan.withheldDeletes} deletion(s) on the destination were withheld. If the source really is meant to be empty, delete the destination files yourself.`,
                 filePath: null,
                 timestamp: now,
+                code: RUN_REASON_CODES.withheldDeletes,
               },
             ]
           : []),
@@ -2806,7 +2837,20 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         : problems.length > 0
           ? problems.join('; ')
           : undefined;
-      this.repos.runs.markAsFinished(run.id, finalStatus, finalMessage);
+      // #58: one code for the reason, the most severe problem first — the
+      // English message above still lists all of them.
+      const finalCode = nothingDone
+        ? RUN_REASON_CODES.nothingDone
+        : plan.withheldDeletes > 0
+          ? RUN_REASON_CODES.withheldDeletes
+          : result.errors.length > 0
+            ? RUN_REASON_CODES.fileErrors
+            : plan.scanErrors.length > 0
+              ? RUN_REASON_CODES.scanErrors
+              : conflicts.length > 0
+                ? RUN_REASON_CODES.conflicts
+                : undefined;
+      this.repos.runs.markAsFinished(run.id, finalStatus, finalMessage, finalCode);
 
       const now = Date.now();
       for (const row of passDetail(now)) fileLogBuffer.push(row);
@@ -2872,14 +2916,17 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         runId: run.id,
       });
 
+      // #58: a SyncVaultError's code goes with it, as on a Sicherung.
+      const code = err instanceof SyncVaultError ? err.code : undefined;
       try {
-        this.repos.runs.markAsFinished(run.id, RunStatus.Error, message);
+        this.repos.runs.markAsFinished(run.id, RunStatus.Error, message, code);
         this.repos.logs.create({
           runId: run.id,
           level: LogLevel.Error,
           message: `${resumed ? 'Resume' : 'Sync'} failed: ${message}`,
           filePath: null,
           timestamp: Date.now(),
+          ...(code === undefined ? {} : { code }),
         });
       } catch {
         // DB may be closed; the file log above already has the failure.

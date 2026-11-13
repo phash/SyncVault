@@ -1320,6 +1320,14 @@
     "cancelled": "Stopped by the user.",
     "partial": "Some files were not backed up. The run log lists which.",
     "alreadyRunning": "Skipped: the previous run had not finished yet.",
-    "missedSchedule": "Scheduled run missed: the computer was asleep or busy."
+    "missedSchedule": "Scheduled run missed: the computer was asleep or busy.",
+    "fileErrors": "Some files could not be copied. The run log lists which.",
+    "scanErrors": "Some folders or files could not be read and were skipped. The run log has the details.",
+    "conflicts": "Some files were changed on both sides and left untouched. Please check the run log and decide yourself.",
+    "withheldDeletes": "The source folder was empty, so nothing was deleted at the destination. Please check that the source drive is connected.",
+    "nothingDone": "Not a single file could be processed. Please check that the destination is reachable, writable and has free space.",
+    "serviceStopped": "Cancelled because SyncVault was closed.",
+    "destinationUnreachable": "The destination cannot be reached. Please check that the drive or share is connected.",
+    "nestedRoots": "Source and destination lie inside each other. Please choose two separate folders for the job."
   }
 }

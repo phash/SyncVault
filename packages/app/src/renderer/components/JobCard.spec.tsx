@@ -1010,6 +1010,27 @@ describe('JobCard — last result (#57)', () => {
     expect(reason).toHaveAttribute('title', 'Some files were not backed up');
   });
 
+  // Review 2026-11-12 #58: a plain sync job's reasons carry codes too.
+  it.each([
+    ['RUN_WITHHELD_DELETES', 'runReason.withheldDeletes'],
+    ['root-unreachable', 'simpleJob.error.rootUnreachable'],
+  ])('shows the translated reason of a plain job run (%s)', (errorCode, key) => {
+    const message = 'Source folder is empty — 812 deletion(s) on the destination were withheld';
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Warning, errorMessage: message, errorCode }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const reason = screen.getByTestId('job-reason-j1');
+    expect(reason).toHaveTextContent(key);
+    expect(reason).not.toHaveTextContent('Source folder is empty');
+    expect(reason).toHaveAttribute('title', message);
+  });
+
   it('shows no reason for a successful or a running run', () => {
     const { rerender } = render(
       <JobCard

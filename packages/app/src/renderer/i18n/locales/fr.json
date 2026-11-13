@@ -1320,6 +1320,14 @@
     "cancelled": "Arrêté par l'utilisateur.",
     "partial": "Certains fichiers n'ont pas été sauvegardés. Le journal de l'exécution indique lesquels.",
     "alreadyRunning": "Ignoré : l'exécution précédente n'était pas encore terminée.",
-    "missedSchedule": "Exécution planifiée manquée : l'ordinateur était en veille ou occupé."
+    "missedSchedule": "Exécution planifiée manquée : l'ordinateur était en veille ou occupé.",
+    "fileErrors": "Certains fichiers n’ont pas pu être copiés. Le journal d’exécution indique lesquels.",
+    "scanErrors": "Certains dossiers ou fichiers n’ont pas pu être lus et ont été ignorés. Le journal d’exécution donne les détails.",
+    "conflicts": "Certains fichiers ont été modifiés des deux côtés et laissés tels quels. Consultez le journal d’exécution et décidez vous-même.",
+    "withheldDeletes": "Le dossier source était vide, rien n’a donc été supprimé dans la destination. Vérifiez que le lecteur source est connecté.",
+    "nothingDone": "Aucun fichier n’a pu être traité. Vérifiez que la destination est accessible, inscriptible et dispose d’espace libre.",
+    "serviceStopped": "Annulé parce que SyncVault a été fermé.",
+    "destinationUnreachable": "La destination est inaccessible. Vérifiez que le lecteur ou le partage est connecté.",
+    "nestedRoots": "La source et la destination sont imbriquées. Choisissez deux dossiers distincts pour la tâche."
   }
 }

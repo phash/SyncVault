@@ -1320,6 +1320,14 @@
     "cancelled": "Interrotto dall'utente.",
     "partial": "Alcuni file non sono stati salvati. Il registro dell'esecuzione indica quali.",
     "alreadyRunning": "Saltato: l'esecuzione precedente non era ancora terminata.",
-    "missedSchedule": "Esecuzione pianificata persa: il computer era in sospensione o occupato."
+    "missedSchedule": "Esecuzione pianificata persa: il computer era in sospensione o occupato.",
+    "fileErrors": "Alcuni file non sono stati copiati. Il log di esecuzione indica quali.",
+    "scanErrors": "Alcune cartelle o file non sono stati letti e sono stati saltati. I dettagli sono nel log di esecuzione.",
+    "conflicts": "Alcuni file sono stati modificati su entrambi i lati e non sono stati toccati. Controllare il log di esecuzione e decidere.",
+    "withheldDeletes": "La cartella di origine era vuota, quindi nella destinazione non è stato eliminato nulla. Verificare che l’unità di origine sia collegata.",
+    "nothingDone": "Nessun file è stato elaborato. Verificare che la destinazione sia raggiungibile, scrivibile e abbia spazio libero.",
+    "serviceStopped": "Annullato perché SyncVault è stato chiuso.",
+    "destinationUnreachable": "La destinazione non è raggiungibile. Verificare che l’unità o la condivisione sia collegata.",
+    "nestedRoots": "Origine e destinazione sono una dentro l’altra. Scegliere due cartelle separate per il processo."
   }
 }

@@ -125,6 +125,17 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   RUN_PARTIAL: 'runReason.partial',
   RUN_ALREADY_RUNNING: 'runReason.alreadyRunning',
   RUN_MISSED_SCHEDULE: 'runReason.missedSchedule',
+  // Review 2026-11-12 #58: the reasons of a plain sync job's run, and the
+  // coded rows of its run log (scan errors, conflicts, withheld deletions).
+  RUN_FILE_ERRORS: 'runReason.fileErrors',
+  RUN_SCAN_ERRORS: 'runReason.scanErrors',
+  RUN_CONFLICTS: 'runReason.conflicts',
+  RUN_WITHHELD_DELETES: 'runReason.withheldDeletes',
+  RUN_NOTHING_DONE: 'runReason.nothingDone',
+  RUN_SERVICE_STOPPED: 'runReason.serviceStopped',
+  RUN_DESTINATION_UNREACHABLE: 'runReason.destinationUnreachable',
+  // Source and destination nested (ENG-1), refused when the run starts.
+  'nested-sync-roots': 'runReason.nestedRoots',
 
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a

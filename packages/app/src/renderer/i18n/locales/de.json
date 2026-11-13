@@ -1320,6 +1320,14 @@
     "cancelled": "Vom Benutzer abgebrochen.",
     "partial": "Einige Dateien wurden nicht gesichert. Welche, steht im Ausführungslog.",
     "alreadyRunning": "Übersprungen: Der vorherige Lauf war noch nicht fertig.",
-    "missedSchedule": "Geplanter Lauf verpasst: Der Computer war im Ruhezustand oder ausgelastet."
+    "missedSchedule": "Geplanter Lauf verpasst: Der Computer war im Ruhezustand oder ausgelastet.",
+    "fileErrors": "Einige Dateien konnten nicht kopiert werden. Welche, steht im Ausführungslog.",
+    "scanErrors": "Einige Ordner oder Dateien konnten nicht gelesen werden und wurden übersprungen. Details stehen im Ausführungslog.",
+    "conflicts": "Einige Dateien wurden auf beiden Seiten geändert und nicht angefasst. Bitte im Ausführungslog nachsehen und selbst entscheiden.",
+    "withheldDeletes": "Der Quellordner war leer, deshalb wurde im Ziel nichts gelöscht. Prüfen Sie, ob das Laufwerk der Quelle verbunden ist.",
+    "nothingDone": "Keine einzige Datei konnte verarbeitet werden. Prüfen Sie, ob das Ziel erreichbar und beschreibbar ist und noch Platz hat.",
+    "serviceStopped": "Abgebrochen, weil SyncVault beendet wurde.",
+    "destinationUnreachable": "Das Ziel ist nicht erreichbar. Prüfen Sie, ob das Laufwerk oder die Freigabe verbunden ist.",
+    "nestedRoots": "Quelle und Ziel liegen ineinander. Bitte im Job zwei getrennte Ordner wählen."
   }
 }
