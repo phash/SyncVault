@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1069,5 +1069,63 @@ describe('V17 migration — logs.params', () => {
     again.prepare('DELETE FROM schema_version WHERE version >= 17').run();
     again.close();
     createDatabase(dbPath).close();
+  });
+});
+
+// Review 2026-11-12 #89: foreign_key_check scans every table — one runs
+// lookup per log row, seconds with a long per-file history. Only the table
+// rebuilds (V3–V5, V11) can add a violation; the additive V12+ steps cannot,
+// so the first start after an update from schema 11 or later skips the scan.
+describe('foreign_key_check only around the rebuild migrations (#89)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  /** Opens a current database rolled back to `version` and counts the scans. */
+  function fkScansUpgradingFrom(version: number): number {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-fkscan-'));
+    const dbPath = join(dir, 'old.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','success',1)`);
+    first.exec(`INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','info','x',1)`);
+    first.prepare('DELETE FROM schema_version WHERE version > ?').run(version);
+    first.close();
+
+    const real = Database.prototype.pragma;
+    let scans = 0;
+    vi.spyOn(Database.prototype, 'pragma').mockImplementation(function (
+      this: Database.Database,
+      ...args: Parameters<typeof real>
+    ) {
+      if (args[0].startsWith('foreign_key_check')) scans++;
+      return real.apply(this, args);
+    });
+    const db = createDatabase(dbPath);
+    vi.restoreAllMocks();
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(17);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM logs').get()).toEqual({ n: 1 });
+    } finally {
+      db.close();
+    }
+    return scans;
+  }
+
+  it('skips the scan for the additive steps from schema 12', () => {
+    expect(fkScansUpgradingFrom(12)).toBe(0);
+  });
+
+  it('skips the scan from schema 11 (V11 was the last rebuild)', () => {
+    expect(fkScansUpgradingFrom(11)).toBe(0);
+  });
+
+  it('scans before and after when the V11 rebuild runs', () => {
+    expect(fkScansUpgradingFrom(10)).toBe(2);
   });
 });

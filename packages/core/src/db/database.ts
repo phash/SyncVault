@@ -306,6 +306,14 @@ function migrateV11(db: Database.Database): void {
 /** The schema version the newest migration below produces. */
 export const LATEST_SCHEMA_VERSION = 17;
 
+/**
+ * The last migration that rebuilds a table (DROP TABLE + RENAME with foreign
+ * keys off): V3–V5 and V11. Only those can leave a dangling reference, so
+ * only an upgrade from below this version runs foreign_key_check (review
+ * 2026-11-12 #89). A future rebuild migration MUST raise this.
+ */
+const LAST_REBUILD_SCHEMA_VERSION = 11;
+
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
   // enforced, `DROP TABLE runs` is an implicit `DELETE FROM runs` that fires
@@ -340,12 +348,13 @@ function migrateInTransaction(db: Database.Database): void {
     }
     // foreign_key_check scans every table — with millions of per-file log
     // rows that is seconds on the startup path (1.5 s budget). Only when a
-    // migration actually runs (regression review 2026-10-03).
-    const migrating = currentVersion < LATEST_SCHEMA_VERSION;
+    // table REBUILD runs (regression review 2026-10-03, #89): the additive
+    // steps (ADD COLUMN, UPDATE, CREATE INDEX) cannot add a violation.
+    const rebuilding = currentVersion < LAST_REBUILD_SCHEMA_VERSION;
 
     // Violations that predate this upgrade (hand-edited DB, an old bug) must
     // not brick startup — only a rebuild that ADDS violations rolls back.
-    const violationsBefore = migrating ? (db.pragma('foreign_key_check') as unknown[]).length : 0;
+    const violationsBefore = rebuilding ? (db.pragma('foreign_key_check') as unknown[]).length : 0;
 
     // Version 1: create all initial tables
     if (currentVersion < 1) {
@@ -528,7 +537,7 @@ function migrateInTransaction(db: Database.Database): void {
 
     // A rebuild that left a dangling reference must roll back, not commit a
     // database whose cascades no longer line up.
-    const violationsAfter = migrating ? (db.pragma('foreign_key_check') as unknown[]).length : 0;
+    const violationsAfter = rebuilding ? (db.pragma('foreign_key_check') as unknown[]).length : 0;
     if (violationsAfter > violationsBefore) {
       throw new Error(
         `Schema migration added ${violationsAfter - violationsBefore} foreign key violation(s); rolled back`,
