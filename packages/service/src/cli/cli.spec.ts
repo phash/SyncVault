@@ -1830,7 +1830,7 @@ describe('CLI', () => {
             pairingDirCleanup.dir = realDir;
           });
 
-          it('revokes every folder grant before the registration goes, then removes the pairing folder', async () => {
+          it('revokes every folder grant once the registration is gone, then removes the pairing folder', async () => {
             registeredService({ deleteWorks: false, nwRemoves: true });
             const order: string[] = [];
             const base = mockExecFileSync.getMockImplementation();
@@ -1850,7 +1850,7 @@ describe('CLI', () => {
 
             await runCommand(['service', 'uninstall']);
 
-            expect(order).toEqual(['revoke D:\\Praxisdaten', 'revoke M:\\Backup', 'uninstall']);
+            expect(order).toEqual(['uninstall', 'revoke D:\\Praxisdaten', 'revoke M:\\Backup']);
             expect(existsSync(pairing)).toBe(false);
             expect(consoleLogs.join('\n')).toMatch(/Service uninstalled/);
           });
@@ -1862,6 +1862,23 @@ describe('CLI', () => {
             await expect(runCommand(['service', 'uninstall'])).rejects.toThrow('process.exit');
 
             expect(existsSync(pairing)).toBe(true);
+          });
+
+          // Review of fix run 4: revoking first left a still-registered (and
+          // running) service without access to any job folder when the
+          // uninstall then failed — every scheduled job failed, unexplained.
+          it('keeps every folder grant while the service is still registered', async () => {
+            registeredService({ deleteWorks: false });
+            nodeWindowsUninstallEvents.push('alreadyuninstalled');
+            mockExecFileSync.mockClear();
+
+            await expect(runCommand(['service', 'uninstall'])).rejects.toThrow('process.exit');
+
+            expect(
+              execCalls().filter(
+                (c) => /icacls\.exe$/i.test(c.file) && c.args.includes('/remove:g'),
+              ),
+            ).toEqual([]);
           });
 
           it('never follows a pairing folder that is a link', async () => {

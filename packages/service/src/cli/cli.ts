@@ -1639,10 +1639,12 @@ async function uninstallWindowsService(): Promise<void> {
   console.log(chalk.yellow('Uninstalling SyncVault Windows Service...'));
 
   // Review 2026-11-12 #162: like the NSIS uninstaller (#190) — take the
-  // service account's grant off every configured folder while the winsw XML
-  // still names the data dir. A later install computes the same SID and
-  // would regain them all silently. Best effort; never blocks the uninstall.
-  if (process.platform === 'win32') await revokeServiceGrants();
+  // service account's grant off every configured folder. A later install
+  // computes the same SID and would regain them all silently. The list is
+  // read now, while the winsw XML still names the data dir; the grants go
+  // only once the SCM confirms the service is gone — a running sync keeps
+  // its access, and a failed uninstall leaves a working service.
+  const grantedFolders = process.platform === 'win32' ? await readGrantedFolders() : null;
 
   await useDirectElevation(nw);
   // Same options as install, so `_directory` (and therefore the daemon folder
@@ -1688,6 +1690,7 @@ async function uninstallWindowsService(): Promise<void> {
     }
   }
   if (after === 'not-installed') {
+    if (grantedFolders !== null) await revokeGrantsOn(grantedFolders);
     removePairingDir();
     console.log(chalk.green('Service uninstalled.'));
     return;
@@ -2935,6 +2938,15 @@ async function revokeServiceGrants(): Promise<void> {
     console.error(chalk.red('Only the Windows Service has folder grants.'));
     return;
   }
+  const folders = await readGrantedFolders();
+  if (folders !== null) await revokeGrantsOn(folders);
+}
+
+/**
+ * The folders the installed service was granted (read while its winsw XML
+ * still names the data dir); null when the configuration cannot be read.
+ */
+async function readGrantedFolders(): Promise<string[] | null> {
   let folders: string[];
   try {
     // The INSTALLED service's database (its winsw XML names the data dir):
@@ -2952,8 +2964,13 @@ async function revokeServiceGrants(): Promise<void> {
         `Could not read the job configuration: ${err instanceof Error ? err.message : String(err)}`,
       ),
     );
-    return;
+    return null;
   }
+  return folders;
+}
+
+/** Take the service account's grant off each folder. Best effort. */
+async function revokeGrantsOn(folders: readonly string[]): Promise<void> {
   for (const folder of new Set(folders)) {
     // A share was never granted by SID here (and is not reachable elevated);
     // a missing folder carries nothing.
