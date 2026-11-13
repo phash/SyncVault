@@ -26,7 +26,7 @@ type Lang = 'de' | 'en' | 'it' | 'fr' | 'es';
 
 export const SERVICE_FAILURE_TEXT: Readonly<Record<Lang, ServiceFailureText>> = {
   de: {
-    title: 'SyncVault konnte den Service nicht starten',
+    title: 'SyncVault konnte den Hintergrunddienst nicht starten',
     hint: 'Bitte starten Sie SyncVault neu. Details stehen in service-error.log im SyncVault-Datenordner.',
     unknownError: 'Unbekannter Fehler',
     restart: 'SyncVault neu starten',

@@ -13,7 +13,9 @@ describe('serviceFailureText', () => {
   });
 
   it('falls back to German', () => {
-    expect(serviceFailureText(['ja-JP']).title).toBe('SyncVault konnte den Service nicht starten');
+    expect(serviceFailureText(['ja-JP']).title).toBe(
+      'SyncVault konnte den Hintergrunddienst nicht starten',
+    );
     expect(serviceFailureText([]).unknownError).toBe('Unbekannter Fehler');
   });
 

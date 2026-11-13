@@ -10,6 +10,8 @@
 
 import { describe, it, expect } from 'vitest';
 import de from './locales/de.json';
+import { MAIN_STRINGS } from '../../main/main-i18n';
+import { SERVICE_FAILURE_TEXT } from '../service-failure-text';
 
 type Tree = { [key: string]: string | Tree };
 
@@ -169,5 +171,40 @@ describe('service mode and network drives (#36)', () => {
       expect(text, key).not.toMatch(WORDS[lng].admin);
       expect(text, key).toMatch(WORDS[lng].appMode);
     }
+  });
+});
+
+// Review 2026-11-12 #142 (#174 follow-up): one component, three names —
+// "Hintergrunddienst" in the message box, "Service" on the fatal screen
+// behind it, "Backup-Dienst" in Settings. In service mode that is easy to
+// confuse with the real Windows service. The German texts say
+// "Hintergrunddienst" / "Dienst"; "Service" appears only in CLI commands.
+describe('one German name for the background service (#142)', () => {
+  const SERVICE_WORD = /\bService\b|Service-Status|Backup-Dienst/;
+  const withoutCli = (text: string): string => text.replace(/syncvault service [\w-]+/g, '');
+
+  it.each([
+    ['de.json', leaves(de)],
+    ['the main-process texts', Object.entries(MAIN_STRINGS.de)],
+    ['the service failure screen', Object.entries(SERVICE_FAILURE_TEXT.de)],
+  ] as const)('%s never call it "Service" or "Backup-Dienst"', (_label, entries) => {
+    const offenders = entries
+      .filter(([, text]) => typeof text === 'string' && SERVICE_WORD.test(withoutCli(text)))
+      .map(([key]) => key);
+    expect(offenders).toEqual([]);
+  });
+
+  it('the Settings row and the sidebar use the same word', () => {
+    expect(value('settings.serviceStatus')).toBe(value('common.serviceStatus'));
+  });
+
+  it('the fatal screen names the same component as the message box', () => {
+    expect(SERVICE_FAILURE_TEXT.de.title).toContain('Hintergrunddienst');
+    expect(MAIN_STRINGS.de['serviceError.title']).toContain('Hintergrunddienst');
+  });
+
+  it('the AI welcome and the job-name example speak of Sicherungen', () => {
+    expect(value('ai.welcome')).not.toMatch(/Backup-Jobs/);
+    expect(value('pipeline.jobNamePlaceholder')).not.toMatch(/Backup/);
   });
 });
