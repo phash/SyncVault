@@ -387,16 +387,20 @@ export function JobsPage(): React.JSX.Element {
       groups.set(group, arr);
     }
 
+    // Review 2026-11-12 #117: each job's next run once, all from one "now" —
+    // the comparator used to parse both crons on every comparison, each with
+    // its own clock. No schedule sorts last.
+    const now = new Date();
+    const nextRun = new Map<string, number>();
+    for (const job of filteredJobs) {
+      const sched = findScheduleTrigger(getTriggersFromDisplay(job));
+      nextRun.set(
+        job.id,
+        sched ? (getNextCronDate(sched.cron, now)?.getTime() ?? Infinity) : Infinity,
+      );
+    }
     for (const [, jobsInGroup] of groups) {
-      jobsInGroup.sort((a, b) => {
-        const triggersA = getTriggersFromDisplay(a);
-        const triggersB = getTriggersFromDisplay(b);
-        const schedA = findScheduleTrigger(triggersA);
-        const schedB = findScheduleTrigger(triggersB);
-        const nextA = schedA ? (getNextCronDate(schedA.cron)?.getTime() ?? Infinity) : Infinity;
-        const nextB = schedB ? (getNextCronDate(schedB.cron)?.getTime() ?? Infinity) : Infinity;
-        return nextA - nextB;
-      });
+      jobsInGroup.sort((a, b) => (nextRun.get(a.id) ?? Infinity) - (nextRun.get(b.id) ?? Infinity));
     }
 
     return SCHEDULE_GROUP_ORDER.filter((g) => groups.has(g)).map((g) => ({
