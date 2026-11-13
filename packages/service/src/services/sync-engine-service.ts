@@ -443,15 +443,34 @@ interface StagingProbe {
 }
 
 /**
- * A prober that answers from `done` when every asked path lies on a volume
- * `done` already covered, and asks `prober` otherwise.
+ * The executor's prober after a staging probe (review 2026-11-12 #4).
+ *
+ * The FIRST call is the executor's start probe. A drive the staging probe
+ * found silent is not waited on a second time; every other path the request
+ * names that the staging probe did not ask — the allowlist and the recorded
+ * destination folders — is asked with the request's own roles and budget,
+ * and both answers are merged. Every LATER call (the re-probe before each
+ * step attempt, #85) goes straight to `prober`: a drive that woke up since
+ * must be able to answer again.
  */
 function reuseProbe(done: StagingProbe, prober: RootProber): RootProber {
-  const asked = new Set(done.paths.filter((p) => p !== '').map((p) => volumeRootOf(p)));
-  return (paths) =>
-    paths.every((p) => p === '' || asked.has(volumeRootOf(p)))
-      ? Promise.resolve(done.probe)
-      : prober(paths);
+  const asked = new Set(done.paths);
+  const deadVolumes = new Set(done.probe.unreachable.map((v) => volumeRootOf(v)));
+  const fresh = (p: string): boolean =>
+    p !== '' && !asked.has(p) && !deadVolumes.has(volumeRootOf(p));
+  let used = false;
+  return async (paths, request) => {
+    if (used) return prober(paths, request);
+    used = true;
+    const required = paths.filter(fresh);
+    const optional = (request?.optional ?? []).filter(fresh);
+    if (required.length === 0 && optional.length === 0) return done.probe;
+    const more = await prober(required, { ...request, optional });
+    return {
+      unreachable: [...new Set([...done.probe.unreachable, ...more.unreachable])],
+      isReachable: (p) => done.probe.isReachable(p) && more.isReachable(p),
+    };
+  };
 }
 
 /**

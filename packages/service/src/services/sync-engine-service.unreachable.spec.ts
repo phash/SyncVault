@@ -521,6 +521,93 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
       expect(end.status).toBe(RunStatus.Success);
       expect(realpathCalls(spy, [offline])).toEqual([]);
     });
+
+    // Review 2026-11-12 #4: with a stored work folder the executor reused the
+    // staging probe for EVERY later call — the re-probe before a step attempt
+    // (#85) never asked again, and the allowlist (#87) was never asked.
+    it('a drive that wakes up after the staging probe is asked again (#4)', async () => {
+      const work = join(base, 'work');
+      mkdirSync(work);
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([base]));
+      repos.settings.set('backup_staging_dir', work);
+      const calls: string[][] = [];
+      syncEngine.useRootProber(async (paths, request) => {
+        calls.push([...paths, ...(request?.optional ?? [])]);
+        // Asleep on the first request, awake from then on.
+        const asleep = calls.length === 1;
+        return {
+          unreachable: asleep ? [src] : [],
+          isReachable: (p: string) => !(asleep && below(src, p)),
+        };
+      });
+      const id = sicherung(src);
+      const finished = finishedRun();
+
+      await syncEngine.runWorkflow(id);
+      const end = await finished;
+
+      expect(end.status).toBe(RunStatus.Success);
+      expect(calls.filter((c) => c.some((p) => below(src, p))).length).toBeGreaterThanOrEqual(2);
+      const logs = repos.logs.findByRunId(end.runId).map((l) => l.message);
+      expect(logs.some((m) => m.includes('answers again'))).toBe(true);
+    });
+
+    it('asks an allowed folder the staging probe did not cover, and drops it when silent (#4)', async () => {
+      const offline = join(base, 'offline-drive');
+      mkdirSync(offline);
+      const work = join(base, 'work');
+      mkdirSync(work);
+      // The silent folder first: an unchecked allowlist reaches it first.
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([offline, base]));
+      repos.settings.set('backup_staging_dir', work);
+      const optionalAsked: string[] = [];
+      syncEngine.useRootProber(async (paths, request) => {
+        const all = [...paths, ...(request?.optional ?? [])];
+        optionalAsked.push(...(request?.optional ?? []));
+        const askedOffline = all.some((p) => below(offline, p));
+        return {
+          unreachable: askedOffline ? [offline] : [],
+          isReachable: (p: string) => !(askedOffline && below(offline, p)),
+        };
+      });
+      const id = sicherung(src);
+      const finished = finishedRun();
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      await syncEngine.runWorkflow(id);
+      const end = await finished;
+
+      expect(end.status).toBe(RunStatus.Success);
+      expect(optionalAsked).toContain(offline);
+      expect(realpathCalls(spy, [offline])).toEqual([]);
+    });
+
+    it('does not wait a second time for a drive the staging probe found silent (#4)', async () => {
+      const offline = join(base, 'offline-drive');
+      mkdirSync(offline);
+      const work = join(base, 'work');
+      mkdirSync(work);
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([base]));
+      repos.settings.set('backup_staging_dir', work);
+      const calls: string[][] = [];
+      syncEngine.useRootProber(async (paths, request) => {
+        calls.push([...paths]);
+        void request;
+        return {
+          unreachable: [offline],
+          isReachable: (p: string) => !below(offline, p),
+        };
+      });
+      const id = sicherung(join(offline, 'praxisdaten'));
+      const finished = finishedRun();
+
+      await syncEngine.runWorkflow(id);
+      await finished;
+
+      // Staging probe, then the attempt's re-probe — never the start probe.
+      const asking = calls.filter((c) => c.some((p) => below(offline, p)));
+      expect(asking.length).toBe(2);
+    });
   });
 
   describe('#19 — an unreachable destination is an Error, once', () => {
