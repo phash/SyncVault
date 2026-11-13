@@ -146,6 +146,12 @@
     "partialSaveOldWorkflow": "La nueva tarea se guardó, pero no se pudo eliminar la copia de seguridad antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
     "retryDeleteOld": "Eliminar entrada antigua",
     "discardConfirm": "Lo que has introducido aún no está guardado y se perderá. ¿Salir de la página de todos modos?",
+    "mirrorConfirmTitle": "Reflejar elimina en la carpeta de destino",
+    "mirrorConfirm": "Reflejar elimina en «{{dest}}» todo lo que no existe en el origen, también los archivos que no proceden de SyncVault. Comprueba que en esta carpeta no haya nada más. Los archivos eliminados se pueden recuperar en «Deshacer / Restaurar».",
+    "mirrorConfirmOk": "Guardar reflejo",
+    "convertFromBackupTitle": "¿Convertir la copia de seguridad en una tarea?",
+    "convertFromBackupConfirm": "La copia de seguridad se elimina junto con su historial. Los archivos de copia en «{{dest}}» se quedan donde están, pero ya no se limpian automáticamente. Para conservar el historial, cancela y crea una tarea nueva.",
+    "convertFromBackupOk": "Convertir",
     "saveNeedsService": "Podrás guardar en cuanto la app esté conectada al servicio SyncVault (ver el aviso de arriba). Lo que has introducido se conserva hasta entonces.",
     "sources": "ORIGEN",
     "sourcesIntro": "Estas carpetas:"

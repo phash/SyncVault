@@ -127,6 +127,10 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
       await page.getByTestId('schedule-time').fill('03:00');
 
       await page.getByTestId('simple-save').click();
+      // Review 2026-11-12 (2) #49: a new mirror asks before it is saved.
+      const question = page.getByRole('alertdialog');
+      await expect(question).toContainText(dirs.destDir);
+      await question.getByRole('button', { name: 'Spiegeln speichern' }).click();
       await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
 
       const card = page.getByRole('listitem', { name: JOB_NAME });

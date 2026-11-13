@@ -24,6 +24,7 @@ import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
 import { BackupHistoryList, type BackupHistoryApi } from '../components/BackupHistoryList.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import {
   applyTemplate,
   buildJobPayload,
@@ -49,6 +50,13 @@ async function pickFolder(): Promise<string | null> {
     console.error('[SimpleJobBuilder] openDirectory failed:', err);
     return null;
   }
+}
+
+/** What a save asks before it deletes something (review 2026-11-12 (2) #49 / #51). */
+interface SaveQuestion {
+  kind: 'mirror' | 'fromBackup';
+  /** The destination folder, as typed. */
+  dest: string;
 }
 
 const MODES: SimpleMode[] = ['copy', 'mirror', 'two-way', 'backup'];
@@ -235,6 +243,29 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // show (description, paused state, verifyIntegrity) — carried into the
   // save unchanged instead of being reset to the new-job defaults.
   const preservedRef = useRef<PreservedFields | undefined>(undefined);
+  // Review 2026-11-12 (2) #49: what the loaded entity did, so a save asks
+  // only when it turns on deletion in a destination (a new mirror, a job
+  // switched to mirror, a mirror moved to another folder).
+  const loadedRef = useRef<Pick<SimpleJobForm, 'mode' | 'destination'> | null>(null);
+  // A question a save waits for (#49 / #51), answered in a ConfirmDialog.
+  const [question, setQuestion] = useState<SaveQuestion | null>(null);
+  const answerRef = useRef<((ok: boolean) => void) | null>(null);
+  const ask = useCallback(
+    (q: SaveQuestion): Promise<boolean> =>
+      new Promise<boolean>((resolve) => {
+        answerRef.current = resolve;
+        setQuestion(q);
+      }),
+    [],
+  );
+  const answer = useCallback((ok: boolean): void => {
+    const resolve = answerRef.current;
+    answerRef.current = null;
+    setQuestion(null);
+    resolve?.(ok);
+  }, []);
+  // Leaving the page with a question open is a "no".
+  useEffect(() => (): void => answerRef.current?.(false), []);
 
   // -- Load existing job/workflow for editing --------------------------------
   // A Sicherung is always saved as a Workflow (buildJobPayload's mode==='backup'
@@ -258,6 +289,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     // `workflowId` is real here without needing a cast, just a second
     // (structurally dead, but type-narrowing) fallback.
     preservedRef.current = undefined;
+    loadedRef.current = null;
     // `*ToEditableForm` returns null unless a save without changes would give
     // the entity back as it runs today (review 2026-11-12 #2/#3/#30) — then
     // the `legacy` hand-off below sends it to the advanced editor.
@@ -272,6 +304,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         if (editable) {
           const f = editable.form;
           preservedRef.current = editable.preserved;
+          loadedRef.current = { mode: f.mode, destination: f.destination };
           setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
           // Only now — the fetch succeeded AND the result rendered into
           // `form` — is it true that the user has actually seen this
@@ -467,6 +500,23 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         return;
       }
       const result = buildJobPayload(form, preservedRef.current);
+      const dest = form.destination.trim();
+      // Review 2026-11-12 (2) #51: a Sicherung that becomes a job is deleted,
+      // with its run history — asked before anything is created, like the
+      // opposite direction.
+      if (result.kind === 'job' && !jobId && workflowId) {
+        if (!(await ask({ kind: 'fromBackup', dest }))) return;
+      }
+      // #49: a mirror deletes in the destination what the source does not
+      // have — files SyncVault never wrote, too. Asked whenever a save
+      // turns that on for a folder.
+      const loaded = loadedRef.current;
+      if (
+        form.mode === 'mirror' &&
+        (loaded === null || loaded.mode !== 'mirror' || loaded.destination.trim() !== dest)
+      ) {
+        if (!(await ask({ kind: 'mirror', dest }))) return;
+      }
       // Same entity kind as what we loaded → a straight update, never a
       // second create. Different kind (the mode/source-count change moved
       // the job across the Job/Workflow line while editing) → create the
@@ -513,6 +563,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     navigate,
     deleteOriginal,
     checkFolders,
+    ask,
     t,
   ]);
 
@@ -1184,6 +1235,31 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           </button>
         </div>
       </div>
+
+      {question && (
+        <ConfirmDialog
+          variant="danger"
+          title={t(
+            question.kind === 'mirror'
+              ? 'simpleJob.mirrorConfirmTitle'
+              : 'simpleJob.convertFromBackupTitle',
+          )}
+          message={t(
+            question.kind === 'mirror'
+              ? 'simpleJob.mirrorConfirm'
+              : 'simpleJob.convertFromBackupConfirm',
+            { dest: question.dest },
+          )}
+          confirmLabel={t(
+            question.kind === 'mirror'
+              ? 'simpleJob.mirrorConfirmOk'
+              : 'simpleJob.convertFromBackupOk',
+          )}
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => answer(true)}
+          onCancel={() => answer(false)}
+        />
+      )}
 
       <button
         type="button"

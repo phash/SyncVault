@@ -146,6 +146,12 @@
     "partialSaveOldWorkflow": "Der neue Job wurde gespeichert, aber die alte Sicherung konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
     "retryDeleteOld": "Alten Eintrag entfernen",
     "discardConfirm": "Ihre Eingaben sind noch nicht gespeichert und gehen verloren. Seite trotzdem verlassen?",
+    "mirrorConfirmTitle": "Spiegeln löscht im Zielordner",
+    "mirrorConfirm": "Spiegeln löscht in „{{dest}}“ alles, was es in der Quelle nicht gibt – auch Dateien, die nicht von SyncVault stammen. Prüfen Sie, ob in diesem Ordner nichts anderes liegt. Gelöschtes können Sie unter „Wiederherstellen“ zurückholen.",
+    "mirrorConfirmOk": "Spiegeln speichern",
+    "convertFromBackupTitle": "Aus der Sicherung einen Job machen?",
+    "convertFromBackupConfirm": "Die Sicherung wird dabei gelöscht, mit ihrem Verlauf. Die Sicherungsdateien in „{{dest}}“ bleiben liegen, werden aber nicht mehr automatisch aufgeräumt. Wenn Sie den Verlauf behalten möchten, brechen Sie ab und legen Sie einen neuen Job an.",
+    "convertFromBackupOk": "Umwandeln",
     "saveNeedsService": "Speichern geht, sobald die App mit dem SyncVault-Dienst verbunden ist (siehe Hinweis oben). Ihre Eingaben bleiben so lange erhalten.",
     "sources": "QUELLE",
     "sourcesIntro": "Diese Ordner:"

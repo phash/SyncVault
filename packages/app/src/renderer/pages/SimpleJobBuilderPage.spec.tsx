@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { useEffect } from 'react';
 import type { ReactNode } from 'react';
@@ -1591,5 +1591,190 @@ describe('The source clause follows WANN', () => {
 
     expect(screen.getByText(/ändern oder neu hinzukommen/)).toBeInTheDocument();
     expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('WENN 1');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 (2) #49 / #51 — a save that deletes asks first
+// ---------------------------------------------------------------------------
+
+describe('A save that deletes something asks first', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Every folder allowed; jobs and workflows can be created, read and deleted. */
+  function saveFetch(stored: Record<string, unknown> = {}): ReturnType<typeof vi.fn> {
+    return vi.fn((url: unknown, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const u = String(url);
+      const reply = (ok: boolean, body: unknown) =>
+        Promise.resolve({
+          ok,
+          status: ok ? 200 : 404,
+          json: () => Promise.resolve(body),
+          text: () => Promise.resolve(JSON.stringify(body)),
+        });
+      if (u.includes('/allowed-roots/check'))
+        return reply(true, { data: { status: 'allowed', access: 'ok' } });
+      if (method === 'GET') {
+        const hit = Object.keys(stored).find((k) => u.endsWith(k));
+        return hit ? reply(true, stored[hit]) : reply(false, { error: 'unhandled' });
+      }
+      if (method === 'POST' && u.endsWith('/api/jobs')) return reply(true, { id: 'j-new' });
+      if (method === 'PATCH' || method === 'PUT') return reply(true, { id: 'x' });
+      if (method === 'DELETE') return reply(true, {});
+      return reply(false, { error: `unhandled ${method} ${u}` });
+    });
+  }
+
+  const calls = (fetchMock: ReturnType<typeof vi.fn>, method: string, part: string): number =>
+    fetchMock.mock.calls.filter(
+      (c) => (c[1]?.method ?? 'GET') === method && String(c[0]).includes(part),
+    ).length;
+
+  async function fillNewJob(
+    user: ReturnType<typeof userEvent.setup>,
+    mode: 'copy' | 'mirror',
+  ): Promise<void> {
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Docs');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\Docs');
+    await user.click(screen.getByTestId(`simple-mode-${mode}`));
+    await user.type(screen.getByTestId('simple-destination'), 'M:\\Daten');
+    await user.click(screen.getByTestId('simple-when-manual'));
+  }
+
+  it('a new mirror names the destination and saves only after the confirm', async () => {
+    const fetchMock = saveFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillNewJob(user, 'mirror');
+    await user.click(screen.getByTestId('simple-save'));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('M:\\Daten');
+    expect(dialog).toHaveTextContent(/nicht gibt/);
+    expect(calls(fetchMock, 'POST', '/api/jobs')).toBe(0);
+
+    await user.click(screen.getByRole('button', { name: i18n.t('simpleJob.mirrorConfirmOk') }));
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(calls(fetchMock, 'POST', '/api/jobs')).toBe(1);
+  });
+
+  it('cancelling the mirror question saves nothing and stays in the builder', async () => {
+    const fetchMock = saveFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillNewJob(user, 'mirror');
+    await user.click(screen.getByTestId('simple-save'));
+    const dialog = await screen.findByRole('alertdialog');
+
+    await user.click(within(dialog).getByRole('button', { name: i18n.t('common.cancel') }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(calls(fetchMock, 'POST', '/api/jobs')).toBe(0);
+    expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
+    expect(screen.getByTestId('simple-save')).toBeEnabled();
+  });
+
+  it('a new copy job saves without a question', async () => {
+    const fetchMock = saveFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillNewJob(user, 'copy');
+    await user.click(screen.getByTestId('simple-save'));
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  const MIRROR_JOB = {
+    ...jobFixture('j-1'),
+    type: 'sync-one',
+    options: { conflictStrategy: 'source-wins', deleteOrphans: true },
+  };
+
+  it('renaming an existing mirror does not ask again', async () => {
+    const fetchMock = saveFetch({ '/api/jobs/j-1': MIRROR_JOB });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await user.type(await screen.findByTestId('simple-name'), ' neu');
+    await user.click(screen.getByTestId('simple-save'));
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('a mirror moved to another destination asks', async () => {
+    const fetchMock = saveFetch({ '/api/jobs/j-1': MIRROR_JOB });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    const dest = await screen.findByTestId('simple-destination');
+    await user.clear(dest);
+    await user.type(dest, 'M:\\Anders');
+    await user.click(screen.getByTestId('simple-save'));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('M:\\Anders');
+  });
+
+  it('a copy job switched to mirror asks', async () => {
+    const fetchMock = saveFetch({ '/api/jobs/j-1': jobFixture('j-1') });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await user.click(await screen.findByTestId('simple-mode-mirror'));
+    await user.click(screen.getByTestId('simple-save'));
+    await screen.findByRole('alertdialog');
+    expect(calls(fetchMock, 'PATCH', '/api/jobs/j-1')).toBe(0);
+  });
+
+  it('a Sicherung switched to copy says that it and its history go, and keeps it on cancel', async () => {
+    const fetchMock = saveFetch({ '/api/workflows/wf-1': backupWorkflowFixture('wf-1') });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-1' });
+    await user.click(await screen.findByTestId('simple-mode-copy'));
+    await user.click(screen.getByTestId('simple-save'));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/Verlauf/);
+    expect(dialog).toHaveTextContent('D:\\Sicherungen');
+    await user.click(within(dialog).getByRole('button', { name: i18n.t('common.cancel') }));
+    expect(calls(fetchMock, 'POST', '/api/jobs')).toBe(0);
+    expect(calls(fetchMock, 'DELETE', '/api/workflows/wf-1')).toBe(0);
+    expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
+  });
+
+  it('a confirmed Sicherung → copy creates the job before deleting the Sicherung', async () => {
+    const fetchMock = saveFetch({ '/api/workflows/wf-1': backupWorkflowFixture('wf-1') });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-1' });
+    await user.click(await screen.findByTestId('simple-mode-copy'));
+    await user.click(screen.getByTestId('simple-save'));
+    await screen.findByRole('alertdialog');
+    await user.click(screen.getByRole('button', { name: i18n.t('simpleJob.convertFromBackupOk') }));
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    const order = fetchMock.mock.calls
+      .map((c) => `${c[1]?.method ?? 'GET'} ${String(c[0])}`)
+      .filter((s) => /^(POST .*\/api\/jobs|DELETE .*\/api\/workflows\/wf-1)$/.test(s));
+    expect(order).toEqual([expect.stringMatching(/^POST /), expect.stringMatching(/^DELETE /)]);
+  });
+
+  it('a Sicherung that stays a Sicherung saves without a question', async () => {
+    const fetchMock = saveFetch({ '/api/workflows/wf-1': backupWorkflowFixture('wf-1') });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-1' });
+    await user.type(await screen.findByTestId('simple-name'), 'x');
+    await user.click(screen.getByTestId('simple-save'));
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });
