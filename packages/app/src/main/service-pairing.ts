@@ -13,7 +13,7 @@
 // (DPAPI), and used only after the listener has proven it is the service.
 // ---------------------------------------------------------------------------
 
-import type { IdentityVerdict, PairingRecord } from '@syncvault/service';
+import type { IdentityVerdict, PairingRecord } from '@syncvault/service/client';
 
 export type ForeignReason = 'app-instance' | 'identity-mismatch';
 

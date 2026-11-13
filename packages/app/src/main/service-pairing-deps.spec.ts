@@ -18,7 +18,7 @@ vi.mock('electron', () => ({
 vi.mock('node:child_process', () => ({ execFile, default: { execFile } }));
 
 const handoverDir = vi.hoisted(() => ({ path: '' }));
-vi.mock('@syncvault/service', () => ({
+vi.mock('@syncvault/service/client', () => ({
   collectConfiguredFolders: () => ['D:\\Daten'],
   verifyServiceIdentity: vi.fn(),
   pairingFilePath: (sid: string) => `${handoverDir.path}/${sid}.json`,
@@ -187,5 +187,17 @@ describe('pairing deps without a hand-over file', () => {
     const deps = await createPairingDeps();
     expect(await deps.readHandover(SID)).toBeNull();
     expect(spawned('powershell.exe')).toBe(0);
+  });
+});
+
+// Review 2026-11-12 #20: service mode needs only the pairing and ACL helpers;
+// the full entry loads Fastify, every route, winston and the core barrel.
+describe('service-mode imports', () => {
+  it('service-pairing-deps loads only the light client entry of the service', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const src = readFileSync(path.join(__dirname, 'service-pairing-deps.ts'), 'utf8');
+    expect(src).not.toMatch(/import\('@syncvault\/service'\)/);
+    expect(src).toMatch(/import\('@syncvault\/service\/client'\)/);
   });
 });

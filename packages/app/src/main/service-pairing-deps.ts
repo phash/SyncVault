@@ -77,7 +77,7 @@ async function certainlyMissing(file: string): Promise<boolean> {
 }
 
 export async function createPairingDeps(): Promise<PairingDeps> {
-  const service = await import('@syncvault/service');
+  const service = await import('@syncvault/service/client');
   return {
     fetch,
     verify: (baseUrl, clientId, token) => service.verifyServiceIdentity(baseUrl, clientId, token),
@@ -250,7 +250,7 @@ async function runCode(file: string, args: string[]): Promise<number> {
  * refuses user-owned trees itself, so nothing falls through unsafely.
  */
 export async function grantServiceAccess(folders: readonly string[]): Promise<number> {
-  const service = await import('@syncvault/service');
+  const service = await import('@syncvault/service/client');
   const remaining = await grantAsOwner(folders, {
     icacls: system32('icacls.exe'),
     run: runCode,
@@ -269,7 +269,7 @@ export async function findUnreachableAfterConnect(
   token: string,
 ): Promise<string[]> {
   if (process.platform !== 'win32') return [];
-  const service = await import('@syncvault/service');
+  const service = await import('@syncvault/service/client');
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   return findUnreachableJobFolders({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
@@ -312,7 +312,7 @@ export async function findUnreachableAfterConnect(
  */
 export async function currentServiceToken(baseUrl: string): Promise<string | null> {
   const verified = await verifiedServiceToken(async (clientId, token) => {
-    const service = await import('@syncvault/service');
+    const service = await import('@syncvault/service/client');
     return service.verifyServiceIdentity(baseUrl, clientId, token);
   });
   return verified === undefined ? getEmbeddedAuthToken() : verified;
@@ -350,7 +350,7 @@ export async function isServiceRegistered(): Promise<boolean> {
 /** "Dienst härten": which job folders the virtual account could not reach yet. */
 export async function currentHardeningStatus(baseUrl: string): Promise<HardeningStatus> {
   if (process.platform !== 'win32') return { offer: false, folders: [] };
-  const service = await import('@syncvault/service');
+  const service = await import('@syncvault/service/client');
   const sid = service.serviceSid();
   const token = await currentServiceToken(baseUrl);
   return hardeningStatus({

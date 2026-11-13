@@ -21,7 +21,7 @@
 
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { challengeMac } from './auth.js';
+import { challengeMac } from './auth-mac.js';
 import {
   isLockedDown,
   isUserSid,

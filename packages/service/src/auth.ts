@@ -6,6 +6,7 @@ import crypto, { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fp from 'fastify-plugin';
 import { isUserSid } from './windows-acl.js';
+import { challengeMac, macFromHash, sha256Hex } from './auth-mac.js';
 
 const AUTH_TOKEN_KEY = 'auth_token';
 /** Paired client tokens, as `{ id, name, hash, createdAt }[]` — never the token. */
@@ -34,24 +35,8 @@ declare module 'fastify' {
   }
 }
 
-function sha256Hex(value: string): string {
-  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-/**
- * The identity proof a client checks BEFORE it sends its token (SEC-10).
- *
- * Keyed with the HASH of the token, which is all the service stores for a
- * paired client — so the service can answer for every client, and a process
- * squatting on port 7432 while the service is stopped cannot answer for any.
- */
-export function challengeMac(token: string, nonce: string): string {
-  return macFromHash(sha256Hex(token), nonce);
-}
-
-function macFromHash(hash: string, nonce: string): string {
-  return crypto.createHmac('sha256', hash).update(nonce, 'utf8').digest('hex');
-}
+// Review 2026-11-12 #20: the HMAC helpers live in auth-mac.ts (no server deps).
+export { challengeMac };
 
 function safeEqualHex(a: string, b: string): boolean {
   const left = Buffer.from(a, 'utf8');
