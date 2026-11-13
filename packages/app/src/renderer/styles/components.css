@@ -500,7 +500,7 @@
 
 .sv-tabs__tab--active,
 .sv-tabs__tab[aria-selected='true'] {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   border-bottom-color: var(--sv-accent);
   font-weight: 600;
 }
@@ -522,7 +522,7 @@
 .sv-tabs__tab--active .sv-tabs__tab-badge,
 .sv-tabs__tab[aria-selected='true'] .sv-tabs__tab-badge {
   background: var(--sv-accent-subtle);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 
 .sv-tabs__panel {
@@ -591,7 +591,7 @@
 
 .sv-table__sort-icon {
   font-size: 10px;
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   margin-left: var(--sv-space-1);
 }
 
@@ -651,7 +651,7 @@
 }
 
 .sv-table__row--focused {
-  outline: 2px solid var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: -2px;
   background: var(--sv-accent-subtle);
 }
@@ -1092,7 +1092,7 @@
   cursor: pointer;
 }
 .sv-stats-card__button:focus-visible {
-  outline: 2px solid var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 6px;
   border-radius: var(--sv-radius-sm);
 }
@@ -1111,7 +1111,7 @@
 
 .sv-stats-card__icon-wrap--blue {
   background: rgba(59, 130, 246, 0.12);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 
 .sv-stats-card__icon-wrap--green {
@@ -1266,7 +1266,7 @@
 }
 
 .sv-activity-feed__open:focus-visible {
-  outline: 2px solid var(--sv-accent, #4a9eff);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 2px;
   border-radius: var(--sv-radius-sm, 4px);
 }
@@ -1352,7 +1352,7 @@
 }
 
 .sv-about-list__item dd a {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   text-decoration: none;
   font-weight: 500;
 }
@@ -1428,7 +1428,7 @@
 }
 
 .sv-bmc-btn:focus-visible {
-  outline: 2px solid var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 3px;
 }
 
@@ -1493,7 +1493,7 @@
 
 /* Status color variants */
 .sv-status--running {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 .sv-status--success {
   color: var(--sv-status-success);
@@ -1513,7 +1513,7 @@
 
 /* Activity feed status colors */
 .sv-activity-feed__status--running {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 .sv-activity-feed__status--success {
   color: var(--sv-status-success);
@@ -1757,7 +1757,7 @@
 
 .sv-toolbar__filters .sv-btn--filter-active {
   background: var(--sv-surface-card);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   border: none;
   box-shadow: var(--sv-shadow-xs);
 }
@@ -2111,7 +2111,7 @@
 }
 
 .sv-step-indicator__step--active {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   font-weight: 600;
 }
 
@@ -2534,7 +2534,7 @@
 }
 
 .sv-file-status--conflict {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   background: var(--sv-accent-subtle);
 }
 
@@ -2693,7 +2693,7 @@
 
 .sv-pipeline-node--selected {
   border-color: var(--sv-accent);
-  outline: 2px solid var(--sv-border-focus, var(--sv-accent));
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 2px;
   box-shadow:
     var(--sv-node-shadow, 0 4px 20px rgba(0, 0, 0, 0.4)),
@@ -2750,7 +2750,7 @@
   height: 28px;
   border-radius: var(--sv-radius-sm);
   background: var(--sv-accent-subtle);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   flex-shrink: 0;
 }
 
@@ -3004,7 +3004,7 @@
   background: none;
   border: none;
   padding: 0;
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   font-size: var(--sv-font-size-sm);
   text-decoration: underline;
   cursor: pointer;
@@ -3012,7 +3012,7 @@
 }
 
 .sv-validation-error-panel__link:hover {
-  color: var(--sv-accent-hover, var(--sv-accent));
+  color: var(--sv-accent-text);
 }
 
 .sv-validation-error-panel__link:focus-visible {
@@ -3079,7 +3079,7 @@
 
 .sv-add-node-btn:hover {
   border-color: var(--sv-accent);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   background: var(--sv-accent-subtle);
 }
 
@@ -3123,8 +3123,7 @@
 }
 
 .sv-pipeline-toolbar__name-input:focus {
-  border-color: var(--sv-accent);
-  outline: none;
+  border-color: var(--sv-border-focus);
 }
 
 .sv-pipeline-toolbar__name-input--error {
@@ -3280,8 +3279,7 @@
 }
 
 .sv-node-config-panel__input:focus {
-  border-color: var(--sv-accent);
-  outline: none;
+  border-color: var(--sv-border-focus);
 }
 
 .sv-node-config-panel__input--error {
@@ -3933,7 +3931,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-schedule-picker__advanced-toggle {
   font-size: var(--sv-font-size-xs);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   background: none;
   border: none;
   cursor: pointer;
@@ -4009,7 +4007,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.03em;
-  color: var(--sv-accent, #4a9eff);
+  color: var(--sv-accent-text);
   background: rgba(74, 158, 255, 0.12);
   border: 1px solid rgba(74, 158, 255, 0.25);
   border-radius: var(--sv-radius-sm, 4px);
@@ -4765,7 +4763,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: var(--sv-font-size-sm);
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   padding-top: var(--sv-space-2);
 }
 
@@ -4945,7 +4943,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-simple-job__template:focus-visible {
-  outline: 2px solid var(--sv-border-focus, var(--sv-accent));
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 2px;
 }
 
@@ -5311,12 +5309,12 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-log-icon-btn:hover {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   background: var(--sv-surface-hover);
 }
 
 .sv-log-icon-btn:focus-visible {
-  outline: 2px solid var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 1px;
 }
 
@@ -5474,7 +5472,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-next-job-card__time {
   font-size: var(--sv-font-size-md);
   font-weight: 500;
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 
 .sv-next-job-card__duration {

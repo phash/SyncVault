@@ -61,3 +61,35 @@ describe.each(THEMES)('focus ring contrast — %s theme', (theme) => {
     }
   });
 });
+
+// Review 2026-11-12 #44: #70 fixed the token, but components kept their own
+// focus rules with the dark accent (#7c3aed, 2.84–3.09:1 on cards), and two
+// pipeline inputs removed the ring entirely and only tinted a 1px border.
+describe('component focus rules', () => {
+  const focusRules = componentRules.filter(
+    (r) => r.selector.includes(':focus') && !r.atRules.some((a) => a.includes('forced-colors')),
+  );
+
+  it('found the focus rules to check', () => {
+    expect(focusRules.length).toBeGreaterThan(5);
+  });
+
+  it('never draw a focus ring in the plain accent colour', () => {
+    const offenders = focusRules
+      .filter((r) =>
+        ['outline', 'outline-color', 'box-shadow'].some((p) =>
+          /var\(--sv-accent\s*[,)]/.test(r.declarations.get(p) ?? ''),
+        ),
+      )
+      .map((r) => r.selector);
+    expect(offenders).toEqual([]);
+  });
+
+  it('never remove the outline without a --sv-border-focus ring in its place', () => {
+    const offenders = focusRules
+      .filter((r) => /^(none|0)$/.test(r.declarations.get('outline') ?? ''))
+      .filter((r) => !(r.declarations.get('box-shadow') ?? '').includes('--sv-border-focus'))
+      .map((r) => r.selector);
+    expect(offenders).toEqual([]);
+  });
+});

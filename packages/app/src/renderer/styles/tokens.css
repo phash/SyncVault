@@ -51,6 +51,10 @@
   --sv-accent-active: #6d28d9;
   --sv-accent-subtle: rgba(124, 58, 237, 0.12);
   --sv-accent-subtle-hover: rgba(124, 58, 237, 0.2);
+  /* TEXT in the accent hue (active tab, „Läuft“, links): #7c3aed is a fill
+     colour and reached only 2.84:1 as text on a dark card (review
+     2026-11-12 #44). styles/token-contrast.spec.ts computes it. */
+  --sv-accent-text: #a78bfa;
 
   /* === STATUS === */
   --sv-status-success: #4ade80;
@@ -209,6 +213,7 @@
   --sv-accent-active: #5b21b6;
   --sv-accent-subtle: rgba(124, 58, 237, 0.09);
   --sv-accent-subtle-hover: rgba(124, 58, 237, 0.15);
+  --sv-accent-text: #6d28d9;
 
   /* Status TEXT colours: >= 4.5:1 on the card, on the page and on their own
      badge tint over either (review 2026-11-12 #71 — the old #16a34a /
@@ -255,6 +260,7 @@
     --sv-accent: Highlight;
     --sv-accent-hover: Highlight;
     --sv-accent-active: Highlight;
+    --sv-accent-text: Highlight;
     --sv-accent-subtle: transparent;
     --sv-text-primary: ButtonText;
     --sv-text-secondary: ButtonText;

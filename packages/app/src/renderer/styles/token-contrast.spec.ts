@@ -140,3 +140,38 @@ describe('danger button', () => {
     );
   });
 });
+
+// Review 2026-11-12 #44: the dark accent #7c3aed is a fill colour (white text
+// on it is fine), but as TEXT it reached only 2.84:1 on a dark card — the
+// active Settings tab, „Läuft“, the about links, the active filter. Text in
+// the accent hue uses --sv-accent-text. The titlebar logo is a logo glyph on
+// the always-dark titlebar, not text.
+describe('accent-coloured text', () => {
+  const ACCENT_TEXT_EXEMPT = new Set(['.sv-titlebar__logo']);
+  const accentText = componentRules
+    .filter((r) => !r.atRules.some((a) => a.includes('forced-colors')))
+    .filter((r) => !selectorsOf(r).every((s) => ACCENT_TEXT_EXEMPT.has(s)))
+    .filter((r) => /^var\(--sv-accent(-text)?\s*[,)]/.test(r.declarations.get('color') ?? ''));
+
+  it('found the accent-coloured text rules', () => {
+    expect(accentText.length).toBeGreaterThan(5);
+  });
+
+  describe.each(THEMES)('%s theme', (theme) => {
+    const tokens = themeTokens(tokenRules, theme);
+    const hex = (name: string): Rgb => parseHexColor(resolveVar(`var(${name})`, tokens));
+
+    it.each(SURFACES)('reaches 4.5:1 on %s', (surface) => {
+      const failing = accentText
+        .map((r) => ({
+          selector: r.selector,
+          ratio: contrastRatio(
+            parseHexColor(resolveVar(r.declarations.get('color') ?? '', tokens)),
+            hex(surface),
+          ),
+        }))
+        .filter((x) => x.ratio < 4.5);
+      expect(failing).toEqual([]);
+    });
+  });
+});
