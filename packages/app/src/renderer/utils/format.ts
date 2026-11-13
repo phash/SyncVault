@@ -29,6 +29,13 @@ const TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
   minute: '2-digit',
 });
 
+/** Singleton time formatter with seconds (HH:MM:SS) — one per live log row (#25). */
+const TIME_WITH_SECONDS_FORMAT = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 
 /** One relative-time formatter per UI language (construction is the cost). */
@@ -64,6 +71,15 @@ export function formatDate(ts: number | null | undefined): string {
 /** Format a timestamp (or Date) as HH:MM in the host locale. */
 export function formatTime(ts: number | Date): string {
   return TIME_FORMAT.format(typeof ts === 'number' ? new Date(ts) : ts);
+}
+
+/**
+ * Format a timestamp (or Date) as HH:MM:SS in the host locale. The live log
+ * calls it per row on every render: `toLocaleTimeString` with options built a
+ * fresh ICU formatter each time (Review 2026-11-12 #25).
+ */
+export function formatTimeWithSeconds(ts: number | Date): string {
+  return TIME_WITH_SECONDS_FORMAT.format(ts);
 }
 
 /**

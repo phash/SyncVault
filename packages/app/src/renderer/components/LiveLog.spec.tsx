@@ -143,4 +143,39 @@ describe('LiveLog', () => {
       }
     }
   });
+
+  // Review 2026-11-12 #25: one ICU formatter for every row, not one per row.
+  it('builds no date formatter per row', () => {
+    const many = (n: number): Array<{ timestamp: number; message: string; level: 'info' }> =>
+      Array.from({ length: n }, (_, i) => ({
+        timestamp: 1709300000000 + i * 1000,
+        message: `line ${i}`,
+        level: 'info' as const,
+      }));
+    const toLocale = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    const ctor = vi.spyOn(Intl, 'DateTimeFormat');
+    try {
+      const { rerender } = render(<LiveLog logs={many(500)} />);
+      rerender(<LiveLog logs={many(501)} />);
+      expect(toLocale).not.toHaveBeenCalled();
+      expect(ctor).not.toHaveBeenCalled();
+    } finally {
+      toLocale.mockRestore();
+      ctor.mockRestore();
+    }
+  });
+
+  it('shows the time with seconds in the host locale', () => {
+    const ts = 1709300001000;
+    const { container } = render(
+      <LiveLog logs={[{ timestamp: ts, message: 'x', level: 'info' }]} />,
+    );
+    expect(container.querySelector('time')?.textContent).toBe(
+      new Date(ts).toLocaleTimeString(undefined, {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    );
+  });
 });

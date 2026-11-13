@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { stepLogCodeKey } from './step-log-codes.js';
+import { formatTimeWithSeconds } from '../utils/format.js';
 
 export interface LogEntry {
   timestamp: number;
@@ -13,14 +14,6 @@ export interface LogEntry {
 interface LiveLogProps {
   logs: LogEntry[];
   maxHeight?: number;
-}
-
-function formatTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
 }
 
 export function LiveLog({ logs, maxHeight = 200 }: LiveLogProps): React.JSX.Element {
@@ -57,7 +50,7 @@ export function LiveLog({ logs, maxHeight = 200 }: LiveLogProps): React.JSX.Elem
         const explanationKey = stepLogCodeKey(entry.code);
         return (
           <div key={i} className={`sv-live-log__entry sv-live-log__entry--${entry.level}`}>
-            <time className="sv-live-log__time">{formatTime(entry.timestamp)}</time>
+            <time className="sv-live-log__time">{formatTimeWithSeconds(entry.timestamp)}</time>
             <span className="sv-live-log__msg">
               {entry.message}
               {explanationKey !== null && (

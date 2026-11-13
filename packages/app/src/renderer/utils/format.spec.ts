@@ -3,7 +3,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { formatBytes, formatDate, formatRelativeFromNow, formatTime } from './format.js';
+import {
+  formatBytes,
+  formatDate,
+  formatRelativeFromNow,
+  formatTime,
+  formatTimeWithSeconds,
+} from './format.js';
 
 describe('formatBytes', () => {
   it('returns "0 B" for zero', () => {
@@ -73,5 +79,20 @@ describe('formatRelativeFromNow', () => {
 
   it('never says "in 0 minutes"', () => {
     expect(formatRelativeFromNow(10_000, 'en')).toMatch(/1/);
+  });
+});
+
+// Review 2026-11-12 #25: the live log formats every row with this helper; it
+// reuses one formatter instead of building an ICU formatter per row.
+describe('formatTimeWithSeconds', () => {
+  const ts = 1709300001000;
+  const opts = { hour: '2-digit', minute: '2-digit', second: '2-digit' } as const;
+
+  it('gives the same text as toLocaleTimeString with seconds', () => {
+    expect(formatTimeWithSeconds(ts)).toBe(new Date(ts).toLocaleTimeString(undefined, opts));
+  });
+
+  it('accepts a number and a Date alike', () => {
+    expect(formatTimeWithSeconds(new Date(ts))).toBe(formatTimeWithSeconds(ts));
   });
 });
