@@ -181,6 +181,7 @@ describe('JobScheduler', () => {
       return {
         start: vi.fn(),
         stop: vi.fn(),
+        destroy: vi.fn(),
         now: vi.fn(),
         // Provide minimal EventEmitter stubs
         addListener: vi.fn(),
@@ -249,10 +250,11 @@ describe('JobScheduler', () => {
   });
 
   it('should cancel cron task when removing job', () => {
-    const mockStop = vi.fn();
+    const mockDestroy = vi.fn();
     vi.spyOn(cron, 'schedule').mockReturnValue({
       start: vi.fn(),
-      stop: mockStop,
+      stop: vi.fn(),
+      destroy: mockDestroy,
       now: vi.fn(),
       addListener: vi.fn(),
       on: vi.fn(),
@@ -276,7 +278,7 @@ describe('JobScheduler', () => {
 
     scheduler.removeJob('remove-me');
 
-    expect(mockStop).toHaveBeenCalledOnce();
+    expect(mockDestroy).toHaveBeenCalledOnce();
   });
 
   // ── File watcher triggers ────────────────────────────────────────────────
@@ -605,10 +607,11 @@ describe('JobScheduler', () => {
   // ── Stop cleans up everything ─────────────────────────────────────────────
 
   it('should stop all cron tasks and close all watchers on stop', () => {
-    const mockStop = vi.fn();
+    const mockDestroy = vi.fn();
     vi.spyOn(cron, 'schedule').mockReturnValue({
       start: vi.fn(),
-      stop: mockStop,
+      stop: vi.fn(),
+      destroy: mockDestroy,
       now: vi.fn(),
       addListener: vi.fn(),
       on: vi.fn(),
@@ -642,7 +645,7 @@ describe('JobScheduler', () => {
 
     scheduler.stop();
 
-    expect(mockStop).toHaveBeenCalledOnce();
+    expect(mockDestroy).toHaveBeenCalledOnce();
     expect(watcher.close).toHaveBeenCalledOnce();
   });
 
@@ -890,6 +893,44 @@ describe('JobScheduler', () => {
       expect(triggerHandler).not.toHaveBeenCalled();
       expect(missedHandler).toHaveBeenCalledTimes(1);
       expect(missedHandler.mock.calls[0]?.[0]).toMatchObject({ jobId: 'weekly' });
+    });
+  });
+
+  // ── Review 2026-11-12 #104: removed cron tasks leave node-cron's registry ──
+  // `stop()` leaves a task (and its closure over the job and the scheduler)
+  // in node-cron's module-level registry; only `destroy()` removes it. Every
+  // job save, pause and resume re-schedules, so the service grew until it
+  // restarted.
+  describe('cron tasks of a removed job (review 2026-11-12 #104)', () => {
+    it("leave node-cron's registry when the job is removed", () => {
+      const before = cron.getTasks().size;
+      for (let i = 0; i < 20; i++) {
+        scheduler.addJob(makeJob({ id: `j${i}`, triggers: [cronTrigger('0 3 * * *')] }));
+        scheduler.removeJob(`j${i}`);
+      }
+      expect(cron.getTasks().size).toBe(before);
+    });
+
+    it("leave node-cron's registry when the scheduler stops", () => {
+      const before = cron.getTasks().size;
+      scheduler.start([
+        makeJob({ id: 'a', triggers: [cronTrigger('0 3 * * *')] }),
+        makeJob({ id: 'b', triggers: [cronTrigger('0 4 * * *')] }),
+      ]);
+      expect(cron.getTasks().size).toBe(before + 2);
+      scheduler.stop();
+      expect(cron.getTasks().size).toBe(before);
+    });
+
+    it('a removed job never fires again', async () => {
+      vi.setSystemTime(new Date(2026, 0, 1, 2, 59, 50));
+      const triggerHandler = vi.fn();
+      scheduler.on('job:trigger', triggerHandler);
+      scheduler.addJob(makeJob({ id: 'gone', triggers: [cronTrigger('0 3 * * *')] }));
+      scheduler.removeJob('gone');
+      vi.setSystemTime(new Date(2026, 0, 1, 3, 0, 5));
+      await vi.runOnlyPendingTimersAsync();
+      expect(triggerHandler).not.toHaveBeenCalled();
     });
   });
 });

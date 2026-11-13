@@ -2252,9 +2252,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     clearInterval(this.historyPruneTimer);
     this.historyPruneTimer = undefined;
 
-    // Stop workflow cron tasks
+    // Stop workflow cron tasks. Review 2026-11-12 #104: `destroy`, which
+    // also removes them from node-cron's module-level registry.
     for (const tasks of this.workflowCronTasks.values()) {
-      for (const task of tasks) void task.stop();
+      for (const task of tasks) void task.destroy();
     }
     this.workflowCronTasks.clear();
 
@@ -2550,7 +2551,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.followUpWanted.delete(workflowId); // #9
     const tasks = this.workflowCronTasks.get(workflowId);
     if (tasks) {
-      for (const task of tasks) void task.stop();
+      for (const task of tasks) void task.destroy(); // #104
       this.workflowCronTasks.delete(workflowId);
     }
     const watchers = this.workflowWatchers.get(workflowId);

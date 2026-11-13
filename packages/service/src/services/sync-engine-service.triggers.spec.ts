@@ -12,6 +12,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import cron from 'node-cron';
 import { RunStatus, TriggerType } from '@syncvault/core';
 import type { Trigger, WorkflowStep } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
@@ -409,6 +410,26 @@ describe('SyncEngineService — triggers', () => {
       await vi.advanceTimersByTimeAsync(5_000);
 
       expect(runsOf(workflow.id)).toEqual([]);
+    });
+  });
+
+  // ── Review 2026-11-12 #104 ───────────────────────────────────────────────
+  // `stop()` left every removed cron task in node-cron's global registry;
+  // each workflow save, pause and resume re-schedules.
+  describe('cron tasks of a removed workflow (#104)', () => {
+    it("leave node-cron's registry on remove and on engine stop", () => {
+      const before = cron.getTasks().size;
+      const workflow = workflowWith([{ type: TriggerType.Schedule, cron: '0 3 * * *' }]);
+      for (let i = 0; i < 20; i++) {
+        syncEngine.addWorkflowToScheduler(workflow);
+        syncEngine.removeWorkflowFromScheduler(workflow.id);
+      }
+      expect(cron.getTasks().size).toBe(before);
+
+      syncEngine.addWorkflowToScheduler(workflow);
+      expect(cron.getTasks().size).toBe(before + 1);
+      syncEngine.stop();
+      expect(cron.getTasks().size).toBe(before);
     });
   });
 });

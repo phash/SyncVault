@@ -115,10 +115,11 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
    * Stop the scheduler — cancel all cron tasks, close all watchers.
    */
   stop(): void {
-    // Stop all cron tasks
+    // Stop all cron tasks. Review 2026-11-12 #104: `destroy`, not `stop` —
+    // only that removes the task from node-cron's module-level registry.
     for (const tasks of this.cronTasks.values()) {
       for (const task of tasks) {
-        void task.stop();
+        void task.destroy();
       }
     }
     this.cronTasks.clear();
@@ -154,7 +155,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     const tasks = this.cronTasks.get(jobId);
     if (tasks) {
       for (const task of tasks) {
-        void task.stop();
+        void task.destroy(); // #104: leaves node-cron's registry too
       }
       this.cronTasks.delete(jobId);
     }
