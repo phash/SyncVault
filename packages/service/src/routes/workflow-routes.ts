@@ -45,26 +45,30 @@ import { logRouteError } from '../logger.js';
 const backupStatGate = createGate(BACKUP_HISTORY_STAT_CONCURRENCY);
 
 /**
- * Does this artifact still exist? `null` when the answer did not arrive in
- * time.
+ * Does this artifact still exist, and how big is it? `null` when the answer
+ * did not arrive in time.
  *
- * `fs.promises.access` accepts no `AbortSignal`, so the losing stat keeps its
+ * `fs.promises.stat` accepts no `AbortSignal`, so the losing stat keeps its
  * pool thread until the OS gives up — the timeout bounds the RESPONSE, not
  * the pool, and the gate above is what bounds the pool. Reporting `false` on
  * a timeout would tell a user their backup is gone because a share was slow;
  * `null` says "could not check", which the UI renders as its own state.
  */
-async function probeArtifactExists(artifactPath: string): Promise<boolean | null> {
+async function probeArtifact(
+  artifactPath: string,
+): Promise<{ exists: boolean; size?: number } | null> {
   // The deadline covers the WAIT FOR THE GATE as well as the stat. Putting it
   // inside the gate would have every row after the first two inherit the full
   // stall of a dead share while queueing, which is the very thing the
   // deadline exists to stop. The gate slot is still held until the stat
   // really settles — that is what keeps the pool bounded.
+  // Review 2026-11-12 #98: a stat, not an access check — its size is
+  // compared with the ledger's, at no extra cost.
   const probe = backupStatGate.run(() =>
-    fs
-      .access(artifactPath)
-      .then(() => true)
-      .catch(() => false),
+    fs.stat(artifactPath).then(
+      (st) => ({ exists: true, size: st.size }),
+      () => ({ exists: false }),
+    ),
   );
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<null>((resolve) => {
@@ -309,7 +313,19 @@ export default function workflowRoutes(app: FastifyInstance): void {
       // ceil(25 / width) × the timeout to answer, which is the stall this is
       // supposed to remove.
       const data = await Promise.all(
-        rows.map(async (a) => ({ ...a, exists: await probeArtifactExists(a.path) })),
+        rows.map(async (a) => {
+          const probe = await probeArtifact(a.path);
+          // #98: an archive whose size differs from the ledger is damaged or
+          // replaced. A folder's ledger size is a sum over its files — not
+          // compared. Nothing is decided here; the row only says so.
+          const sizeMismatch =
+            a.kind === 'archive' && probe?.size !== undefined ? probe.size !== a.size : undefined;
+          return {
+            ...a,
+            exists: probe === null ? null : probe.exists,
+            ...(sizeMismatch === undefined ? {} : { sizeMismatch }),
+          };
+        }),
       );
       return reply.send({ data });
     },

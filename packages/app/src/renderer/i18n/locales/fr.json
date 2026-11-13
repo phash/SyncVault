@@ -1266,6 +1266,8 @@
     "missing": "n’existe plus",
     "unknown": "non vérifiable",
     "unknownHint": "L’emplacement de stockage n’a pas répondu à temps. La sauvegarde existe probablement, mais elle n’a pas été vérifiée.",
+    "sizeMismatch": "Taille différente – archive endommagée ?",
+    "sizeMismatchHint": "Le fichier est plus petit ou plus grand qu'à la création de la sauvegarde. Il a probablement été endommagé ou remplacé. Relancez la sauvegarde pour en avoir une intacte.",
     "willPruneEntry": "L’entrée sera nettoyée à la prochaine exécution",
     "willPruneFile": "Le fichier sera supprimé à la prochaine exécution",
     "loadFailed": "La liste des sauvegardes n'a pas pu être chargée. Cela ne signifie PAS qu'il n'existe aucune sauvegarde — vérifiez que le service SyncVault est démarré, puis réessayez."

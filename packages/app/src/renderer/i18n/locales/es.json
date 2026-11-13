@@ -1266,6 +1266,8 @@
     "missing": "ya no está",
     "unknown": "no verificable",
     "unknownHint": "La ubicación de almacenamiento no respondió a tiempo. La copia de seguridad probablemente existe, pero no se comprobó.",
+    "sizeMismatch": "Tamaño distinto – ¿archivo dañado?",
+    "sizeMismatchHint": "El archivo es más pequeño o más grande que cuando se creó la copia. Probablemente se dañó o se reemplazó. Vuelve a ejecutar la copia para tener una intacta.",
     "willPruneEntry": "La entrada se depurará en la próxima ejecución",
     "willPruneFile": "El archivo se eliminará en la próxima ejecución",
     "loadFailed": "No se pudo cargar la lista de copias de seguridad. Esto NO significa que no haya copias — comprueba que el servicio SyncVault esté en ejecución e inténtalo de nuevo."

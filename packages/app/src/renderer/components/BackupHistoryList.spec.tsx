@@ -132,6 +132,22 @@ describe('BackupHistoryList', () => {
     expect(row).toHaveTextContent(formatDate(300));
   });
 
+  // Review 2026-11-12 #98: the archive is there but its size differs from
+  // the ledger — damaged or replaced. Its own state, icon + text, and never
+  // the green "vorhanden".
+  it('marks an archive whose size differs from the ledger', async () => {
+    const data = [{ ...row('s', 300, true), sizeMismatch: true }, row('ok', 200, true)];
+    render(<BackupHistoryList workflowId="wf1" keepCount={0} api={mockApi(data)} />);
+    const state = await screen.findByTestId('state-size-mismatch-s');
+    expect(state).toHaveTextContent(de.backupHistory.sizeMismatch);
+    expect(state.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect(screen.queryByTestId('state-present-s')).not.toBeInTheDocument();
+    expect(screen.getByTestId('state-present-ok')).toBeInTheDocument();
+    for (const locale of [en, es, fr, itLocale]) {
+      expect(locale.backupHistory.sizeMismatch).toMatch(/\S/);
+    }
+  });
+
   it('marks a backup that is no longer on disk', async () => {
     render(<BackupHistoryList workflowId="wf1" keepCount={2} api={mockApi()} />);
     await screen.findByText(/sich_20260903\.7z/);

@@ -916,6 +916,54 @@ describe('GET /workflows/:id/backups', () => {
     expect(byId).toEqual({ here: true, gone: false });
   });
 
+  // Review 2026-11-12 #98: the ledger's size was never compared with the
+  // file — a truncated archive looked as healthy as an intact one.
+  it('flags an archive whose size no longer matches the ledger', async () => {
+    const truncated = path.join(tmp, 'truncated.zip');
+    const intact = path.join(tmp, 'intact.zip');
+    const folder = path.join(tmp, 'unpacked');
+    fs.writeFileSync(truncated, 'abc');
+    fs.writeFileSync(intact, 'abcdef');
+    fs.mkdirSync(folder);
+    const base = {
+      workflowId: 'wf1',
+      runId: 'r',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      createdAt: 100,
+    };
+    app.repos.backupArtifacts.insert({
+      ...base,
+      id: 't',
+      path: truncated,
+      kind: 'archive',
+      size: 6,
+    });
+    app.repos.backupArtifacts.insert({ ...base, id: 'i', path: intact, kind: 'archive', size: 6 });
+    app.repos.backupArtifacts.insert({
+      ...base,
+      id: 'd',
+      path: folder,
+      kind: 'directory',
+      size: 12345,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups',
+      headers: authHeaders,
+    });
+    const rows = res.json<{
+      data: Array<{ id: string; exists: boolean; sizeMismatch?: boolean }>;
+    }>().data;
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    expect(byId['t']).toMatchObject({ exists: true, sizeMismatch: true });
+    expect(byId['i']).toMatchObject({ exists: true, sizeMismatch: false });
+    // An unpacked Sicherung's size is a sum over its files: not compared.
+    expect(byId['d']?.exists).toBe(true);
+    expect(byId['d']).not.toHaveProperty('sizeMismatch');
+  });
+
   // M4. Rewritten in place: the ceiling for THIS route is no longer
   // `MAX_PAGE_LIMIT`. `fs.promises.access` runs on the four-thread libuv
   // pool, so 200 rows per request was 200 concurrent stats, and against an

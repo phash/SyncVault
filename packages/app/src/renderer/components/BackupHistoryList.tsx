@@ -38,6 +38,12 @@ export interface BackupHistoryEntry {
    * wrong answer a backup tool must never give.
    */
   exists: boolean | null;
+  /**
+   * Review 2026-11-12 #98: an archive that exists but whose size differs
+   * from the ledger — damaged or replaced. Absent for folders and for rows
+   * that could not be checked.
+   */
+  sizeMismatch?: boolean;
 }
 
 export interface BackupHistoryApi {
@@ -232,7 +238,16 @@ export function BackupHistoryList({
                       <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneFile')}
                     </span>
                   )}
-                  {entry.exists === true && mark === 'keep' && (
+                  {/* #98: present, but not the file the run wrote. */}
+                  {entry.exists === true && entry.sizeMismatch === true && (
+                    <span
+                      data-testid={`state-size-mismatch-${entry.id}`}
+                      title={t('backupHistory.sizeMismatchHint')}
+                    >
+                      <span aria-hidden="true">⚠</span> {t('backupHistory.sizeMismatch')}
+                    </span>
+                  )}
+                  {entry.exists === true && entry.sizeMismatch !== true && mark === 'keep' && (
                     <span data-testid={`state-present-${entry.id}`}>
                       <span aria-hidden="true">✔</span> {t('backupHistory.present')}
                     </span>

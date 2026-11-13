@@ -1266,6 +1266,8 @@
     "missing": "non più presente",
     "unknown": "non verificabile",
     "unknownHint": "La posizione di archiviazione non ha risposto in tempo. Il backup probabilmente esiste, ma non è stato verificato.",
+    "sizeMismatch": "Dimensione diversa – archivio danneggiato?",
+    "sizeMismatchHint": "Il file è più piccolo o più grande di quando è stato creato il backup. Probabilmente è stato danneggiato o sostituito. Esegui di nuovo il backup per averne uno integro.",
     "willPruneEntry": "La voce verrà rimossa alla prossima esecuzione",
     "willPruneFile": "Il file verrà eliminato alla prossima esecuzione",
     "loadFailed": "Non è stato possibile caricare l'elenco dei backup. Questo NON significa che non esistano backup: verifica che il servizio SyncVault sia in esecuzione e riprova."
