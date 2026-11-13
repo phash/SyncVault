@@ -1487,6 +1487,7 @@
       "failed": "Die Umstellung ist fehlgeschlagen; das Dienstkonto wurde nicht geändert. Details zeigt „syncvault service reconfigure“ in einer Administrator-Eingabeaufforderung.",
       "left-stopped": "Die Umstellung ist fehlgeschlagen und der Dienst konnte nicht wieder gestartet werden. Geplante Sicherungen laufen nicht. Starten Sie den Dienst in einer Administrator-Eingabeaufforderung mit „syncvault service start“ (Protokoll: %ProgramData%\\SyncVault\\logs).",
       "account-unknown": "Die Umstellung ist fehlgeschlagen und das bisherige Dienstkonto konnte nicht wiederhergestellt werden. Was genau passiert ist, zeigt „syncvault service reconfigure“ in einer Administrator-Eingabeaufforderung.",
+      "busy": "Die Umstellung läuft noch – vermutlich wartet die Administrator-Bestätigung. Warten Sie, bis sie fertig ist.",
       "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden.",
       "grant-cancelled": "Die Freigabe wurde abgebrochen. Der Dienst hat weiterhin keinen Zugriff auf die ausgewählten Ordner.",
       "grant-refused": "Freigabe verweigert: SyncVault gibt mindestens einen der Ordner nicht automatisch für den Dienst frei, etwa weil der Pfad über eine Verknüpfung führt oder andere Benutzer den Ordner ersetzen können. Eine Wiederholung hilft nicht. Ein Administrator sieht den Grund mit „syncvault service grant <Ordner>“ in einer Konsole.",

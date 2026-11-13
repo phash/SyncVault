@@ -483,6 +483,30 @@ describe('registerIpcHandlers', () => {
     expect(deps.runElevatedCli).toHaveBeenCalledWith(['service', 'reconfigure']);
   });
 
+  // Review 2026-11-12 #59: a second click while an elevated reconfigure
+  // still runs started a second one; both raced on sc config / net start.
+  it('service:harden refuses a second switch while one is still running', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const harden = await getHandler('service:harden');
+    let finish: (code: number) => void = () => {};
+    vi.mocked(deps.runElevatedCli).mockClear();
+    vi.mocked(deps.runElevatedCli).mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const first = harden();
+    expect(await harden()).toEqual({ result: 'busy' });
+    expect(deps.runElevatedCli).toHaveBeenCalledTimes(1);
+    finish(0);
+    expect(await first).toEqual({ result: 'done' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(0);
+    expect(await harden()).toEqual({ result: 'done' });
+  });
+
   it('window:minimize calls mainWindow.minimize', async () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);

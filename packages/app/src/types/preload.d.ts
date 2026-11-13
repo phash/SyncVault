@@ -52,7 +52,8 @@ export interface SyncVaultAPI {
         | 'cancelled'
         | 'failed'
         | 'left-stopped'
-        | 'account-unknown';
+        | 'account-unknown'
+        | 'busy';
     }>;
     /**
      * Resolves when the service start finished. `getAuthToken()` waits for the

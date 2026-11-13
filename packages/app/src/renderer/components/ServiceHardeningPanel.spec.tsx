@@ -124,6 +124,16 @@ describe('ServiceHardeningPanel — what a failed switch left behind (#58)', () 
     expect(alert).not.toHaveTextContent(/unverändert/);
   });
 
+  // Review 2026-11-12 #59
+  it('says that a switch is still running instead of starting a second one', async () => {
+    stub([], { harden: vi.fn().mockResolvedValue({ result: 'busy' }) });
+    render(<ServiceHardeningPanel />);
+    await userEvent.click(await screen.findByRole('button', { name: /jetzt härten/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/läuft noch/);
+    expect(alert).not.toHaveTextContent(/fehlgeschlagen/);
+  });
+
   it('no longer promises an unchanged service on a plain failure', async () => {
     stub([], { harden: vi.fn().mockResolvedValue({ result: 'failed' }) });
     render(<ServiceHardeningPanel />);

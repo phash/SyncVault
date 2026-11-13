@@ -1487,6 +1487,7 @@
       "failed": "The switch failed; the service account was not changed. Run \"syncvault service reconfigure\" in an administrator command prompt for details.",
       "left-stopped": "The switch failed and the service could not be started again. Scheduled backups do not run. Start the service in an administrator command prompt with \"syncvault service start\" (log: %ProgramData%\\SyncVault\\logs).",
       "account-unknown": "The switch failed and the previous service account could not be restored. Run \"syncvault service reconfigure\" in an administrator command prompt to see what happened.",
+      "busy": "The switch is still running – the administrator confirmation is probably waiting. Please wait until it has finished.",
       "grant-failed": "At least one folder could not be granted.",
       "grant-cancelled": "The grant was cancelled. The service still has no access to the selected folders.",
       "grant-refused": "Grant refused: SyncVault does not grant at least one of the folders to the service automatically, for example because the path goes through a link or other users can replace the folder. Trying again will not help. An administrator sees the reason with “syncvault service grant <folder>” in a console.",

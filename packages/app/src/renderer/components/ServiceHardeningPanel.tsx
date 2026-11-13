@@ -31,6 +31,7 @@ type Problem =
   | 'failed'
   | 'left-stopped'
   | 'account-unknown'
+  | 'busy'
   | 'grant-failed'
   | 'grant-cancelled'
   | 'grant-refused'

@@ -53,6 +53,7 @@ export function ServicePairingNotice({
     | 'failed'
     | 'left-stopped'
     | 'account-unknown'
+    | 'busy'
     | null
   >(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
@@ -300,7 +301,8 @@ export function ServicePairingNotice({
           ? 'serviceHardening.problem.cancelled'
           : hardenResult === 'failed' ||
               hardenResult === 'left-stopped' ||
-              hardenResult === 'account-unknown'
+              hardenResult === 'account-unknown' ||
+              hardenResult === 'busy'
             ? `serviceHardening.problem.${hardenResult}`
             : null;
 

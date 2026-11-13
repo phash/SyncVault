@@ -154,14 +154,18 @@ describe('isServiceRegistered', () => {
 });
 
 describe('runElevatedCli timeout', () => {
-  it('keeps the long bound — a UAC prompt waits for a person', async () => {
+  // Review 2026-11-12 #59: killing the unelevated waiter after 10 minutes
+  // never stopped the elevated reconfigure — the app reported a failure
+  // while the switch went on. The person at the UAC prompt and the elevated
+  // process own the duration.
+  it('sets no timeout — the elevated process and the UAC prompt own the duration', async () => {
     execFile.mockReset();
     execFile.mockImplementation((_f: string, _a: string[], _o: unknown, cb: ExecCallback) =>
       cb(null, ''),
     );
     await runElevatedCli(['service', 'pair']);
     const opts = execFile.mock.calls[0]![2] as { timeout: number };
-    expect(opts.timeout).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(opts.timeout).toBe(0);
   });
 });
 

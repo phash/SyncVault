@@ -187,10 +187,15 @@ export async function runElevatedCli(args: readonly string[]): Promise<number> {
     "$p = Start-Process -FilePath $env:SV_CMD -ArgumentList ('/d /s /c ' + $q + $q + $env:SV_SHIM + $q + ' ' + $env:SV_ARGS + $q) " +
     '-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode ' +
     '} catch { exit 1223 }';
+  // Review 2026-11-12 #59: no timeout (0). Killing this unelevated waiter
+  // never stops the elevated child — after 10 minutes the app reported a
+  // failure while `service reconfigure` went on switching the service. The
+  // person at the UAC prompt and the elevated process own the duration.
   const { code } = await run(
     system32('WindowsPowerShell\\v1.0\\powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', script],
     { SV_CMD: system32('cmd.exe'), SV_SHIM: shim, SV_ARGS: argumentLine },
+    0,
   );
   return code;
 }

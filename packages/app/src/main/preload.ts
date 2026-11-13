@@ -103,7 +103,8 @@ contextBridge.exposeInMainWorld('syncvault', {
         | 'cancelled'
         | 'failed'
         | 'left-stopped'
-        | 'account-unknown';
+        | 'account-unknown'
+        | 'busy';
     }> => ipcRenderer.invoke('service:harden'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),

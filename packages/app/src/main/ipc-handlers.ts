@@ -55,6 +55,9 @@ import { isUpdateInstallInProgress } from './update-state.js';
 /** Review 2026-11-12 #123: electron-updater is loaded on first use only. */
 const updater = (): Promise<typeof import('./auto-updater.js')> => import('./auto-updater.js');
 
+/** Review 2026-11-12 #59: an elevated `service reconfigure` is running. */
+let hardenInFlight = false;
+
 // Allowlist for shell.openExternal — only safe URL schemes are permitted.
 //
 // SEC-H5 (audit v0.4.2): `http:` was previously allowed without further
@@ -336,6 +339,10 @@ export function registerIpcHandlers(
   });
 
   ipcMainHandle('service:harden', async () => {
+    // Review 2026-11-12 #59: one elevated switch at a time — two raced on
+    // sc config / net stop / net start and on each one's rollback baseline.
+    if (hardenInFlight) return { result: 'busy' };
+    hardenInFlight = true;
     try {
       const code = await runElevatedCli(['service', 'reconfigure']);
       if (code === 0) return { result: 'done' };
@@ -349,6 +356,8 @@ export function registerIpcHandlers(
       return { result: 'failed' };
     } catch {
       return { result: 'failed' };
+    } finally {
+      hardenInFlight = false;
     }
   });
 

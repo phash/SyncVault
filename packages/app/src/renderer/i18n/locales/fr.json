@@ -1487,6 +1487,7 @@
       "failed": "Le changement a échoué ; le compte du service n'a pas été modifié. Exécutez « syncvault service reconfigure » dans une invite de commandes administrateur pour plus de détails.",
       "left-stopped": "Le changement a échoué et le service n'a pas pu être redémarré. Les sauvegardes planifiées ne s'exécutent pas. Démarrez le service dans une invite de commandes administrateur avec « syncvault service start » (journal : %ProgramData%\\SyncVault\\logs).",
       "account-unknown": "Le changement a échoué et l'ancien compte du service n'a pas pu être rétabli. Exécutez « syncvault service reconfigure » dans une invite de commandes administrateur pour voir ce qui s'est passé.",
+      "busy": "Le changement est encore en cours – la confirmation de l'administrateur est probablement en attente. Attendez qu'il soit terminé.",
       "grant-failed": "Au moins un dossier n'a pas pu être autorisé.",
       "grant-cancelled": "L'autorisation a été annulée. Le service n'a toujours pas accès aux dossiers sélectionnés.",
       "grant-refused": "Autorisation refusée : SyncVault n'autorise pas automatiquement au moins un des dossiers pour le service, par exemple parce que le chemin passe par un lien ou que d'autres utilisateurs peuvent remplacer le dossier. Réessayer ne servira à rien. Un administrateur voit la raison avec « syncvault service grant <dossier> » dans une console.",
