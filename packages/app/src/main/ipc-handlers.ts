@@ -42,6 +42,7 @@ import { PRODUCTION_RUN_MODE } from './run-mode.js';
 import type { RunMode } from './run-mode.js';
 import {
   getUpdateStatus,
+  isUpdateInstallInProgress,
   triggerUpdateCheck,
   triggerInstall,
   triggerUpdateDownload,
@@ -347,7 +348,17 @@ export function registerIpcHandlers(
   //
   // The relaunch drops `--autostart`: the user clicked "restart" in a visible
   // window and expects that window back, not an app hidden in the tray.
-  ipcMainHandle('service:restart', () => {
+  //
+  // Review 2026-11-12 #16: with a downloaded update every quit runs the
+  // silent installer — a relaunch next to it started the app under the
+  // running installer. Then "restart" installs the update (asked first while
+  // syncs run, like update:install); the installer starts the new version.
+  ipcMainHandle('service:restart', async () => {
+    if (isUpdateInstallInProgress()) {
+      if (hooks.confirmInstall && !(await hooks.confirmInstall())) return;
+      triggerInstall();
+      return;
+    }
     app.relaunch({ args: relaunchArgs(process.argv) });
     app.quit();
   });

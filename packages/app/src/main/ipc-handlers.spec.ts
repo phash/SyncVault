@@ -35,6 +35,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('./auto-updater.js', () => ({
+  isUpdateInstallInProgress: vi.fn().mockReturnValue(false),
   getUpdateStatus: vi.fn().mockReturnValue({ kind: 'idle' }),
   triggerUpdateCheck: vi.fn().mockResolvedValue(undefined),
   triggerUpdateDownload: vi.fn().mockResolvedValue(undefined),
@@ -193,6 +194,57 @@ describe('registerIpcHandlers', () => {
     } finally {
       process.argv = originalArgv;
     }
+  });
+
+  // Review 2026-11-12 #16: with a downloaded update, a quit runs the silent
+  // installer; a relaunch next to it started the app under the installer.
+  describe('service:restart with a downloaded update', () => {
+    afterEach(async () => {
+      const updater = await import('./auto-updater.js');
+      vi.mocked(updater.isUpdateInstallInProgress).mockReturnValue(false);
+    });
+
+    it('installs the update instead of relaunching', async () => {
+      const { app } = await import('electron');
+      const updater = await import('./auto-updater.js');
+      vi.mocked(updater.isUpdateInstallInProgress).mockReturnValue(true);
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      await (
+        await getHandler('service:restart')
+      )();
+      expect(app.relaunch).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(updater.triggerInstall).toHaveBeenCalledTimes(1);
+    });
+
+    it('does nothing when the user declines while syncs run', async () => {
+      const { app } = await import('electron');
+      const updater = await import('./auto-updater.js');
+      vi.mocked(updater.isUpdateInstallInProgress).mockReturnValue(true);
+      stubHooks.confirmInstall.mockResolvedValue(false);
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      await (
+        await getHandler('service:restart')
+      )();
+      expect(app.relaunch).not.toHaveBeenCalled();
+      expect(app.quit).not.toHaveBeenCalled();
+      expect(updater.triggerInstall).not.toHaveBeenCalled();
+    });
+
+    it('relaunches as before when no update waits', async () => {
+      const { app } = await import('electron');
+      const updater = await import('./auto-updater.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      await (
+        await getHandler('service:restart')
+      )();
+      expect(app.relaunch).toHaveBeenCalled();
+      expect(app.quit).toHaveBeenCalled();
+      expect(updater.triggerInstall).not.toHaveBeenCalled();
+    });
   });
 
   // SEC-16: a frame that is not the app's own renderer document gets nothing.
