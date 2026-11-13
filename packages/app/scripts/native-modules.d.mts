@@ -61,3 +61,10 @@ export declare function afterPack(
     ) => { version?: string; dependencies?: Record<string, string> } | undefined;
   },
 ): Promise<void>;
+
+export declare function asarEntryPath(entry: string, separator?: string): string;
+export declare function asarJsonReader(
+  appOutDir: string,
+): Promise<
+  (entry: string) => { version?: string; dependencies?: Record<string, string> } | undefined
+>;

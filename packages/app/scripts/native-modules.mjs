@@ -276,16 +276,34 @@ export function verifyPackedDependencies({ readJson, workspaces = PACKED_WORKSPA
   return problems;
 }
 
-/** Parsed JSON file inside app.asar, or undefined when it is not there. */
-async function asarJsonReader(appOutDir) {
+/**
+ * An archive entry ('/a/b.json') as @electron/asar looks it up: relative and
+ * split by the PLATFORM separator (asar 3.4.1 `split(path.sep)` — on win32 a
+ * forward-slash name was one segment and never found).
+ */
+export function asarEntryPath(entry, separator = sep) {
+  return entry.replace(/^\//, '').split('/').join(separator);
+}
+
+/**
+ * Parsed JSON file inside app.asar, or undefined when it is not there. Any
+ * other failure (unreadable archive, broken JSON) is thrown as itself — never
+ * reported as "missing".
+ */
+export async function asarJsonReader(appOutDir) {
   const asarPath = join(appOutDir, 'resources', 'app.asar');
   const { extractFile } = await import('@electron/asar');
   return (entry) => {
+    let raw;
     try {
-      return JSON.parse(extractFile(asarPath, entry.slice(1)).toString('utf8'));
-    } catch {
-      return undefined;
+      raw = extractFile(asarPath, asarEntryPath(entry));
+    } catch (err) {
+      if (err instanceof Error && /was not found in this archive/.test(err.message)) {
+        return undefined;
+      }
+      throw err;
     }
+    return JSON.parse(raw.toString('utf8'));
   };
 }
 

@@ -3250,3 +3250,46 @@ describe('eslint.config.mjs and scripts/ci/security.sh', () => {
     expect(sh).not.toMatch(/ESLint security|eslint-plugin-security/);
   });
 });
+
+// Review of fix run 4: asar 3.4.1 splits an entry by `path.sep`. On win32 a
+// forward-slash entry ('node_modules/@syncvault/core/package.json') became
+// ONE segment, every lookup "was not found", the bare catch turned that into
+// undefined — and afterPack reported @syncvault/core missing on every
+// Windows build. The entry goes in with the platform separator; only "not
+// found" reads as missing, any other failure is reported as itself.
+describe('afterPack: reading package.json from app.asar', () => {
+  const load = () => import('../../scripts/native-modules.mjs');
+
+  it('names the entry with the platform separator', async () => {
+    const { asarEntryPath } = await load();
+    expect(asarEntryPath('/node_modules/@syncvault/core/package.json', '\\')).toBe(
+      'node_modules\\@syncvault\\core\\package.json',
+    );
+    expect(asarEntryPath('/node_modules/@syncvault/core/package.json', '/')).toBe(
+      'node_modules/@syncvault/core/package.json',
+    );
+  });
+
+  it('reads a real archive; missing is undefined, broken JSON throws', async () => {
+    const { asarJsonReader } = await load();
+    const { createPackage } = await import('@electron/asar');
+    const work = mkdtempSync(path.join(tmpdir(), 'sv-asar-read-'));
+    try {
+      const src = path.join(work, 'src');
+      mkdirSync(path.join(src, 'node_modules', '@syncvault', 'core'), { recursive: true });
+      writeFileSync(
+        path.join(src, 'node_modules', '@syncvault', 'core', 'package.json'),
+        '{"version":"1.2.3"}',
+      );
+      writeFileSync(path.join(src, 'broken.json'), '{not json');
+      mkdirSync(path.join(work, 'out', 'resources'), { recursive: true });
+      await createPackage(src, path.join(work, 'out', 'resources', 'app.asar'));
+      const read = await asarJsonReader(path.join(work, 'out'));
+      expect(read('/node_modules/@syncvault/core/package.json')).toEqual({ version: '1.2.3' });
+      expect(read('/node_modules/nope/package.json')).toBeUndefined();
+      expect(() => read('/broken.json')).toThrow();
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
