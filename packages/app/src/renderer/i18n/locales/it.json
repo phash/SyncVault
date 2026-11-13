@@ -506,10 +506,10 @@
       "empty": "Nessun backup disponibile.",
       "restoreBtn": "Ripristina",
       "restoring": "Ripristino in corso …",
-      "restored": "Ripristinato. L'app verrà ricaricata.",
+      "restored": "Ripristinato. L'app verrà ricaricata. Se le notifiche e-mail sono configurate, reinserire la password SMTP in “Notifiche”.",
       "restoreError": "Ripristino non riuscito",
       "restoreConfirm": "Sostituire la configurazione attuale con questo backup? L'attuale DB viene rinominato per sicurezza.",
-      "keyringNote": "Nota: i segreti nel portachiavi del sistema operativo (es. chiavi API AI) NON fanno parte di questo backup.",
+      "keyringNote": "Nota: password e chiavi (password SMTP, chiavi API AI) NON fanno parte di questo backup. Dopo un ripristino devono essere reinserite.",
       "restoreBlockedRunning": "Il ripristino è bloccato mentre ci sono job in esecuzione.",
       "restoreServiceMode": "SyncVault è in esecuzione come servizio Windows – qui non è possibile ripristinare. Un amministratore ripristina il backup con \"syncvault restore <backup> --service\" mentre il servizio è arrestato."
     },
@@ -557,7 +557,14 @@
     "testEmailFailed": "E-mail di prova non riuscita: {{error}}",
     "restartWhileRunning": "Ci sono sincronizzazioni in corso. Il riavvio le interrompe (i job di arresto vengono comunque eseguiti). Riavviare comunque?",
     "testEmailRateLimited": "Troppe e-mail di prova in poco tempo. Attendere un minuto e riprovare.",
-    "testEmailUnreachable": "Il server SMTP non è raggiungibile. Controllare server e porta e se il firewall consente la connessione."
+    "testEmailUnreachable": "Il server SMTP non è raggiungibile. Controllare server e porta e se il firewall consente la connessione.",
+    "smtpAuth": "Il server richiede l'accesso",
+    "smtpAuthHint": "Disattivare per un server relay interno che accetta e-mail senza utente e password.",
+    "smtpFrom": "Indirizzo mittente",
+    "smtpFromHint": "Facoltativo. Lasciare vuoto per inviare con l'utente SMTP come mittente.",
+    "smtpFromRequiredHint": "Obbligatorio senza accesso: le notifiche vengono inviate da questo indirizzo.",
+    "emailIncompleteRelay": "Per inviare senza accesso compilare server, porta, indirizzo mittente e destinatario.",
+    "smtpPasswordMissing": "Manca la password SMTP (ad esempio dopo un ripristino). Finché non viene reinserita e salvata non vengono inviate notifiche."
   },
   "compareView": {
     "title": "Vista confronto",

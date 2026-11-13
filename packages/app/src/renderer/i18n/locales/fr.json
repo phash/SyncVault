@@ -506,10 +506,10 @@
       "empty": "Aucune sauvegarde pour le moment.",
       "restoreBtn": "Restaurer",
       "restoring": "Restauration …",
-      "restored": "Restauré. L'application va se recharger.",
+      "restored": "Restauré. L'application va se recharger. Si les notifications par e-mail sont configurées, saisissez à nouveau le mot de passe SMTP sous « Notifications ».",
       "restoreError": "Échec de la restauration",
       "restoreConfirm": "Remplacer la configuration actuelle par cette sauvegarde ? La base actuelle est renommée par sécurité.",
-      "keyringNote": "Remarque : les secrets stockés dans le trousseau du système (p. ex. clés API IA) ne font PAS partie de cette sauvegarde.",
+      "keyringNote": "Remarque : les mots de passe et clés (mot de passe SMTP, clés API IA) ne font PAS partie de cette sauvegarde. Après une restauration, il faut les saisir à nouveau.",
       "restoreBlockedRunning": "La restauration est bloquée tant que des tâches sont en cours.",
       "restoreServiceMode": "SyncVault s'exécute en tant que service Windows – la restauration n'est pas possible ici. Un administrateur restaure la sauvegarde avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté."
     },
@@ -557,7 +557,14 @@
     "testEmailFailed": "Échec de l’e-mail de test : {{error}}",
     "restartWhileRunning": "Des synchronisations sont en cours. Un redémarrage les arrête (les tâches d’arrêt s’exécutent quand même). Redémarrer quand même ?",
     "testEmailRateLimited": "Trop d’e-mails de test en peu de temps. Patientez une minute et réessayez.",
-    "testEmailUnreachable": "Le serveur SMTP est injoignable. Vérifiez le serveur et le port, et que le pare-feu autorise la connexion."
+    "testEmailUnreachable": "Le serveur SMTP est injoignable. Vérifiez le serveur et le port, et que le pare-feu autorise la connexion.",
+    "smtpAuth": "Le serveur exige une connexion",
+    "smtpAuthHint": "Désactivez pour un serveur relais interne qui accepte les e-mails sans utilisateur ni mot de passe.",
+    "smtpFrom": "Adresse de l'expéditeur",
+    "smtpFromHint": "Facultatif. Laissez vide pour envoyer avec l'utilisateur SMTP comme expéditeur.",
+    "smtpFromRequiredHint": "Obligatoire sans connexion : les notifications partent de cette adresse.",
+    "emailIncompleteRelay": "Pour envoyer sans connexion, renseignez le serveur, le port, l'adresse de l'expéditeur et le destinataire.",
+    "smtpPasswordMissing": "Le mot de passe SMTP manque (par exemple après une restauration). Aucune notification n'est envoyée tant qu'il n'est pas saisi et enregistré à nouveau."
   },
   "compareView": {
     "title": "Vue de comparaison",

@@ -177,8 +177,16 @@ export interface EmailConfigView {
   smtp_user?: string;
   smtp_pass?: string;
   smtp_from?: string;
+  /** True only when the From address is stored, not derived from the user (#74). */
+  smtp_from_stored?: boolean;
   notification_email?: string;
   smtp_secure?: boolean;
+  /** `false`: the server takes mail without login (#75). */
+  smtp_auth?: boolean;
+  /** Login is on and no password is stored — nothing is sent (#72). */
+  passwordMissing?: boolean;
+  /** Everything needed to send is stored. */
+  complete?: boolean;
   enabled?: boolean;
   mode?: EmailNotificationMode;
 }
@@ -190,11 +198,16 @@ export interface EmailConfigView {
  */
 export type EmailNotificationMode = 'failures' | 'all';
 
-/** Body of `PUT /api/settings/email`. Omit `smtp_pass` to keep the stored one. */
+/**
+ * Body of `PUT /api/settings/email`. Omit `smtp_pass` to keep the stored one.
+ * With `smtp_auth: false` there is no user or password, and `smtp_from` is
+ * required.
+ */
 export interface EmailConfigInput {
   smtp_host: string;
   smtp_port: number;
-  smtp_user: string;
+  smtp_user?: string;
+  smtp_auth?: boolean;
   smtp_pass?: string;
   smtp_from?: string;
   notification_email: string;

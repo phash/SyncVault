@@ -506,10 +506,10 @@
       "empty": "Noch keine Backups vorhanden.",
       "restoreBtn": "Wiederherstellen",
       "restoring": "Wird wiederhergestellt …",
-      "restored": "Wiederhergestellt. Die App lädt neu.",
+      "restored": "Wiederhergestellt. Die App lädt neu. Falls E-Mail-Benachrichtigungen eingerichtet sind: das SMTP-Passwort unter „Benachrichtigungen“ neu eintragen.",
       "restoreError": "Wiederherstellung fehlgeschlagen",
       "restoreConfirm": "Aktuelle Konfiguration durch dieses Backup ersetzen? Die bisherige DB wird zur Sicherheit umbenannt.",
-      "keyringNote": "Hinweis: Im OS-Schlüsselbund gespeicherte Geheimnisse (z. B. KI-API-Schlüssel) sind NICHT Teil dieses Backups.",
+      "keyringNote": "Hinweis: Passwörter und Schlüssel (SMTP-Passwort, KI-API-Schlüssel) sind NICHT Teil dieses Backups. Nach einer Wiederherstellung müssen sie neu eingetragen werden.",
       "restoreBlockedRunning": "Wiederherstellen ist gesperrt, solange Jobs laufen.",
       "restoreServiceMode": "SyncVault läuft als Windows-Dienst – Wiederherstellen ist hier nicht möglich. Ein Administrator stellt die Sicherung mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist."
     },
@@ -557,7 +557,14 @@
     "testEmailFailed": "Test-E-Mail fehlgeschlagen: {{error}}",
     "restartWhileRunning": "Gerade laufen Synchronisierungen. Ein Neustart beendet sie (Herunterfahren-Jobs laufen noch). Trotzdem neu starten?",
     "testEmailRateLimited": "Zu viele Test-E-Mails in kurzer Zeit. Bitte eine Minute warten und erneut versuchen.",
-    "testEmailUnreachable": "Der SMTP-Server ist nicht erreichbar. Bitte Server und Port prüfen und ob die Firewall die Verbindung zulässt."
+    "testEmailUnreachable": "Der SMTP-Server ist nicht erreichbar. Bitte Server und Port prüfen und ob die Firewall die Verbindung zulässt.",
+    "smtpAuth": "Server verlangt Anmeldung",
+    "smtpAuthHint": "Ausschalten für einen internen Relay-Server, der E-Mails ohne Benutzer und Passwort annimmt.",
+    "smtpFrom": "Absenderadresse",
+    "smtpFromHint": "Optional. Leer lassen: Die E-Mails gehen mit dem SMTP-Benutzer als Absender raus.",
+    "smtpFromRequiredHint": "Ohne Anmeldung nötig: Mit dieser Adresse gehen die Benachrichtigungen raus.",
+    "emailIncompleteRelay": "Für den Versand ohne Anmeldung bitte Server, Port, Absenderadresse und Empfänger ausfüllen.",
+    "smtpPasswordMissing": "Das SMTP-Passwort fehlt (zum Beispiel nach einer Wiederherstellung). Bis es wieder eingetragen und gespeichert ist, werden keine Benachrichtigungen versendet."
   },
   "compareView": {
     "title": "Vergleichsansicht",

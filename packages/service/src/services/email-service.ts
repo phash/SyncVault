@@ -47,6 +47,36 @@ export interface EmailConfig {
   smtp_from: string;
   notification_email: string;
   smtp_secure?: boolean;
+  /**
+   * `false`: the server takes mail without login (an internal relay). Then
+   * `smtp_user`/`smtp_pass` are empty and `smtp_from` must be stored.
+   * Missing means login, as before (review 2026-11-12 #75).
+   */
+  smtp_auth?: boolean;
+}
+
+/**
+ * What `GET /api/settings/email` shows: every stored non-secret field, also
+ * when the config is not complete — a restored backup has no password, and
+ * answering `null` then showed the alerts as switched off (#72).
+ */
+export interface EmailSettingsView {
+  smtp_host: string;
+  smtp_port?: number;
+  smtp_user: string;
+  /** `***` when a password is stored, `''` otherwise — never the secret. */
+  smtp_pass: string;
+  /** The From address mail goes out with (the stored one, else the user). */
+  smtp_from: string;
+  /** True only when a From address is stored; the fallback is not (#74). */
+  smtp_from_stored: boolean;
+  notification_email: string;
+  smtp_secure?: boolean;
+  smtp_auth: boolean;
+  /** Login is on and no password is stored: no mail goes out. */
+  passwordMissing: boolean;
+  /** Everything needed to send is stored. */
+  complete: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -178,6 +208,9 @@ export const EMAIL_ENABLED_KEY = 'notification_email_enabled';
 /** Which finished runs produce a mail (see {@link EmailNotificationMode}). */
 export const EMAIL_MODE_KEY = 'notification_email_mode';
 
+/** `'false'`: the SMTP server takes mail without login (#75). Missing = login. */
+export const SMTP_AUTH_KEY = 'smtp_auth';
+
 /**
  * `failures` (default): only runs that need the user's attention — errors
  * and Warning runs (something was skipped or left unresolved). `all`: every
@@ -208,12 +241,17 @@ export class EmailService {
   getConfig(): EmailConfig | null {
     const host = this.settings.get('smtp_host');
     const portStr = this.settings.get('smtp_port');
+    const auth = this.settings.get(SMTP_AUTH_KEY) !== 'false';
     const user = this.settings.get('smtp_user');
     const pass = this.settings.get('smtp_pass');
-    const from = this.settings.get('smtp_from') ?? user;
+    // Without login there is no user to fall back to: the From is stored.
+    const from = this.settings.get('smtp_from') ?? (auth ? user : null);
     const notificationEmail = this.settings.get('notification_email');
 
-    if (!host || !portStr || !user || !pass || !from || !notificationEmail) {
+    if (!host || !portStr || !from || !notificationEmail) {
+      return null;
+    }
+    if (auth && (!user || !pass)) {
       return null;
     }
 
@@ -226,13 +264,46 @@ export class EmailService {
     const config: EmailConfig = {
       smtp_host: host,
       smtp_port: port,
-      smtp_user: user,
-      smtp_pass: pass,
+      smtp_user: auth ? (user ?? '') : '',
+      smtp_pass: auth ? (pass ?? '') : '',
       smtp_from: from,
       notification_email: notificationEmail,
     };
     if (secureStr !== null) config.smtp_secure = secureStr === 'true';
+    if (!auth) config.smtp_auth = false;
     return config;
+  }
+
+  /**
+   * The stored settings for the settings page, or null while nothing is
+   * stored at all. Never carries the password (#72, #74).
+   */
+  getSettingsView(): EmailSettingsView | null {
+    const s = this.settings;
+    const host = s.get('smtp_host');
+    const user = s.get('smtp_user');
+    const storedFrom = s.get('smtp_from');
+    const recipient = s.get('notification_email');
+    if (!host && !user && !storedFrom && !recipient) return null;
+
+    const auth = s.get(SMTP_AUTH_KEY) !== 'false';
+    const passStored = (s.get('smtp_pass') ?? '') !== '';
+    const port = parseInt(s.get('smtp_port') ?? '', 10);
+    const secureStr = s.get('smtp_secure');
+    const view: EmailSettingsView = {
+      smtp_host: host ?? '',
+      smtp_user: user ?? '',
+      smtp_pass: passStored ? '***' : '',
+      smtp_from: storedFrom ?? (auth ? (user ?? '') : ''),
+      smtp_from_stored: storedFrom !== null,
+      notification_email: recipient ?? '',
+      smtp_auth: auth,
+      passwordMissing: auth && !passStored,
+      complete: this.getConfig() !== null,
+    };
+    if (!isNaN(port)) view.smtp_port = port;
+    if (secureStr !== null) view.smtp_secure = secureStr === 'true';
+    return view;
   }
 
   /** Whether job/workflow notifications should be sent at all. Off by default. */
@@ -275,6 +346,7 @@ export class EmailService {
       this.settings.set('notification_email', config.notification_email);
     if (config.smtp_secure !== undefined)
       this.settings.set('smtp_secure', String(config.smtp_secure));
+    if (config.smtp_auth !== undefined) this.settings.set(SMTP_AUTH_KEY, String(config.smtp_auth));
   }
 
   /**
@@ -298,10 +370,10 @@ export class EmailService {
       greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
       dnsTimeout: SMTP_DNS_TIMEOUT_MS,
       socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
-      auth: {
-        user: config.smtp_user,
-        pass: config.smtp_pass,
-      },
+      // A relay without login gets no AUTH at all (#75). TLS stays required.
+      ...(config.smtp_auth === false
+        ? {}
+        : { auth: { user: config.smtp_user, pass: config.smtp_pass } }),
       tls: {
         rejectUnauthorized: true,
       },

@@ -160,6 +160,49 @@ describe('EmailService', () => {
     });
   });
 
+  // Review 2026-11-12 #75: an internal relay that takes mail without login.
+  describe('relay without login (#75)', () => {
+    async function lastTransportOptions(): Promise<Record<string, unknown>> {
+      const nodemailer = (await import('nodemailer')).default;
+      const calls = vi.mocked(nodemailer.createTransport).mock.calls;
+      return calls[calls.length - 1]?.[0] as Record<string, unknown>;
+    }
+
+    it('builds a config without user and password and sends without AUTH, TLS still required', async () => {
+      const s = app.repos.settings;
+      s.set('smtp_host', 'relay.firma.local');
+      s.set('smtp_port', '25');
+      s.set('smtp_auth', 'false');
+      s.set('smtp_from', 'backup@firma.de');
+      s.set('notification_email', 'it@firma.de');
+      expect(emailService.getConfig()).toMatchObject({
+        smtp_auth: false,
+        smtp_from: 'backup@firma.de',
+      });
+      await emailService.sendTestEmail();
+      const opts = await lastTransportOptions();
+      expect(opts).not.toHaveProperty('auth');
+      expect(opts['requireTLS']).toBe(true);
+      expect(opts['tls']).toEqual({ rejectUnauthorized: true });
+    });
+
+    it('needs a stored From address without login', () => {
+      const s = app.repos.settings;
+      s.set('smtp_host', 'relay.firma.local');
+      s.set('smtp_port', '25');
+      s.set('smtp_auth', 'false');
+      s.set('smtp_user', 'someone@firma.de');
+      s.set('notification_email', 'it@firma.de');
+      expect(emailService.getConfig()).toBeNull();
+    });
+
+    it('still needs the password with login', () => {
+      emailService.updateConfig({ ...testConfig });
+      app.repos.settings.delete('smtp_pass');
+      expect(emailService.getConfig()).toBeNull();
+    });
+  });
+
   describe('enable flag', () => {
     it('is off by default and follows setEnabled', () => {
       expect(emailService.isEnabled()).toBe(false);

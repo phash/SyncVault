@@ -1044,6 +1044,155 @@ describe('SettingsPage', () => {
     });
   });
 
+  describe('e-mail settings after a restore, From and relay (#72, #74, #75)', () => {
+    function putBody(fetchMock: ReturnType<typeof vi.fn>): Record<string, unknown> {
+      const put = callsTo(fetchMock, '/api/settings/email', 'PUT')[0]![1] as RequestInit;
+      return JSON.parse(bodyText(put.body)) as Record<string, unknown>;
+    }
+
+    async function openNotifications(): Promise<void> {
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+    }
+
+    // #72: a restored backup has no SMTP password; the alerts are still on.
+    it('shows restored alerts as on, with the fields, and says the password is missing', async () => {
+      stubRoutes((url) =>
+        url.endsWith('/api/settings/email')
+          ? {
+              data: {
+                enabled: true,
+                smtp_host: 'mail.x.de',
+                smtp_port: 587,
+                smtp_user: 'u@x.de',
+                smtp_pass: '',
+                smtp_from: 'u@x.de',
+                smtp_from_stored: false,
+                notification_email: 'a@x.de',
+                smtp_auth: true,
+                passwordMissing: true,
+                complete: false,
+              },
+            }
+          : {},
+      );
+      await openNotifications();
+      expect(await screen.findByLabelText(/SMTP-Host/i)).toHaveValue('mail.x.de');
+      expect(screen.getByRole('checkbox', { name: /E-Mail-Benachrichtigungen/i })).toBeChecked();
+      expect(screen.getByTestId('smtp-password-missing')).toHaveTextContent(/Passwort fehlt/);
+      expect(screen.queryByTestId('smtp-password-stored')).not.toBeInTheDocument();
+    });
+
+    const derived = {
+      data: {
+        enabled: true,
+        smtp_host: 'mail.x.de',
+        smtp_port: 587,
+        smtp_user: 'a@x.de',
+        smtp_pass: '***',
+        smtp_from: 'a@x.de',
+        smtp_from_stored: false,
+        notification_email: 'it@x.de',
+        smtp_auth: true,
+        passwordMissing: false,
+        complete: true,
+      },
+    };
+
+    // #74: the From the service derives from the user is not sent back.
+    it('does not send a derived From address back when the account changes', async () => {
+      const fetchMock = stubRoutes((url) => (url.endsWith('/api/settings/email') ? derived : {}));
+      await openNotifications();
+      fireEvent.change(await screen.findByLabelText(/SMTP-Benutzer/i), {
+        target: { value: 'b@x.de' },
+      });
+      fireEvent.change(screen.getByLabelText(/SMTP-Passwort/i), { target: { value: 'pw' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(1),
+      );
+      expect(putBody(fetchMock)).not.toHaveProperty('smtp_from');
+    });
+
+    it('a login that is not an address saves again after a reload', async () => {
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings/email')
+          ? { data: { ...derived.data, smtp_user: 'apikey', smtp_from: 'apikey' } }
+          : {},
+      );
+      await openNotifications();
+      fireEvent.change(await screen.findByLabelText(/Empfänger/i), {
+        target: { value: 'other@x.de' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(1),
+      );
+      expect(putBody(fetchMock)).not.toHaveProperty('smtp_from');
+    });
+
+    it('keeps a really stored From address', async () => {
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings/email')
+          ? {
+              data: { ...derived.data, smtp_from: 'Backup <b@x.de>', smtp_from_stored: true },
+            }
+          : {},
+      );
+      await openNotifications();
+      expect(await screen.findByLabelText(/Absenderadresse/i)).toHaveValue('Backup <b@x.de>');
+      fireEvent.change(screen.getByLabelText(/Empfänger/i), { target: { value: 'o@x.de' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(1),
+      );
+      expect(putBody(fetchMock)).toMatchObject({ smtp_from: 'Backup <b@x.de>' });
+    });
+
+    // #75: an internal relay takes mail without login.
+    it('saves a relay without user and password', async () => {
+      const fetchMock = stubRoutes(() => ({}));
+      await openNotifications();
+      fireEvent.click(screen.getByRole('checkbox', { name: /E-Mail-Benachrichtigungen/i }));
+      fireEvent.click(await screen.findByRole('checkbox', { name: /verlangt Anmeldung/i }));
+      expect(screen.queryByLabelText(/SMTP-Passwort/i)).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText(/SMTP-Host/i), { target: { value: 'relay.local' } });
+      fireEvent.change(screen.getByLabelText(/SMTP-Port/i), { target: { value: '25' } });
+      fireEvent.change(screen.getByLabelText(/Absenderadresse/i), {
+        target: { value: 'backup@x.de' },
+      });
+      fireEvent.change(screen.getByLabelText(/Empfänger/i), { target: { value: 'it@x.de' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(1),
+      );
+      const body = putBody(fetchMock);
+      expect(body).toMatchObject({
+        smtp_auth: false,
+        smtp_host: 'relay.local',
+        smtp_port: 25,
+        smtp_from: 'backup@x.de',
+      });
+      expect(body).not.toHaveProperty('smtp_user');
+      expect(body).not.toHaveProperty('smtp_pass');
+    });
+
+    it('a relay without a From address is incomplete', async () => {
+      const fetchMock = stubRoutes(() => ({}));
+      await openNotifications();
+      fireEvent.click(screen.getByRole('checkbox', { name: /E-Mail-Benachrichtigungen/i }));
+      fireEvent.click(await screen.findByRole('checkbox', { name: /verlangt Anmeldung/i }));
+      fireEvent.change(screen.getByLabelText(/SMTP-Host/i), { target: { value: 'relay.local' } });
+      fireEvent.change(screen.getByLabelText(/Empfänger/i), { target: { value: 'it@x.de' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      expect(
+        await screen.findByText(/Absenderadresse/, { selector: '[role="status"]' }),
+      ).toBeInTheDocument();
+      expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(0);
+    });
+  });
+
   describe('AI provider key (SECRET_REQUIRED)', () => {
     it('asks to re-enter the key when the endpoint changed without one, and focuses the field', async () => {
       stubRoutes((url, init) => {

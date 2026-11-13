@@ -506,10 +506,10 @@
       "empty": "No backups yet.",
       "restoreBtn": "Restore",
       "restoring": "Restoring …",
-      "restored": "Restored. The app will reload.",
+      "restored": "Restored. The app will reload. If e-mail notifications are set up, enter the SMTP password again under “Notifications”.",
       "restoreError": "Restore failed",
       "restoreConfirm": "Replace the current configuration with this backup? The current DB is renamed aside for safety.",
-      "keyringNote": "Note: Secrets stored in the OS keyring (e.g. AI API keys) are NOT part of this backup.",
+      "keyringNote": "Note: Passwords and keys (SMTP password, AI API keys) are NOT part of this backup. After a restore they have to be entered again.",
       "restoreBlockedRunning": "Restore is locked while jobs are running.",
       "restoreServiceMode": "SyncVault runs as a Windows service – restoring is not possible here. An administrator restores the backup with \"syncvault restore <backup> --service\" while the service is stopped."
     },
@@ -557,7 +557,14 @@
     "testEmailFailed": "Test e-mail failed: {{error}}",
     "restartWhileRunning": "Syncs are running right now. A restart ends them (shutdown jobs still run). Restart anyway?",
     "testEmailRateLimited": "Too many test e-mails in a short time. Please wait a minute and try again.",
-    "testEmailUnreachable": "The SMTP server cannot be reached. Please check the server and port, and whether the firewall allows the connection."
+    "testEmailUnreachable": "The SMTP server cannot be reached. Please check the server and port, and whether the firewall allows the connection.",
+    "smtpAuth": "Server requires login",
+    "smtpAuthHint": "Turn off for an internal relay server that accepts mail without user and password.",
+    "smtpFrom": "Sender address",
+    "smtpFromHint": "Optional. Leave empty to send with the SMTP user as sender.",
+    "smtpFromRequiredHint": "Required without login: notifications are sent from this address.",
+    "emailIncompleteRelay": "To send without login, please fill in server, port, sender address and recipient.",
+    "smtpPasswordMissing": "The SMTP password is missing (for example after a restore). No notifications are sent until it is entered and saved again."
   },
   "compareView": {
     "title": "Compare View",

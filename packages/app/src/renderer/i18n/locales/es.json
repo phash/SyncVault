@@ -506,10 +506,10 @@
       "empty": "Aún no hay copias.",
       "restoreBtn": "Restaurar",
       "restoring": "Restaurando …",
-      "restored": "Restaurado. La aplicación se recargará.",
+      "restored": "Restaurado. La aplicación se recargará. Si las notificaciones por correo están configuradas, vuelva a introducir la contraseña SMTP en «Notificaciones».",
       "restoreError": "Error al restaurar",
       "restoreConfirm": "¿Reemplazar la configuración actual por esta copia? La base actual se renombra por seguridad.",
-      "keyringNote": "Nota: los secretos del llavero del sistema (p. ej. claves API de IA) NO forman parte de esta copia.",
+      "keyringNote": "Nota: las contraseñas y claves (contraseña SMTP, claves API de IA) NO forman parte de esta copia. Tras una restauración hay que volver a introducirlas.",
       "restoreBlockedRunning": "La restauración está bloqueada mientras haya trabajos en ejecución.",
       "restoreServiceMode": "SyncVault se ejecuta como servicio de Windows: aquí no se puede restaurar. Un administrador restaura la copia con \"syncvault restore <backup> --service\" mientras el servicio está detenido."
     },
@@ -557,7 +557,14 @@
     "testEmailFailed": "Falló el correo de prueba: {{error}}",
     "restartWhileRunning": "Hay sincronizaciones en curso. Reiniciar las detiene (las tareas de apagado se ejecutan igualmente). ¿Reiniciar de todos modos?",
     "testEmailRateLimited": "Demasiados correos de prueba en poco tiempo. Espere un minuto y vuelva a intentarlo.",
-    "testEmailUnreachable": "No se puede acceder al servidor SMTP. Compruebe el servidor y el puerto, y si el cortafuegos permite la conexión."
+    "testEmailUnreachable": "No se puede acceder al servidor SMTP. Compruebe el servidor y el puerto, y si el cortafuegos permite la conexión.",
+    "smtpAuth": "El servidor requiere inicio de sesión",
+    "smtpAuthHint": "Desactívelo para un servidor de retransmisión interno que acepta correo sin usuario ni contraseña.",
+    "smtpFrom": "Dirección del remitente",
+    "smtpFromHint": "Opcional. Déjelo vacío para enviar con el usuario SMTP como remitente.",
+    "smtpFromRequiredHint": "Obligatorio sin inicio de sesión: las notificaciones se envían desde esta dirección.",
+    "emailIncompleteRelay": "Para enviar sin inicio de sesión, rellene servidor, puerto, dirección del remitente y destinatario.",
+    "smtpPasswordMissing": "Falta la contraseña SMTP (por ejemplo, tras una restauración). No se envían notificaciones hasta que se vuelva a introducir y guardar."
   },
   "compareView": {
     "title": "Vista de comparación",

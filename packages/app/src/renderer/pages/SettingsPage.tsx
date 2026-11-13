@@ -148,8 +148,18 @@ export function SettingsPage(): React.JSX.Element {
   const [smtpPassword, setSmtpPassword] = useState('');
   const [smtpPassStored, setSmtpPassStored] = useState(false);
   const [emailRecipient, setEmailRecipient] = useState('');
-  /** Fields the PUT must send back unchanged (the route clears an omitted `smtp_from`). */
-  const [emailExtra, setEmailExtra] = useState<{ smtp_from?: string; smtp_secure?: boolean }>({});
+  /** Fields the PUT must send back unchanged. */
+  const [emailExtra, setEmailExtra] = useState<{ smtp_secure?: boolean }>({});
+  /**
+   * The STORED From address only (#74): the service fills a missing one with
+   * the SMTP user, and sending that back stored it for good. Empty = the
+   * user is the sender. The route clears a From the PUT leaves out.
+   */
+  const [smtpFrom, setSmtpFrom] = useState('');
+  /** `false`: an internal relay that takes mail without login (#75). */
+  const [smtpAuth, setSmtpAuth] = useState(true);
+  /** Login is on and no password is stored, e.g. after a restore (#72). */
+  const [smtpPassMissing, setSmtpPassMissing] = useState(false);
   const [emailDirty, setEmailDirty] = useState(false);
   const [emailLoadFailed, setEmailLoadFailed] = useState(false);
   const [emailTest, setEmailTest] = useState<EmailTestState>({ state: 'idle' });
@@ -261,11 +271,13 @@ export function SettingsPage(): React.JSX.Element {
           if (typeof email.smtp_port === 'number') setSmtpPort(String(email.smtp_port));
           setSmtpUser(email.smtp_user ?? '');
           setSmtpPassStored(typeof email.smtp_pass === 'string' && email.smtp_pass.length > 0);
+          setSmtpPassMissing(email.passwordMissing === true);
+          setSmtpAuth(email.smtp_auth !== false);
+          setSmtpFrom(email.smtp_from_stored === true ? (email.smtp_from ?? '') : '');
           setEmailRecipient(email.notification_email ?? '');
-          setEmailExtra({
-            ...(email.smtp_from ? { smtp_from: email.smtp_from } : {}),
-            ...(typeof email.smtp_secure === 'boolean' ? { smtp_secure: email.smtp_secure } : {}),
-          });
+          setEmailExtra(
+            typeof email.smtp_secure === 'boolean' ? { smtp_secure: email.smtp_secure } : {},
+          );
         }
         setSmtpPassword('');
         setEmailDirty(false);
@@ -379,34 +391,37 @@ export function SettingsPage(): React.JSX.Element {
     if (!emailDirty) return null;
     const host = smtpHost.trim();
     const user = smtpUser.trim();
+    const from = smtpFrom.trim();
     const recipient = emailRecipient.trim();
     const port = Number(smtpPort);
     // Nothing configured and the switch is off → nothing to store.
-    if (!enableEmail && !host && !user && !recipient && !smtpPassStored) {
+    if (!enableEmail && !host && !user && !from && !recipient && !smtpPassStored) {
       setEmailDirty(false);
       return null;
     }
-    if (
-      !host ||
-      !user ||
-      !recipient ||
-      !Number.isInteger(port) ||
-      port < 1 ||
-      port > 65535 ||
-      (!smtpPassStored && !smtpPassword)
-    ) {
+    const portOk = Number.isInteger(port) && port >= 1 && port <= 65535;
+    if (!smtpAuth) {
+      // #75: a relay without login sends From a named address.
+      if (!host || !recipient || !from || !portOk) return t('settings.emailIncompleteRelay');
+    } else if (!host || !user || !recipient || !portOk || (!smtpPassStored && !smtpPassword)) {
       return t('settings.emailIncomplete');
     }
-    const body: EmailConfigInput = {
+    const common = {
       smtp_host: host,
       smtp_port: port,
-      smtp_user: user,
       notification_email: recipient,
       enabled: enableEmail,
       mode: emailMode,
       ...emailExtra,
-      ...(smtpPassword ? { smtp_pass: smtpPassword } : {}),
     };
+    const body: EmailConfigInput = smtpAuth
+      ? {
+          ...common,
+          smtp_user: user,
+          ...(from ? { smtp_from: from } : {}),
+          ...(smtpPassword ? { smtp_pass: smtpPassword } : {}),
+        }
+      : { ...common, smtp_auth: false, smtp_from: from };
     try {
       await api.saveEmailConfig(body);
     } catch (err) {
@@ -418,7 +433,14 @@ export function SettingsPage(): React.JSX.Element {
       }
       return t('settings.emailSaveError');
     }
-    if (smtpPassword) setSmtpPassStored(true);
+    if (!smtpAuth) {
+      // The route drops a stored login when it is switched off.
+      setSmtpPassStored(false);
+      setSmtpPassMissing(false);
+    } else if (smtpPassword) {
+      setSmtpPassStored(true);
+      setSmtpPassMissing(false);
+    }
     setSmtpPassword('');
     setEmailDirty(false);
     return null;
@@ -430,6 +452,8 @@ export function SettingsPage(): React.JSX.Element {
     smtpHost,
     smtpPort,
     smtpUser,
+    smtpFrom,
+    smtpAuth,
     smtpPassword,
     smtpPassStored,
     emailRecipient,
@@ -939,6 +963,16 @@ export function SettingsPage(): React.JSX.Element {
                 <span>{t('settings.enableEmail')}</span>
               </label>
               <p className="sv-help-text">{t('settings.enableEmailHint')}</p>
+              {enableEmail && smtpAuth && smtpPassMissing && (
+                <p
+                  className="sv-status-message sv-status-message--warning"
+                  role="alert"
+                  data-testid="smtp-password-missing"
+                >
+                  <span aria-hidden="true">⚠ </span>
+                  {t('settings.smtpPasswordMissing')}
+                </p>
+              )}
             </div>
 
             {enableEmail && (
@@ -1003,48 +1037,93 @@ export function SettingsPage(): React.JSX.Element {
                   </div>
                 </div>
 
-                <div className="sv-form-row">
-                  <div className="sv-form-group sv-form-group--grow">
-                    <label htmlFor="smtp-user" className="sv-label">
-                      {t('settings.smtpUser')}
-                    </label>
+                <div className="sv-form-group">
+                  <label className="sv-checkbox-label">
                     <input
-                      id="smtp-user"
-                      type="text"
-                      className="sv-input"
-                      value={smtpUser}
-                      onChange={(e) => editEmail(setSmtpUser)(e.target.value)}
-                      autoComplete="username"
+                      type="checkbox"
+                      checked={smtpAuth}
+                      aria-describedby="smtp-auth-hint"
+                      onChange={(e) => editEmail(setSmtpAuth)(e.target.checked)}
                     />
-                  </div>
-                  <div className="sv-form-group sv-form-group--grow">
-                    <label htmlFor="smtp-password" className="sv-label">
-                      {t('settings.smtpPassword')}
-                    </label>
-                    {/* APP-9: write-only. The stored secret never reaches the
+                    <span>{t('settings.smtpAuth')}</span>
+                  </label>
+                  <p id="smtp-auth-hint" className="sv-help-text">
+                    {t('settings.smtpAuthHint')}
+                  </p>
+                </div>
+
+                {smtpAuth && (
+                  <div className="sv-form-row">
+                    <div className="sv-form-group sv-form-group--grow">
+                      <label htmlFor="smtp-user" className="sv-label">
+                        {t('settings.smtpUser')}
+                      </label>
+                      <input
+                        id="smtp-user"
+                        type="text"
+                        className="sv-input"
+                        value={smtpUser}
+                        onChange={(e) => {
+                          // #74: a From that only repeated the old login (the
+                          // service used to store its own fallback) follows
+                          // the new one instead of staying behind.
+                          if (smtpFrom.trim() !== '' && smtpFrom.trim() === smtpUser.trim()) {
+                            setSmtpFrom('');
+                          }
+                          editEmail(setSmtpUser)(e.target.value);
+                        }}
+                        autoComplete="username"
+                      />
+                    </div>
+                    <div className="sv-form-group sv-form-group--grow">
+                      <label htmlFor="smtp-password" className="sv-label">
+                        {t('settings.smtpPassword')}
+                      </label>
+                      {/* APP-9: write-only. The stored secret never reaches the
                         renderer; the field only says that one is stored. */}
-                    <input
-                      id="smtp-password"
-                      type="password"
-                      className="sv-input"
-                      value={smtpPassword}
-                      onChange={(e) => editEmail(setSmtpPassword)(e.target.value)}
-                      autoComplete="new-password"
-                      placeholder={
-                        smtpPassStored ? t('settings.smtpPasswordStoredPlaceholder') : ''
-                      }
-                      aria-describedby={smtpPassStored ? 'smtp-password-stored' : undefined}
-                    />
-                    {smtpPassStored && (
-                      <p
-                        id="smtp-password-stored"
-                        className="sv-help-text"
-                        data-testid="smtp-password-stored"
-                      >
-                        {t('settings.smtpPasswordStored')}
-                      </p>
-                    )}
+                      <input
+                        id="smtp-password"
+                        type="password"
+                        className="sv-input"
+                        value={smtpPassword}
+                        onChange={(e) => editEmail(setSmtpPassword)(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder={
+                          smtpPassStored ? t('settings.smtpPasswordStoredPlaceholder') : ''
+                        }
+                        aria-describedby={smtpPassStored ? 'smtp-password-stored' : undefined}
+                      />
+                      {smtpPassStored && (
+                        <p
+                          id="smtp-password-stored"
+                          className="sv-help-text"
+                          data-testid="smtp-password-stored"
+                        >
+                          {t('settings.smtpPasswordStored')}
+                        </p>
+                      )}
+                    </div>
                   </div>
+                )}
+
+                <div className="sv-form-group">
+                  <label htmlFor="smtp-from" className="sv-label">
+                    {t('settings.smtpFrom')}
+                  </label>
+                  <input
+                    id="smtp-from"
+                    type="text"
+                    className="sv-input"
+                    style={{ maxWidth: 320 }}
+                    value={smtpFrom}
+                    onChange={(e) => editEmail(setSmtpFrom)(e.target.value)}
+                    placeholder={smtpAuth && smtpUser ? smtpUser : 'backup@example.com'}
+                    aria-describedby="smtp-from-hint"
+                    aria-required={!smtpAuth}
+                  />
+                  <p id="smtp-from-hint" className="sv-help-text">
+                    {smtpAuth ? t('settings.smtpFromHint') : t('settings.smtpFromRequiredHint')}
+                  </p>
                 </div>
 
                 <div className="sv-form-group">

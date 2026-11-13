@@ -8,6 +8,7 @@ import { EmailError } from '@syncvault/core';
 import {
   EmailService,
   EMAIL_NOTIFICATION_MODES,
+  SMTP_AUTH_KEY,
   SmtpSendError,
 } from '../services/email-service.js';
 import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
@@ -27,36 +28,63 @@ const SMTP_FROM_NAMED = new RegExp(
   String.raw`^(?:[^\s<>()",;:\\@\[\]][^<>()",;:\\@\[\]]*|"[^"<>();:\\@\[\]]+") <${SMTP_FROM_ADDR}>$`,
 );
 
-const UpdateEmailConfigSchema = z.object({
-  smtp_host: z.string().min(1),
-  smtp_port: z.number().int().min(1).max(65535),
-  smtp_user: z.string().min(1),
-  // Optional: omitted means "keep the stored password" — allowed only while
-  // the server it is sent to stays the same (see the handler).
-  smtp_pass: z.string().min(1).optional(),
-  // EMAIL-FROM-1: validate the From address at the boundary (it is handed to
-  // nodemailer at send time, where a malformed value would otherwise surface
-  // only on the next real job-completion email). Accept a bare address or the
-  // "Display Name <addr@host>" form.
-  // Optional: defaults to `smtp_user` (EmailService.getConfig).
-  // The WHOLE value is matched, display name included: it must name exactly
-  // one mailbox. A display name with "@", quotes, comments, "," or ";" is
-  // refused — nodemailer's addressparser read such text as extra addresses
-  // (GHSA-8c8m-p3m8-cjg8, GHSA-m943-m63m-w62w, GHSA-85x2-q946-cp5h).
-  smtp_from: z
-    .string()
-    .min(1)
-    .refine((v) => SMTP_FROM_BARE.test(v) || SMTP_FROM_NAMED.test(v), {
-      message: 'smtp_from must be a valid email address (optionally "Name <email>")',
-    })
-    .optional(),
-  notification_email: z.string().email(),
-  smtp_secure: z.boolean().optional(),
-  /** Send job/workflow completion + failure notifications. */
-  enabled: z.boolean().optional(),
-  /** Which finished runs are mailed: problems only (default) or all. */
-  mode: z.enum(EMAIL_NOTIFICATION_MODES).optional(),
-});
+const UpdateEmailConfigSchema = z
+  .object({
+    smtp_host: z.string().min(1),
+    smtp_port: z.number().int().min(1).max(65535),
+    // Required with login (see the refinement below); a relay without login
+    // has none (review 2026-11-12 #75).
+    smtp_user: z.string().optional(),
+    /** `false`: the server takes mail without login. Omitted means login. */
+    smtp_auth: z.boolean().optional(),
+    // Optional: omitted means "keep the stored password" — allowed only while
+    // the server it is sent to stays the same (see the handler).
+    smtp_pass: z.string().min(1).optional(),
+    // EMAIL-FROM-1: validate the From address at the boundary (it is handed to
+    // nodemailer at send time, where a malformed value would otherwise surface
+    // only on the next real job-completion email). Accept a bare address or the
+    // "Display Name <addr@host>" form.
+    // Optional: defaults to `smtp_user` (EmailService.getConfig).
+    // The WHOLE value is matched, display name included: it must name exactly
+    // one mailbox. A display name with "@", quotes, comments, "," or ";" is
+    // refused — nodemailer's addressparser read such text as extra addresses
+    // (GHSA-8c8m-p3m8-cjg8, GHSA-m943-m63m-w62w, GHSA-85x2-q946-cp5h).
+    smtp_from: z
+      .string()
+      .min(1)
+      .refine((v) => SMTP_FROM_BARE.test(v) || SMTP_FROM_NAMED.test(v), {
+        message: 'smtp_from must be a valid email address (optionally "Name <email>")',
+      })
+      .optional(),
+    notification_email: z.string().email(),
+    smtp_secure: z.boolean().optional(),
+    /** Send job/workflow completion + failure notifications. */
+    enabled: z.boolean().optional(),
+    /** Which finished runs are mailed: problems only (default) or all. */
+    mode: z.enum(EMAIL_NOTIFICATION_MODES).optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.smtp_auth === false) {
+      // Without login, mail goes out From an address that must be named;
+      // a user or password would only be stored to never be used.
+      if (v.smtp_from === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['smtp_from'],
+          message: 'smtp_from is required without login',
+        });
+      }
+      if (v.smtp_pass !== undefined || (v.smtp_user ?? '') !== '') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['smtp_auth'],
+          message: 'no user or password without login',
+        });
+      }
+    } else if ((v.smtp_user ?? '') === '') {
+      ctx.addIssue({ code: 'custom', path: ['smtp_user'], message: 'smtp_user is required' });
+    }
+  });
 
 type UpdateEmailConfigBody = z.infer<typeof UpdateEmailConfigSchema>;
 
@@ -68,11 +96,14 @@ export default function emailRoutes(app: FastifyInstance): void {
   const emailService = new EmailService(app.repos.settings);
 
   // ── GET /settings/email ─────────────────────────────────────────────
+  // Review 2026-11-12 #72: the stored fields are shown also when the config
+  // is incomplete (a restored backup has no password) — `null` only while
+  // nothing is stored at all.
   const redactedWithFlag = (): Record<string, unknown> | null => {
-    const config = emailService.getConfigRedacted();
-    return config === null
+    const view = emailService.getSettingsView();
+    return view === null
       ? null
-      : { ...config, enabled: emailService.isEnabled(), mode: emailService.getMode() };
+      : { ...view, enabled: emailService.isEnabled(), mode: emailService.getMode() };
   };
 
   app.get('/settings/email', async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -96,8 +127,9 @@ export default function emailRoutes(app: FastifyInstance): void {
       // `PUT { smtp_host: 'my-server' }` followed by "send test email" hands
       // the user's SMTP password to whoever runs `my-server`. Changing host,
       // port or user therefore requires the password again.
-      const { enabled, mode, smtp_pass, ...rest } = parsed.data;
-      if (smtp_pass === undefined) {
+      const { enabled, mode, smtp_pass, smtp_auth, ...rest } = parsed.data;
+      const auth = smtp_auth !== false;
+      if (auth && smtp_pass === undefined) {
         const s = app.repos.settings;
         const unchanged =
           s.get('smtp_pass') !== null &&
@@ -112,7 +144,22 @@ export default function emailRoutes(app: FastifyInstance): void {
         }
       }
 
-      emailService.updateConfig(smtp_pass === undefined ? rest : { ...rest, smtp_pass });
+      if (auth) {
+        emailService.updateConfig(smtp_pass === undefined ? rest : { ...rest, smtp_pass });
+        app.repos.settings.delete(SMTP_AUTH_KEY);
+      } else {
+        // #75: no login — a stored user and password would never be used.
+        emailService.updateConfig({
+          smtp_host: rest.smtp_host,
+          smtp_port: rest.smtp_port,
+          notification_email: rest.notification_email,
+          ...(rest.smtp_from !== undefined ? { smtp_from: rest.smtp_from } : {}),
+          ...(rest.smtp_secure !== undefined ? { smtp_secure: rest.smtp_secure } : {}),
+          smtp_auth: false,
+        });
+        app.repos.settings.delete('smtp_user');
+        app.repos.settings.delete('smtp_pass');
+      }
       if (rest.smtp_from === undefined) app.repos.settings.delete('smtp_from');
       if (enabled !== undefined) emailService.setEnabled(enabled);
       if (mode !== undefined) emailService.setMode(mode);

@@ -314,6 +314,123 @@ describe('Email Routes', () => {
     });
   });
 
+  // ── Review 2026-11-12 #72: a restored backup has no SMTP password ────
+  describe('GET /api/settings/email after a restore without the password (#72)', () => {
+    function seedWithoutPassword(): void {
+      const s = app.repos.settings;
+      s.set('smtp_host', 'mail.example.com');
+      s.set('smtp_port', '587');
+      s.set('smtp_user', 'user@example.com');
+      s.set('notification_email', 'admin@example.com');
+      s.set('notification_email_enabled', 'true');
+    }
+
+    it('reports the stored fields, the switch and that the password is missing', async () => {
+      seedWithoutPassword();
+      const res = await app.inject({ method: 'GET', url: '/api/settings/email' });
+      const data = res.json<{ data: Record<string, unknown> }>().data;
+      expect(data).toMatchObject({
+        enabled: true,
+        smtp_host: 'mail.example.com',
+        smtp_user: 'user@example.com',
+        notification_email: 'admin@example.com',
+        passwordMissing: true,
+        complete: false,
+      });
+      expect(data['smtp_pass']).toBe('');
+    });
+
+    it('reports a stored password as *** and passwordMissing false', async () => {
+      await app.inject({ method: 'PUT', url: '/api/settings/email', payload: validEmailConfig });
+      const data = (await app.inject({ method: 'GET', url: '/api/settings/email' })).json<{
+        data: Record<string, unknown>;
+      }>().data;
+      expect(data).toMatchObject({ smtp_pass: '***', passwordMissing: false, complete: true });
+    });
+  });
+
+  // ── Review 2026-11-12 #74: the derived From is not a stored From ─────
+  describe('From address fallback (#74)', () => {
+    it('says whether the From address is stored or only derived from the user', async () => {
+      const { smtp_from: _omit, ...withoutFrom } = validEmailConfig;
+      await app.inject({ method: 'PUT', url: '/api/settings/email', payload: withoutFrom });
+      const derived = (await app.inject({ method: 'GET', url: '/api/settings/email' })).json<{
+        data: Record<string, unknown>;
+      }>().data;
+      expect(derived['smtp_from_stored']).toBe(false);
+
+      await app.inject({ method: 'PUT', url: '/api/settings/email', payload: validEmailConfig });
+      const stored = (await app.inject({ method: 'GET', url: '/api/settings/email' })).json<{
+        data: Record<string, unknown>;
+      }>().data;
+      expect(stored).toMatchObject({
+        smtp_from: 'syncvault@example.com',
+        smtp_from_stored: true,
+      });
+    });
+  });
+
+  // ── Review 2026-11-12 #75: a relay without login ─────────────────────
+  describe('SMTP relay without login (#75)', () => {
+    const relay = {
+      smtp_host: 'relay.firma.local',
+      smtp_port: 25,
+      smtp_auth: false,
+      smtp_from: 'backup@firma.de',
+      notification_email: 'it@firma.de',
+    };
+
+    it('stores a relay without user and password and drops a stored login', async () => {
+      await app.inject({ method: 'PUT', url: '/api/settings/email', payload: validEmailConfig });
+      const res = await app.inject({ method: 'PUT', url: '/api/settings/email', payload: relay });
+      expect(res.statusCode).toBe(200);
+      expect(app.repos.settings.get('smtp_pass')).toBeNull();
+      expect(app.repos.settings.get('smtp_user')).toBeNull();
+      expect(app.repos.settings.get('smtp_auth')).toBe('false');
+      expect(res.json<{ data: Record<string, unknown> }>().data).toMatchObject({
+        smtp_auth: false,
+        passwordMissing: false,
+        complete: true,
+      });
+    });
+
+    it('requires a From address without login', async () => {
+      const { smtp_from: _omit, ...noFrom } = relay;
+      const res = await app.inject({ method: 'PUT', url: '/api/settings/email', payload: noFrom });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('refuses a password without login', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...relay, smtp_pass: 'x' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(app.repos.settings.get('smtp_pass')).toBeNull();
+    });
+
+    it('still requires a user and the password with login', async () => {
+      const { smtp_user: _u, ...noUser } = validEmailConfig;
+      expect(
+        (await app.inject({ method: 'PUT', url: '/api/settings/email', payload: noUser }))
+          .statusCode,
+      ).toBe(400);
+      const { smtp_pass: _p, ...noPass } = validEmailConfig;
+      const res = await app.inject({ method: 'PUT', url: '/api/settings/email', payload: noPass });
+      expect(res.json<{ code?: string }>().code).toBe('SECRET_REQUIRED');
+    });
+
+    it('sends the test mail without AUTH', async () => {
+      await app.inject({ method: 'PUT', url: '/api/settings/email', payload: relay });
+      const res = await app.inject({ method: 'POST', url: '/api/settings/test-email' });
+      expect(res.json<{ data: { success: boolean } }>().data.success).toBe(true);
+      expect(mockSendMail).toHaveBeenCalledWith(
+        expect.objectContaining({ from: 'backup@firma.de', to: 'it@firma.de' }),
+      );
+    });
+  });
+
   // ── POST /api/settings/test-email ──────────────────────────────────
 
   describe('POST /api/settings/test-email', () => {
