@@ -498,7 +498,7 @@
       "title": "Backup & Restore",
       "description": "Backs up the SyncVault configuration (jobs, settings, history). A backup is created automatically before every update.",
       "createBtn": "Create backup now",
-      "chooseFolder": "Choose folder …",
+      "chooseFolder": "Export to folder …",
       "creating": "Creating backup …",
       "created": "Backup created: {{dir}}",
       "createError": "Backup failed",
@@ -511,7 +511,10 @@
       "restoreConfirm": "Replace the current configuration with this backup? The current DB is renamed aside for safety.",
       "keyringNote": "Note: Passwords and keys (SMTP password, AI API keys) are NOT part of this backup. After a restore they have to be entered again.",
       "restoreBlockedRunning": "Restore is locked while jobs are running.",
-      "restoreServiceMode": "SyncVault runs as a Windows service – restoring is not possible here. An administrator restores the backup with \"syncvault restore <backup> --service\" while the service is stopped."
+      "restoreServiceMode": "SyncVault runs as a Windows service – restoring is not possible here. An administrator restores the backup with \"syncvault restore <backup> --service\" while the service is stopped.",
+      "restoreFromFolder": "Restore from folder …",
+      "exported": "Backup created: {{dir}}. It is not in the list below – to restore it, choose “Restore from folder …” and select this folder.",
+      "folderNotAllowed": "SyncVault may not write to this folder. Please choose another folder or allow it under “Folders & access”."
     },
     "paths": {
       "tab": "Folders & access",

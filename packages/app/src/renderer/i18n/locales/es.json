@@ -498,7 +498,7 @@
       "title": "Copia de seguridad y restauración",
       "description": "Realiza una copia de la configuración de SyncVault (trabajos, ajustes, historial). Se crea una copia automáticamente antes de cada actualización.",
       "createBtn": "Crear copia ahora",
-      "chooseFolder": "Elegir carpeta …",
+      "chooseFolder": "Exportar a una carpeta …",
       "creating": "Creando copia …",
       "created": "Copia creada: {{dir}}",
       "createError": "Error al crear la copia",
@@ -511,7 +511,10 @@
       "restoreConfirm": "¿Reemplazar la configuración actual por esta copia? La base actual se renombra por seguridad.",
       "keyringNote": "Nota: las contraseñas y claves (contraseña SMTP, claves API de IA) NO forman parte de esta copia. Tras una restauración hay que volver a introducirlas.",
       "restoreBlockedRunning": "La restauración está bloqueada mientras haya trabajos en ejecución.",
-      "restoreServiceMode": "SyncVault se ejecuta como servicio de Windows: aquí no se puede restaurar. Un administrador restaura la copia con \"syncvault restore <backup> --service\" mientras el servicio está detenido."
+      "restoreServiceMode": "SyncVault se ejecuta como servicio de Windows: aquí no se puede restaurar. Un administrador restaura la copia con \"syncvault restore <backup> --service\" mientras el servicio está detenido.",
+      "restoreFromFolder": "Restaurar desde una carpeta …",
+      "exported": "Copia creada: {{dir}}. No aparece en la lista de abajo; para restaurarla, elija «Restaurar desde una carpeta …» y seleccione esta carpeta.",
+      "folderNotAllowed": "SyncVault no puede escribir en esta carpeta. Elija otra carpeta o permítala en «Carpetas y acceso»."
     },
     "paths": {
       "tab": "Carpetas y acceso",

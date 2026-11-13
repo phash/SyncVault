@@ -498,7 +498,7 @@
       "title": "Sicherung & Wiederherstellung",
       "description": "Sichert die SyncVault-Konfiguration (Jobs, Einstellungen, Verlauf). Vor jedem Update wird automatisch gesichert.",
       "createBtn": "Backup jetzt erstellen",
-      "chooseFolder": "Ordner wählen …",
+      "chooseFolder": "In Ordner exportieren …",
       "creating": "Backup wird erstellt …",
       "created": "Backup erstellt: {{dir}}",
       "createError": "Backup fehlgeschlagen",
@@ -511,7 +511,10 @@
       "restoreConfirm": "Aktuelle Konfiguration durch dieses Backup ersetzen? Die bisherige DB wird zur Sicherheit umbenannt.",
       "keyringNote": "Hinweis: Passwörter und Schlüssel (SMTP-Passwort, KI-API-Schlüssel) sind NICHT Teil dieses Backups. Nach einer Wiederherstellung müssen sie neu eingetragen werden.",
       "restoreBlockedRunning": "Wiederherstellen ist gesperrt, solange Jobs laufen.",
-      "restoreServiceMode": "SyncVault läuft als Windows-Dienst – Wiederherstellen ist hier nicht möglich. Ein Administrator stellt die Sicherung mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist."
+      "restoreServiceMode": "SyncVault läuft als Windows-Dienst – Wiederherstellen ist hier nicht möglich. Ein Administrator stellt die Sicherung mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.",
+      "restoreFromFolder": "Aus Ordner wiederherstellen …",
+      "exported": "Backup erstellt: {{dir}}. Es steht nicht in der Liste unten – zum Wiederherstellen „Aus Ordner wiederherstellen …“ wählen und diesen Ordner angeben.",
+      "folderNotAllowed": "In diesen Ordner darf SyncVault nicht schreiben. Bitte einen anderen Ordner wählen oder ihn unter „Ordner & Zugriff“ freigeben."
     },
     "paths": {
       "tab": "Ordner & Zugriff",

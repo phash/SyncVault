@@ -639,6 +639,10 @@ describe('SettingsPage', () => {
         manifest: { appVersion: string; reason: string; schemaVersion: number } | null;
       }>;
       createResult?: { backupDir: string; sizeBytes: number };
+      /** A refused POST /api/backup (#82). */
+      createFailure?: { status: number; body: Record<string, unknown> };
+      /** Answer of POST /api/settings/allowed-roots/check (#82). */
+      pathStatus?: string;
       openDirectory?: ReturnType<typeof vi.fn>;
       restore?: ReturnType<typeof vi.fn>;
     }
@@ -654,7 +658,29 @@ describe('SettingsPage', () => {
       const restoreMock = opts.restore ?? vi.fn().mockResolvedValue({ success: true });
 
       const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes('/api/settings/allowed-roots/check')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ data: { status: opts.pathStatus ?? 'allowed' } }),
+          });
+        }
+        if (url.includes('/api/settings/allowed-roots')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ data: ['C:\\Users\\m\\Documents'] }),
+          });
+        }
         if (url.includes('/api/backup')) {
+          if (init?.method === 'POST' && opts.createFailure) {
+            const failure = opts.createFailure;
+            return Promise.resolve({
+              ok: false,
+              status: failure.status,
+              text: () => Promise.resolve(JSON.stringify(failure.body)),
+            });
+          }
           if (init?.method === 'POST') {
             return Promise.resolve({
               ok: true,
@@ -742,31 +768,89 @@ describe('SettingsPage', () => {
       expect(screen.queryByTestId('backup-empty')).not.toBeInTheDocument();
     });
 
-    it('creates a backup and shows the success message', async () => {
+    // Review 2026-11-12 #82: "Backup jetzt erstellen" writes to the listed
+    // default folder and asks nothing — a cancelled picker used to create a
+    // backup anyway.
+    it('creates a backup in the default folder without a folder dialog', async () => {
       const { fetchMock, openDirectoryMock } = await renderBackupTab({
         backups: [],
-        openDirectory: vi.fn().mockResolvedValue(null),
         createResult: { backupDir: '/x/manual-0.6.1-new', sizeBytes: 4096 },
       });
 
       fireEvent.click(screen.getByTestId('backup-create-btn'));
 
-      // The folder picker is consulted (returns null → default dir server-side).
-      await vi.waitFor(() => {
-        expect(openDirectoryMock).toHaveBeenCalledTimes(1);
-      });
-
-      // createBackup() POSTs to /api/backup.
       await vi.waitFor(() => {
         const postCalls = fetchMock.mock.calls.filter(
           (c) => (c[0] as string).includes('/api/backup') && c[1]?.method === 'POST',
         );
         expect(postCalls.length).toBe(1);
+        expect(JSON.parse(bodyText(postCalls[0]![1]?.body))).not.toHaveProperty('destDir');
       });
+      expect(openDirectoryMock).not.toHaveBeenCalled();
 
-      // The success message (settings.backup.created) eventually appears.
       const msg = await screen.findByTestId('backup-msg');
       expect(msg).toHaveTextContent(/Backup erstellt/i);
+    });
+
+    describe('export to a folder and restore from one (#82)', () => {
+      const postsTo = (fetchMock: ReturnType<typeof vi.fn>) =>
+        fetchMock.mock.calls.filter(
+          (c) => (c[0] as string).includes('/api/backup') && c[1]?.method === 'POST',
+        );
+
+      it('a cancelled folder dialog creates nothing', async () => {
+        const { fetchMock, openDirectoryMock } = await renderBackupTab();
+        fireEvent.click(screen.getByTestId('backup-export-btn'));
+        await vi.waitFor(() => expect(openDirectoryMock).toHaveBeenCalledTimes(1));
+        await act(async () => {});
+        expect(postsTo(fetchMock)).toHaveLength(0);
+        expect(screen.queryByTestId('backup-msg')).not.toBeInTheDocument();
+      });
+
+      it('grants the picked folder, exports there and says how to restore it', async () => {
+        const { fetchMock } = await renderBackupTab({
+          pathStatus: 'not-allowed',
+          openDirectory: vi.fn().mockResolvedValue('D:\\Export'),
+          createResult: { backupDir: 'D:\\Export\\manual-x', sizeBytes: 1 },
+        });
+        fireEvent.click(screen.getByTestId('backup-export-btn'));
+        await vi.waitFor(() => expect(postsTo(fetchMock)).toHaveLength(1));
+        expect(JSON.parse(bodyText(postsTo(fetchMock)[0]![1]?.body))).toMatchObject({
+          destDir: 'D:\\Export',
+        });
+        const put = fetchMock.mock.calls.find(
+          (c) => (c[0] as string).endsWith('/api/settings/allowed-roots') && c[1]?.method === 'PUT',
+        );
+        expect(JSON.parse(bodyText(put?.[1]?.body))).toMatchObject({
+          roots: ['C:\\Users\\m\\Documents', 'D:\\Export'],
+        });
+        expect(await screen.findByTestId('backup-msg')).toHaveTextContent(
+          /Aus Ordner wiederherstellen/,
+        );
+      });
+
+      it('names a folder the service may not write to', async () => {
+        await renderBackupTab({
+          openDirectory: vi.fn().mockResolvedValue('D:\\Export'),
+          createFailure: { status: 403, body: { error: 'x', code: 'PATH_POLICY' } },
+        });
+        fireEvent.click(screen.getByTestId('backup-export-btn'));
+        expect(await screen.findByTestId('backup-msg')).toHaveTextContent(
+          /darf SyncVault nicht schreiben/,
+        );
+      });
+
+      it('restores a backup picked from a folder after confirmation', async () => {
+        const restoreMock = vi.fn().mockResolvedValue({ success: true });
+        await renderBackupTab({
+          openDirectory: vi.fn().mockResolvedValue('D:\\Export\\manual-x'),
+          restore: restoreMock,
+        });
+        fireEvent.click(screen.getByTestId('backup-restore-folder-btn'));
+        const dialog = await screen.findByRole('alertdialog');
+        fireEvent.click(within(dialog).getByRole('button', { name: /Wiederherstellen/i }));
+        await vi.waitFor(() => expect(restoreMock).toHaveBeenCalledWith('D:\\Export\\manual-x'));
+      });
     });
 
     it('opens a confirm dialog on restore and invokes backup.restore on confirm', async () => {

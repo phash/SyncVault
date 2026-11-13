@@ -4,7 +4,8 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { grantFolder } from '../hooks/folder-access.js';
 import type {
   BackupListItem,
   EmailConfigInput,
@@ -627,15 +628,14 @@ export function SettingsPage(): React.JSX.Element {
     if (activeSection === 'backup') void loadBackups();
   }, [activeSection, loadBackups]);
 
+  // Review 2026-11-12 #82: "Backup jetzt erstellen" writes to the default
+  // folder, the one the list below shows. A cancelled folder dialog used to
+  // create a backup anyway.
   const handleCreateBackup = useCallback(async () => {
     setBackupBusy(true);
     setBackupMsg(t('settings.backup.creating'));
     try {
-      let dir: string | undefined;
-      if (window.syncvault?.dialog?.openDirectory) {
-        dir = (await window.syncvault.dialog.openDirectory()) ?? undefined;
-      }
-      const res = await api.createBackup(dir);
+      const res = await api.createBackup();
       setBackupMsg(t('settings.backup.created', { dir: res.backupDir }));
       await loadBackups();
     } catch {
@@ -644,6 +644,42 @@ export function SettingsPage(): React.JSX.Element {
       setBackupBusy(false);
     }
   }, [api, t, loadBackups]);
+
+  /**
+   * #82: export into a folder the user picks. The pick is the consent, so a
+   * folder outside the allowlist is granted (the service decides membership,
+   * never the renderer). Cancel creates nothing.
+   */
+  const handleExportBackup = useCallback(async () => {
+    const dir = await window.syncvault?.dialog?.openDirectory?.();
+    if (!dir) return;
+    setBackupBusy(true);
+    setBackupMsg(t('settings.backup.creating'));
+    try {
+      const check = await api.checkPath(dir);
+      if (check.status === 'denied') {
+        setBackupMsg(t('settings.backup.folderNotAllowed'));
+        return;
+      }
+      if (check.status === 'not-allowed') await grantFolder(api, dir);
+      const res = await api.createBackup(dir);
+      setBackupMsg(t('settings.backup.exported', { dir: res.backupDir }));
+    } catch (err) {
+      setBackupMsg(
+        err instanceof ServiceApiError && err.code === 'PATH_POLICY'
+          ? t('settings.backup.folderNotAllowed')
+          : t('settings.backup.createError'),
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  }, [api, t]);
+
+  /** #82: an exported backup is not in the list — restore it by folder. */
+  const handleRestoreFromFolder = useCallback(async () => {
+    const dir = await window.syncvault?.dialog?.openDirectory?.();
+    if (dir) setRestoreConfirm({ source: dir });
+  }, []);
 
   const handleRestoreConfirmed = useCallback(
     async (source: string) => {
@@ -1872,7 +1908,7 @@ export function SettingsPage(): React.JSX.Element {
             <h3 className="sv-section-card__title">{t('settings.backup.title')}</h3>
             <p className="sv-help-text">{t('settings.backup.description')}</p>
 
-            <div className="sv-form-group">
+            <div className="sv-form-group sv-btn-group">
               <button
                 type="button"
                 className="sv-btn sv-btn--primary"
@@ -1881,6 +1917,31 @@ export function SettingsPage(): React.JSX.Element {
                 onClick={() => void handleCreateBackup()}
               >
                 {t('settings.backup.createBtn')}
+              </button>
+              <button
+                type="button"
+                className="sv-btn sv-btn--secondary"
+                disabled={backupBusy}
+                data-testid="backup-export-btn"
+                onClick={() => void handleExportBackup()}
+              >
+                {t('settings.backup.chooseFolder')}
+              </button>
+              <button
+                type="button"
+                className="sv-btn sv-btn--secondary"
+                disabled={backupBusy || jobsRunning || serviceMode}
+                aria-describedby={
+                  serviceMode
+                    ? 'backup-restore-service-mode'
+                    : jobsRunning
+                      ? 'backup-restore-blocked'
+                      : undefined
+                }
+                data-testid="backup-restore-folder-btn"
+                onClick={() => void handleRestoreFromFolder()}
+              >
+                {t('settings.backup.restoreFromFolder')}
               </button>
             </div>
 
@@ -1918,7 +1979,7 @@ export function SettingsPage(): React.JSX.Element {
               </ul>
             )}
             {/* F3: in service mode the app's own DB is not the one in use. */}
-            {serviceMode && backups.length > 0 && (
+            {serviceMode && (
               <p
                 className="sv-help-text"
                 id="backup-restore-service-mode"
@@ -1929,7 +1990,7 @@ export function SettingsPage(): React.JSX.Element {
               </p>
             )}
             {/* APP-22: restoring replaces the config DB under a running job. */}
-            {jobsRunning && !serviceMode && backups.length > 0 && (
+            {jobsRunning && !serviceMode && (
               <p className="sv-help-text" id="backup-restore-blocked" role="status">
                 ⚠ {t('settings.backup.restoreBlockedRunning')}
               </p>

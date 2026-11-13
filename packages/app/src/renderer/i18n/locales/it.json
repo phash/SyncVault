@@ -498,7 +498,7 @@
       "title": "Backup e ripristino",
       "description": "Esegue il backup della configurazione di SyncVault (job, impostazioni, cronologia). Un backup viene creato automaticamente prima di ogni aggiornamento.",
       "createBtn": "Crea backup ora",
-      "chooseFolder": "Scegli cartella …",
+      "chooseFolder": "Esporta in una cartella …",
       "creating": "Creazione del backup …",
       "created": "Backup creato: {{dir}}",
       "createError": "Backup non riuscito",
@@ -511,7 +511,10 @@
       "restoreConfirm": "Sostituire la configurazione attuale con questo backup? L'attuale DB viene rinominato per sicurezza.",
       "keyringNote": "Nota: password e chiavi (password SMTP, chiavi API AI) NON fanno parte di questo backup. Dopo un ripristino devono essere reinserite.",
       "restoreBlockedRunning": "Il ripristino è bloccato mentre ci sono job in esecuzione.",
-      "restoreServiceMode": "SyncVault è in esecuzione come servizio Windows – qui non è possibile ripristinare. Un amministratore ripristina il backup con \"syncvault restore <backup> --service\" mentre il servizio è arrestato."
+      "restoreServiceMode": "SyncVault è in esecuzione come servizio Windows – qui non è possibile ripristinare. Un amministratore ripristina il backup con \"syncvault restore <backup> --service\" mentre il servizio è arrestato.",
+      "restoreFromFolder": "Ripristina da una cartella …",
+      "exported": "Backup creato: {{dir}}. Non compare nell'elenco qui sotto – per ripristinarlo scegliere “Ripristina da una cartella …” e indicare questa cartella.",
+      "folderNotAllowed": "SyncVault non può scrivere in questa cartella. Scegliere un'altra cartella o consentirla in “Cartelle e accessi”."
     },
     "paths": {
       "tab": "Cartelle e accessi",

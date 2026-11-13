@@ -4,8 +4,7 @@
 // Verifies the full round-trip for "Create backup now" in the Settings UI:
 //
 //   1. Launch Electron with the real embedded service (no SYNCVAULT_E2E=1).
-//      Set SYNCVAULT_SKIP_DIALOGS=1 so the native folder picker returns null
-//      and the server writes to the default userData/backups/<name> path.
+//      Set SYNCVAULT_SKIP_DIALOGS=1 so no native dialog can block the run.
 //   2. Seed the DB with a job so the backup snapshot has real content.
 //   3. Navigate to Settings → Backup tab via data-testid selectors.
 //   4. Click "backup-create-btn".
@@ -13,10 +12,12 @@
 //      syncvault.db appears (or 30 s deadline expires).
 //   6. Assert the backup folder + DB file exist.
 //
-// Why SYNCVAULT_SKIP_DIALOGS=1: Playwright drives a real Electron process;
-// calling dialog.showOpenDialog in headless mode hangs indefinitely. The
-// guard returns null → handleCreateBackup calls api.createBackup(undefined)
-// → server uses the default userData/backups/<reason>-<ver>-<ts> path.
+// "Backup jetzt erstellen" opens no folder dialog (review 2026-11-12 #82:
+// a cancelled picker used to create a backup anyway); it always writes to
+// the default userData/backups/<reason>-<ver>-<ts> path. Exporting to a
+// folder is the separate "In Ordner exportieren …" button.
+// SYNCVAULT_SKIP_DIALOGS=1 stays set: any other native dialog would hang
+// headless Playwright.
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '@playwright/test';
@@ -56,7 +57,7 @@ test.describe('Config backup — real round-trip', () => {
         .getByTestId('settings-backup-section')
         .waitFor({ state: 'visible', timeout: 10_000 });
 
-      // Click "Create backup now" — dialog guard returns null → default dir.
+      // Click "Create backup now" — no dialog, default dir.
       await page.getByTestId('backup-create-btn').click();
 
       // Poll the default backups dir on disk until a subfolder with

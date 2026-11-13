@@ -498,7 +498,7 @@
       "title": "Sauvegarde et restauration",
       "description": "Sauvegarde la configuration de SyncVault (tâches, paramètres, historique). Une sauvegarde est créée automatiquement avant chaque mise à jour.",
       "createBtn": "Créer une sauvegarde",
-      "chooseFolder": "Choisir un dossier …",
+      "chooseFolder": "Exporter dans un dossier …",
       "creating": "Création de la sauvegarde …",
       "created": "Sauvegarde créée : {{dir}}",
       "createError": "Échec de la sauvegarde",
@@ -511,7 +511,10 @@
       "restoreConfirm": "Remplacer la configuration actuelle par cette sauvegarde ? La base actuelle est renommée par sécurité.",
       "keyringNote": "Remarque : les mots de passe et clés (mot de passe SMTP, clés API IA) ne font PAS partie de cette sauvegarde. Après une restauration, il faut les saisir à nouveau.",
       "restoreBlockedRunning": "La restauration est bloquée tant que des tâches sont en cours.",
-      "restoreServiceMode": "SyncVault s'exécute en tant que service Windows – la restauration n'est pas possible ici. Un administrateur restaure la sauvegarde avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté."
+      "restoreServiceMode": "SyncVault s'exécute en tant que service Windows – la restauration n'est pas possible ici. Un administrateur restaure la sauvegarde avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté.",
+      "restoreFromFolder": "Restaurer depuis un dossier …",
+      "exported": "Sauvegarde créée : {{dir}}. Elle ne figure pas dans la liste ci-dessous – pour la restaurer, choisissez « Restaurer depuis un dossier … » et sélectionnez ce dossier.",
+      "folderNotAllowed": "SyncVault n'a pas le droit d'écrire dans ce dossier. Choisissez un autre dossier ou autorisez-le dans « Dossiers et accès »."
     },
     "paths": {
       "tab": "Dossiers et accès",
