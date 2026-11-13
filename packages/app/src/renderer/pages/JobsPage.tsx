@@ -29,7 +29,7 @@ import { RunLogModal } from '../components/RunLogModal.js';
 import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
-import { lastRunOf } from '../utils/run-utils.js';
+import { findRunById, lastRunOf } from '../utils/run-utils.js';
 import { jobTypeLabelKey } from '../utils/job-type-label.js';
 import { scrollBehavior } from '../utils/reduced-motion.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
@@ -351,12 +351,13 @@ export function JobsPage(): React.JSX.Element {
   const liveProgressByJob = useMemo(() => {
     const map = new Map<string, SyncProgress>();
     for (const progress of jobProgress.values()) {
+      // #88: the per-owner latest run backs up the newest-100 window.
       const jobId =
-        runs.find((r) => r.id === progress.runId)?.jobId ?? announcedRuns.get(progress.runId);
+        findRunById(progress.runId, runs, latestRuns)?.jobId ?? announcedRuns.get(progress.runId);
       if (jobId) map.set(jobId, progress);
     }
     return map;
-  }, [jobProgress, runs, announcedRuns]);
+  }, [jobProgress, runs, latestRuns, announcedRuns]);
 
   // #46: a card whose run ended is no longer "being cancelled". The same
   // test as JobCard's `isRunning`, so the two cannot disagree.

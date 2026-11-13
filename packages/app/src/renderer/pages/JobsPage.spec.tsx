@@ -790,6 +790,61 @@ describe('JobsPage — a start stays pending until the run is seen (#37)', () =>
   });
 });
 
+// Review 2026-11-12 #88: a long run pushed out of the newest-100 list still
+// shows its live progress on the card.
+describe('JobsPage — live progress of a run outside the run list (#88)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('maps the progress through the latest runs', async () => {
+    const others = Array.from({ length: 100 }, (_u, i) => ({
+      ...sampleRuns[0],
+      id: `other-${i}`,
+      jobId: 'someone-else',
+    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const payload = url.includes('/api/workflows')
+          ? { data: [] }
+          : url.includes('/api/runs/latest')
+            ? [{ ...sampleRuns[0], id: 'r-long', status: 'running', finishedAt: null }]
+            : url.includes('/api/runs')
+              ? others
+              : url.includes('/api/jobs')
+                ? sampleJobs
+                : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    const progress = {
+      runId: 'r-long',
+      filesCopied: 1,
+      filesTotal: 4,
+      bytesCopied: 100,
+      bytesTotal: 400,
+      currentFile: 'a.txt',
+      bytesPerSecond: 50,
+    };
+    const socket = createFakeWebSocket({
+      isConnected: true,
+      jobProgress: new Map([['r-long', progress]]),
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <FakeWebSocketProvider socket={socket}>
+          <NavigationProvider>
+            <JobsPage />
+          </NavigationProvider>
+        </FakeWebSocketProvider>
+      </I18nextProvider>,
+    );
+    const card = await screen.findByRole('listitem', { name: 'Daily Backup' });
+    await waitFor(() => expect(within(card).getByRole('progressbar')).toBeInTheDocument());
+  });
+});
+
 // Review 2026-11-12 #46: Stop on a Sicherung gave no feedback; the card kept
 // a live Stop button until the step let go.
 describe('JobsPage — Stop on a running Sicherung (#46)', () => {

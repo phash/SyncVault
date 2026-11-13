@@ -1621,6 +1621,49 @@ describe('DashboardPage — Stop in the running section (#56)', () => {
       Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
   });
 
+  // Review 2026-11-12 #88: a long run pushed out of the newest-200 list by a
+  // busy watcher job is still resolved through the per-owner latest run.
+  it('resolves a live run outside the run list through the latest runs (#88)', async () => {
+    const others = Array.from({ length: 200 }, (_u, i) => ({
+      ...runRow,
+      id: `other-${i}`,
+      jobId: 'someone-else',
+      status: 'success',
+      finishedAt: Date.now(),
+    }));
+    cancels = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (init?.method === 'POST' && u.endsWith('/cancel')) {
+          cancels.push(u);
+          return cancelAnswer();
+        }
+        const payload = u.includes('/api/workflows')
+          ? []
+          : u.includes('/api/runs/latest')
+            ? [{ ...runRow, id: 'r-long' }]
+            : u.includes('/api/runs')
+              ? others
+              : u.includes('/api/jobs')
+                ? [job]
+                : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    socket = createFakeWebSocket({
+      isConnected: true,
+      jobProgress: new Map([['r-long', progress('r-long')]]),
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const stop = await screen.findByRole('button', { name: 'Praxisdaten stoppen' });
+    await waitFor(() => expect(stop).toBeEnabled());
+    expect(screen.getByRole('button', { name: /Starten: Praxisdaten/ })).toBeDisabled();
+    fireEvent.click(stop);
+    await waitFor(() => expect(cancels).toContain('http://127.0.0.1:7432/api/jobs/j1/cancel'));
+  });
+
   it('stops a sync job and a Sicherung from their rows', async () => {
     stubApi([runRow]);
     socket = createFakeWebSocket({

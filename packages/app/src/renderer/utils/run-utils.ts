@@ -31,3 +31,19 @@ export function findLastRun(runs: readonly Run[], ownerId: string): Run | undefi
   }
   return last;
 }
+
+/**
+ * The run with `runId`: from the run list (newest N overall), else from the
+ * per-owner latest runs. Review 2026-11-12 #88: a long run pushed out of the
+ * list by a busy watcher job showed as "Unbekannt" with Stop disabled.
+ */
+export function findRunById(
+  runId: string,
+  runs: readonly Run[],
+  latest: Iterable<Run>,
+): Run | undefined {
+  const inList = runs.find((r) => r.id === runId);
+  if (inList) return inList;
+  for (const run of latest) if (run.id === runId) return run;
+  return undefined;
+}

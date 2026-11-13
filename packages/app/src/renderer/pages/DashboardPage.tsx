@@ -31,7 +31,7 @@ import {
   getMedianDuration,
   formatEstimatedDuration,
 } from '../utils/cron-utils.js';
-import { findLastRun, lastRunOf } from '../utils/run-utils.js';
+import { findLastRun, findRunById, lastRunOf } from '../utils/run-utils.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
@@ -259,12 +259,13 @@ export function DashboardPage(): React.JSX.Element {
   const runningJobIds = useMemo(() => {
     const ids = new Set<string>();
     for (const progress of jobProgress.values()) {
-      const run = runs.find((r) => r.id === progress.runId);
+      // #88: also a run outside the newest-200 list.
+      const run = findRunById(progress.runId, runs, latestByOwner.values());
       if (run) ids.add(run.jobId);
     }
     for (const run of pendingJobRuns) ids.add(run.jobId);
     return ids;
-  }, [jobProgress, runs, pendingJobRuns]);
+  }, [jobProgress, runs, latestByOwner, pendingJobRuns]);
 
   // 0.10.4: a running Sicherung was invisible here — the section below was
   // built from plain-job `job:progress` only.
@@ -506,11 +507,11 @@ export function DashboardPage(): React.JSX.Element {
 
   const openLogForRun = useCallback(
     (runId: string): void => {
-      const run = runs.find((r) => r.id === runId);
+      const run = findRunById(runId, runs, latestByOwner.values());
       setLogModalRunId(runId);
       setLogModalJobName(run ? (nameMap.get(run.jobId) ?? '') : '');
     },
-    [runs, nameMap],
+    [runs, latestByOwner, nameMap],
   );
 
   if (loading) {
@@ -617,7 +618,7 @@ export function DashboardPage(): React.JSX.Element {
             </thead>
             <tbody>
               {Array.from(jobProgress.values()).map((progress) => {
-                const run = runs.find((r) => r.id === progress.runId);
+                const run = findRunById(progress.runId, runs, latestByOwner.values());
                 const name = (run && nameMap.get(run.jobId)) ?? t('common.unknown');
                 return (
                   <SyncRunningRow
