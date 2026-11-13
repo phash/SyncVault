@@ -2425,8 +2425,16 @@ async function reconfigureService(
     });
     // `service install` over an existing LocalSystem service: that IS the
     // previous state, so the install starts it as before.
-    if (outcome === 'previous-localsystem-restored' && opts.fromInstall === true) {
+    if (outcome.outcome === 'previous-localsystem-restored' && opts.fromInstall === true) {
       return 'not-ready';
+    }
+    // Review 2026-11-12 #58: the app's text depends on what the rollback
+    // left behind — "unchanged" only for a clean one (exit 1).
+    if (opts.fromInstall !== true && !outcome.accountRestored) {
+      process.exit(EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED);
+    }
+    if (opts.fromInstall !== true && outcome.leftStopped) {
+      process.exit(EXIT_RECONFIGURE_LEFT_STOPPED);
     }
     process.exit(EXIT_ERROR);
   }
@@ -2552,6 +2560,15 @@ function installedServiceXml(daemonDir: string): string | null {
 
 type RollbackOutcome = 'previous-localsystem-restored' | 'other';
 
+/** #58: what the rollback left behind, beyond the outcome. */
+interface RollbackResult {
+  outcome: RollbackOutcome;
+  /** The previous account is configured again and nothing still runs as the new one. */
+  accountRestored: boolean;
+  /** It ran before and could not be started again. */
+  leftStopped: boolean;
+}
+
 /**
  * Put the service back the way it was before the switch (F5/F6) and SAY what
  * could not be put back. Every step runs even if an earlier one failed.
@@ -2568,8 +2585,9 @@ async function rollBackAccountSwitch(ctx: {
   stillRunning?: boolean;
   winswLogs: { restore: () => void } | null;
   fromInstall: boolean;
-}): Promise<RollbackOutcome> {
+}): Promise<RollbackResult> {
   const problems: string[] = [];
+  let accountRestored = true;
   const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
   // The previous XML too: the account alone is not "the previous state".
   try {
@@ -2585,12 +2603,14 @@ async function rollBackAccountSwitch(ctx: {
     try {
       await switchToVirtualAccount(ctx.sc);
     } catch (err) {
+      accountRestored = false;
       problems.push(
         `could not set the service account back to ${SERVICE_ACCOUNT}: ${message(err)}`,
       );
     }
   } else if (ctx.previous.kind === 'other') {
     account = ctx.previous.startName || 'its previous custom account';
+    accountRestored = false;
     problems.push(
       `the previous service account (${ctx.previous.startName || 'unknown name'}) needs its password and cannot be ` +
         'restored automatically — set it again in Services (services.msc)',
@@ -2599,6 +2619,7 @@ async function rollBackAccountSwitch(ctx: {
     // Refused before any change (#187), so unreachable; never guessed as
     // LocalSystem if it ever is reached.
     account = 'its previous account';
+    accountRestored = false;
     problems.push('the previous service account is unknown and could not be restored');
   } else {
     // 'localsystem' or a fresh registration ('not-installed' — node-windows
@@ -2608,6 +2629,7 @@ async function rollBackAccountSwitch(ctx: {
       await runPlanned(planAccountSwitch(ctx.sc, false));
       if (ctx.previous.kind === 'localsystem') outcome = 'previous-localsystem-restored';
     } catch (err) {
+      accountRestored = false;
       problems.push(`could not set the service account back to LocalSystem: ${message(err)}`);
     }
   }
@@ -2662,7 +2684,12 @@ async function rollBackAccountSwitch(ctx: {
   } else if (problems.length === 0) {
     console.error(chalk.yellow(`  Rolled back: the service account is ${account} again.`));
   }
-  return problems.length === 0 ? outcome : 'other';
+  return {
+    outcome: problems.length === 0 ? outcome : 'other',
+    // #57: still running as the new account — the old one is not in effect.
+    accountRestored: accountRestored && ctx.stillRunning !== true,
+    leftStopped: ctx.wasRunning && !running && ctx.stillRunning !== true,
+  };
 }
 
 /**
@@ -3047,6 +3074,17 @@ const EXIT_NOT_READY = 3;
  * be read). The app's folder list cannot show those, so it says so instead.
  */
 const EXIT_SUBFOLDERS_NOT_READY = 4;
+/**
+ * Review 2026-11-12 #58: `service reconfigure` failed and its rollback could
+ * not start the service again — it is stopped, no scheduled backup runs.
+ */
+export const EXIT_RECONFIGURE_LEFT_STOPPED = 8;
+/**
+ * Review 2026-11-12 #58: `service reconfigure` failed and the previous
+ * service account is not in effect again (setting it back failed, or the
+ * service still runs as the new account).
+ */
+export const EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED = 9;
 /**
  * `service pair` refused: the service still runs as LocalSystem (review
  * 2026-11-12 #1). The app maps it to "harden first".

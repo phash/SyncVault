@@ -25,6 +25,10 @@ import {
 } from './service-pairing.js';
 import { setPairedClient } from './service-identity.js';
 import {
+  RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT,
+  RECONFIGURE_LEFT_STOPPED_EXIT,
+} from './service-hardening.js';
+import {
   createPairingDeps,
   currentHardeningStatus,
   currentServiceToken,
@@ -339,6 +343,9 @@ export function registerIpcHandlers(
       // Only a subfolder with its own permissions blocks (#93 follow-up).
       if (code === 4) return { result: 'subfolders-not-ready' };
       if (code === 1223) return { result: 'cancelled' };
+      // Review 2026-11-12 #58: never "unchanged" when the rollback was not clean.
+      if (code === RECONFIGURE_LEFT_STOPPED_EXIT) return { result: 'left-stopped' };
+      if (code === RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT) return { result: 'account-unknown' };
       return { result: 'failed' };
     } catch {
       return { result: 'failed' };

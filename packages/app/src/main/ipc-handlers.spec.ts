@@ -473,6 +473,13 @@ describe('registerIpcHandlers', () => {
     expect(await harden()).toEqual({ result: 'subfolders-not-ready' });
     vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(1223);
     expect(await harden()).toEqual({ result: 'cancelled' });
+    // Review 2026-11-12 #58: what a failed rollback left behind is said.
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(8);
+    expect(await harden()).toEqual({ result: 'left-stopped' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(9);
+    expect(await harden()).toEqual({ result: 'account-unknown' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(1);
+    expect(await harden()).toEqual({ result: 'failed' });
     expect(deps.runElevatedCli).toHaveBeenCalledWith(['service', 'reconfigure']);
   });
 

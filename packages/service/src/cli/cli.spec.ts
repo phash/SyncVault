@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createProgram,
+  EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED,
+  EXIT_RECONFIGURE_LEFT_STOPPED,
   EXIT_UNINSTALL_BACKUP_NOTHING,
   resourcesDirVetDeps,
   pairingDirCleanup,
@@ -893,7 +895,8 @@ describe('CLI', () => {
 
         await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        // #58: the rollback's own start is not confirmed either.
+        expect(mockExit).toHaveBeenCalledWith(EXIT_RECONFIGURE_LEFT_STOPPED);
         expect(consoleLogs.join('\n')).not.toMatch(/Service account configured/);
       });
 
@@ -1112,7 +1115,8 @@ describe('CLI', () => {
 
         await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        // Review 2026-11-12 #58: it still runs as the new account — not "unchanged".
+        expect(mockExit).toHaveBeenCalledWith(EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED);
         const errors = consoleErrors.join('\n');
         expect(errors).not.toMatch(/STOPPED/);
         expect(errors).toMatch(/still running/i);
@@ -1147,7 +1151,8 @@ describe('CLI', () => {
 
         await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        // Review 2026-11-12 #58: left stopped — the app must not say "unchanged".
+        expect(mockExit).toHaveBeenCalledWith(EXIT_RECONFIGURE_LEFT_STOPPED);
         expect(consoleLogs.join('\n')).not.toMatch(/Service account configured/);
         // The rollback could not bring it back either — and says so.
         expect(consoleErrors.join('\n')).toMatch(/STOPPED/);
@@ -1174,7 +1179,8 @@ describe('CLI', () => {
 
         await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        // Review 2026-11-12 #58: the account could not be set back.
+        expect(mockExit).toHaveBeenCalledWith(EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED);
         expect(consoleErrors.join('\n')).toMatch(
           /Rollback: could not set the service account back to LocalSystem/,
         );
@@ -1200,7 +1206,8 @@ describe('CLI', () => {
 
         await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        // #58: the rollback's own start is not confirmed either.
+        expect(mockExit).toHaveBeenCalledWith(EXIT_RECONFIGURE_LEFT_STOPPED);
         const toLocalSystem = execCalls().some(
           (c) => c.args.includes('obj=') && c.args.includes('LocalSystem'),
         );

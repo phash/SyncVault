@@ -29,6 +29,8 @@ type Problem =
   | 'subfolders-not-ready'
   | 'cancelled'
   | 'failed'
+  | 'left-stopped'
+  | 'account-unknown'
   | 'grant-failed'
   | 'grant-cancelled'
   | 'grant-refused'

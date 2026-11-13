@@ -101,6 +101,37 @@ describe('ServiceHardeningPanel', () => {
   });
 });
 
+// Review 2026-11-12 #58: "läuft unverändert" was shown for every failure,
+// also when the rollback left the service stopped or on the new account.
+describe('ServiceHardeningPanel — what a failed switch left behind (#58)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('says that the service is stopped and how to start it', async () => {
+    stub([], { harden: vi.fn().mockResolvedValue({ result: 'left-stopped' }) });
+    render(<ServiceHardeningPanel />);
+    await userEvent.click(await screen.findByRole('button', { name: /jetzt härten/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/syncvault service start/);
+    expect(alert).not.toHaveTextContent(/unverändert/);
+  });
+
+  it('says that the service account could not be set back', async () => {
+    stub([], { harden: vi.fn().mockResolvedValue({ result: 'account-unknown' }) });
+    render(<ServiceHardeningPanel />);
+    await userEvent.click(await screen.findByRole('button', { name: /jetzt härten/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/syncvault service reconfigure/);
+    expect(alert).not.toHaveTextContent(/unverändert/);
+  });
+
+  it('no longer promises an unchanged service on a plain failure', async () => {
+    stub([], { harden: vi.fn().mockResolvedValue({ result: 'failed' }) });
+    render(<ServiceHardeningPanel />);
+    await userEvent.click(await screen.findByRole('button', { name: /jetzt härten/i }));
+    expect(await screen.findByRole('alert')).not.toHaveTextContent(/läuft unverändert/);
+  });
+});
+
 describe('ServiceHardeningPanel — review 2026-10-04', () => {
   afterEach(() => vi.unstubAllGlobals());
 

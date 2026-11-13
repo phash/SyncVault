@@ -15,6 +15,15 @@ import { dedupeFolders } from './service-folder-access.js';
  * `mapped-drive` (review 2026-11-12 #80): a drive letter mapped in the user's
  * session — it does not exist for the service, and no grant can change that.
  */
+/**
+ * Review 2026-11-12 #58: exit codes of `syncvault service reconfigure`
+ * (EXIT_RECONFIGURE_LEFT_STOPPED / EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED in
+ * the service CLI): the switch failed and its rollback left the service
+ * stopped, or the previous account is not in effect again.
+ */
+export const RECONFIGURE_LEFT_STOPPED_EXIT = 8;
+export const RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT = 9;
+
 export type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
 
 export interface HardeningStatus {

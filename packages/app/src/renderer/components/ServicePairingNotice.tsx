@@ -46,7 +46,14 @@ export function ServicePairingNotice({
   // Review 2026-11-12 #1: what the "Jetzt härten" offered after a refused
   // pairing came back with.
   const [hardenResult, setHardenResult] = useState<
-    'done' | 'not-ready' | 'subfolders-not-ready' | 'cancelled' | 'failed' | null
+    | 'done'
+    | 'not-ready'
+    | 'subfolders-not-ready'
+    | 'cancelled'
+    | 'failed'
+    | 'left-stopped'
+    | 'account-unknown'
+    | null
   >(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
   // Opt-in per folder, nothing preselected: the list comes from jobs any
@@ -291,8 +298,10 @@ export function ServicePairingNotice({
         ? 'serviceHardening.problem.subfolders-not-ready'
         : hardenResult === 'cancelled'
           ? 'serviceHardening.problem.cancelled'
-          : hardenResult === 'failed'
-            ? 'serviceHardening.problem.failed'
+          : hardenResult === 'failed' ||
+              hardenResult === 'left-stopped' ||
+              hardenResult === 'account-unknown'
+            ? `serviceHardening.problem.${hardenResult}`
             : null;
 
   return (
