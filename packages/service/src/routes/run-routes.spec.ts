@@ -2,7 +2,7 @@
 // SyncVault — Run Routes Tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -729,6 +729,38 @@ describe('Run Routes', () => {
         expect(restored).toBe('OLD content');
 
         await fs.rm(work, { recursive: true, force: true });
+      });
+
+      // The sync now commits read-only files with their source's mode. Windows
+      // refuses to rename over a read-only file, so the restore of an
+      // overwrite failed with EPERM for every such file.
+      it('restores an "overwrite" undo over a read-only current version', async () => {
+        const work = await mkTmpDir('overwrite-ro');
+        const originalPath = path.join(work, 'orig', 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(originalPath), { recursive: true });
+        await fs.writeFile(originalPath, 'NEW');
+        await fs.chmod(originalPath, 0o444);
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'OLD');
+        const item = await createUndoItem('overwrite', originalPath, backupPath);
+        const realRename = fs.rename.bind(fs);
+        const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          const st = await fs.lstat(to).catch(() => null);
+          if (st !== null && st.isFile() && (st.mode & 0o200) === 0) {
+            throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+          }
+          return realRename(from, to);
+        });
+        try {
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+          expect(res.statusCode).toBe(200);
+          expect(await fs.readFile(originalPath, 'utf8')).toBe('OLD');
+        } finally {
+          spy.mockRestore();
+          await fs.chmod(originalPath, 0o644).catch(() => undefined);
+          await fs.rm(work, { recursive: true, force: true });
+        }
       });
 
       // A-2/N1 (audit v0.4.2 re-review): protect against silent overwrite

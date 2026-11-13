@@ -508,7 +508,7 @@ export default function runRoutes(app: FastifyInstance): void {
       return restoreAnswer(200, { data: { restored: true, item } });
     }
     try {
-      await fs.rename(safeBackup, safeOriginal);
+      await renameOverReadOnly(safeBackup, safeOriginal);
       copyOk = true;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -599,4 +599,36 @@ export default function runRoutes(app: FastifyInstance): void {
     }
     return reply.send({ data: { results } });
   });
+}
+
+/**
+ * `rename` over `to`, which may be read-only: the sync commits a read-only
+ * source's copy read-only, and Windows refuses to rename over such a file
+ * (EPERM) — every restore of an overwrite of it failed. The rename is tried
+ * first (POSIX does not care); only on EPERM / EACCES with a read-only
+ * regular file at `to` (lstat: a link is never followed) is the flag cleared
+ * and the rename tried again. On failure the flag is put back.
+ */
+async function renameOverReadOnly(from: string, to: string): Promise<void> {
+  let mode: number;
+  try {
+    await fs.rename(from, to);
+    return;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM' && code !== 'EACCES') throw err;
+    const st = await fs.lstat(to).catch(() => null);
+    if (st === null || !st.isFile() || (st.mode & 0o200) !== 0) throw err;
+    mode = st.mode & 0o7777;
+  }
+  await fs.chmod(to, mode | 0o200);
+  try {
+    await fs.rename(from, to);
+  } catch (err) {
+    // The rename's own error is the one reported (and logged by the caller);
+    // a flag that cannot be put back leaves the current version writable,
+    // which loses nothing.
+    await fs.chmod(to, mode).catch(() => undefined);
+    throw err;
+  }
 }
