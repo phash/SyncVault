@@ -109,6 +109,11 @@ export default function wsRoutes(app: FastifyInstance): void {
     broadcast({ type: 'job:skipped', payload: event });
   });
 
+  // #165: the app's tray forgets a deleted or switched-off failed owner.
+  syncEngine.on('owners:changed', (event) => {
+    broadcast({ type: 'owners:changed', payload: event });
+  });
+
   syncEngine.on('job:paused', (event) => {
     broadcast({ type: 'job:paused', payload: event });
   });

@@ -244,6 +244,19 @@ export class ServiceManager {
         case 'job:skipped':
           // Nothing started; re-report so the tray reflects the real state.
           break;
+        case 'owners:changed': {
+          // Review 2026-11-12 #165: a deleted or switched-off job / Sicherung
+          // no longer keeps the tray at "last run had problems".
+          const owner = fields['ownerId'];
+          if (
+            typeof owner === 'string' &&
+            (fields['change'] === 'deleted' || fields['enabled'] === false)
+          ) {
+            this.seedTouched?.add(owner);
+            this.failedOwners.delete(owner);
+          }
+          break;
+        }
         case 'step:started':
           // 0.10.4: a Sicherung sends no job:* events. Its steps carry the
           // run id (its `runs` row) — the first one makes the tray busy.

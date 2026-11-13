@@ -206,6 +206,7 @@ export default function jobRoutes(app: FastifyInstance): void {
     if (updated.enabled) {
       syncEngine.addJobToScheduler(updated);
     }
+    syncEngine.notifyOwnerUpdated(updated.id, 'job', updated.enabled);
 
     return reply.send({ data: redactJobSecrets(updated) });
   });

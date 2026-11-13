@@ -310,6 +310,13 @@ function failedWorkflowSummary(
 // Event types
 // ---------------------------------------------------------------------------
 
+export interface OwnerChangedEvent {
+  ownerId: string;
+  kind: 'job' | 'workflow';
+  change: 'deleted' | 'updated';
+  enabled?: boolean;
+}
+
 export interface SyncEngineEvents {
   'job:started': [{ jobId: string; runId: string }];
   'job:progress': [SyncProgress];
@@ -318,6 +325,12 @@ export interface SyncEngineEvents {
   'job:skipped': [{ jobId: string; reason: string }];
   'job:paused': [{ jobId: string; runId: string }];
   'job:resumed': [{ jobId: string; runId: string }];
+  /**
+   * Review 2026-11-12 #165: a job or Sicherung was deleted or edited
+   * (`enabled` after the edit). Clients drop a deleted or switched-off owner
+   * from their "last run had problems" state.
+   */
+  'owners:changed': [OwnerChangedEvent];
   'service:status': [{ running: boolean; activeJobs: string[] }];
   'step:started': [StepStartedEvent];
   'step:progress': [StepProgressEvent];
@@ -2984,7 +2997,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     await this.removeUndoFilesOfJob(jobId);
     this.repos.jobs.delete(jobId);
+    this.emit('owners:changed', { ownerId: jobId, kind: 'job', change: 'deleted' });
     return 'deleted';
+  }
+
+  /** #165: an edit of a job or Sicherung, announced to the clients. */
+  notifyOwnerUpdated(ownerId: string, kind: 'job' | 'workflow', enabled: boolean): void {
+    this.emit('owners:changed', { ownerId, kind, change: 'updated', enabled });
   }
 
   /**
@@ -3022,7 +3041,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         await new Promise((r) => setTimeout(r, 25));
       }
     }
-    return this.repos.workflows.delete(workflowId) ? 'deleted' : 'not-found';
+    if (!this.repos.workflows.delete(workflowId)) return 'not-found';
+    this.emit('owners:changed', { ownerId: workflowId, kind: 'workflow', change: 'deleted' });
+    return 'deleted';
   }
 
   /**

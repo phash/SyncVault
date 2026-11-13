@@ -405,6 +405,32 @@ describe('ServiceManager', () => {
       });
       expect(activity).toHaveBeenCalledWith('error');
     });
+    // Review 2026-11-12 #165: the tray stayed red after the failed job was
+    // deleted or switched off.
+    it.each([
+      [{ change: 'deleted' }, 'idle'],
+      [{ change: 'updated', enabled: false }, 'idle'],
+      [{ change: 'updated', enabled: true }, 'error'],
+    ] as const)('owners:changed %j leaves the tray %s', (change, expected) => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'r1', jobId: 'j1', status: 'error' },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'owners:changed',
+          payload: { ownerId: 'j1', kind: 'job', ...change },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith(expected);
+    });
+
     // 0.10.4: a Sicherung sends no job:* events. Its steps carry the run id —
     // the first one makes the tray busy, `workflow:finished` ends it.
     it('drives the activity listener from a Sicherung run (step:started → workflow:finished)', () => {

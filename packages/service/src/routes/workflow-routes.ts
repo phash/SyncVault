@@ -363,6 +363,7 @@ export default function workflowRoutes(app: FastifyInstance): void {
     // Re-register cron triggers with updated config
     app.syncEngine.removeWorkflowFromScheduler(id);
     app.syncEngine.addWorkflowToScheduler(updated);
+    app.syncEngine.notifyOwnerUpdated(id, 'workflow', updated.enabled);
     return reply.send({ data: updated });
   });
 
