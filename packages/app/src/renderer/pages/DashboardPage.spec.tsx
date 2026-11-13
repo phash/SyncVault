@@ -1440,6 +1440,34 @@ describe('DashboardPage — running sync job without a progress sample (#41)', (
     expect(screen.getByTestId('running-job-row-run-1')).toHaveTextContent('Vorbereiten');
   });
 
+  // Review 2026-11-12 #118: a settled id was kept for the whole session. Once
+  // the reload shows the run ended, the id is dropped — a later reload that
+  // shows the same run running again lists it as preparing.
+  it('forgets a settled run once the reload shows it ended', async () => {
+    const state = { status: 'running' };
+    stub(state);
+    const runListLoads = (): number =>
+      vi.mocked(fetch).mock.calls.filter(([u]) => typeof u === 'string' && u.includes('/api/runs?'))
+        .length;
+    socket = createFakeWebSocket({ isConnected: true });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByTestId('running-job-row-run-1');
+    state.status = 'success';
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'run-1', jobId: 'j1', status: 'success' },
+    });
+    await waitFor(() => expect(runListLoads()).toBe(2));
+    // The row is Success now; another reload shows it running again.
+    state.status = 'running';
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'other-run', jobId: 'j-other', status: 'success' },
+    });
+    await waitFor(() => expect(runListLoads()).toBe(3));
+    expect(await screen.findByTestId('running-job-row-run-1')).toHaveTextContent('Vorbereiten');
+  });
+
   it('lists no run as preparing while the service link is down', async () => {
     stub({ status: 'running' });
     socket = createFakeWebSocket({ isConnected: false });

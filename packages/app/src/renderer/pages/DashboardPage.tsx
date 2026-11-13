@@ -107,6 +107,19 @@ function statusDotClass(status: RunStatus): string {
 // Component
 // ---------------------------------------------------------------------------
 
+/**
+ * The settled run ids still needed: those whose row in `runs` still says
+ * Running (a stale row until the next reload). An id whose row ended or is
+ * gone matters no more — `pendingJobRuns` lists only Running rows. Returns
+ * `prev` itself when nothing goes (Review 2026-11-12 #118).
+ */
+function keepStillRunning(prev: ReadonlySet<string>, runs: readonly Run[]): ReadonlySet<string> {
+  if (prev.size === 0) return prev;
+  const running = new Set(runs.filter((r) => r.status === RunStatus.Running).map((r) => r.id));
+  const keep = [...prev].filter((id) => running.has(id));
+  return keep.length === prev.size ? prev : new Set(keep);
+}
+
 export function DashboardPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
@@ -129,6 +142,9 @@ export function DashboardPage(): React.JSX.Element {
   /** True once a load succeeded — later loads are silent background refreshes. */
   const loadedRef = useRef(false);
 
+  /** Runs whose end or pause this page has seen (#41 — see pendingJobRuns). */
+  const [settledRunIds, setSettledRunIds] = useState<ReadonlySet<string>>(() => new Set());
+
   /** Resolves false when the load failed (the event refresh retries it). */
   const loadData = useNewestLoad(
     useCallback(
@@ -149,6 +165,9 @@ export function DashboardPage(): React.JSX.Element {
           if (!isCurrent()) return true;
           setJobs(fetchedJobs);
           setRuns(fetchedRuns);
+          // Review 2026-11-12 #118: a settled id is needed only while its row
+          // still says Running; it grew by one per run for the whole session.
+          setSettledRunIds((prev) => keepStillRunning(prev, fetchedRuns));
           setLatestByOwner(new Map(fetchedLatest.map((r) => [r.jobId, r])));
           setWorkflows(fetchedWorkflows);
           setError(null);
@@ -205,7 +224,6 @@ export function DashboardPage(): React.JSX.Element {
   // not "preparing", and with the link down nothing is — what the rows say
   // then is stale, and the reload after the reconnect brings back the runs
   // that really still run.
-  const [settledRunIds, setSettledRunIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(
     () =>
       subscribe((event) => {

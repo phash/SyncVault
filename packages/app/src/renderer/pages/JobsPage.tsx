@@ -14,6 +14,7 @@ import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMess
 import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
+import { noteAnnouncedRun, pruneAnnouncedRuns } from './announced-runs.js';
 import { useRunListRefresh } from '../hooks/useEventRefresh.js';
 import { useNewestLoad } from '../hooks/useNewestLoad.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
@@ -152,7 +153,7 @@ export function JobsPage(): React.JSX.Element {
    * the card of a just-started job showed no running state until the refetch
    * landed (and before APP-6, the run list was never refetched at all).
    */
-  const [announcedRuns, setAnnouncedRuns] = useState<Map<string, string>>(new Map());
+  const [announcedRuns, setAnnouncedRuns] = useState<ReadonlyMap<string, string>>(() => new Map());
 
   // -- State ----------------------------------------------------------------
 
@@ -231,6 +232,8 @@ export function JobsPage(): React.JSX.Element {
           setJobs(fetchedJobs);
           setWorkflows(fetchedWorkflows);
           setRuns(fetchedRuns);
+          // #118: forget the runs the list shows ended, keep the map bounded.
+          setAnnouncedRuns((prev) => pruneAnnouncedRuns(prev, fetchedRuns));
           setLatestRuns(fetchedLatest);
           setError(null);
           loadedRef.current = true;
@@ -259,17 +262,9 @@ export function JobsPage(): React.JSX.Element {
   // never showed a run starting, finishing or failing. Refresh on the same
   // events as the Dashboard.
   useServiceEvents((event) => {
-    if (event.type === 'job:started') {
-      const { runId, jobId } = event.payload;
-      setAnnouncedRuns((prev) => new Map(prev).set(runId, jobId));
-    } else if (event.type === 'job:finished' || event.type === 'job:error') {
-      const { runId } = event.payload;
-      setAnnouncedRuns((prev) => {
-        if (!prev.has(runId)) return prev;
-        const next = new Map(prev);
-        next.delete(runId);
-        return next;
-      });
+    // Only run events: a progress frame must not even queue a state update.
+    if (event.type.startsWith('job:') && event.type !== 'job:progress') {
+      setAnnouncedRuns((prev) => noteAnnouncedRun(prev, event));
     }
   });
   // #58: one reload for the events of one moment, retried when it fails.
