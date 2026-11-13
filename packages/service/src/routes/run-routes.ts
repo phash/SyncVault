@@ -6,8 +6,12 @@ import { promises as fs, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Run, UndoFilter } from '@syncvault/core';
+import type { PlainFile } from '@syncvault/core';
 import {
   LogLevel,
+  NotAPlainFileError,
+  PERMISSION_BITS,
+  openPlainFile,
   PathNotAllowedError,
   PathTraversalError,
   resolveAllowedRootsForSync,
@@ -616,30 +620,81 @@ export default function runRoutes(app: FastifyInstance): void {
  * `rename` over `to`, which may be read-only: the sync commits a read-only
  * source's copy read-only, and Windows refuses to rename over such a file
  * (EPERM) — every restore of an overwrite of it failed. The rename is tried
- * first (POSIX does not care); only on EPERM / EACCES with a read-only
- * regular file at `to` (lstat: a link is never followed) is the flag cleared
+ * first (POSIX does not care); only on EPERM / EACCES is the flag cleared
  * and the rename tried again. On failure the flag is put back.
+ *
+ * Security follow-up to 93bb481: the mode is never changed BY PATH. A link
+ * swapped in between a look at `to` and a `chmod(to)` made the (possibly
+ * elevated) service make an outside file writable. `to` is opened without
+ * following a link and proved to be a plain file (regular, one hard link,
+ * the inode at that name — {@link openPlainFile}); the mode changes through
+ * that handle, masked to the permission bits (never setuid/setgid/sticky).
+ * The handle is closed before the rename — Windows does not replace a file
+ * that is open — and the name is checked again first: anything else there
+ * now is refused, the mode is put back, and the restore fails. Putting the
+ * mode back opens the name again and acts only on the same inode.
  */
 async function renameOverReadOnly(from: string, to: string): Promise<void> {
-  let mode: number;
+  let held: PlainFile;
   try {
     await fs.rename(from, to);
     return;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'EPERM' && code !== 'EACCES') throw err;
-    const st = await fs.lstat(to).catch(() => null);
-    if (st === null || !st.isFile() || (st.mode & 0o200) !== 0) throw err;
-    mode = st.mode & 0o7777;
+    try {
+      held = await openPlainFile(to, fsConstants.O_RDONLY);
+    } catch (openErr) {
+      if (openErr instanceof NotAPlainFileError) throw openErr;
+      throw err;
+    }
+    if ((Number(held.stat.mode) & 0o200) !== 0) {
+      await held.handle.close();
+      throw err;
+    }
   }
-  await fs.chmod(to, mode | 0o200);
+  const mode = Number(held.stat.mode) & PERMISSION_BITS;
+  const { dev, ino } = held.stat;
   try {
+    await held.handle.chmod(mode | 0o200);
+  } finally {
+    await held.handle.close();
+  }
+  try {
+    const now = await fs.lstat(to, { bigint: true });
+    if (now.isSymbolicLink() || !now.isFile() || now.dev !== dev || now.ino !== ino) {
+      throw new NotAPlainFileError(to, 'it was replaced while it was being restored');
+    }
     await fs.rename(from, to);
   } catch (err) {
     // The rename's own error is the one reported (and logged by the caller);
     // a flag that cannot be put back leaves the current version writable,
     // which loses nothing.
-    await fs.chmod(to, mode).catch(() => undefined);
+    await restoreModeOfSameFile(to, dev, ino, mode);
     throw err;
+  }
+}
+
+/** Put `mode` back on `p` only when `p` is still the plain file `dev`/`ino`. */
+async function restoreModeOfSameFile(
+  p: string,
+  dev: bigint,
+  ino: bigint,
+  mode: number,
+): Promise<void> {
+  let again: PlainFile;
+  try {
+    again = await openPlainFile(p, fsConstants.O_RDONLY);
+  } catch {
+    return;
+  }
+  try {
+    if (again.stat.dev === dev && again.stat.ino === ino) {
+      await again.handle.chmod(mode & PERMISSION_BITS);
+    }
+  } catch {
+    /* best effort, see above */
+  } finally {
+    await again.handle.close();
   }
 }

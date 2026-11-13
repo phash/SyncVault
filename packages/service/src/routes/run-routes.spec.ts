@@ -811,6 +811,66 @@ describe('Run Routes', () => {
         }
       });
 
+      // Security follow-up to 93bb481: the flag was cleared with chmod BY PATH
+      // after an lstat. A link swapped in between made the (elevated) service
+      // make an outside file writable — and the 0o7777 mask kept set-id bits.
+      it('never changes the mode of an outside file swapped in for a read-only current version', async () => {
+        const work = await mkTmpDir('overwrite-ro-swap');
+        const outsideDir = await mkTmpDir('outside');
+        const outside = path.join(outsideDir, 'secret.txt');
+        await fs.writeFile(outside, 'SECRET');
+        await fs.chmod(outside, 0o444);
+        const originalPath = path.join(work, 'orig', 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(originalPath), { recursive: true });
+        await fs.writeFile(originalPath, 'NEW');
+        await fs.chmod(originalPath, 0o444);
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'OLD');
+        const item = await createUndoItem('overwrite', originalPath, backupPath);
+        const realRename = fs.rename.bind(fs);
+        const realLstat = fs.lstat.bind(fs);
+        let armed = false;
+        const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          const st = await realLstat(to).catch(() => null);
+          if (st !== null && st.isFile() && (st.mode & 0o200) === 0) {
+            armed = true;
+            throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+          }
+          return realRename(from, to);
+        });
+        // The seam: after the refused rename, the first look at the current
+        // version sees the read-only file; right after it, the name becomes a
+        // link to the outside file.
+        let swapped = false;
+        const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation((async (
+          p: string,
+          opts?: { bigint?: boolean },
+        ) => {
+          const st = await realLstat(p, opts as never);
+          if (armed && !swapped && p === originalPath) {
+            swapped = true;
+            await fs.unlink(originalPath);
+            await fs.symlink(outside, originalPath);
+          }
+          return st;
+        }) as never);
+        try {
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+          expect(swapped).toBe(true);
+          expect((await realLstat(outside)).mode & 0o7777).toBe(0o444);
+          expect(res.statusCode).toBeGreaterThanOrEqual(400);
+          expect(await fs.readFile(outside, 'utf8')).toBe('SECRET');
+          expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD');
+        } finally {
+          renameSpy.mockRestore();
+          lstatSpy.mockRestore();
+          await fs.chmod(outside, 0o644).catch(() => undefined);
+          await fs.rm(work, { recursive: true, force: true });
+          await fs.rm(outsideDir, { recursive: true, force: true });
+        }
+      });
+
       // A-2/N1 (audit v0.4.2 re-review): protect against silent overwrite
       // when the user recreated a file at originalPath after deletion. Only
       // applies to action='delete' — 'overwrite' undos are expected to

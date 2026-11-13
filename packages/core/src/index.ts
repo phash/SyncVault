@@ -69,6 +69,13 @@ export type {
 } from './sync-engine/index.js';
 
 export { SyncExecutor, PauseController } from './sync-engine/index.js';
+export {
+  openPlainFile,
+  setPlainFileMode,
+  NotAPlainFileError,
+  PERMISSION_BITS,
+} from './sync-engine/plain-file.js';
+export type { PlainFile } from './sync-engine/plain-file.js';
 export type {
   SyncExecutorOptions,
   SyncExecutorResult,
