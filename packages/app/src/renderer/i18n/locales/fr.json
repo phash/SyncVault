@@ -48,6 +48,7 @@
     "modeBackupHint": "Créer une sauvegarde et nettoyer automatiquement les anciennes versions",
     "backupDestIntro": "La sauvegarde est placée dans ce dossier :",
     "whenAuto": "Automatiquement lors des modifications",
+    "backupAutoHint": "Pour une sauvegarde, chaque modification crée une nouvelle sauvegarde complète et les plus anciennes sont supprimées – celles conservées ne remontent alors souvent qu’à quelques minutes. Généralement mieux : « Selon une planification », chaque jour.",
     "eventChanged": "tout changement (nouveau, modifié ou supprimé)",
     "eventAdded": "nouveaux fichiers",
     "eventDeleted": "fichiers supprimés",

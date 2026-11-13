@@ -48,6 +48,7 @@
     "modeBackupHint": "Create a backup and automatically clean up old ones",
     "backupDestIntro": "The backup is placed in this folder:",
     "whenAuto": "Automatically on changes",
+    "backupAutoHint": "For a backup, every change creates a complete new backup and the oldest ones are removed – the ones kept then often go back only minutes. Usually better: “On a schedule”, daily.",
     "eventChanged": "any change (new, changed or deleted)",
     "eventAdded": "new files",
     "eventDeleted": "deleted files",

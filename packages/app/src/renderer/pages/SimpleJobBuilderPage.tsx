@@ -32,6 +32,7 @@ import {
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import {
   applyTemplate,
+  DEFAULT_BACKUP_CRON,
   defaultNameTemplate,
   dotFilesDefaultForMode,
   buildJobPayload,
@@ -298,6 +299,14 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
    * sets it; an edited job keeps the value it was stored with.
    */
   const dotFilesTouchedRef = useRef(isEditing);
+  /**
+   * Review 2026-11-12 #32: a NEW job's WANN follows a switch to "sichern"
+   * (to the Sicherung template's daily schedule) until the user sets it; an
+   * edited job keeps its stored trigger. `autoWhenRef` holds what the switch
+   * replaced, so switching back to a sync mode restores it.
+   */
+  const whenTouchedRef = useRef(isEditing);
+  const autoWhenRef = useRef<Pick<SimpleJobForm, 'when' | 'cron'> | null>(null);
   // APP-10: the entity created by a cross-kind save (job ↔ Sicherung). Set
   // as soon as the create succeeded, BEFORE the old entity is deleted, so a
   // failed delete followed by "Save" again repeats only the delete instead
@@ -447,6 +456,9 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const selectTemplate = useCallback((id: string) => {
     const f = applyTemplate(id);
     dotFilesTouchedRef.current = false;
+    // The Sicherung template chooses its schedule on purpose (#32).
+    whenTouchedRef.current = id === 'backup';
+    autoWhenRef.current = null;
     setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
     // #53: the clicked card is gone; the focus goes to the form's title,
     // not to <body>.
@@ -492,13 +504,36 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     });
   }, []);
 
-  /** #50: a mode change; a new job's dot-file default follows it. */
+  /**
+   * #50: a mode change; a new job's dot-file default follows it.
+   * #32: so does an untouched WANN — a Sicherung on "Automatisch bei
+   * Änderungen" built a full archive per burst of edits.
+   */
   const selectMode = useCallback(
     (mode: SimpleMode) => {
       patch('mode', mode);
       if (!dotFilesTouchedRef.current) {
         setForm((prev) => ({ ...prev, includeHidden: dotFilesDefaultForMode(mode) }));
       }
+      if (whenTouchedRef.current) return;
+      if (mode === 'backup' && form.when === 'auto') {
+        autoWhenRef.current = { when: form.when, cron: form.cron };
+        setForm((prev) => ({ ...prev, when: 'schedule', cron: DEFAULT_BACKUP_CRON }));
+      } else if (mode !== 'backup' && autoWhenRef.current !== null) {
+        const restored = autoWhenRef.current;
+        autoWhenRef.current = null;
+        setForm((prev) => ({ ...prev, ...restored }));
+      }
+    },
+    [patch, form.when, form.cron],
+  );
+
+  /** #32: WANN set by the user — a later mode switch leaves it alone. */
+  const patchWhen = useCallback(
+    <K extends 'when' | 'cron'>(key: K, value: SimpleJobForm[K]) => {
+      whenTouchedRef.current = true;
+      autoWhenRef.current = null;
+      patch(key, value);
     },
     [patch],
   );
@@ -1270,10 +1305,23 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               name="simple-when"
               data-testid="simple-when-auto"
               checked={form.when === 'auto'}
-              onChange={() => patch('when', 'auto')}
+              aria-describedby={
+                isBackup && form.when === 'auto' ? 'simple-backup-auto-hint' : undefined
+              }
+              onChange={() => patchWhen('when', 'auto')}
             />
             <span>{t('simpleJob.whenAuto')}</span>
           </label>
+          {isBackup && form.when === 'auto' && (
+            <p
+              id="simple-backup-auto-hint"
+              className="sv-simple-job__hint"
+              role="note"
+              data-testid="simple-backup-auto-hint"
+            >
+              <span aria-hidden="true">ⓘ</span> {t('simpleJob.backupAutoHint')}
+            </p>
+          )}
           {form.when === 'auto' && (
             <div className="sv-simple-job__events">
               {EVENT_KEYS.map((key) => {
@@ -1340,13 +1388,13 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               name="simple-when"
               data-testid="simple-when-schedule"
               checked={form.when === 'schedule'}
-              onChange={() => patch('when', 'schedule')}
+              onChange={() => patchWhen('when', 'schedule')}
             />
             <span>{t('simpleJob.whenSchedule')}</span>
           </label>
           {form.when === 'schedule' && (
             <div className="sv-simple-job__schedule">
-              <SchedulePicker cron={form.cron} onChange={(cron) => patch('cron', cron)} />
+              <SchedulePicker cron={form.cron} onChange={(cron) => patchWhen('cron', cron)} />
               {errors.cron && (
                 <p className="sv-error-text" role="alert">
                   {t(errors.cron)}
@@ -1362,7 +1410,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               name="simple-when"
               data-testid="simple-when-manual"
               checked={form.when === 'manual'}
-              onChange={() => patch('when', 'manual')}
+              onChange={() => patchWhen('when', 'manual')}
             />
             <span>{t('simpleJob.whenManual')}</span>
           </label>

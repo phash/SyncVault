@@ -48,6 +48,7 @@
     "modeBackupHint": "Crear una copia de seguridad y limpiar automáticamente las versiones antiguas",
     "backupDestIntro": "La copia de seguridad se guarda en esta carpeta:",
     "whenAuto": "Automáticamente al haber cambios",
+    "backupAutoHint": "En una copia de seguridad, cada cambio crea una copia completa nueva y se eliminan las más antiguas: las que se conservan a menudo solo abarcan unos minutos. Normalmente es mejor: «Según una programación», a diario.",
     "eventChanged": "cualquier cambio (nuevo, modificado o eliminado)",
     "eventAdded": "archivos nuevos",
     "eventDeleted": "archivos eliminados",

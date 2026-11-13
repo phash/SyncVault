@@ -12,7 +12,7 @@ import i18n from '../i18n/index.js';
 import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { SimpleJobBuilderPage } from './SimpleJobBuilderPage.js';
 import { buildJobPayload, defaultSimpleForm } from './simple-job-mapping.js';
-import { ConflictStrategy } from '@syncvault/core';
+import { ConflictStrategy, TriggerSchema, WorkflowStepSchema } from '@syncvault/core';
 import { axe } from 'jest-axe';
 
 function NavigationSpy() {
@@ -1578,6 +1578,105 @@ describe('Editing an existing job keeps what the form does not show', () => {
 
     await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
     expect(lastBody(fetchMock, 'PATCH', '/api/workflows/wf-p')).toMatchObject({ enabled: false });
+  });
+});
+
+// Review 2026-11-12 #32: "sichern" chosen on a new job kept "Automatisch bei
+// Änderungen" — every burst of edits built a full archive and "keep 3" then
+// covered only the last minutes.
+describe('Switching a new job to "sichern" (#32)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['custom', 'copy-change'])(
+    '%s: an untouched WANN moves to the daily Sicherung schedule',
+    async (tpl) => {
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, tpl);
+      expect(screen.getByTestId('simple-when-auto')).toBeChecked();
+
+      await user.click(screen.getByTestId('simple-mode-backup'));
+
+      expect(screen.getByTestId('simple-when-schedule')).toBeChecked();
+      expect(screen.getByTestId('simple-when-auto')).not.toBeChecked();
+      expect(screen.getByTestId('schedule-time')).toHaveValue('03:00');
+    },
+  );
+
+  it('switching back to a sync mode gives the template its WANN again', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'copy-change');
+    await user.click(screen.getByTestId('simple-mode-backup'));
+    await user.click(screen.getByTestId('simple-mode-copy'));
+    expect(screen.getByTestId('simple-when-auto')).toBeChecked();
+  });
+
+  it('keeps a WANN the user chose, and says what "auto" means for a Sicherung', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.click(screen.getByTestId('simple-when-manual'));
+    await user.click(screen.getByTestId('simple-when-auto'));
+
+    await user.click(screen.getByTestId('simple-mode-backup'));
+
+    const auto = screen.getByTestId('simple-when-auto');
+    expect(auto).toBeChecked();
+    const hint = screen.getByTestId('simple-backup-auto-hint');
+    expect(hint).toHaveTextContent(i18n.t('simpleJob.backupAutoHint'));
+    expect(auto).toHaveAccessibleDescription(i18n.t('simpleJob.backupAutoHint'));
+  });
+
+  it('an edited job keeps its stored trigger and shows the hint', async () => {
+    vi.stubGlobal(
+      'fetch',
+      fetchRouter({
+        'GET /api/jobs/j-1': {
+          ...jobFixture('j-1'),
+          triggers: [{ type: 'file-watcher' }],
+        },
+        'GET /api/backup/capabilities': { data: { sevenZip: true } },
+      }),
+    );
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await screen.findByTestId('simple-source-0');
+    expect(screen.getByTestId('simple-when-auto')).toBeChecked();
+
+    await user.click(screen.getByTestId('simple-mode-backup'));
+
+    expect(screen.getByTestId('simple-when-auto')).toBeChecked();
+    expect(screen.getByTestId('simple-backup-auto-hint')).toBeInTheDocument();
+  });
+
+  it('saves the daily schedule, and the workflow passes the real schema', async () => {
+    const fetchMock = fetchRouter({
+      'POST /api/settings/allowed-roots/check': { data: { status: 'allowed', access: 'ok' } },
+      'GET /api/backup/capabilities': { data: { sevenZip: true } },
+      'POST /api/workflows': { data: { id: 'wf-new' } },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Docs');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\Daten');
+    await user.type(screen.getByTestId('simple-destination'), 'E:\\Sicherung');
+    await user.click(screen.getByTestId('simple-mode-backup'));
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    const body = lastPostBody(fetchMock, '/api/workflows') as {
+      triggers: unknown[];
+      steps: unknown[];
+    };
+    expect(body.triggers).toEqual([{ type: 'schedule', cron: '0 3 * * *' }]);
+    for (const trigger of body.triggers)
+      expect(TriggerSchema.safeParse(trigger).success).toBe(true);
+    for (const step of body.steps) expect(WorkflowStepSchema.safeParse(step).success).toBe(true);
   });
 });
 

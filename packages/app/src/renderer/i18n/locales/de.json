@@ -48,6 +48,7 @@
     "modeBackupHint": "Sicherung erstellen und alte Stände automatisch aufräumen",
     "backupDestIntro": "Die Sicherung landet in diesem Ordner:",
     "whenAuto": "Automatisch bei Änderungen",
+    "backupAutoHint": "Bei einer Sicherung erzeugt jede Änderung eine vollständige neue Sicherung, und die ältesten werden entfernt – die behaltenen reichen dann oft nur Minuten zurück. Meist besser: „Nach Zeitplan“, täglich.",
     "eventChanged": "jede Änderung (neu, geändert oder gelöscht)",
     "eventAdded": "neue Dateien",
     "eventDeleted": "gelöschte Dateien",
