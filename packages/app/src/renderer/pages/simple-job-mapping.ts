@@ -641,6 +641,19 @@ function graphSignature(steps: readonly GraphStep[], edges: readonly GraphEdge[]
  * it would change what the Sicherung does, so `workflowToEditableForm`
  * refuses it and the builder hands it to the advanced editor.
  */
+/**
+ * A Sicherung the simple builder can show (review 2026-11-12 #99): its badge
+ * says "Sicherung"; only a pipeline it cannot show is a "Workflow". A read
+ * that fails is a pipeline.
+ */
+export function isSimpleBackup(workflow: Workflow): boolean {
+  try {
+    return workflowToSimpleForm(workflow)?.mode === 'backup';
+  } catch {
+    return false;
+  }
+}
+
 export function workflowToSimpleForm(w: Workflow): SimpleJobForm | null {
   const sources = w.steps
     .filter((s) => s.type === 'source')

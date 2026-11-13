@@ -220,8 +220,8 @@
     "run": "Ejecutar",
     "edit": "Editar",
     "delete": "Eliminar",
-    "confirmDelete": "¿Eliminar realmente el trabajo «{{name}}»? Sus copias de restauración (página Deshacer / Restaurar) también se eliminan y ya no se podrán recuperar. Los archivos del origen y del destino no se modifican.",
-    "confirmDeleteWorkflow": "¿Eliminar realmente el trabajo «{{name}}»?",
+    "confirmDelete": "¿Eliminar realmente el trabajo «{{name}}»? También se elimina su historial. Sus copias de restauración (página Deshacer / Restaurar) también se eliminan y ya no se podrán recuperar. Los archivos del origen y del destino no se modifican.",
+    "confirmDeleteWorkflow": "¿Eliminar realmente el trabajo «{{name}}»? También se elimina su historial.",
     "deleteFailed": "Error al eliminar el trabajo «{{name}}»: {{error}}",
     "deleteSuccess": "Trabajo eliminado.",
     "runStarted": "Trabajo iniciado.",
@@ -298,7 +298,8 @@
     },
     "cardRestart": "Reiniciar",
     "cardDiscardPaused": "Descartar la ejecución en pausa",
-    "cardPausing": "Se pausará tras el archivo actual …"
+    "cardPausing": "Se pausará tras el archivo actual …",
+    "confirmDeleteBackup": "¿Eliminar realmente la copia de seguridad «{{name}}»? También se elimina su historial. Los archivos de copia ya presentes en la carpeta de destino se quedan allí, pero SyncVault ya no los muestra ni los limpia automáticamente."
   },
   "liveCard": {
     "elapsed": "Duración {{elapsed}}",

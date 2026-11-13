@@ -38,7 +38,7 @@ import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatDate, formatRelativeFromNow, formatTime } from '../utils/format.js';
-import { workflowToSimpleForm } from './simple-job-mapping.js';
+import { isSimpleBackup } from './simple-job-mapping.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -68,19 +68,6 @@ function statusLabel(status: RunStatus): { labelKey: string; className: string }
       return { labelKey: 'jobs.paused', className: 'sv-activity-feed__status--paused' };
     default:
       return { labelKey: 'common.unknown', className: '' };
-  }
-}
-
-/**
- * A Sicherung the simple builder can show (review 2026-11-12 #99): its badge
- * says "Sicherung"; only a pipeline it cannot show is a "Workflow". A read
- * that fails is a pipeline.
- */
-function isSimpleBackup(workflow: Workflow): boolean {
-  try {
-    return workflowToSimpleForm(workflow)?.mode === 'backup';
-  } catch {
-    return false;
   }
 }
 

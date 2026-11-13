@@ -31,6 +31,7 @@ import type { Frequency } from '../utils/cron-utils.js';
 import { lastRunOf } from '../utils/run-utils.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
+import { isSimpleBackup } from './simple-job-mapping.js';
 import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
 import type { TFunction } from 'i18next';
 
@@ -182,7 +183,7 @@ export function JobsPage(): React.JSX.Element {
      * `SyncEngineService.deleteJob`); a workflow writes none. Each kind gets
      * the confirmation that is true for it.
      */
-    messageKey: 'jobs.confirmDelete' | 'jobs.confirmDeleteWorkflow';
+    messageKey: 'jobs.confirmDelete' | 'jobs.confirmDeleteWorkflow' | 'jobs.confirmDeleteBackup';
     onConfirm: () => void;
   } | null>(null);
   const [errorDialog, setErrorDialog] = useState<string | null>(null);
@@ -472,7 +473,11 @@ export function JobsPage(): React.JSX.Element {
     (workflow: Workflow) => {
       setConfirmDialog({
         name: workflow.name,
-        messageKey: 'jobs.confirmDeleteWorkflow',
+        // Review 2026-11-12 #60: a Sicherung's archives stay in its folder,
+        // no longer listed or pruned — the confirmation says so.
+        messageKey: isSimpleBackup(workflow)
+          ? 'jobs.confirmDeleteBackup'
+          : 'jobs.confirmDeleteWorkflow',
         onConfirm: () => {
           setConfirmDialog(null);
           void executeDeleteWorkflow(workflow);

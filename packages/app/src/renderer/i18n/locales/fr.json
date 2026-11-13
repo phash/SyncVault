@@ -220,8 +220,8 @@
     "run": "Exécuter",
     "edit": "Modifier",
     "delete": "Supprimer",
-    "confirmDelete": "Voulez-vous vraiment supprimer la tâche « {{name}} » ? Ses copies de restauration (page Annuler / Restaurer) sont également supprimées et ne pourront plus être récupérées. Les fichiers de la source et de la destination restent inchangés.",
-    "confirmDeleteWorkflow": "Voulez-vous vraiment supprimer la tâche « {{name}} » ?",
+    "confirmDelete": "Voulez-vous vraiment supprimer la tâche « {{name}} » ? Son historique est supprimé aussi. Ses copies de restauration (page Annuler / Restaurer) sont également supprimées et ne pourront plus être récupérées. Les fichiers de la source et de la destination restent inchangés.",
+    "confirmDeleteWorkflow": "Voulez-vous vraiment supprimer la tâche « {{name}} » ? Son historique est supprimé aussi.",
     "deleteFailed": "Échec de la suppression de la tâche « {{name}} » : {{error}}",
     "deleteSuccess": "Tâche supprimée.",
     "runStarted": "Tâche démarrée.",
@@ -298,7 +298,8 @@
     },
     "cardRestart": "Relancer",
     "cardDiscardPaused": "Abandonner l'exécution en pause",
-    "cardPausing": "Pause après le fichier en cours …"
+    "cardPausing": "Pause après le fichier en cours …",
+    "confirmDeleteBackup": "Voulez-vous vraiment supprimer la sauvegarde « {{name}} » ? Son historique est supprimé aussi. Les fichiers de sauvegarde déjà présents dans le dossier de destination y restent, mais SyncVault ne les affiche plus et ne les nettoie plus automatiquement."
   },
   "liveCard": {
     "elapsed": "Durée {{elapsed}}",

@@ -1362,3 +1362,57 @@ describe('JobsPage — no preview without its endpoint (#10)', () => {
     expect(screen.queryByRole('button', { name: /Vorschau/ })).toBeNull();
   });
 });
+
+// Review 2026-11-12 #60: deleting also deletes the run history, and the
+// archives of a Sicherung stay in its destination folder without being shown
+// or cleaned up any more. The confirmation says so before the user agrees.
+describe('JobsPage — what a delete removes and what stays (#60)', () => {
+  const backup = {
+    id: 'wf-b',
+    name: 'Praxisdaten',
+    description: '',
+    steps: [
+      { id: 's1', type: 'source', config: { path: '/src' }, position: { x: 0, y: 0 } },
+      {
+        id: 'b1',
+        type: 'backup',
+        config: { destDir: '/dst', format: 'zip' },
+        position: { x: 0, y: 0 },
+      },
+    ],
+    edges: [{ id: 'e1', source: 's1', target: 'b1' }],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('a job delete says that its history goes too', async () => {
+    stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const card = screen.getByRole('listitem', { name: 'Daily Backup' });
+    fireEvent.click(within(card).getByRole('button', { name: /Löschen/i }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/Verlauf/);
+  });
+
+  it('a Sicherung delete says that its history goes and its archives stay, unmanaged', async () => {
+    stubFetchJobsAndRuns([backup]);
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Praxisdaten');
+    const card = screen.getByRole('listitem', { name: 'Praxisdaten' });
+    fireEvent.click(within(card).getByRole('button', { name: /Löschen/i }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/Sicherung „Praxisdaten“/);
+    expect(dialog).toHaveTextContent(/Verlauf/);
+    expect(dialog).toHaveTextContent(/bleiben erhalten/);
+    expect(dialog).toHaveTextContent(/nicht mehr automatisch aufgeräumt/);
+  });
+});

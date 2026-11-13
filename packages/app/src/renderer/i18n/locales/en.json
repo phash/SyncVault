@@ -220,8 +220,8 @@
     "run": "Run",
     "edit": "Edit",
     "delete": "Delete",
-    "confirmDelete": "Really delete job \"{{name}}\"? Its restore copies (Undo / Restore page) are deleted too and can no longer be recovered afterwards. The files in the source and destination stay as they are.",
-    "confirmDeleteWorkflow": "Really delete job \"{{name}}\"?",
+    "confirmDelete": "Really delete job \"{{name}}\"? Its history is deleted too. Its restore copies (Undo / Restore page) are deleted as well and can no longer be recovered afterwards. The files in the source and destination stay as they are.",
+    "confirmDeleteWorkflow": "Really delete job \"{{name}}\"? Its history is deleted too.",
     "deleteFailed": "Failed to delete job \"{{name}}\": {{error}}",
     "deleteSuccess": "Job deleted.",
     "runStarted": "Job started.",
@@ -298,7 +298,8 @@
     },
     "cardRestart": "Start again",
     "cardDiscardPaused": "Discard paused run",
-    "cardPausing": "Pausing after the current file …"
+    "cardPausing": "Pausing after the current file …",
+    "confirmDeleteBackup": "Really delete backup \"{{name}}\"? Its history is deleted too. The backup files already in the destination folder stay there, but SyncVault no longer shows them and no longer cleans them up automatically."
   },
   "liveCard": {
     "elapsed": "Elapsed {{elapsed}}",

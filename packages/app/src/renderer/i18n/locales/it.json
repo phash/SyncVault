@@ -220,8 +220,8 @@
     "run": "Esegui",
     "edit": "Modifica",
     "delete": "Elimina",
-    "confirmDelete": "Eliminare davvero il job \"{{name}}\"? Anche le sue copie di ripristino (pagina Annulla / Ripristina) verranno eliminate e non potranno più essere recuperate. I file nell’origine e nella destinazione restano invariati.",
-    "confirmDeleteWorkflow": "Eliminare davvero il job \"{{name}}\"?",
+    "confirmDelete": "Eliminare davvero il job \"{{name}}\"? Viene eliminata anche la sua cronologia. Anche le sue copie di ripristino (pagina Annulla / Ripristina) verranno eliminate e non potranno più essere recuperate. I file nell’origine e nella destinazione restano invariati.",
+    "confirmDeleteWorkflow": "Eliminare davvero il job \"{{name}}\"? Viene eliminata anche la sua cronologia.",
     "deleteFailed": "Impossibile eliminare il job \"{{name}}\": {{error}}",
     "deleteSuccess": "Job eliminato.",
     "runStarted": "Job avviato.",
@@ -298,7 +298,8 @@
     },
     "cardRestart": "Riavvia",
     "cardDiscardPaused": "Scarta l'esecuzione in pausa",
-    "cardPausing": "Pausa dopo il file attuale …"
+    "cardPausing": "Pausa dopo il file attuale …",
+    "confirmDeleteBackup": "Eliminare davvero il backup \"{{name}}\"? Viene eliminata anche la sua cronologia. I file di backup già presenti nella cartella di destinazione restano, ma SyncVault non li mostra più e non li pulisce più automaticamente."
   },
   "liveCard": {
     "elapsed": "Durata {{elapsed}}",

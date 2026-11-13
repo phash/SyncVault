@@ -220,8 +220,8 @@
     "run": "Ausführen",
     "edit": "Bearbeiten",
     "delete": "Löschen",
-    "confirmDelete": "Job \"{{name}}\" wirklich löschen? Seine Wiederherstellungskopien (Seite „Wiederherstellen“) werden ebenfalls gelöscht und lassen sich danach nicht mehr zurückholen. Die Dateien in Quelle und Ziel bleiben unverändert.",
-    "confirmDeleteWorkflow": "Job \"{{name}}\" wirklich löschen?",
+    "confirmDelete": "Job \"{{name}}\" wirklich löschen? Auch sein Verlauf wird gelöscht. Seine Wiederherstellungskopien (Seite „Wiederherstellen“) werden ebenfalls gelöscht und lassen sich danach nicht mehr zurückholen. Die Dateien in Quelle und Ziel bleiben unverändert.",
+    "confirmDeleteWorkflow": "Job \"{{name}}\" wirklich löschen? Auch sein Verlauf wird gelöscht.",
     "deleteFailed": "Job \"{{name}}\" konnte nicht gelöscht werden: {{error}}",
     "deleteSuccess": "Job gelöscht.",
     "runStarted": "Job gestartet.",
@@ -298,7 +298,8 @@
     },
     "cardRestart": "Neu starten",
     "cardDiscardPaused": "Pausierten Lauf verwerfen",
-    "cardPausing": "Wird nach der aktuellen Datei pausiert …"
+    "cardPausing": "Wird nach der aktuellen Datei pausiert …",
+    "confirmDeleteBackup": "Sicherung „{{name}}“ wirklich löschen? Ihr Verlauf wird ebenfalls gelöscht. Die vorhandenen Sicherungsdateien im Zielordner bleiben erhalten, werden von SyncVault aber nicht mehr angezeigt und nicht mehr automatisch aufgeräumt."
   },
   "liveCard": {
     "elapsed": "Laufzeit {{elapsed}}",
