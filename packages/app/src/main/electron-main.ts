@@ -24,6 +24,7 @@ import type { StartupBreadcrumbs } from './startup-timing.js';
 import { setupDeepLinks, setPendingDeepLink, toDeepLinkPayload } from './deep-links.js';
 import type { DeepLinkPayload } from './deep-links.js';
 import { createRunFailureNotifier } from './run-failure-notifier.js';
+import { takePreUpdateSnapshot as takePreUpdateSnapshotVia } from './pre-update-snapshot.js';
 import { startEmbedded } from './embedded-start.js';
 import { startFailureKeyFor, startupResultFor } from './startup-adoption.js';
 import { reportServiceStartFailure } from './service-start-failure.js';
@@ -186,18 +187,31 @@ const PRE_UPDATE_SNAPSHOT_FRESH_MS = 60_000;
 
 async function takePreUpdateSnapshot(targetVersion: string | undefined): Promise<void> {
   const server = embeddedServer;
-  if (!server) return;
-  // Review 2026-11-12 #122: without credentials, like a manual snapshot,
-  // and only pre-update snapshots are pruned (newest 3 kept).
-  const { createPreUpdateBackup } = await import('@syncvault/service');
-  await createPreUpdateBackup({
-    db: server.db,
-    dataDir: app.getPath('userData'),
-    destDir: path.join(app.getPath('userData'), 'backups'),
-    appVersion: app.getVersion(),
-    ...(targetVersion === undefined ? {} : { targetVersion }),
-    logger: updaterLogger,
-  });
+  // Review 2026-11-12 #150: in service mode the service takes it; a snapshot
+  // that cannot be made throws (→ update:backup-failed), never returns quietly.
+  await takePreUpdateSnapshotVia(
+    {
+      embedded:
+        server === null
+          ? null
+          : async (target): Promise<void> => {
+              // Review 2026-11-12 #122: without credentials, like a manual
+              // snapshot, and only pre-update snapshots are pruned (newest 3).
+              const { createPreUpdateBackup } = await import('@syncvault/service');
+              await createPreUpdateBackup({
+                db: server.db,
+                dataDir: app.getPath('userData'),
+                destDir: path.join(app.getPath('userData'), 'backups'),
+                appVersion: app.getVersion(),
+                ...(target === undefined ? {} : { targetVersion: target }),
+                logger: updaterLogger,
+              });
+            },
+      serviceToken: () => currentServiceToken(SERVICE_BASE),
+      baseUrl: SERVICE_BASE,
+    },
+    targetVersion,
+  );
   preUpdateSnapshotAt = Date.now();
 }
 

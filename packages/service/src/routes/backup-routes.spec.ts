@@ -27,6 +27,36 @@ describe('Backup Routes', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  // Review 2026-11-12 #150: in service mode the app asks the service for the
+  // pre-update snapshot; like the embedded one, only the newest 3 are kept
+  // and a manual snapshot is never pruned (#122).
+  it('POST /api/backup with reason pre-update keeps the newest 3 and no manual one is pruned', async () => {
+    const manual = await app.inject({
+      method: 'POST',
+      url: '/api/backup',
+      payload: { reason: 'manual' },
+    });
+    expect(manual.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 1_050));
+    for (let i = 0; i < 4; i++) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/backup',
+        payload: { reason: 'pre-update', targetVersion: '9.9.10' },
+      });
+      expect(res.statusCode).toBe(200);
+      // Snapshot folders are named to the second.
+      await new Promise((r) => setTimeout(r, 1_050));
+    }
+    const list = await app.inject({ method: 'GET', url: '/api/backup' });
+    const entries = list.json<{
+      data: Array<{ manifest?: { reason?: string }; reason?: string }>;
+    }>().data;
+    const reasons = entries.map((e) => e.manifest?.reason ?? e.reason);
+    expect(reasons.filter((r) => r === 'pre-update')).toHaveLength(3);
+    expect(reasons.filter((r) => r === 'manual')).toHaveLength(1);
+  }, 15_000);
+
   it('POST /api/backup creates a backup and GET lists it', async () => {
     const create = await app.inject({
       method: 'POST',

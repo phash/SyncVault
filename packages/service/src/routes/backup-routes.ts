@@ -13,7 +13,7 @@ import {
 } from '@syncvault/core';
 import type { BackupResult, StructuredLogger } from '@syncvault/core';
 import { RATE_LIMIT_BACKUP_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
-import { createScrubbedBackup } from '../scrubbed-backup.js';
+import { createPreUpdateBackup, createScrubbedBackup } from '../scrubbed-backup.js';
 import { getFileLogger, logRouteError } from '../logger.js';
 
 // ---------------------------------------------------------------------------
@@ -23,6 +23,8 @@ import { getFileLogger, logRouteError } from '../logger.js';
 const CreateBackupBody = z.object({
   reason: z.string().min(1).max(40).default('manual'),
   destDir: z.string().min(1).optional(),
+  /** #150: the version a pre-update snapshot is taken for. */
+  targetVersion: z.string().min(1).max(40).optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -52,7 +54,7 @@ export default function backupRoutes(app: FastifyInstance): void {
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
       }
-      const { reason, destDir } = parsed.data;
+      const { reason, destDir, targetVersion } = parsed.data;
 
       const fallbackDir = app.dataDir
         ? path.join(app.dataDir, 'backups')
@@ -81,6 +83,20 @@ export default function backupRoutes(app: FastifyInstance): void {
       // only then move the result to where it was asked for.
       let result: BackupResult;
       try {
+        // Review 2026-11-12 #150: the app asks the service for the snapshot
+        // before an update in service mode. Like the embedded one, only the
+        // newest pre-update snapshots in the default folder are kept.
+        if (reason === 'pre-update' && !destDir) {
+          result = await createPreUpdateBackup({
+            db: app.db,
+            dataDir: app.dataDir,
+            destDir: targetDir,
+            appVersion: app.appVersion,
+            ...(targetVersion === undefined ? {} : { targetVersion }),
+            logger,
+          });
+          return reply.status(200).send({ data: result });
+        }
         result = await createScrubbedBackup({
           db: app.db,
           dataDir: app.dataDir,
