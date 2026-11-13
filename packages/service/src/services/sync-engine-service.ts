@@ -1308,7 +1308,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * live data: only staging files untouched for an hour are candidates (the
    * core default — a file being written has a fresh mtime; only the exact
    * `.svtmp-<uuid>` shape counts, ENG-7); the active run ids are
-   * asked per file, right before the unlink, instead of snapshotted per root;
+   * asked per file, right before the unlink, instead of snapshotted per root
+   * (workflow copies name their temps after the run id too — such a temp
+   * carries the source's old mtime until its rename, so the age alone does
+   * not protect it);
    * and a root nested inside another is walked once, not twice.
    */
   private async sweepStaleTempFiles(): Promise<void> {

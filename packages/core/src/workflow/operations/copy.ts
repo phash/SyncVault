@@ -8,7 +8,11 @@ import { constants as fsConstants, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 import { PathChangedError, claimNameExclusive } from './safe-fs.js';
-import { executorTempPath } from '../../sync-engine/temp-files.js';
+import {
+  EXECUTOR_TEMP_INFIX,
+  executorTempPath,
+  isExecutorTempName,
+} from '../../sync-engine/temp-files.js';
 import {
   PERMISSION_BITS,
   flushStagedFile,
@@ -107,6 +111,16 @@ export interface CopyOptions {
    * so the service queues the folder for its start-up temp sweep.
    */
   onTempLeftBehind?: (tmp: string) => void;
+  /**
+   * The id staging names carry (`<dest>.svtmp-<id>`): the workflow's RUN id.
+   * The service's start-up sweep runs while the scheduler is live and, per
+   * staging file, asks whether its run is still active — a random id never
+   * matched, and the temp carries the SOURCE's (old) mtime from before its
+   * flush, so the one-hour age guard alone let the sweep remove a live run's
+   * temp mid-flush. Must be a UUID (the only shape the sweep and the scanner
+   * recognise); anything else, or a name already taken, uses a random id.
+   */
+  tempId?: string;
   /**
    * Per-file failures go here instead of aborting the batch. Without it the
    * first failure throws, which is what `moveFiles` relies on: no original
@@ -501,19 +515,19 @@ async function copyFileToChecked(
     // walks the copy / move / destination folders of a workflow whose run
     // was cut short or reported a temp it could not remove.
     // #198: shortened when a long name would push it past the name limit.
-    const tmp = executorTempPath(dest, randomUUID());
     // Asked only when someone listens: one more stat per file otherwise.
     const replacing =
       (options.onFileReplaced !== undefined || options.backupBeforeReplace !== undefined) &&
       (await existsAsAnything(dest));
     let copiedSize: number | null = null;
     let putBack: (() => Promise<void>) | undefined;
+    let tmp: string | undefined;
     try {
-      copiedSize = await stageCopy(src, tmp);
+      ({ tmp, size: copiedSize } = await stageCopyFor(src, dest, options));
       if (replacing) putBack = await options.backupBeforeReplace?.(dest);
       await replaceWith(tmp, dest);
     } catch (err) {
-      await discardTemp(tmp, options);
+      if (tmp !== undefined) await discardTemp(tmp, options);
       if (putBack !== undefined) {
         try {
           await putBack();
@@ -551,13 +565,13 @@ async function copyFileToChecked(
   // straight to `dest`, a copy cut short by a crash or a power loss left a
   // torn file there that every later run refused with EEXIST (or, with
   // "skip", kept as if it were the user's file).
-  const tmp = executorTempPath(dest, randomUUID());
   let size: number | null;
+  let tmp: string | undefined;
   try {
-    size = await stageCopy(src, tmp);
+    ({ tmp, size } = await stageCopyFor(src, dest, options));
     await claimNameExclusive(tmp, dest);
   } catch (err) {
-    await discardTemp(tmp, options);
+    if (tmp !== undefined) await discardTemp(tmp, options);
     throw err;
   }
   options.onFileCopied?.(src, size ?? 0);
@@ -586,6 +600,39 @@ async function discardTemp(tmp: string, options: CopyOptions): Promise<void> {
  * a link planted at the name made the service change an outside file). A
  * failing chmod is not swallowed: the file is not committed unflushed.
  */
+/**
+ * Stage `src` next to `dest` under the run's staging name
+ * ({@link CopyOptions.tempId}), or a random one when there is no usable run
+ * id or that name is already taken (a temp of this run a failed copy could
+ * not remove). A temp this call created and could not finish is removed
+ * here; the caller owns the returned one.
+ */
+async function stageCopyFor(
+  src: string,
+  dest: string,
+  options: CopyOptions,
+): Promise<{ tmp: string; size: number | null }> {
+  const runId =
+    options.tempId !== undefined && isExecutorTempName(`x${EXECUTOR_TEMP_INFIX}${options.tempId}`)
+      ? options.tempId
+      : undefined;
+  const ids = runId === undefined ? [randomUUID()] : [runId, randomUUID()];
+  for (const [i, id] of ids.entries()) {
+    const tmp = executorTempPath(dest, id);
+    try {
+      return { tmp, size: await stageCopy(src, tmp) };
+    } catch (err) {
+      const code = err instanceof Error && 'code' in err ? err.code : undefined;
+      // EEXIST: `COPYFILE_EXCL` created nothing — the name is someone else's.
+      if (code === 'EEXIST' && i < ids.length - 1) continue;
+      if (code !== 'EEXIST') await discardTemp(tmp, options);
+      throw err;
+    }
+  }
+  /* c8 ignore next */
+  throw new Error('unreachable');
+}
+
 async function stageCopy(src: string, tmp: string): Promise<number | null> {
   await fs.copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
   const srcStat = await preserveTimes(src, tmp);

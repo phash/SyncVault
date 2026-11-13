@@ -718,3 +718,65 @@ function realpathSyncSafe(p: string): string {
     return p;
   }
 }
+
+// ── security follow-up: the live start-up sweep never takes a live temp ──
+// The service sweeps workflow write folders while the scheduler is live and
+// asks per staging file whether its RUN is active. The temp carries the
+// source's (old) mtime from `preserveTimes` until it is renamed, so with a
+// random id the hour-old-looking temp of a running copy was removed mid-flush.
+
+describe('tempId (live sweep race)', () => {
+  const RUN = '6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b';
+
+  it('a sweep during the flush of a run-named temp leaves it alone; the copy lands', async () => {
+    const { sweepExecutorTempFiles } = await import('../../sync-engine/temp-files.js');
+    const f = join(srcRoot, 'big.bin');
+    await writeFile(f, 'payload');
+    await setMtime(f, Date.now() - 2 * 60 * 60 * 1000);
+    const realUtimes = fsp.utimes.bind(fsp);
+    let swept: string[] | undefined;
+    vi.spyOn(fsp, 'utimes').mockImplementation(async (p, a, m) => {
+      await realUtimes(p, a, m);
+      if (swept === undefined && basename(String(p)).includes('.svtmp-')) {
+        const r = await sweepExecutorTempFiles(destDir, { isRunActive: (id) => id === RUN });
+        swept = r.removed;
+      }
+    });
+
+    const out = await copyFiles([f], destDir, srcRoot, { ...DEFAULTS, tempId: RUN });
+
+    expect(swept).toEqual([]);
+    expect(out).toEqual([join(destDir, 'big.bin')]);
+    expect(await readFile(join(destDir, 'big.bin'), 'utf8')).toBe('payload');
+  });
+
+  it('a leftover temp of the same run under that name does not fail the copy and is not overwritten', async () => {
+    const f = join(srcRoot, 'a.txt');
+    await writeFile(f, 'new');
+    const { executorTempPath } = await import('../../sync-engine/temp-files.js');
+    const leftover = executorTempPath(join(destDir, 'a.txt'), RUN);
+    await writeFile(leftover, 'LEFTOVER');
+
+    await copyFiles([f], destDir, srcRoot, { ...DEFAULTS, tempId: RUN });
+
+    expect(await readFile(join(destDir, 'a.txt'), 'utf8')).toBe('new');
+    expect(await readFile(leftover, 'utf8')).toBe('LEFTOVER');
+  });
+
+  it('a tempId that is not a UUID is not used for the name', async () => {
+    const f = join(srcRoot, 'a.txt');
+    await writeFile(f, 'x');
+    const seen: string[] = [];
+    const realCopy = fsp.copyFile.bind(fsp);
+    vi.spyOn(fsp, 'copyFile').mockImplementation(async (s, d, m) => {
+      seen.push(basename(String(d)));
+      await realCopy(s, d, m);
+    });
+
+    await copyFiles([f], destDir, srcRoot, { ...DEFAULTS, tempId: 'not-a-uuid' });
+
+    expect(seen).toHaveLength(1);
+    expect(isExecutorTempName(seen[0] ?? '')).toBe(true);
+    expect(seen[0]).not.toContain('not-a-uuid');
+  });
+});

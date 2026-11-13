@@ -1738,6 +1738,9 @@ export class WorkflowExecutor extends EventEmitter {
       ...policy,
       ...(backupBeforeReplace === undefined ? {} : { backupBeforeReplace }),
       skipIdentical: true,
+      // Staging names carry the run id, so the service's live start-up sweep
+      // recognises this run's temps as active (security follow-up).
+      ...(undo === undefined ? {} : { tempId: undo.runId }),
       resolveTarget: (target, root) =>
         resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
       // #2: the read side gets the same rules, against the root it is read from.
