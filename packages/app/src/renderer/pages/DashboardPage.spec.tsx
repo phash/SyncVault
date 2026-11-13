@@ -2121,6 +2121,47 @@ describe('DashboardPage — run display (review 2026-11-12)', () => {
     ).toBe(false);
   });
 
+  // The row offers only "Fortsetzen" for a paused job. A refusal that says
+  // "start it anew" must offer that start — on the Dashboard too.
+  it.each(['JOB_CONFIG_CHANGED', 'NO_PAUSED_RUN'])(
+    'a refused resume (%s) offers a fresh start right there',
+    async (code) => {
+      stubUx({ jobs: [uxJob()], runs: [uxRun({ status: 'paused', finishedAt: null })] });
+      const base = vi.mocked(fetch).getMockImplementation()!;
+      const fetchMock = vi.fn((url: string, init?: RequestInit) =>
+        String(url).endsWith('/resume')
+          ? Promise.resolve({
+              ok: false,
+              status: 409,
+              text: () => Promise.resolve(JSON.stringify({ error: 'x', code })),
+              json: () => Promise.resolve({ error: 'x', code }),
+            })
+          : String(url).endsWith('/run')
+            ? Promise.resolve({
+                ok: true,
+                status: 200,
+                json: () => Promise.resolve({ runId: 'r' }),
+              })
+            : base(url, init),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      render(<DashboardPage />, { wrapper: Wrapper });
+      await screen.findByText('Dashboard');
+      fireEvent.click(
+        await within(jobRow('Praxisdaten')).findByRole('button', {
+          name: 'Fortsetzen: Praxisdaten',
+        }),
+      );
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('jobs.cardRestart') }));
+      await waitFor(() =>
+        expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/api/jobs/job-1/run'))).toBe(
+          true,
+        ),
+      );
+    },
+  );
+
   // #62: the summary cards say what happened today, and lead to it.
   function statsValue(label: RegExp): string {
     const card = screen.getByText(label).closest('.sv-stats-card');

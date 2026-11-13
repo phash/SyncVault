@@ -25,6 +25,7 @@ import {
 } from '../components/RunningJobRow.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { RunLogModal } from '../components/RunLogModal.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import {
   getNextCronDate,
   getMedianDuration,
@@ -440,11 +441,22 @@ export function DashboardPage(): React.JSX.Element {
       try {
         await api.resumeJob(id);
       } catch (err) {
+        // The row offers no "Starten" while a run is paused: a refusal whose
+        // answer is "start it anew" offers that start here, as on Jobs.
+        if (
+          err instanceof ServiceApiError &&
+          (err.code === 'JOB_CONFIG_CHANGED' || err.code === 'NO_PAUSED_RUN')
+        ) {
+          setRestart({ id, message: t(apiErrorKey(err)) });
+          return;
+        }
         setRunError(t(apiErrorKey(err)));
       }
     },
     [api, t],
   );
+  /** A refused resume whose remedy is a fresh start, waiting for the yes. */
+  const [restart, setRestart] = useState<{ id: string; message: string } | null>(null);
 
   /**
    * Review 2026-11-12 #56: runs whose Stop was sent from the running section.
@@ -530,6 +542,20 @@ export function DashboardPage(): React.JSX.Element {
             closeLabel={t('common.close')}
           />
         </div>
+      )}
+      {restart !== null && (
+        <ConfirmDialog
+          title={t('jobs.paused')}
+          message={restart.message}
+          confirmLabel={t('jobs.cardRestart')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => {
+            const { id } = restart;
+            setRestart(null);
+            void handleQuickRun(id, false);
+          }}
+          onCancel={() => setRestart(null)}
+        />
       )}
       {/* ── Page Header ───────────────────────────────────────── */}
       <div className="sv-page-header">
