@@ -500,7 +500,14 @@ export type { TransferPhaseLabel } from './transfer-speed.js';
 
 // The renderer's Undo page reads and writes these two settings keys. The
 // module has no imports, so it is safe for the browser-only alias target.
-export { UNDO_AGE_LIMIT_KEY, UNDO_SIZE_LIMIT_KEY } from './undo-retention.js';
+// Review 2026-11-12 #122: the job builder's mirror question names how long
+// deleted files stay restorable — the same reading the service applies.
+export {
+  UNDO_AGE_LIMIT_KEY,
+  UNDO_SIZE_LIMIT_KEY,
+  DEFAULT_UNDO_AGE_DAYS,
+  parseUndoRetention,
+} from './undo-retention.js';
 
 // #37: Settings › Verlauf reads and writes the history retention. No imports.
 export {
