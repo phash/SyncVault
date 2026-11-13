@@ -1783,8 +1783,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // until the next start's orphan sweep.
     const failStart = (err: unknown): Promise<string> => {
       // Identity, not the key: `stop()` may have cleared the map meanwhile
-      // and a restarted run registered under the same id.
-      if (this.runningJobs.get(workflowId) === entry) this.runningJobs.delete(workflowId);
+      // and a restarted run registered under the same id. Review 2026-11-12
+      // #159: a follow-up asked for during this start goes with it, as for a
+      // job whose run failed — or the next unrelated green run starts one.
+      if (this.runningJobs.get(workflowId) === entry) {
+        this.runningJobs.delete(workflowId);
+        this.followUpWanted.delete(workflowId);
+      }
       const error = err instanceof Error ? err : new Error(String(err));
       try {
         this.repos.runs.markAsFinished(run.id, RunStatus.Error, error.message);
@@ -1824,7 +1829,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // update below only covers a row nobody closed. Same order as failStart:
     // row final, id free, then the workflow's terminal event.
     const abandonStart = (): Promise<string> => {
-      if (this.runningJobs.get(workflowId) === entry) this.runningJobs.delete(workflowId);
+      if (this.runningJobs.get(workflowId) === entry) {
+        this.runningJobs.delete(workflowId);
+        this.followUpWanted.delete(workflowId); // #159
+      }
       try {
         this.repos.runs.markAsFinished(
           run.id,

@@ -1032,6 +1032,33 @@ describe('SyncEngineService — run control', () => {
         expect(syncEngine.pendingWorkflowTriggers(workflow.id)).toBe(0);
       });
 
+      // Review 2026-11-12 #159: a start that failed left the follow-up wish
+      // behind, and the next unrelated green run started an extra one.
+      it('a start that fails drops the follow-up asked for during it (#159)', async () => {
+        const workflow = slowWorkflow('Failing start');
+        repos.settings.set('backup_staging_dir', join(dst, 'work'));
+        let fail: (err: Error) => void = () => undefined;
+        syncEngine.useRootProber(
+          () =>
+            new Promise((_, reject) => {
+              fail = reject;
+            }),
+        );
+
+        const started = syncEngine.runWorkflow(workflow.id);
+        await vi.waitFor(() => expect(syncEngine.getRunningWorkflows()).toEqual([workflow.id]));
+        expect(await syncEngine.runWorkflow(workflow.id, 'watcher')).toBe('');
+        expect(syncEngine.pendingFollowUps()).toBe(1);
+
+        fail(new Error('probe failed'));
+        await expect(started).rejects.toThrow('probe failed');
+
+        expect(syncEngine.pendingFollowUps()).toBe(0);
+        expect(repos.runs.findByWorkflowId(workflow.id).map((r) => r.status)).toEqual([
+          RunStatus.Error,
+        ]);
+      });
+
       it('a manual duplicate start is still recorded as skipped', async () => {
         const workflow = slowWorkflow('Duplicate Sicherung');
         const done = workflowFinished(workflow.id);
