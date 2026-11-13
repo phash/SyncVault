@@ -9,6 +9,8 @@ import { defineConfig } from 'vitest/config';
 // Measured 2026-11-13 per package (lines/branches/functions): core 95/85/93,
 // service 89/81/89, app 89/85/84 — `npm run coverage` fails below these
 // floors. ci:local does not run coverage (it costs a full second suite run).
+const PACKAGE_FLOORS = { branches: 70, functions: 75, lines: 70, statements: 70 };
+
 export default defineConfig({
   test: {
     projects: [
@@ -28,11 +30,13 @@ export default defineConfig({
         '**/types/**',
         '**/mocks/**',
       ],
+      // The aggregate AND each package: in the aggregate alone one package
+      // could sink far below the floor while the others held the sum up.
       thresholds: {
-        branches: 70,
-        functions: 75,
-        lines: 70,
-        statements: 70,
+        ...PACKAGE_FLOORS,
+        'packages/core/src/**': PACKAGE_FLOORS,
+        'packages/service/src/**': PACKAGE_FLOORS,
+        'packages/app/src/**': PACKAGE_FLOORS,
       },
     },
   },

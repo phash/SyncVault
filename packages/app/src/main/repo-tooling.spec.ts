@@ -3105,10 +3105,11 @@ describe('scripts/check-bundle-size.mjs', () => {
 // the thresholds in packages/*/vitest.config.ts never applied: `npm run
 // coverage` enforced nothing while code-quality.md said "erzwungen".
 describe('vitest coverage thresholds (#107)', () => {
+  type Floors = Record<string, number>;
   type Coverage = {
     provider?: string;
     include?: string[];
-    thresholds?: Record<string, number>;
+    thresholds?: Record<string, number | Floors>;
   };
   type VitestConfig = { test?: { projects?: unknown[]; coverage?: Coverage } };
 
@@ -3128,6 +3129,22 @@ describe('vitest coverage thresholds (#107)', () => {
     expect(coverage?.thresholds?.['statements']).toBeGreaterThanOrEqual(70);
     expect(coverage?.thresholds?.['branches']).toBeGreaterThanOrEqual(70);
     expect(coverage?.thresholds?.['functions']).toBeGreaterThanOrEqual(75);
+  });
+
+  // Review of fix run 4: the aggregate let one package sink far below 70 %
+  // while the larger ones held the sum up — code-quality.md promises the
+  // floors per package.
+  it('every package has its own floor, not only the aggregate', async () => {
+    const thresholds = (await loadRoot()).test?.coverage?.thresholds ?? {};
+    for (const pkg of ['core', 'service', 'app']) {
+      const floors = thresholds[`packages/${pkg}/src/**`];
+      expect(floors, `${pkg} has its own thresholds`).toBeTypeOf('object');
+      const f = floors as Floors;
+      expect(f['lines']).toBeGreaterThanOrEqual(70);
+      expect(f['statements']).toBeGreaterThanOrEqual(70);
+      expect(f['branches']).toBeGreaterThanOrEqual(70);
+      expect(f['functions']).toBeGreaterThanOrEqual(75);
+    }
   });
 
   it('runs every package config as a root project and keeps no coverage block there', async () => {

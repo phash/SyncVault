@@ -110,11 +110,19 @@ coverage: {
   include: ['packages/*/src/**/*.{ts,tsx}'],
   exclude: ['**/*.spec.{ts,tsx}', '**/*.test.{ts,tsx}', '**/*.stories.{ts,tsx}',
             'packages/*/src/index.ts', '**/*.d.ts', '**/types/**', '**/mocks/**'],
-  thresholds: { branches: 70, functions: 75, lines: 70, statements: 70 },
+  // dieselben Böden für die Summe UND für jedes Paket einzeln
+  thresholds: {
+    ...PACKAGE_FLOORS,                       // { branches: 70, functions: 75, lines: 70, statements: 70 }
+    'packages/core/src/**': PACKAGE_FLOORS,
+    'packages/service/src/**': PACKAGE_FLOORS,
+    'packages/app/src/**': PACKAGE_FLOORS,
+  },
 }
 ```
 
-Durchgesetzt von `npm run coverage` (Exit ≠ 0 unter einem Schwellwert).
+Durchgesetzt von `npm run coverage` (Exit ≠ 0 unter einem Schwellwert) — je
+Paket, nicht nur über die Summe: ein kleines Paket kann nicht unter den Boden
+sinken, während die großen die Summe halten.
 `npm run ci:local` misst Coverage **nicht** (ein zweiter voller Testlauf);
 `npm run coverage` gehört vor jeden Release. Stand 2026-11-13 (Zeilen /
 Zweige / Funktionen): core 95/85/93, service 89/81/89, app 89/85/84 %.
