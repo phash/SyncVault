@@ -72,6 +72,7 @@ import {
   UNINSTALL_BACKUP_ENV,
   runUninstallBackup,
   scrubbedUninstallSnapshot,
+  serviceDataDirFromWinswXml,
   uninstallBackupSources,
 } from '../uninstall-backup.js';
 
@@ -2387,20 +2388,21 @@ async function leaveInstallSafe(
  * entry, else the default. Null when there is no XML to ask.
  */
 function dataDirOfInstalledService(daemonDir: string): string | null {
+  const xml = installedServiceXml(daemonDir);
+  if (xml === null) return null;
+  return path.resolve(
+    serviceDataDirFromWinswXml(xml) ?? serviceDataDir({ ProgramData: process.env['ProgramData'] }),
+  );
+}
+
+/** The installed service's winsw XML, or null without one. */
+function installedServiceXml(daemonDir: string): string | null {
   const xmlPath = path.join(daemonDir, `${WINDOWS_SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
-  let xml: string;
   try {
-    xml = readFileSyncImmediate(xmlPath, 'utf8');
+    return readFileSyncImmediate(xmlPath, 'utf8');
   } catch {
     return null;
   }
-  const entry = /<env\s+name="SYNCVAULT_DATA_DIR"\s+value="([^"]*)"\s*\/>/i.exec(xml);
-  const value = entry?.[1]
-    ?.replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
-  return path.resolve(value ?? serviceDataDir({ ProgramData: process.env['ProgramData'] }));
 }
 
 type RollbackOutcome = 'previous-localsystem-restored' | 'other';
@@ -2785,8 +2787,14 @@ async function uninstallBackup(): Promise<void> {
       target: process.env[UNINSTALL_BACKUP_ENV.target] ?? '',
       sources: uninstallBackupSources({
         env: process.env,
-        installedServiceDataDir:
-          daemonRoot === null ? null : dataDirOfInstalledService(path.join(daemonRoot, 'daemon')),
+        // #207 follow-up: only an EXPLICIT entry of the XML. Without one the
+        // default comes from the known-folder ProgramData the uninstaller
+        // passes, never from this elevated process's inherited environment.
+        installedServiceDataDir: (() => {
+          const xml =
+            daemonRoot === null ? null : installedServiceXml(path.join(daemonRoot, 'daemon'));
+          return xml === null ? null : serviceDataDirFromWinswXml(xml);
+        })(),
       }),
       appVersion: process.env[UNINSTALL_BACKUP_ENV.version] ?? 'unknown',
     },

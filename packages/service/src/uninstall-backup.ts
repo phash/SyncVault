@@ -198,6 +198,23 @@ export async function scrubbedUninstallSnapshot(input: {
  * `ProgramData` variable the elevated uninstaller inherits from the user
  * (#207).
  */
+/**
+ * The data dir an installed service's winsw XML names EXPLICITLY
+ * (`<env name="SYNCVAULT_DATA_DIR" …/>`), or null. Follow-up of #207: the
+ * default install writes no such entry; a caller that needs the default
+ * must take it from a trusted source (the uninstaller's known-folder
+ * ProgramData), never from the elevated process's inherited environment.
+ */
+export function serviceDataDirFromWinswXml(xml: string): string | null {
+  const entry = /<env\s+name="SYNCVAULT_DATA_DIR"\s+value="([^"]*)"\s*\/>/i.exec(xml);
+  const value = entry?.[1]
+    ?.replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+  return value === undefined || value === '' ? null : value;
+}
+
 export function uninstallBackupSources(input: {
   env: NodeJS.ProcessEnv;
   installedServiceDataDir: string | null;

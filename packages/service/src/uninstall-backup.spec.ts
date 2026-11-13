@@ -27,6 +27,7 @@ import {
   UNINSTALL_BACKUP_ROOT_NAME,
   runUninstallBackup,
   scrubbedUninstallSnapshot,
+  serviceDataDirFromWinswXml,
   uninstallBackupSources,
   type UninstallBackupDeps,
 } from './uninstall-backup.js';
@@ -324,6 +325,30 @@ describe('uninstallBackupSources (#115)', () => {
         installedServiceDataDir: null,
       }),
     ).toEqual([{ label: 'service', dataDir: 'C:\\ProgramData\\SyncVault' }]);
+  });
+
+  // Follow-up of #207: the default service install writes NO
+  // SYNCVAULT_DATA_DIR entry. Reading the XML used to fall back to the
+  // elevated uninstaller's inherited ProgramData environment right there, so
+  // the known-folder value the uninstaller passes was never used.
+  it('an XML without a SYNCVAULT_DATA_DIR entry names no folder; the known-folder ProgramData wins', () => {
+    const xml =
+      '<service><id>syncvault.exe</id><env name="SYNCVAULT_RESOURCES_DIR" value="C:\\x"/></service>';
+    expect(serviceDataDirFromWinswXml(xml)).toBeNull();
+    expect(
+      uninstallBackupSources({
+        env: { SV_UNINSTALL_MACHINE_DIR: 'C:\\ProgramData', ProgramData: 'C:\\Users\\u\\evil' },
+        installedServiceDataDir: serviceDataDirFromWinswXml(xml),
+      }),
+    ).toEqual([{ label: 'service', dataDir: 'C:\\ProgramData\\SyncVault' }]);
+  });
+
+  it('an explicit SYNCVAULT_DATA_DIR entry in the XML is used, unescaped', () => {
+    expect(
+      serviceDataDirFromWinswXml(
+        '<service><env name="SYNCVAULT_DATA_DIR" value="D:\\Sv &amp; Daten"/></service>',
+      ),
+    ).toBe('D:\\Sv & Daten');
   });
 
   it('skips a source that is not an absolute path', () => {
