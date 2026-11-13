@@ -6,9 +6,12 @@ import reactHooks from 'eslint-plugin-react-hooks';
 
 // eslint's own defineConfig — typescript-eslint deprecated its config helper.
 export default defineConfig(
-  // Global ignores
+  // Global ignores. vite.config.ts is linted (review 2026-11-12 #106: its
+  // deprecated Rolldown options went unnoticed while it was ignored). e2e
+  // specs stay ignored: no tsconfig covers them, so the type-checked rules
+  // cannot run there.
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/vite.config.ts', '**/e2e/**', '.remember/**', '.win-build/**', '.win-test/**', '.claude/**'],
+    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/e2e/**', '.remember/**', '.win-build/**', '.win-test/**', '.claude/**'],
   },
 
   // Base config for all TS files
@@ -21,7 +24,6 @@ export default defineConfig(
           allowDefaultProject: [
             'vitest.config.ts',
             'packages/*/vitest.config.ts',
-            'packages/*/scripts/*.ts',
             'packages/app/.storybook/*.ts',
             'packages/app/vite.config.ts',
           ],

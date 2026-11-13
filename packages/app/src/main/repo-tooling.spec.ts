@@ -35,6 +35,7 @@ import {
   existsSync,
   readdirSync,
 } from 'node:fs';
+import { glob as fsGlob } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -3094,6 +3095,43 @@ describe('eslint.config.mjs and scripts/ci/security.sh', () => {
     const rule = config.rules['@typescript-eslint/no-deprecated'];
     const level = Array.isArray(rule) ? (rule[0] as unknown) : rule;
     expect([2, 'error']).toContain(level);
+  }, 60_000);
+
+  // Review 2026-11-12 #106: the global ignore list removed vite.config.ts —
+  // the file #143 moved off the deprecated rollupOptions/manualChunks — so a
+  // regression there was never linted, and its allowDefaultProject entry was
+  // dead config.
+  it('lints vite.config.ts with no-deprecated as an error', async () => {
+    const { ESLint } = await import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+    const file = 'packages/app/vite.config.ts';
+    expect(await eslint.isPathIgnored(file)).toBe(false);
+    const [result] = await eslint.lintText(
+      // no-deprecated sees deprecated accesses and calls, not keys of an
+      // object literal; the rollupOptions/manualChunks keys themselves are
+      // guarded by the #143 text check above.
+      "import type { BuildOptions } from 'vite';\nconst b: BuildOptions = {};\nexport const r = b.rollupOptions;\n",
+      { filePath: path.join(REPO_ROOT, file) },
+    );
+    expect(result?.messages.map((m) => m.ruleId)).toContain('@typescript-eslint/no-deprecated');
+  }, 60_000);
+
+  it('lists in allowDefaultProject only files that are actually linted', async () => {
+    const { ESLint } = await import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+    const src = readFileSync(path.join(REPO_ROOT, 'eslint.config.mjs'), 'utf8');
+    const block = /allowDefaultProject:\s*\[([^\]]*)\]/.exec(src)?.[1] ?? '';
+    const globs = [...block.matchAll(/'([^']+)'/g)].map((m) => m[1] ?? '');
+    expect(globs.length).toBeGreaterThan(0);
+    const dead: string[] = [];
+    for (const glob of globs) {
+      let linted = false;
+      for await (const match of fsGlob(glob, { cwd: REPO_ROOT })) {
+        if (!(await eslint.isPathIgnored(match))) linted = true;
+      }
+      if (!linted) dead.push(glob);
+    }
+    expect(dead).toEqual([]);
   }, 60_000);
 
   it('uses eslint’s own defineConfig, not the deprecated tseslint.config', () => {
