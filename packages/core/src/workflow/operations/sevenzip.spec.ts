@@ -183,6 +183,26 @@ describe('appendGroupToArchive', () => {
     expect(fs.existsSync(path.join(tmp, 'noisy.7z'))).toBe(true);
   }, 60_000);
 
+  // Review 2026-11-12 #102: without -ssw, 7-Zip on Windows opens its inputs
+  // with read sharing only, so a file another program holds open for writing
+  // (an active log, an Access database in shared mode) was skipped by every
+  // 7z Sicherung, while the zip/tar writers and the pre-flight read it fine.
+  it('asks 7-Zip to read files other programs have open for writing (-ssw)', async () => {
+    if (process.platform === 'win32') return; // the fake binary is a shell script
+    const argvFile = path.join(tmp, 'argv.txt');
+    const fake = path.join(tmp, 'fake7z.sh');
+    await fsp.writeFile(fake, `#!/bin/sh\nfor a in "$@"; do echo "$a"; done > '${argvFile}'\n`);
+    await fsp.chmod(fake, 0o755);
+    const archive = path.join(tmp, 'shared.7z');
+
+    await appendGroupToArchive(fake, archive, { cwd: tmp, relativePaths: ['x.txt'] });
+
+    const argv = (await fsp.readFile(argvFile, 'utf8')).split('\n');
+    expect(argv).toContain('-ssw');
+    // A switch: before the archive path, not read as a file name after it.
+    expect(argv.indexOf('-ssw')).toBeLessThan(argv.indexOf(archive));
+  });
+
   it('refuses a relative path containing a line break', async () => {
     await expect(
       appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
