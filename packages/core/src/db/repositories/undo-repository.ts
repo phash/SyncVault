@@ -22,18 +22,16 @@ interface UndoRow {
 const UNPAGINATED_SAFETY_CAP = 1000;
 
 /**
- * Age of an undo entry: when it was written (`created_at`, schema v14). A
- * row from before v14 has none and falls back to the start of its run. Not
- * the run start alone: a resumed run keeps its first start, so what its
- * resumed pass wrote today read as days old. Every row has its run (ON
- * DELETE CASCADE); the LEFT JOIN only keeps a row visible should that ever
- * not hold.
+ * Age of an undo entry: when it was written (`created_at`, schema v14). Rows
+ * from before v14 got their run's start once, in the V15 migration — not the
+ * run start alone at query time: a resumed run keeps its first start, so what
+ * its resumed pass wrote today read as days old. Review 2026-11-12 #14: no
+ * join and no expression, so `idx_undo_created` serves the age sweep and the
+ * newest-first page (an index carries the rowid, so the tie-break is free).
+ * A row without a write time sorts as the oldest and is never purged by age.
  */
-const BY_RUN_START = 'LEFT JOIN runs r ON r.id = u.run_id';
-const ENTRY_AGE = 'COALESCE(u.created_at, r.started_at)';
-const NEWEST_ORDER = `ORDER BY COALESCE(${ENTRY_AGE}, 0) DESC, u.rowid DESC`;
-const NEWEST_FIRST = `${BY_RUN_START} ${NEWEST_ORDER}`;
-const OLDEST_FIRST = `${BY_RUN_START} ORDER BY COALESCE(${ENTRY_AGE}, 0) ASC, u.rowid ASC`;
+const NEWEST_ORDER = 'ORDER BY u.created_at DESC, u.rowid DESC';
+const OLDEST_FIRST = 'ORDER BY u.created_at ASC, u.rowid ASC';
 
 function rowToUndoItem(row: UndoRow): UndoItem {
   return {
@@ -80,7 +78,7 @@ export class UndoRepository {
     if (options?.limit === undefined && options?.offset === undefined) {
       // DB-03: bounded backstop even on the "all items" path.
       const rows = this.db
-        .prepare(`SELECT u.* FROM undo_items u ${NEWEST_FIRST} LIMIT ?`)
+        .prepare(`SELECT u.* FROM undo_items u ${NEWEST_ORDER} LIMIT ?`)
         .all(UNPAGINATED_SAFETY_CAP) as UndoRow[];
       return rows.map(rowToUndoItem);
     }
@@ -88,7 +86,7 @@ export class UndoRepository {
     const limit = options?.limit ?? 200;
     const offset = options?.offset ?? 0;
     const rows = this.db
-      .prepare(`SELECT u.* FROM undo_items u ${NEWEST_FIRST} LIMIT ? OFFSET ?`)
+      .prepare(`SELECT u.* FROM undo_items u ${NEWEST_ORDER} LIMIT ? OFFSET ?`)
       .all(limit, offset) as UndoRow[];
     return rows.map(rowToUndoItem);
   }
@@ -103,9 +101,7 @@ export class UndoRepository {
     const placeholders = ids.map(() => '?').join(',');
     const known = (
       this.db
-        .prepare(
-          `SELECT u.id FROM undo_items u ${BY_RUN_START} WHERE u.id IN (${placeholders}) ${NEWEST_ORDER}`,
-        )
+        .prepare(`SELECT u.id FROM undo_items u WHERE u.id IN (${placeholders}) ${NEWEST_ORDER}`)
         .all(...ids) as { id: string }[]
     ).map((r) => r.id);
     const seen = new Set(known);
@@ -217,17 +213,14 @@ export class UndoRepository {
    * Review 2026-11-12 #13: the Undo page's "Maximalalter". Removes every entry
    * written at or before `cutoffMs` and returns the backup paths to unlink.
    * Applies a LOWERED age to entries written under the old one (their
-   * `expires_at` still carries it). An entry from before schema v14 has no
-   * write time; its run start stands in, so such an entry may go up to one
-   * run's duration early.
+   * `expires_at` still carries it). An entry from before schema v14 carries
+   * its run start (V15 migration), so such an entry may go up to one run's
+   * duration early.
    */
   purgeOlderThan(cutoffMs: number): string[] {
     return this.db.transaction(() => {
       const rows = this.db
-        .prepare(
-          `SELECT u.id, u.backup_path FROM undo_items u ${BY_RUN_START}
-           WHERE ${ENTRY_AGE} <= ?`,
-        )
+        .prepare('SELECT u.id, u.backup_path FROM undo_items u WHERE u.created_at <= ?')
         .all(cutoffMs) as { id: string; backup_path: string }[];
       const del = this.db.prepare('DELETE FROM undo_items WHERE id = ?');
       for (const row of rows) del.run(row.id);

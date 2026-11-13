@@ -289,15 +289,37 @@ describe('UndoRepository', () => {
       expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/today']);
     });
 
-    it('an entry from before the write time was stored is judged by its run start', () => {
-      const oldRun = runStartedAt(1_000);
-      const newRun = runStartedAt(5_000);
-      entry(oldRun, '/old');
-      entry(newRun, '/new');
-      writtenAt('/old', null);
-      writtenAt('/new', null);
+    // Review 2026-11-12 #14: an entry from before the write time was stored
+    // gets its run start once, in the V15 migration (database.spec.ts). An
+    // entry without any write time is never purged by age, as before.
+    it('an entry without a write time is never purged by age', () => {
+      const run = runStartedAt(1_000);
+      entry(run, '/unknown');
+      writtenAt('/unknown', null);
 
-      expect(undoRepo.purgeOlderThan(2_000)).toEqual(['/old']);
+      expect(undoRepo.purgeOlderThan(2_000)).toEqual([]);
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/unknown']);
+    });
+
+    // Review 2026-11-12 #14: these ran as a full scan of undo_items joined
+    // with runs (plus a temp sort) at every engine start and after every run.
+    it('the age sweep and the newest-first page use the write-time index', () => {
+      const spy = vi.spyOn(db, 'prepare');
+      undoRepo.findAll({ limit: 1, offset: 0 });
+      undoRepo.purgeOlderThan(0);
+      const sqls = spy.mock.calls.map((c) => String(c[0]));
+      spy.mockRestore();
+      for (const sql of sqls.filter((s) => s.startsWith('SELECT'))) {
+        const params = (sql.match(/\?/g) ?? []).map(() => 0);
+        const detail = (
+          db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]
+        )
+          .map((r) => r.detail)
+          .join(' | ');
+        expect(detail, sql).toContain('idx_undo_created');
+        expect(detail, sql).not.toContain('TEMP B-TREE');
+        expect(detail, sql).not.toMatch(/\bruns\b/);
+      }
     });
 
     it('purgeOldestUntilUnder drops the oldest entries until the rest fits', () => {

@@ -90,6 +90,12 @@ const SYNC_FILE_CONCURRENCY = 4;
 // carry a 30-day expiry; a 6h cadence keeps both the undo_items table and the
 // on-disk undo-trash bounded without adding meaningful load.
 const UNDO_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/**
+ * Review 2026-11-12 #14: the first undo sweep waits this long after start().
+ * Its DB purge is synchronous, and start() runs — in embedded mode on the
+ * Electron main thread — while the window loads.
+ */
+const UNDO_START_SWEEP_DELAY_MS = 5_000;
 
 /**
  * Review 2026-11-12 #13: job ids whose folders may hold staging debris (JSON
@@ -398,6 +404,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   /** 0.10.4 §C.1: the service-mode default work folder lives in the data dir. */
   private readonly serviceMode: boolean;
   private undoCleanupTimer: NodeJS.Timeout | undefined;
+  /** The first sweep after start() (#14); cleared by stop(). */
+  private undoStartTimer: NodeJS.Timeout | undefined;
   /** The undo sweep in progress, if any (see sweepExpiredUndo). */
   private undoSweep: Promise<void> | undefined;
   private undoSweepAgain = false;
@@ -1012,10 +1020,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       });
     }
 
-    // UNDO-RETENTION-1: enforce the 30-day undo retention. Run once at startup,
-    // then periodically. `unref()` so this timer never keeps the event loop (or
-    // the e2e harness / before-quit path) alive on its own.
-    void this.sweepExpiredUndo();
+    // UNDO-RETENTION-1: enforce the 30-day undo retention. Run once shortly
+    // after startup (#14: not inside start() — its DB purge is synchronous),
+    // then periodically. `unref()` so these timers never keep the event loop
+    // (or the e2e harness / before-quit path) alive on their own.
+    clearTimeout(this.undoStartTimer);
+    this.undoStartTimer = setTimeout(() => {
+      this.undoStartTimer = undefined;
+      void this.sweepExpiredUndo();
+    }, UNDO_START_SWEEP_DELAY_MS);
+    this.undoStartTimer.unref?.();
     void this.sweepStaleTempFiles();
     this.undoCleanupTimer = setInterval(() => {
       void this.sweepExpiredUndo();
@@ -1832,7 +1846,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     getFileLogger().info('Scheduler stopping');
     this.scheduler.stop();
 
-    // UNDO-RETENTION-1: stop the retention sweep timer.
+    // UNDO-RETENTION-1: stop the retention sweep timers.
+    clearTimeout(this.undoStartTimer);
+    this.undoStartTimer = undefined;
     if (this.undoCleanupTimer) {
       clearInterval(this.undoCleanupTimer);
       this.undoCleanupTimer = undefined;

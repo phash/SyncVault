@@ -148,6 +148,36 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
     await vi.waitFor(() => expect(existsSync(backupPath)).toBe(false), { timeout: 5_000 });
   }, 15_000);
 
+  // Review 2026-11-12 #14: the sweep ran synchronously inside start() — in
+  // embedded mode on the Electron main thread, before the window was ready.
+  describe('the sweep at engine start', () => {
+    afterEach(() => {
+      app.syncEngine.stop();
+      vi.useRealTimers();
+    });
+
+    it('runs a few seconds after start, not inside it', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const purge = vi.spyOn(app.repos.undo, 'purgeOlderThan');
+
+      app.syncEngine.start();
+      expect(purge).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(5_000);
+      expect(purge).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not run when the engine stops first', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const purge = vi.spyOn(app.repos.undo, 'purgeOlderThan');
+
+      app.syncEngine.start();
+      app.syncEngine.stop();
+      vi.advanceTimersByTime(10_000);
+      expect(purge).not.toHaveBeenCalled();
+    });
+  });
+
   it('refuses values the engine could not apply', async () => {
     expect(await putSettings({ undoMaxSizeMb: 'abc' })).toBe(400);
     expect(await putSettings({ undoMaxSizeMb: '0' })).toBe(400);

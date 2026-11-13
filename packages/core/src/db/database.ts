@@ -296,7 +296,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-const LATEST_SCHEMA_VERSION = 14;
+const LATEST_SCHEMA_VERSION = 15;
 
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
@@ -463,6 +463,27 @@ function migrateInTransaction(db: Database.Database): void {
         db.exec('ALTER TABLE undo_items ADD COLUMN created_at INTEGER');
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(14);
+    }
+
+    // Version 15 (review 2026-11-12 #14): the write time is filled in once from
+    // the run start — the fallback the retention queries used to compute per
+    // row with a join — and indexed. Before, the age sweep and the Undo page
+    // scanned all of undo_items joined with runs at every engine start and
+    // after every run. A row without a run stays NULL (never purged by age,
+    // as before). Not in the base index list: that runs before the V14
+    // column exists on an upgraded database.
+    if (currentVersion < 15) {
+      if (hasTable(db, 'undo_items') && hasColumn(db, 'undo_items', 'created_at')) {
+        if (hasTable(db, 'runs')) {
+          db.exec(
+            `UPDATE undo_items
+                SET created_at = (SELECT started_at FROM runs WHERE runs.id = undo_items.run_id)
+              WHERE created_at IS NULL`,
+          );
+        }
+        db.exec('CREATE INDEX IF NOT EXISTS idx_undo_created ON undo_items(created_at)');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(15);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a
