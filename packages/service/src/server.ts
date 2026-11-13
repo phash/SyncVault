@@ -21,7 +21,7 @@ import {
   KnownHostsRepository,
   BackupArtifactRepository,
 } from '@syncvault/core';
-import type { Database } from '@syncvault/core';
+import type { Database, DamagedRowInfo } from '@syncvault/core';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import { migrateLegacyEmailSettings } from './settings-keys.js';
 import { attachEmailNotifications } from './services/email-notifier.js';
@@ -298,14 +298,23 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // Initialize database
   const db = createDatabase(options?.dbPath ?? ':memory:');
 
+  // Review 2026-11-12 #195: a job or Sicherung whose JSON cannot be read is
+  // left out of every list (the others still run) and named here, in the
+  // file log support reads and in the console log.
+  const onDamagedRow = (info: DamagedRowInfo): void => {
+    const msg = `Damaged ${info.table === 'jobs' ? 'job' : 'Sicherung'} "${info.name}" (${info.id}) skipped: column ${info.column} could not be read`;
+    getFileLogger().error(msg, { ...info });
+    app.log.error({ ...info }, msg);
+  };
+
   // Create repositories
   const repos: Repositories = {
-    jobs: new JobRepository(db),
+    jobs: new JobRepository(db, { onDamagedRow }),
     runs: new RunRepository(db),
     logs: new LogRepository(db),
     undo: new UndoRepository(db),
     settings: new SettingsRepository(db),
-    workflows: new WorkflowRepository(db),
+    workflows: new WorkflowRepository(db, { onDamagedRow }),
     knownHosts: new KnownHostsRepository(db),
     backupArtifacts: new BackupArtifactRepository(db),
   };

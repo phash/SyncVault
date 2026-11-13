@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type Database from 'better-sqlite3';
 import { createDatabase } from '../database.js';
 import { JobRepository } from './job-repository.js';
+import type { DamagedRowInfo } from './damaged-row.js';
+import { DamagedRecordError } from '../../models/errors.js';
 import { JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
 import type { Job, Location, Trigger, FileFilter, JobOptions } from '../../models/types.js';
 
@@ -245,6 +247,51 @@ describe('JobRepository', () => {
         verifyIntegrity: true,
       });
       expect(repo.findAll()[0]!.options).not.toHaveProperty('versionBackup');
+    });
+  });
+});
+
+// Review 2026-11-12 #195: one row with text that is not JSON made findAll /
+// findEnabled throw — the engine did not start and no job ran.
+describe('JobRepository — a damaged row', () => {
+  let db: Database.Database;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+  });
+  afterEach(() => {
+    db.close();
+  });
+
+  it('is skipped by findAll and findEnabled and reported once with its id and column', () => {
+    const damaged: DamagedRowInfo[] = [];
+    const repo = new JobRepository(db, { onDamagedRow: (info) => damaged.push(info) });
+    const good = repo.create({ ...makeJobInput(), name: 'Good' });
+    const bad = repo.create({ ...makeJobInput(), name: 'Bad' });
+    db.prepare('UPDATE jobs SET filters = ? WHERE id = ?').run('{', bad.id);
+
+    expect(repo.findAll().map((j) => j.id)).toEqual([good.id]);
+    expect(repo.findEnabled().map((j) => j.id)).toEqual([good.id]);
+    expect(damaged).toEqual([{ table: 'jobs', id: bad.id, name: 'Bad', column: 'filters' }]);
+  });
+
+  it('findById throws a DamagedRecordError naming the column, not a bare SyntaxError', () => {
+    const repo = new JobRepository(db, { onDamagedRow: () => undefined });
+    const bad = repo.create(makeJobInput());
+    db.prepare('UPDATE jobs SET source = ? WHERE id = ?').run('not json', bad.id);
+
+    let caught: unknown;
+    try {
+      repo.findById(bad.id);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(DamagedRecordError);
+    expect((caught as DamagedRecordError).code).toBe('DAMAGED_RECORD');
+    expect((caught as DamagedRecordError).context).toEqual({
+      table: 'jobs',
+      id: bad.id,
+      column: 'source',
     });
   });
 });

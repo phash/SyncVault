@@ -85,6 +85,7 @@ export {
   RegistryError,
   ConfigBackupError,
   ConfigRestoreRefusedError,
+  DamagedRecordError,
   WorkflowAbortedError,
 } from './errors.js';
 export type { ConfigRestoreRefusal } from './errors.js';

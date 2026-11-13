@@ -224,6 +224,25 @@ export class ConfigBackupError extends SyncVaultError {
   }
 }
 
+/**
+ * Review 2026-11-12 #195: a stored row holds a column that is not valid JSON.
+ * Carries table, id and column — never the column's content or a path.
+ */
+export class DamagedRecordError extends SyncVaultError {
+  constructor(
+    public readonly table: string,
+    public readonly recordId: string,
+    public readonly column: string,
+  ) {
+    super(
+      `Damaged entry ${recordId} in ${table}: column ${column} could not be read`,
+      'DAMAGED_RECORD',
+      { table, id: recordId, column },
+    );
+    this.name = 'DamagedRecordError';
+  }
+}
+
 /** Why a config restore refused its source before touching the live DB. */
 export type ConfigRestoreRefusal = 'not-a-syncvault-db' | 'schema-too-new' | 'manifest-mismatch';
 

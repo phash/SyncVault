@@ -10,6 +10,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type Database from 'better-sqlite3';
 import { createDatabase } from './database.js';
 import { WorkflowRepository } from './workflow-repository.js';
+import type { DamagedRowInfo } from './repositories/damaged-row.js';
+import { DamagedRecordError } from '../models/errors.js';
 import { RunRepository } from './repositories/run-repository.js';
 import { LogRepository } from './repositories/log-repository.js';
 import { JobRepository } from './repositories/job-repository.js';
@@ -113,5 +115,30 @@ describe('WorkflowRepository.delete (0.10.4 §A.5)', () => {
 
   it('returns false for an unknown id', () => {
     expect(workflows.delete('does-not-exist')).toBe(false);
+  });
+});
+
+// Review 2026-11-12 #195: a Sicherung whose JSON cannot be parsed stopped
+// every other one from being scheduled.
+describe('WorkflowRepository — a damaged row', () => {
+  it('is skipped by findAll and reported with its id and column', () => {
+    const db = createDatabase(':memory:');
+    try {
+      const damaged: DamagedRowInfo[] = [];
+      const repo = new WorkflowRepository(db, { onDamagedRow: (info) => damaged.push(info) });
+      const base = { description: '', steps: [], edges: [], triggers: [], enabled: true };
+      const good = repo.create({ ...base, name: 'Good' });
+      const bad = repo.create({ ...base, name: 'Bad' });
+      db.prepare('UPDATE workflows SET steps_json = ? WHERE id = ?').run('[', bad.id);
+
+      expect(repo.findAll().map((w) => w.id)).toEqual([good.id]);
+      expect(repo.findAll().map((w) => w.id)).toEqual([good.id]);
+      expect(damaged).toEqual([
+        { table: 'workflows', id: bad.id, name: 'Bad', column: 'steps_json' },
+      ]);
+      expect(() => repo.findById(bad.id)).toThrow(DamagedRecordError);
+    } finally {
+      db.close();
+    }
   });
 });

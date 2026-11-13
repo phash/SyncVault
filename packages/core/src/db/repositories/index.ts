@@ -7,3 +7,4 @@ export { KnownHostsRepository } from './known-hosts-repository.js';
 export type { KnownHost } from './known-hosts-repository.js';
 export { BackupArtifactRepository } from './backup-artifact-repository.js';
 export type { BackupArtifact, NewBackupArtifact } from './backup-artifact-repository.js';
+export type { DamagedRowInfo, DamagedRowOptions } from './damaged-row.js';
