@@ -33,7 +33,7 @@ import runRoutes from './routes/run-routes.js';
 import settingsRoutes from './routes/settings-routes.js';
 import emailRoutes from './routes/email-routes.js';
 import photoRoutes from './routes/photo-routes.js';
-import wsRoutes from './routes/ws-routes.js';
+import wsRoutes, { WS_CLOSE_TIMEOUT_MS, WS_MAX_PAYLOAD } from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
 import aiRoutes, { migrateAiKeysToKeytar } from './routes/ai-routes.js';
 import pathPolicyRoutes from './routes/path-policy-routes.js';
@@ -304,7 +304,14 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // covers the swagger UI. Fetching /api/docs without a token → 401.
     await app.register(swaggerUi, { routePrefix: '/api/docs' });
   }
-  await app.register(websocket);
+  // Review 2026-11-12 #28: ws defaults to 100 MiB per frame and waits 30 s
+  // for a peer to answer a close — any local process could pin GBs in this
+  // process. The only frame a client sends is `{type:'ping'}`; a larger one is
+  // closed with 1009, and a peer that never answers a close is dropped.
+  // `closeTimeout` is a ws 8.22 option @types/ws does not know yet; ws reads
+  // it from the server options (websocket-server.js), hence the variable.
+  const wsServerOptions = { maxPayload: WS_MAX_PAYLOAD, closeTimeout: WS_CLOSE_TIMEOUT_MS };
+  await app.register(websocket, { options: wsServerOptions });
 
   // Initialize database
   // Follow-up of #99: the start check's duration goes to the field log, so a

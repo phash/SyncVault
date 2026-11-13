@@ -2,7 +2,8 @@
 // SyncVault — WebSocket Routes Tests
 // ---------------------------------------------------------------------------
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import net from 'node:net';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
@@ -30,6 +31,23 @@ async function startListening(app: FastifyInstance): Promise<number> {
 }
 
 /**
+ * Review 2026-11-12 #28: a refused upgrade is answered with HTTP 401 BEFORE
+ * the 101 — no socket ever opens, so nothing can be streamed into it. Resolves
+ * with the error text the client sees and whether it ever opened.
+ */
+function refusedUpgrade(port: number, path: string): Promise<{ opened: boolean; error: string }> {
+  return new Promise((resolve) => {
+    let opened = false;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+    ws.on('open', () => {
+      opened = true;
+    });
+    ws.on('error', (err) => resolve({ opened, error: err.message }));
+    ws.on('close', () => resolve({ opened, error: '' }));
+  });
+}
+
+/**
  * Connect a WebSocket client and immediately start buffering all incoming messages.
  * The buffer captures messages that arrive before any test listener is attached
  * (e.g. the initial service:status sent right on connect).
@@ -37,7 +55,7 @@ async function startListening(app: FastifyInstance): Promise<number> {
 // SEC-C3 (v0.4.2): /ws is fail-closed. Tests that want a successful
 // connection must seed `auth_token` AND pass `?token=<value>` on the URL.
 // Fail-closed tests (missing/wrong token, missing server-side token) don't
-// need the seed but must expect a 4401 close.
+// need the seed but must expect a 401 before the upgrade (#28).
 const TEST_TOKEN = 'test-auth-token-for-ws-specs';
 
 function enableAuthToken(app: FastifyInstance, token = TEST_TOKEN): void {
@@ -363,37 +381,27 @@ describe('WebSocket Routes', () => {
   // anyone. Mirrors the SEC-L12 v0.2.2 fix that was only applied to /relay.
 
   describe('WebSocket auth (SEC-C3)', () => {
-    it('should close with 4401 when server has NO auth_token stored (fail-closed)', async () => {
+    it('refuses the upgrade with 401 when server has NO auth_token stored (fail-closed)', async () => {
       // Deliberately DO NOT call enableAuthToken() — simulates DB wipe
       // / first-boot race / future bug where settings.get returns empty.
       app.repos.settings.set('auth_token', '');
 
       const port = await startListening(app);
 
-      const closeCode = await new Promise<number>((resolve) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=anything`);
-        ws.on('close', (code) => resolve(code));
-        ws.on('error', () => {
-          /* ignore */
-        });
+      expect(await refusedUpgrade(port, `/ws?token=anything`)).toEqual({
+        opened: false,
+        error: 'Unexpected server response: 401',
       });
-
-      expect(closeCode).toBe(4401);
     });
 
-    it('should close with 4401 when client token does not match server token', async () => {
+    it('refuses the upgrade with 401 when client token does not match server token', async () => {
       enableAuthToken(app);
       const port = await startListening(app);
 
-      const closeCode = await new Promise<number>((resolve) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=wrong-token`);
-        ws.on('close', (code) => resolve(code));
-        ws.on('error', () => {
-          /* ignore */
-        });
+      expect(await refusedUpgrade(port, `/ws?token=wrong-token`)).toEqual({
+        opened: false,
+        error: 'Unexpected server response: 401',
       });
-
-      expect(closeCode).toBe(4401);
     });
 
     // Service-mode review: a paired desktop app authenticates with its own
@@ -438,37 +446,78 @@ describe('WebSocket Routes', () => {
       expect(await closed).toBe(4401);
     });
 
-    it('should close with 4401 when no token at all is provided', async () => {
+    it('refuses the upgrade with 401 when no token at all is provided', async () => {
       enableAuthToken(app);
       const port = await startListening(app);
 
-      const closeCode = await new Promise<number>((resolve) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-        ws.on('close', (code) => resolve(code));
-        ws.on('error', () => {
-          /* ignore */
-        });
+      expect(await refusedUpgrade(port, `/ws`)).toEqual({
+        opened: false,
+        error: 'Unexpected server response: 401',
       });
-
-      expect(closeCode).toBe(4401);
     });
 
-    it('should close with 4401 when client token has different length than server token', async () => {
+    it('refuses the upgrade with 401 when client token has different length than server token', async () => {
       // Guards the `provided.length !== actual.length` early-out before
       // timingSafeEqual (which throws on unequal lengths).
       enableAuthToken(app, 'long-server-token-64chars');
       const port = await startListening(app);
 
-      const closeCode = await new Promise<number>((resolve) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=short`);
-        ws.on('close', (code) => resolve(code));
-        ws.on('error', () => {
-          /* ignore */
+      expect(await refusedUpgrade(port, `/ws?token=short`)).toEqual({
+        opened: false,
+        error: 'Unexpected server response: 401',
+      });
+    });
+
+    // Review 2026-11-12 #28: the only frame a client sends is a ping. ws's
+    // default accepted 100 MiB per frame and parsed it on the event loop.
+    it('closes a socket that sends an oversized frame with 1009, and keeps serving', async () => {
+      enableAuthToken(app);
+      const port = await startListening(app);
+      const ws = await connectWs(port);
+      const closed = new Promise<number>((resolve) => ws.on('close', (code) => resolve(code)));
+      ws.send('x'.repeat(128 * 1024));
+      expect(await closed).toBe(1009);
+      const health = await app.inject({ method: 'GET', url: '/health' });
+      expect(health.statusCode).toBe(200);
+    });
+
+    // Review 2026-11-12 #28: a peer that never answers the close frame held
+    // its socket (and whatever it streamed into it) for ws's 30 s default.
+    it('drops a socket that never answers the close within a few seconds', async () => {
+      await app.close();
+      app = await createAuthTestServer();
+      enableAuthToken(app);
+      const clientToken = 'paired-client-token-silent-0123456789';
+      const hash = createHash('sha256').update(clientToken, 'utf8').digest('hex');
+      app.repos.settings.set(
+        'auth_clients',
+        JSON.stringify([{ id: 'c7', name: 'x', hash, createdAt: new Date().toISOString() }]),
+      );
+      const port = await startListening(app);
+      const raw = net.connect(port, '127.0.0.1');
+      const upgraded = new Promise<void>((resolve) => {
+        raw.once('data', (chunk: Buffer) => {
+          if (chunk.toString('latin1').startsWith('HTTP/1.1 101')) resolve();
         });
       });
-
-      expect(closeCode).toBe(4401);
-    });
+      const ended = new Promise<number>((resolve) => raw.on('close', () => resolve(Date.now())));
+      raw.write(
+        `GET /ws?token=${clientToken} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n` +
+          'Upgrade: websocket\r\nConnection: Upgrade\r\n' +
+          `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n` +
+          'Sec-WebSocket-Version: 13\r\n\r\n',
+      );
+      await upgraded;
+      // Revoking closes the socket with 4401; the raw peer never answers.
+      const revokedAt = Date.now();
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/auth/clients/c7',
+        headers: { authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      expect(res.statusCode).toBe(204);
+      expect((await ended) - revokedAt).toBeLessThan(4000);
+    }, 10_000);
 
     it('should accept the connection when token matches server token', async () => {
       enableAuthToken(app);

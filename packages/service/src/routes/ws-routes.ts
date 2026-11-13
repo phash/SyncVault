@@ -2,7 +2,7 @@
 // SyncVault — WebSocket Routes
 // ---------------------------------------------------------------------------
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { WebSocket } from 'ws';
 import { authenticateToken, onClientRevoked } from '../auth.js';
 
@@ -14,6 +14,14 @@ interface WsMessage {
   type: string;
   payload: unknown;
 }
+
+// ---------------------------------------------------------------------------
+// Frame and close limits (review 2026-11-12 #28) — passed to the ws server in
+// `server.ts`. A client sends only `{type:'ping'}`.
+// ---------------------------------------------------------------------------
+
+export const WS_MAX_PAYLOAD = 64 * 1024;
+export const WS_CLOSE_TIMEOUT_MS = 2000;
 
 // ---------------------------------------------------------------------------
 // Backpressure (review 2026-11-12 #201)
@@ -159,20 +167,29 @@ export default function wsRoutes(app: FastifyInstance): void {
   // first boot), the entire check was skipped and /ws accepted anyone.
   // Same pattern as /relay's SEC-L12 v0.2.2 fix. timingSafeEqual matches
   // the REST auth plugin so token comparison is constant-time.
-  app.get('/ws', { websocket: true }, (socket: WebSocket, request) => {
-    const url = new URL(request.url ?? '/', 'http://localhost');
-    const token = url.searchParams.get('token');
-    const currentToken = app.repos.settings.get('auth_token');
-
-    if (!currentToken) {
-      socket.close(4401, 'Server not ready');
-      return;
-    }
-
+  //
+  // Review 2026-11-12 #28: the token is checked BEFORE the upgrade
+  // (`preValidation` on this route — the matched route, SEC-1). A refused
+  // client gets HTTP 401 and never a socket it could stream into. The check
+  // in the handler stays as defence in depth; a socket refused there is
+  // terminated, not closed (a graceful close waits for the peer).
+  const identityOf = (rawUrl: string | undefined): ReturnType<typeof authenticateToken> => {
+    if (!app.repos.settings.get('auth_token')) return null;
+    const token = new URL(rawUrl ?? '/', 'http://127.0.0.1').searchParams.get('token');
     // Same decision as the REST hook — master OR a paired client token.
-    const identity = authenticateToken(app.repos, token ?? '');
+    return authenticateToken(app.repos, token ?? '');
+  };
+
+  const preValidation = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    if (identityOf(request.url) === null) {
+      await reply.code(401).send({ error: 'Unauthorized' });
+    }
+  };
+
+  app.get('/ws', { websocket: true, preValidation }, (socket: WebSocket, request) => {
+    const identity = identityOf(request.url);
     if (identity === null) {
-      socket.close(4401, 'Unauthorized');
+      socket.terminate();
       return;
     }
     if (identity.kind === 'client') socketClients.set(socket, identity.clientId);

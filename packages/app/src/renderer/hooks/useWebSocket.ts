@@ -343,8 +343,9 @@ function useWebSocketState(enabled: boolean): WebSocketState {
       const url = token ? `${WS_URL}?token=${encodeURIComponent(token)}` : WS_URL;
       try {
         const ws = new WebSocket(url);
-        // "Open" is not "connected": the service accepts the upgrade first and
-        // checks the token afterwards (close 4401). Counting `open` showed an
+        // "Open" is not "connected": a revoked client is closed right after
+        // the upgrade (4401; a bad token now gets 401 before it, review
+        // 2026-11-12 #28 — older services checked afterwards). Counting `open` showed an
         // app without a valid token as connected for a moment on every retry
         // and reset the wait each time, so it never backed off. The service
         // sends `service:status` right after accepting the token — the first
