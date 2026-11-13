@@ -61,7 +61,13 @@ const BUDGETS = [
   // portable build, mapped drives, failed pairings and the Photo-Sync
   // progress (1177 -> 1202 keys), all in the entry with the German locale.
   // 120.78 KB.
-  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 122 },
+  // 122 -> 125 — the same review's run-display fixes (ux-runs): status words
+  // on every Dashboard row, the clickable stat cards, the Verlauf deep link,
+  // duration column and Excel-readable CSV, the run log's problem filter and
+  // the job card's run counts and paused-run confirmations, plus their German
+  // texts (1202 -> 1218 keys). All of it is on pages that are in the entry.
+  // 123.97 KB.
+  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 125 },
 
   // Lazy locale chunks — one per non-default language, loaded only when the
   // user actually selects that language. German is NOT here: it is bundled
@@ -75,10 +81,13 @@ const BUDGETS = [
   // the chunk is not on the first-paint path.
   // v0.10.9: 20 -> 23. 1177 keys: run-state, folder-access and start-failure
   // explanations from review 2026-11-12. fr 21.94 KB, es 21.18, it 20.96.
-  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 23 },
-  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 23 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 23 },
-  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 23 },
+  // 23 -> 24. 1218 keys: the same review's run-display texts (delete and
+  // paused-run confirmations, filtered Verlauf, run log filter). fr 23.21 KB,
+  // es 22.41, it 22.17, en 20.54.
+  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 24 },
+  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 24 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 24 },
+  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 24 },
 
   // React runtime — separate chunk via manualChunks
   { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
