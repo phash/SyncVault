@@ -812,6 +812,28 @@ describe('registerIpcHandlers', () => {
       expect(JSON.stringify(result)).not.toContain('did not start on the restored');
     });
 
+    // Review 2026-11-12 #97: a refused source gets a stable code and a
+    // localized, path-free text instead of the raw core message.
+    it.each([
+      ['not-a-syncvault-db', 'restore-not-syncvault'],
+      ['schema-too-new', 'restore-schema-too-new'],
+      ['manifest-mismatch', 'restore-manifest-mismatch'],
+    ] as const)('maps a %s refusal to code %s with a localized text', async (reason, code) => {
+      // Shape of core's ConfigRestoreRefusedError (the app's test build maps
+      // @syncvault/core to its types module, so the class is not loadable here).
+      const refused = Object.assign(new Error(`Config restore refused: ${reason}`), {
+        name: 'ConfigRestoreRefusedError',
+        code: 'CONFIG_RESTORE_REFUSED',
+        reason,
+      });
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(refused);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      expect(result).toEqual({ success: false, code, error: expect.stringMatching(/\S/) });
+      expect(JSON.stringify(result)).not.toContain('Config restore refused');
+    });
+
     it('returns { success: false, error } when restoreConfig throws', async () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockRejectedValue(new Error('DB locked'));

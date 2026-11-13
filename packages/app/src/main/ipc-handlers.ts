@@ -5,6 +5,7 @@ import type { RendererTrust } from './renderer-trust.js';
 import { JobsRunningError } from './shutdown-drain.js';
 import { RestoreStartFailedError } from './restore-config.js';
 import { mt } from './main-i18n.js';
+import type { MainStringKey } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
@@ -491,9 +492,34 @@ export function registerIpcHandlers(
       if (err instanceof RestoreStartFailedError) {
         return { success: false, code: err.code, error: mt('restore.startFailed') };
       }
+      // Review 2026-11-12 #97: the source was refused before anything moved.
+      const refusal = restoreRefusal(err);
+      if (refusal) {
+        const { code, key } = RESTORE_REFUSALS[refusal];
+        return { success: false, code, error: mt(key) };
+      }
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+}
+
+/**
+ * Codes and texts for core's ConfigRestoreRefusedError reasons. Recognised
+ * by its `code` field: core is loaded lazily in the main process and is not
+ * imported here.
+ */
+const RESTORE_REFUSALS = {
+  'not-a-syncvault-db': { code: 'restore-not-syncvault', key: 'restore.notSyncVault' },
+  'schema-too-new': { code: 'restore-schema-too-new', key: 'restore.schemaTooNew' },
+  'manifest-mismatch': { code: 'restore-manifest-mismatch', key: 'restore.manifestMismatch' },
+} as const satisfies Record<string, { code: string; key: MainStringKey }>;
+
+function restoreRefusal(err: unknown): keyof typeof RESTORE_REFUSALS | null {
+  if (typeof err !== 'object' || err === null) return null;
+  const { code, reason } = err as { code?: unknown; reason?: unknown };
+  if (code !== 'CONFIG_RESTORE_REFUSED' || typeof reason !== 'string') return null;
+  // The cast is checked by the hasOwn test right before it.
+  return Object.hasOwn(RESTORE_REFUSALS, reason) ? (reason as keyof typeof RESTORE_REFUSALS) : null;
 }
 
 export function removeIpcHandlers(): void {

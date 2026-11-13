@@ -18,7 +18,8 @@ import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import Database from 'better-sqlite3';
 import type { StructuredLogger } from '../logging/structured-logger.js';
-import { ConfigBackupError } from '../models/errors.js';
+import { ConfigBackupError, ConfigRestoreRefusedError } from '../models/errors.js';
+import { LATEST_SCHEMA_VERSION } from '../db/database.js';
 
 const DB_FILE_NAME = 'syncvault.db';
 const SIDECARS = ['-wal', '-shm'] as const;
@@ -51,6 +52,78 @@ export interface BackupEntry {
 export interface RestoreResult {
   restoredFrom: string;
   preRestoreBackup: string | null;
+  /**
+   * Settings rows that are never taken from a snapshot
+   * ({@link RESTORE_RESET_SETTINGS}), always all of them: the service mints a
+   * new token at its next start and paired apps must be paired again.
+   */
+  resetSettings: readonly string[];
+}
+
+/**
+ * Review 2026-11-12 #45: settings a restore never takes from the snapshot —
+ * the service's master token and the hashes of its paired clients. Taken
+ * along, a client revoked after the snapshot regained full control of the
+ * service and a rotated token became live again. Removed instead, the service
+ * issues a new token at its next start (authPlugin) and pairing starts over —
+ * which is what the backup manifest's secrets note already promises. The
+ * service spec `settings-keys.spec.ts` checks the list against SENSITIVE_KEYS.
+ */
+export const RESTORE_RESET_SETTINGS: readonly string[] = ['auth_token', 'auth_clients'];
+
+/** Tables every SyncVault database has had since schema version 1. */
+const REQUIRED_TABLES = ['schema_version', 'jobs', 'settings'] as const;
+
+/**
+ * #97: refuse what this build cannot run on. The readonly handle sees the
+ * committed content of a `-wal` beside the file, which is what is restored.
+ */
+function assertRestorable(probe: Database.Database): void {
+  const integrity = probe.pragma('integrity_check', { simple: true });
+  if (integrity !== 'ok') {
+    throw new ConfigBackupError('restore', `integrity_check failed: ${String(integrity)}`);
+  }
+  const present = new Set(
+    (
+      probe
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${REQUIRED_TABLES.map(() => '?').join(', ')})`,
+        )
+        .all(...REQUIRED_TABLES) as { name: string }[]
+    ).map((r) => r.name),
+  );
+  if (REQUIRED_TABLES.some((t) => !present.has(t))) {
+    throw new ConfigRestoreRefusedError('not-a-syncvault-db');
+  }
+  const row = probe.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as
+    | { ver: number | null }
+    | undefined;
+  const version = row?.ver ?? null;
+  if (version === null) throw new ConfigRestoreRefusedError('not-a-syncvault-db');
+  if (version > LATEST_SCHEMA_VERSION) throw new ConfigRestoreRefusedError('schema-too-new');
+}
+
+/**
+ * #97: a backup folder's manifest names the snapshot's checksum and schema.
+ * A missing or unreadable manifest (bare file, old backup) is no refusal —
+ * the content checks still run.
+ */
+async function assertManifestMatches(folder: string, snapshot: string): Promise<void> {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(await fsp.readFile(path.join(folder, 'manifest.json'), 'utf-8'));
+  } catch {
+    return;
+  }
+  if (typeof manifest !== 'object' || manifest === null) return;
+  const { sha256, schemaVersion } = manifest as Record<string, unknown>;
+  if (typeof schemaVersion === 'number' && schemaVersion > LATEST_SCHEMA_VERSION) {
+    throw new ConfigRestoreRefusedError('schema-too-new');
+  }
+  if (typeof sha256 === 'string' && /^[0-9a-f]{64}$/.test(sha256)) {
+    const actual = await sha256File(snapshot);
+    if (actual.sha256 !== sha256) throw new ConfigRestoreRefusedError('manifest-mismatch');
+  }
 }
 
 /**
@@ -206,8 +279,14 @@ export class ConfigBackupService {
   /**
    * Restore the DB at `dbPath` from `source` (a backup folder or a bare
    * syncvault.db). The CALLER must have closed any live DB handle on
-   * `dbPath` first. The current DB (+ -wal/-shm) is renamed aside before the
-   * snapshot is copied in, so a failed restore is recoverable.
+   * `dbPath` first.
+   *
+   * Every check runs before anything is moved (#97): a refused source leaves
+   * the live DB as it was. The snapshot is written through SQLite's backup
+   * API into a temp file beside `dbPath` — so a `-wal` beside the source is
+   * included — the service token and paired clients are removed from it
+   * (#45), the current DB (+ -wal/-shm) is renamed aside, and the temp file is
+   * renamed into place.
    */
   static async restoreBackup(opts: {
     source: string;
@@ -216,6 +295,7 @@ export class ConfigBackupService {
   }): Promise<RestoreResult> {
     const { source, dbPath, logger } = opts;
     let preRestore: string | null = null;
+    const tmp = `${dbPath}.restore-tmp-${stamp()}`;
     try {
       const st = await fsp.stat(source);
       const snapshot = st.isDirectory() ? path.join(source, DB_FILE_NAME) : source;
@@ -226,16 +306,28 @@ export class ConfigBackupService {
       if (path.resolve(snapshot) === path.resolve(dbPath)) {
         throw new ConfigBackupError('restore', 'source and dbPath resolve to the same file');
       }
+      if (st.isDirectory()) await assertManifestMatches(source, snapshot);
 
-      // Validate the snapshot is a sound SQLite DB BEFORE any destructive step.
-      const probe = new Database(snapshot, { readonly: true });
+      // Validate the snapshot BEFORE any destructive step, and copy it out
+      // through the same readonly handle.
+      const probe = new Database(snapshot, { readonly: true, fileMustExist: true });
       try {
-        const integrity = probe.pragma('integrity_check', { simple: true }) as string;
-        if (integrity !== 'ok') {
-          throw new ConfigBackupError('restore', `integrity_check failed: ${integrity}`);
-        }
+        assertRestorable(probe);
+        await probe.backup(tmp);
       } finally {
         probe.close();
+      }
+
+      const copy = new Database(tmp);
+      try {
+        // One self-contained file: no -wal beside the temp to be left behind.
+        copy.pragma('journal_mode = DELETE');
+        const del = copy.prepare('DELETE FROM settings WHERE key = ?');
+        copy.transaction(() => {
+          for (const key of RESTORE_RESET_SETTINGS) del.run(key);
+        })();
+      } finally {
+        copy.close();
       }
 
       // Move the current DB (+ WAL/SHM) aside. CORE-25: the WAL holds
@@ -254,17 +346,23 @@ export class ConfigBackupService {
         }
       }
 
-      // Not atomic: a crash here leaves dbPath absent/truncated; preRestore is the
-      // recovery artifact, and the catch below rolls dbPath back on any failure.
-      await fsp.copyFile(snapshot, dbPath);
+      // Same directory: the restored file appears whole or not at all.
+      await fsp.rename(tmp, dbPath);
       logger.info('Config restored', { source: snapshot, dbPath, preRestore });
-      return { restoredFrom: snapshot, preRestoreBackup: preRestore };
+      return {
+        restoredFrom: snapshot,
+        preRestoreBackup: preRestore,
+        resetSettings: RESTORE_RESET_SETTINGS,
+      };
     } catch (err) {
+      for (const ext of ['', ...SIDECARS]) {
+        await fsp.rm(`${tmp}${ext}`, { force: true }).catch(() => undefined);
+      }
       // Roll back so dbPath is never left absent/partial after a failed restore.
       if (preRestore && fssync.existsSync(preRestore)) {
         await ConfigBackupService.rollBackRestore(dbPath, preRestore, logger);
       }
-      if (err instanceof ConfigBackupError) throw err;
+      if (err instanceof ConfigBackupError || err instanceof ConfigRestoreRefusedError) throw err;
       throw new ConfigBackupError('restore', err instanceof Error ? err.message : String(err));
     }
   }

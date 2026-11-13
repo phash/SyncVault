@@ -296,7 +296,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-const LATEST_SCHEMA_VERSION = 15;
+export const LATEST_SCHEMA_VERSION = 15;
 
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys

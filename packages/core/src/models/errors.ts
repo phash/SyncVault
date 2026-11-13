@@ -224,6 +224,22 @@ export class ConfigBackupError extends SyncVaultError {
   }
 }
 
+/** Why a config restore refused its source before touching the live DB. */
+export type ConfigRestoreRefusal = 'not-a-syncvault-db' | 'schema-too-new' | 'manifest-mismatch';
+
+/**
+ * Review 2026-11-12 #97: the source of a config restore is not a database
+ * this build can run on — a stranger's SQLite file, one from a newer
+ * SyncVault, or a backup whose bytes no longer match its manifest. Thrown
+ * before anything is moved, so the live configuration is untouched.
+ */
+export class ConfigRestoreRefusedError extends SyncVaultError {
+  constructor(public readonly reason: ConfigRestoreRefusal) {
+    super(`Config restore refused: ${reason}`, 'CONFIG_RESTORE_REFUSED', { reason });
+    this.name = 'ConfigRestoreRefusedError';
+  }
+}
+
 /**
  * Thrown by a workflow step's file loop when the run was cancelled (CORE-9).
  *

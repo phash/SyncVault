@@ -1,4 +1,9 @@
-export { ConfigBackupService, KEYRING_NOTE, sha256File } from './config-backup-service.js';
+export {
+  ConfigBackupService,
+  KEYRING_NOTE,
+  RESTORE_RESET_SETTINGS,
+  sha256File,
+} from './config-backup-service.js';
 export type {
   BackupManifest,
   BackupResult,

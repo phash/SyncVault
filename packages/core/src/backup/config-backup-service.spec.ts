@@ -1,12 +1,26 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fsp from 'node:fs/promises';
-import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { createConsoleLogger } from '../logging/structured-logger.js';
 import { createHash } from 'node:crypto';
-import { ConfigBackupService, sha256File } from './config-backup-service.js';
+import {
+  ConfigBackupService,
+  RESTORE_RESET_SETTINGS,
+  sha256File,
+} from './config-backup-service.js';
+import { ConfigRestoreRefusedError } from '../models/errors.js';
+import { LATEST_SCHEMA_VERSION } from '../db/database.js';
 
 // Review 2026-11-12 #193: hashing read the whole database into memory (and
 // failed for good past 2 GiB with ERR_FS_FILE_TOO_LARGE).
@@ -214,12 +228,183 @@ describe('ConfigBackupService.restoreBackup', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function seedDb(p: string, value: string): void {
+  /** A minimal SyncVault-shaped DB: the restore refuses anything else (#97). */
+  function seedDb(p: string, value: string, schemaVersion = 7): void {
     const d = new Database(p);
+    d.exec('CREATE TABLE schema_version (version INTEGER PRIMARY KEY)');
+    d.prepare('INSERT INTO schema_version (version) VALUES (?)').run(schemaVersion);
+    d.exec('CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT)');
     d.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
     d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('theme', value);
     d.close();
   }
+
+  function readSetting(p: string, key: string): string | undefined {
+    const d = new Database(p, { readonly: true });
+    try {
+      const row = d.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+        | { value: string }
+        | undefined;
+      return row?.value;
+    } finally {
+      d.close();
+    }
+  }
+
+  function leftovers(): string[] {
+    return readdirSync(tempDir).filter(
+      (n) => n.includes('.pre-restore-') || n.includes('.restore-tmp'),
+    );
+  }
+
+  async function refusal(source: string, dbPath: string): Promise<ConfigRestoreRefusedError> {
+    const err: unknown = await ConfigBackupService.restoreBackup({
+      source,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ConfigRestoreRefusedError);
+    return err as ConfigRestoreRefusedError;
+  }
+
+  // Review 2026-11-12 #97: any sound SQLite file was swapped in; migrations
+  // then built an empty SyncVault inside it and the UI said "restored".
+  it('refuses a SQLite file that is not a SyncVault database, before touching the live DB', async () => {
+    const foreign = join(tempDir, 'foreign.db');
+    const d = new Database(foreign);
+    d.exec('CREATE TABLE foo (x)');
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+    const before = readFileSync(dbPath);
+
+    const err = await refusal(foreign, dbPath);
+    expect(err.reason).toBe('not-a-syncvault-db');
+    expect(readFileSync(dbPath).equals(before)).toBe(true);
+    expect(leftovers()).toEqual([]);
+  });
+
+  it('refuses a snapshot from a newer SyncVault (schema too new)', async () => {
+    const newer = join(tempDir, 'newer.db');
+    seedDb(newer, 'NEWER', LATEST_SCHEMA_VERSION + 1);
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+
+    const err = await refusal(newer, dbPath);
+    expect(err.reason).toBe('schema-too-new');
+    expect(readSetting(dbPath, 'theme')).toBe('LIVE');
+    expect(leftovers()).toEqual([]);
+  });
+
+  it('refuses a backup folder whose manifest checksum does not match the file', async () => {
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    seedDb(join(backupDir, 'syncvault.db'), 'GOOD');
+    writeFileSync(
+      join(backupDir, 'manifest.json'),
+      JSON.stringify({ sha256: '0'.repeat(64), schemaVersion: 7, dbFileName: 'syncvault.db' }),
+    );
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+
+    const err = await refusal(backupDir, dbPath);
+    expect(err.reason).toBe('manifest-mismatch');
+    expect(readSetting(dbPath, 'theme')).toBe('LIVE');
+    expect(leftovers()).toEqual([]);
+  });
+
+  it('restores a backup folder whose manifest checksum matches', async () => {
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    const snap = join(backupDir, 'syncvault.db');
+    seedDb(snap, 'GOOD');
+    writeFileSync(
+      join(backupDir, 'manifest.json'),
+      JSON.stringify({
+        sha256: createHash('sha256').update(readFileSync(snap)).digest('hex'),
+        schemaVersion: 7,
+        dbFileName: 'syncvault.db',
+      }),
+    );
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+    expect(readSetting(dbPath, 'theme')).toBe('GOOD');
+  });
+
+  // #97 (a): a database copied off a running app has its newest commits in
+  // the -wal beside it. Copying only the main file lost them silently.
+  it('takes the committed content of a -wal beside the source along', async () => {
+    const live = join(tempDir, 'src', 'syncvault.db');
+    mkdirSync(join(tempDir, 'src'));
+    seedDb(live, 'MAIN');
+    const writer = new Database(live);
+    writer.pragma('journal_mode = WAL');
+    writer.pragma('wal_autocheckpoint = 0');
+    writer.prepare('UPDATE settings SET value = ? WHERE key = ?').run('FROM-WAL', 'theme');
+    const copied = join(tempDir, 'copied');
+    mkdirSync(copied);
+    for (const ext of ['', '-wal', '-shm']) {
+      writeFileSync(join(copied, `syncvault.db${ext}`), readFileSync(`${live}${ext}`));
+    }
+    writer.close();
+
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+    await ConfigBackupService.restoreBackup({
+      source: join(copied, 'syncvault.db'),
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+    expect(readSetting(dbPath, 'theme')).toBe('FROM-WAL');
+    expect(leftovers().filter((n) => n.includes('.restore-tmp'))).toEqual([]);
+  });
+
+  // Review 2026-11-12 #45: the snapshot's master token and paired-client
+  // hashes became live again — a client revoked after the snapshot regained
+  // control of the service, and a rotated token came back.
+  it('never takes the service token or paired clients from the snapshot', async () => {
+    expect([...RESTORE_RESET_SETTINGS].sort()).toEqual(['auth_clients', 'auth_token']);
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    const snap = join(backupDir, 'syncvault.db');
+    seedDb(snap, 'GOOD');
+    const d = new Database(snap);
+    d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('auth_token', 'OLD-TOKEN');
+    d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(
+      'auth_clients',
+      JSON.stringify([{ id: 'c1', hash: 'revoked' }]),
+    );
+    d.prepare('INSERT INTO jobs (id, name) VALUES (?, ?)').run('j1', 'Documents');
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+
+    const res = await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    expect(res.resetSettings).toEqual(['auth_token', 'auth_clients']);
+    expect(readSetting(dbPath, 'auth_token')).toBeUndefined();
+    expect(readSetting(dbPath, 'auth_clients')).toBeUndefined();
+    expect(readSetting(dbPath, 'theme')).toBe('GOOD');
+    const check = new Database(dbPath, { readonly: true });
+    const job = check.prepare('SELECT name FROM jobs WHERE id = ?').get('j1') as { name: string };
+    check.close();
+    expect(job.name).toBe('Documents');
+    // The snapshot itself is left as it was.
+    expect(readSetting(snap, 'auth_token')).toBe('OLD-TOKEN');
+  });
 
   it('restores from a backup folder, moving the current DB aside', async () => {
     const backupDir = join(tempDir, 'backup');
@@ -422,9 +607,14 @@ describe('ConfigBackupService.restoreBackup', () => {
     seedDb(dbPath, 'LIVE');
     writeFileSync(`${dbPath}-wal`, 'uncheckpointed-transactions');
 
-    const spy = vi
-      .spyOn(fsp, 'copyFile')
-      .mockRejectedValue(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }));
+    // The restored copy is put in place by a rename of its temp file.
+    const realRename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(from).includes('.restore-tmp')) {
+        throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      }
+      return realRename(from, to);
+    });
     try {
       await expect(
         ConfigBackupService.restoreBackup({
@@ -438,5 +628,6 @@ describe('ConfigBackupService.restoreBackup', () => {
     }
     expect(readFileSync(`${dbPath}-wal`, 'utf-8')).toBe('uncheckpointed-transactions');
     expect(existsSync(dbPath)).toBe(true);
+    expect(leftovers()).toEqual([]);
   });
 });

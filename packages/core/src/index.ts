@@ -111,7 +111,12 @@ export type {
 export { RelayServer, RelayClient } from './relay/index.js';
 export type { RelayMessage } from './relay/index.js';
 
-export { ConfigBackupService, KEYRING_NOTE, sha256File } from './backup/index.js';
+export {
+  ConfigBackupService,
+  KEYRING_NOTE,
+  RESTORE_RESET_SETTINGS,
+  sha256File,
+} from './backup/index.js';
 export type { BackupManifest, BackupResult, BackupEntry, RestoreResult } from './backup/index.js';
 
 export {

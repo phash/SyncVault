@@ -84,8 +84,10 @@ export {
   VerificationError,
   RegistryError,
   ConfigBackupError,
+  ConfigRestoreRefusedError,
   WorkflowAbortedError,
 } from './errors.js';
+export type { ConfigRestoreRefusal } from './errors.js';
 
 // File path policy (SEC-C2, FILE-POLICY-H1, SEC-M4)
 export {

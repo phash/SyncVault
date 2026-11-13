@@ -3,7 +3,12 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { ConfigBackupService, RESTORE_RESET_SETTINGS, createConsoleLogger } from '@syncvault/core';
+import { createServer } from './server.js';
 import { createTestServer } from './test-helpers.js';
 import {
   SENSITIVE_KEYS,
@@ -26,6 +31,61 @@ describe('settings key classification', () => {
 
   it('routes the work folder for archives through its own endpoint (0.10.4 §C.1)', () => {
     expect(isForbiddenForGenericPut('backup_staging_dir')).toBe(true);
+  });
+});
+
+// Review 2026-11-12 #45: a config restore made the snapshot's master token
+// and paired-client hashes live again. Core cannot import SENSITIVE_KEYS, so
+// its own list is pinned here against it.
+describe('config restore and the service credentials (#45)', () => {
+  it('core resets every auth key the service treats as sensitive', () => {
+    const authKeys = [...SENSITIVE_KEYS].filter((k) => k.startsWith('auth_')).sort();
+    expect([...RESTORE_RESET_SETTINGS].sort()).toEqual(authKeys);
+  });
+
+  it('after a restore the old token is refused and the service has a new one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'svault-restore-auth-'));
+    const dbPath = join(dir, 'syncvault.db');
+    const logger = createConsoleLogger('test-restore-auth');
+    try {
+      let app = await createServer({ dbPath, logger: false });
+      await app.ready();
+      const oldToken = app.repos.settings.get('auth_token');
+      expect(oldToken).toBeTruthy();
+      // An unscrubbed snapshot, like the pre-update one the app takes.
+      const backup = await new ConfigBackupService(app.db, logger).createBackup({
+        destDir: join(dir, 'backups'),
+        reason: 'pre-update',
+        appVersion: '0.0.0',
+      });
+      await app.close();
+
+      await ConfigBackupService.restoreBackup({ source: backup.backupDir, dbPath, logger });
+
+      app = await createServer({ dbPath, logger: false });
+      await app.ready();
+      try {
+        const newToken = app.repos.settings.get('auth_token');
+        expect(newToken).toBeTruthy();
+        expect(newToken).not.toBe(oldToken);
+        const old = await app.inject({
+          method: 'GET',
+          url: '/api/jobs',
+          headers: { authorization: `Bearer ${String(oldToken)}` },
+        });
+        expect(old.statusCode).toBe(401);
+        const fresh = await app.inject({
+          method: 'GET',
+          url: '/api/jobs',
+          headers: { authorization: `Bearer ${String(newToken)}` },
+        });
+        expect(fresh.statusCode).toBe(200);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

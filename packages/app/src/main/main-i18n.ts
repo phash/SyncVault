@@ -43,6 +43,12 @@ const DE = {
     'Die Sicherung wurde zurückgespielt, aber SyncVault konnte damit nicht starten. Die bisherigen Einstellungen sind wieder in Kraft. Bitte eine andere Sicherung wählen.',
   'restore.serviceMode':
     'SyncVault läuft als Windows-Dienst. Die Wiederherstellung hier würde nur die ungenutzte Datenbank dieser App ändern, nicht die des Dienstes. Stelle die Sicherung als Administrator mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.',
+  'restore.notSyncVault':
+    'Diese Datei ist keine SyncVault-Sicherung. Es wurde nichts geändert. Wähle einen Sicherungsordner, den SyncVault angelegt hat.',
+  'restore.schemaTooNew':
+    'Diese Sicherung stammt aus einer neueren SyncVault-Version. Es wurde nichts geändert. Aktualisiere SyncVault zuerst und stelle sie dann wieder her.',
+  'restore.manifestMismatch':
+    'Die Sicherung ist beschädigt oder wurde verändert: Ihre Prüfsumme stimmt nicht mehr. Es wurde nichts geändert. Wähle eine andere Sicherung.',
   'serviceError.portInUse':
     'Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Beende das andere Programm und starte SyncVault neu.',
   'serviceError.otherSession':
@@ -96,6 +102,12 @@ const EN: StringTable = {
     'The backup was restored, but SyncVault could not start with it. Your previous settings are back in place. Please choose another backup.',
   'restore.serviceMode':
     'SyncVault runs as a Windows service. Restoring here would only change this app\'s unused database, not the service\'s. Restore the backup as an administrator with "syncvault restore <backup> --service" while the service is stopped.',
+  'restore.notSyncVault':
+    'This file is not a SyncVault backup. Nothing was changed. Choose a backup folder that SyncVault created.',
+  'restore.schemaTooNew':
+    'This backup comes from a newer SyncVault version. Nothing was changed. Update SyncVault first, then restore it.',
+  'restore.manifestMismatch':
+    'The backup is damaged or was changed: its checksum no longer matches. Nothing was changed. Choose another backup.',
   'serviceError.portInUse':
     'Port 7432 is used by another program or another SyncVault instance. Close the other program and start SyncVault again.',
   'serviceError.otherSession':
@@ -146,6 +158,12 @@ const IT: StringTable = {
     'Il backup è stato ripristinato, ma SyncVault non è riuscito ad avviarsi con esso. Le impostazioni precedenti sono di nuovo attive. Scegliere un altro backup.',
   'restore.serviceMode':
     'SyncVault è in esecuzione come servizio Windows. Il ripristino qui modificherebbe solo il database inutilizzato di questa app, non quello del servizio. Ripristina il backup come amministratore con "syncvault restore <backup> --service" mentre il servizio è arrestato.',
+  'restore.notSyncVault':
+    'Questo file non è un backup di SyncVault. Non è stato modificato nulla. Scegli una cartella di backup creata da SyncVault.',
+  'restore.schemaTooNew':
+    'Questo backup proviene da una versione più recente di SyncVault. Non è stato modificato nulla. Aggiorna prima SyncVault, poi ripristinalo.',
+  'restore.manifestMismatch':
+    'Il backup è danneggiato o è stato modificato: il suo checksum non corrisponde più. Non è stato modificato nulla. Scegli un altro backup.',
   'serviceError.portInUse':
     "La porta 7432 è usata da un altro programma o da un'altra istanza di SyncVault. Chiudi l'altro programma e riavvia SyncVault.",
   'serviceError.otherSession':
@@ -195,6 +213,12 @@ const FR: StringTable = {
     'La sauvegarde a été restaurée, mais SyncVault n’a pas pu démarrer avec elle. Les paramètres précédents sont de nouveau en place. Veuillez choisir une autre sauvegarde.',
   'restore.serviceMode':
     "SyncVault s'exécute en tant que service Windows. Une restauration ici ne modifierait que la base de données inutilisée de cette application, pas celle du service. Restaurez la sauvegarde en tant qu'administrateur avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté.",
+  'restore.notSyncVault':
+    "Ce fichier n'est pas une sauvegarde SyncVault. Rien n'a été modifié. Choisissez un dossier de sauvegarde créé par SyncVault.",
+  'restore.schemaTooNew':
+    "Cette sauvegarde provient d'une version plus récente de SyncVault. Rien n'a été modifié. Mettez d'abord SyncVault à jour, puis restaurez-la.",
+  'restore.manifestMismatch':
+    "La sauvegarde est endommagée ou a été modifiée : sa somme de contrôle ne correspond plus. Rien n'a été modifié. Choisissez une autre sauvegarde.",
   'serviceError.portInUse':
     "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. Fermez l'autre programme et redémarrez SyncVault.",
   'serviceError.otherSession':
@@ -245,6 +269,12 @@ const ES: StringTable = {
     'Se restauró la copia, pero SyncVault no pudo iniciarse con ella. La configuración anterior vuelve a estar activa. Elija otra copia.',
   'restore.serviceMode':
     'SyncVault se ejecuta como servicio de Windows. Restaurar aquí solo cambiaría la base de datos sin uso de esta aplicación, no la del servicio. Restaura la copia como administrador con "syncvault restore <backup> --service" mientras el servicio está detenido.',
+  'restore.notSyncVault':
+    'Este archivo no es una copia de seguridad de SyncVault. No se ha cambiado nada. Elige una carpeta de copia que haya creado SyncVault.',
+  'restore.schemaTooNew':
+    'Esta copia procede de una versión más reciente de SyncVault. No se ha cambiado nada. Actualiza primero SyncVault y después restáurala.',
+  'restore.manifestMismatch':
+    'La copia está dañada o se ha modificado: su suma de comprobación ya no coincide. No se ha cambiado nada. Elige otra copia.',
   'serviceError.portInUse':
     'El puerto 7432 lo usa otro programa u otra instancia de SyncVault. Cierra el otro programa y vuelve a iniciar SyncVault.',
   'serviceError.otherSession':

@@ -1367,10 +1367,41 @@ describe('CLI', () => {
       const { default: Database } = await import('better-sqlite3');
       const db = new Database(snapshot);
       db.exec(
-        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); INSERT INTO settings VALUES ('theme','dark');",
+        'CREATE TABLE schema_version (version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES (7);' +
+          'CREATE TABLE jobs (id TEXT PRIMARY KEY);' +
+          "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); INSERT INTO settings VALUES ('theme','dark');",
       );
       db.close();
       mockFetch.mockRejectedValue(new TypeError('fetch failed')); // nothing running
+    });
+
+    // Review 2026-11-12 #45 / #97.
+    it('says that the token and paired apps were not taken from the backup', async () => {
+      const svcDir = join(tmp, 'service-data');
+      mkdirSync(svcDir);
+      process.env['SYNCVAULT_DATA_DIR'] = svcDir;
+
+      await runCommand(['restore', snapshot, '--service']);
+
+      const out = consoleLogs.join('\n');
+      expect(out).toMatch(/token and paired apps were not taken from the backup/);
+      expect(out).toContain('syncvault service pair');
+    });
+
+    it('refuses a file that is not a SyncVault database and changes nothing', async () => {
+      const svcDir = join(tmp, 'service-data');
+      mkdirSync(svcDir);
+      process.env['SYNCVAULT_DATA_DIR'] = svcDir;
+      const { default: Database } = await import('better-sqlite3');
+      const foreign = join(tmp, 'foreign.db');
+      const db = new Database(foreign);
+      db.exec('CREATE TABLE foo (x)');
+      db.close();
+
+      await expect(runCommand(['restore', foreign, '--service'])).rejects.toThrow('process.exit');
+
+      expect(consoleErrors.join('\n')).toMatch(/not a SyncVault configuration database/);
+      expect(existsSync(join(svcDir, 'syncvault.db'))).toBe(false);
     });
 
     afterEach(() => {

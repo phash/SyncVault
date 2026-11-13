@@ -22,6 +22,7 @@ import {
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
+import type { ConfigRestoreRefusal } from '@syncvault/core';
 import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
 import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
 import {
@@ -2329,6 +2330,15 @@ async function createBackup(opts: { out?: string }): Promise<void> {
   console.log(chalk.green(`Backup created: ${res.data?.backupDir}`));
 }
 
+/** Review 2026-11-12 #97: why a restore source was refused, in words. */
+const RESTORE_REFUSAL_TEXT: Record<ConfigRestoreRefusal, string> = {
+  'not-a-syncvault-db': 'this file is not a SyncVault configuration database.',
+  'schema-too-new':
+    'this backup comes from a newer SyncVault version. Update SyncVault first, then restore.',
+  'manifest-mismatch':
+    'the backup file no longer matches the checksum in its manifest.json (damaged or changed).',
+};
+
 async function restoreBackup(source: string, opts: { service?: boolean }): Promise<void> {
   // Restore is an OFFLINE operation: the service/app must not hold the DB.
   const health = await fetch(`${API_BASE}/health`).then(
@@ -2373,7 +2383,8 @@ async function restoreBackup(source: string, opts: { service?: boolean }): Promi
     process.exit(EXIT_ERROR);
   }
 
-  const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
+  const { ConfigBackupService, ConfigRestoreRefusedError, createConsoleLogger } =
+    await import('@syncvault/core');
   try {
     const res = await ConfigBackupService.restoreBackup({
       source,
@@ -2384,7 +2395,22 @@ async function restoreBackup(source: string, opts: { service?: boolean }): Promi
     if (res.preRestoreBackup) {
       console.log(chalk.gray(`Previous DB saved at ${res.preRestoreBackup}`));
     }
+    // Review 2026-11-12 #45: never taken from the backup — say so.
+    console.log(
+      chalk.yellow(
+        'The service token and paired apps were not taken from the backup: the service ' +
+          'issues a new token at its next start.',
+      ),
+    );
+    if (opts.service) {
+      console.log(chalk.gray('  Pair each desktop app again:  syncvault service pair'));
+    }
   } catch (err) {
+    if (err instanceof ConfigRestoreRefusedError) {
+      console.error(chalk.red(`Restore refused: ${RESTORE_REFUSAL_TEXT[err.reason]}`));
+      console.error(chalk.gray('  Nothing was changed.'));
+      process.exit(EXIT_ERROR);
+    }
     console.error(chalk.red(`Restore failed: ${err instanceof Error ? err.message : String(err)}`));
     if (opts.service && process.platform === 'win32') {
       console.error(chalk.gray('  The service database needs an Administrator prompt.'));
