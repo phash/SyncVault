@@ -61,17 +61,27 @@ vi.mock('../hooks/useServiceApi.js', async (importOriginal) => ({
 // the editor must save through the workflow API (APP-19) without driving
 // React Flow's drag-and-drop in jsdom.
 const requiresWorkflowApiOverride: { value: boolean | null } = { value: null };
+// (2) #47: the job compiler refusing a conflict choice, without driving the
+// node's config form through React Flow in jsdom.
+const compileRefusesConflict: { value: string | null } = { value: null };
 vi.mock('../pipeline/compiler.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../pipeline/compiler.js')>();
   return {
     ...actual,
     requiresWorkflowApi: (...args: Parameters<typeof actual.requiresWorkflowApi>) =>
       requiresWorkflowApiOverride.value ?? actual.requiresWorkflowApi(...args),
+    compilePipeline: (...args: Parameters<typeof actual.compilePipeline>) => {
+      if (compileRefusesConflict.value !== null) {
+        throw new actual.JobConflictUnsupportedError(compileRefusesConflict.value);
+      }
+      return actual.compilePipeline(...args);
+    },
   };
 });
 
 beforeEach(() => {
   requiresWorkflowApiOverride.value = null;
+  compileRefusesConflict.value = null;
   mockFetchJob.mockReset().mockResolvedValue(JOB_FIXTURE);
   mockFetchWorkflow.mockReset();
   mockRunJob.mockReset().mockResolvedValue({ runId: 'run-1' });
@@ -557,5 +567,18 @@ describe('PipelineEditorPage — why a save was refused (#37)', () => {
     mockUpdateJob.mockRejectedValueOnce(new ServiceApiError('boom', 500));
     await renameAndSave();
     expect(await screen.findByText(/Fehler beim Speichern/i)).toBeInTheDocument();
+  });
+});
+
+// Review 2026-11-12 (2) #47: "Nichts tun" on a job was saved as NewerWins.
+describe('PipelineEditorPage — a conflict choice a job cannot carry out (#47)', () => {
+  it('names the reason and saves nothing', async () => {
+    compileRefusesConflict.value = 'skip';
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Test Job 2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+    expect(await screen.findByText(/gibt es nur in einem Workflow/i)).toBeInTheDocument();
+    expect(mockUpdateJob).not.toHaveBeenCalled();
   });
 });

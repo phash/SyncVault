@@ -939,7 +939,8 @@
     },
     "loadError": "No se pudo cargar la tarea. No se ha modificado nada.",
     "errorConvertPartial": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. Al guardar de nuevo solo se elimina la tarea antigua.",
-    "errorConvertSyncMode": "Este trabajo hace un espejo o una sincronización bidireccional. Un flujo de trabajo no puede hacerlo: quita los pasos nuevos o crea un flujo de trabajo aparte para ellos."
+    "errorConvertSyncMode": "Este trabajo hace un espejo o una sincronización bidireccional. Un flujo de trabajo no puede hacerlo: quita los pasos nuevos o crea un flujo de trabajo aparte para ellos.",
+    "errorConflictSkipJob": "«Omitir» solo existe en un flujo de trabajo. En «Si el archivo de destino ya existe», elige «Sobrescribir» o «Sobrescribir si es más reciente»."
   },
   "common": {
     "loading": "Cargando…",

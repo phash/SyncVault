@@ -939,7 +939,8 @@
     },
     "loadError": "Der Job konnte nicht geladen werden. Es wurde nichts geändert.",
     "errorConvertPartial": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. Erneut speichern entfernt nur den alten Job.",
-    "errorConvertSyncMode": "Dieser Job spiegelt oder gleicht ab. Ein Workflow kann Spiegeln oder Abgleichen nicht – entfernen Sie die neuen Schritte, oder legen Sie für sie einen eigenen Workflow an."
+    "errorConvertSyncMode": "Dieser Job spiegelt oder gleicht ab. Ein Workflow kann Spiegeln oder Abgleichen nicht – entfernen Sie die neuen Schritte, oder legen Sie für sie einen eigenen Workflow an.",
+    "errorConflictSkipJob": "„Nichts tun“ gibt es nur in einem Workflow. Wählen Sie unter „Wenn Zieldatei bereits vorhanden“ „Überschreiben“ oder „Überschreiben, wenn neuer“."
   },
   "common": {
     "loading": "Laden…",

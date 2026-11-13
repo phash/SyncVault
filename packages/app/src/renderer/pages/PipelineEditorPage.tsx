@@ -44,6 +44,7 @@ import {
   decompileWorkflow,
   requiresWorkflowApi,
   hiddenConfigKeysForGraph,
+  JobConflictUnsupportedError,
   validatePipeline,
 } from '../pipeline/compiler.js';
 import { getNodeDefinition } from '../pipeline/node-registry.js';
@@ -571,7 +572,12 @@ function PipelineEditorInner(): React.JSX.Element {
       navigate('jobs');
     } catch (err) {
       // Review 2026-11-12 #37: the service's reason, when it gave one.
-      setSaveError(saveErrorKey(err, 'pipeline.errorSave'));
+      // (2) #47: a conflict choice a job cannot carry out is named as such.
+      setSaveError(
+        err instanceof JobConflictUnsupportedError
+          ? err.i18nKey
+          : saveErrorKey(err, 'pipeline.errorSave'),
+      );
     } finally {
       setIsSaving(false);
     }

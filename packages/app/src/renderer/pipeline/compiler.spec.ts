@@ -20,6 +20,7 @@ import {
   decompileWorkflow,
   requiresWorkflowApi,
   hiddenConfigKeysForGraph,
+  JobConflictUnsupportedError,
 } from './compiler.js';
 import type { PipelineNodeData, PipelineMetadata } from './types.js';
 import { buildJobPayload, defaultSimpleForm } from '../pages/simple-job-mapping.js';
@@ -992,6 +993,41 @@ describe('a Job through the advanced editor (#4 / #6 / #39)', () => {
     );
     expect(compilePipeline(edited, edges, metadata).options.conflictStrategy).toBe(
       ConflictStrategy.SourceWins,
+    );
+  });
+
+  // Review 2026-11-12 (2) #47: a job has no "leave existing files alone".
+  // 'skip' used to be stored as NewerWins, which overwrites.
+  it('refuses "Nichts tun" for a job instead of storing NewerWins', () => {
+    const { nodes, edges, metadata } = decompilePipeline(jobOf({}));
+    const edited = nodes.map((n) =>
+      n.data.jobPrimary === true
+        ? { ...n, data: { ...n.data, config: { ...n.data.config, conflictResolution: 'skip' } } }
+        : n,
+    );
+    expect(() => compilePipeline(edited, edges, metadata)).toThrow(JobConflictUnsupportedError);
+  });
+
+  it('refuses "Nichts tun" on the destination of a new job graph', () => {
+    const nodes = [
+      makeNode('s', 'source', 'local-source', { path: '/a' }),
+      makeNode('d', 'destination', 'local-dest', { path: '/b', conflictResolution: 'skip' }),
+    ];
+    expect(() => compilePipeline(nodes, [makeEdge('s', 'd')], baseMeta)).toThrow(
+      JobConflictUnsupportedError,
+    );
+  });
+
+  it.each([
+    ['overwrite', ConflictStrategy.SourceWins],
+    ['overwrite-if-newer', ConflictStrategy.NewerWins],
+  ])('still maps %s for a job', (value, expected) => {
+    const nodes = [
+      makeNode('s', 'source', 'local-source', { path: '/a' }),
+      makeNode('d', 'destination', 'local-dest', { path: '/b', conflictResolution: value }),
+    ];
+    expect(compilePipeline(nodes, [makeEdge('s', 'd')], baseMeta).options.conflictStrategy).toBe(
+      expected,
     );
   });
 

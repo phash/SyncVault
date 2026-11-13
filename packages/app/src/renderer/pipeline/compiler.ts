@@ -349,6 +349,19 @@ function findNodeInCycle(nodes: Node<PipelineNodeData>[], edges: Edge[]): string
 // ── Compile: Pipeline → Job ────────────────────────────────────────────────
 
 /**
+ * A conflict choice a Job has no strategy for (review 2026-11-12 (2) #47):
+ * "Nichts tun" exists only for workflow steps. The editor shows the reason
+ * instead of saving a job that would overwrite.
+ */
+export class JobConflictUnsupportedError extends Error {
+  readonly i18nKey = 'pipeline.errorConflictSkipJob';
+  constructor(readonly value: string) {
+    super(`A job cannot carry out the conflict choice "${value}"`);
+    this.name = 'JobConflictUnsupportedError';
+  }
+}
+
+/**
  * Convert a visual pipeline (React Flow nodes + edges) into a CreateJobPayload
  * that can be sent to the SyncVault REST API.
  */
@@ -432,16 +445,19 @@ export function compilePipeline(
     const cr = node.data.config['conflictResolution'];
     if (typeof cr === 'string' && cr !== '') {
       // Map UI values (from node-registry CONFLICT_FIELDS) to ConflictStrategy enum
+      // Review 2026-11-12 (2) #47: a value a job cannot carry out ('skip',
+      // a removed 'copy-with-timestamp') is refused, never replaced by
+      // NewerWins — that overwrites what the user asked to leave alone.
       const uiToEnum: Record<string, ConflictStrategy> = {
         overwrite: ConflictStrategy.SourceWins,
         'source-wins': ConflictStrategy.SourceWins,
         'overwrite-if-newer': ConflictStrategy.NewerWins,
         'newer-wins': ConflictStrategy.NewerWins,
-        skip: ConflictStrategy.NewerWins, // closest match — skip has no enum equivalent
-        'copy-with-timestamp': ConflictStrategy.NewerWins, // closest match
         manual: ConflictStrategy.Manual,
       };
-      conflictStrategy = uiToEnum[cr] ?? ConflictStrategy.NewerWins;
+      const mapped = uiToEnum[cr];
+      if (mapped === undefined) throw new JobConflictUnsupportedError(cr);
+      conflictStrategy = mapped;
       break;
     }
   }
