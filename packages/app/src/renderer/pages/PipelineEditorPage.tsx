@@ -192,19 +192,25 @@ function PipelineEditorInner(): React.JSX.Element {
     const run = runs.get(activeRunId);
     if (!run) return;
 
-    setNodes((nds) =>
-      nds.map((n) => {
+    // Review 2026-11-12 #128: keep the same array when no status changed —
+    // every progress sample and log line of the run lands here, and a new
+    // array re-ran validation, the memos and every node.
+    setNodes((nds) => {
+      let changed = false;
+      const next = nds.map((n) => {
         if (n.type === 'addNode') return n;
         const stepProgress = run.steps.get(n.id);
         const prevData = n.data as PipelineNodeData;
         const newStatus = stepProgress?.status;
         if (prevData.runStatus === newStatus) return n;
+        changed = true;
         return {
           ...n,
           data: { ...prevData, runStatus: newStatus } satisfies PipelineNodeData,
         };
-      }),
-    );
+      });
+      return changed ? next : nds;
+    });
   }, [activeRunId, runs, setNodes]);
 
   // Load existing job or workflow for editing
