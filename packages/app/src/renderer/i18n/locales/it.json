@@ -578,7 +578,8 @@
     "autostartOffTitle": "Disattivare l'avvio all'accesso?",
     "autostartOffMessage": "Questi lavori partono da soli: {{names}}. Senza avvio all'accesso vengono eseguiti solo se SyncVault è stato aperto a mano.",
     "autostartOffMessageUnknown": "Senza avvio all'accesso, i lavori pianificati e sorvegliati vengono eseguiti solo se SyncVault è stato aperto a mano.",
-    "autostartOffConfirm": "Disattiva comunque"
+    "autostartOffConfirm": "Disattiva comunque",
+    "discardConfirm": "Le impostazioni non sono ancora salvate e andranno perse. Lasciare comunque la pagina?"
   },
   "compareView": {
     "title": "Vista confronto",

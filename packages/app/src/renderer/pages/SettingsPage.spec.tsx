@@ -4,10 +4,11 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import type React from 'react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
-import { NavigationProvider } from '../context/NavigationContext.js';
+import { NavigationProvider, useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { SettingsPage } from './SettingsPage.js';
 import {
   createFakeWebSocket,
@@ -1394,6 +1395,95 @@ describe('SettingsPage', () => {
       expect(await screen.findByText(/beginnt nicht mit https/i)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
       expect(await screen.findByTestId('ai-save-error')).toHaveTextContent(/eigene Netz/i);
+    });
+  });
+
+  // Review 2026-11-12 #184: typed settings were dropped without a question
+  // when the user left the page or the window reloaded after pairing.
+  describe('unsaved settings are registered (#184)', () => {
+    function Probe(): React.JSX.Element {
+      const { unsavedWork } = useUnsavedWork();
+      const { navigate, currentPage } = useNavigation();
+      return (
+        <>
+          <span data-testid="probe">{String(unsavedWork)}</span>
+          <span data-testid="probe-page">{currentPage}</span>
+          <button type="button" onClick={() => navigate('jobs')}>
+            probe-leave
+          </button>
+        </>
+      );
+    }
+
+    async function renderInline(): Promise<void> {
+      // Inline provider tree (no wrapper): the probe shares the page's context.
+      render(
+        <I18nextProvider i18n={i18n}>
+          <FakeWebSocketProvider socket={socket}>
+            <NavigationProvider initialPage="settings">
+              <SettingsPage />
+              <Probe />
+            </NavigationProvider>
+          </FakeWebSocketProvider>
+        </I18nextProvider>,
+      );
+      await screen.findByText('Einstellungen');
+      await act(async () => {});
+    }
+
+    const storedEmail = {
+      data: {
+        smtp_host: 'mail.example.com',
+        smtp_port: 587,
+        smtp_user: 'me@example.com',
+        smtp_pass: '***',
+        notification_email: 'me@example.com',
+        enabled: true,
+        smtp_auth: true,
+      },
+    };
+
+    it('registers an edited SMTP field, and a refused leave keeps the input', async () => {
+      stubRoutes((url) => (url.endsWith('/api/settings/email') ? storedEmail : {}));
+      await renderInline();
+      expect(screen.getByTestId('probe')).toHaveTextContent('false');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      fireEvent.change(await screen.findByLabelText(/SMTP-Host/i), {
+        target: { value: 'other.example.com' },
+      });
+      expect(screen.getByTestId('probe')).toHaveTextContent('true');
+
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      fireEvent.click(screen.getByRole('button', { name: 'probe-leave' }));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('probe-page')).toHaveTextContent('settings');
+      expect(screen.getByLabelText(/SMTP-Host/i)).toHaveValue('other.example.com');
+    });
+
+    it('registers a changed language until it is saved', async () => {
+      stubRoutes(() => ({}));
+      await renderInline();
+      fireEvent.change(screen.getByLabelText(/Sprache/i), { target: { value: 'en' } });
+      expect(screen.getByTestId('probe')).toHaveTextContent('true');
+      fireEvent.change(screen.getByLabelText(/Sprache|Language/i), { target: { value: 'de' } });
+      expect(screen.getByTestId('probe')).toHaveTextContent('false');
+    });
+
+    it('registers a typed AI key until the AI card saved it', async () => {
+      stubRoutes((url) =>
+        url.includes('/api/ai/ollama/status')
+          ? { backend: 'anthropic', running: false, models: [] }
+          : {},
+      );
+      await renderInline();
+      fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+      fireEvent.change(document.getElementById('anthropic-key')!, {
+        target: { value: 'sk-ant-x' },
+      });
+      expect(screen.getByTestId('probe')).toHaveTextContent('true');
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await screen.findByTestId('ai-save-ok');
+      expect(screen.getByTestId('probe')).toHaveTextContent('false');
     });
   });
 

@@ -578,7 +578,8 @@
     "autostartOffTitle": "¿Desactivar el inicio al iniciar sesión?",
     "autostartOffMessage": "Estas tareas se inician solas: {{names}}. Sin el inicio al iniciar sesión solo se ejecutan si SyncVault se ha abierto a mano.",
     "autostartOffMessageUnknown": "Sin el inicio al iniciar sesión, las tareas programadas y vigiladas solo se ejecutan si SyncVault se ha abierto a mano.",
-    "autostartOffConfirm": "Desactivar de todos modos"
+    "autostartOffConfirm": "Desactivar de todos modos",
+    "discardConfirm": "Sus ajustes aún no se han guardado y se perderán. ¿Salir de la página de todos modos?"
   },
   "compareView": {
     "title": "Vista de comparación",

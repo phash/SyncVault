@@ -578,7 +578,8 @@
     "autostartOffTitle": "Start bei der Anmeldung ausschalten?",
     "autostartOffMessage": "Diese Aufträge starten von selbst: {{names}}. Ohne Start bei der Anmeldung laufen sie nur noch, wenn SyncVault von Hand geöffnet wurde.",
     "autostartOffMessageUnknown": "Geplante und überwachte Aufträge laufen ohne Start bei der Anmeldung nur noch, wenn SyncVault von Hand geöffnet wurde.",
-    "autostartOffConfirm": "Trotzdem ausschalten"
+    "autostartOffConfirm": "Trotzdem ausschalten",
+    "discardConfirm": "Ihre Einstellungen sind noch nicht gespeichert und gehen verloren. Seite trotzdem verlassen?"
   },
   "compareView": {
     "title": "Vergleichsansicht",

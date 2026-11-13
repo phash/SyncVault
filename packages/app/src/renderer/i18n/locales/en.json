@@ -578,7 +578,8 @@
     "autostartOffTitle": "Turn off start at sign-in?",
     "autostartOffMessage": "These jobs start by themselves: {{names}}. Without start at sign-in they only run once SyncVault has been opened by hand.",
     "autostartOffMessageUnknown": "Without start at sign-in, scheduled and watched jobs only run once SyncVault has been opened by hand.",
-    "autostartOffConfirm": "Turn off anyway"
+    "autostartOffConfirm": "Turn off anyway",
+    "discardConfirm": "Your settings are not saved yet and will be lost. Leave the page anyway?"
   },
   "compareView": {
     "title": "Compare View",

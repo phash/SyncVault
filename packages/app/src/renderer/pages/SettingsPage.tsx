@@ -17,6 +17,7 @@ import { runsUnattended } from '../utils/trigger-utils.js';
 import { applyTheme, isThemeSetting } from '../utils/theme.js';
 import { rememberUiSettings } from '../startup-settings.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
+import { useUnsavedWork } from '../context/NavigationContext.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
@@ -128,6 +129,7 @@ export function SettingsPage(): React.JSX.Element {
    * every progress frame (Review 2026-11-12 #24).
    */
   const { anyRunActive: jobsRunning } = useWebSocketStatus();
+  const { setUnsavedWork } = useUnsavedWork();
 
   const [activeSection, setActiveSection] = useState<SettingsSection>('general');
   const [loading, setLoading] = useState(true);
@@ -241,6 +243,29 @@ export function SettingsPage(): React.JSX.Element {
   /** i18n key of the reason the service refused the custom URL (#200). */
   const [customUrlRefusal, setCustomUrlRefusal] = useState<string | null>(null);
 
+  // #184: what the page shows against what is stored. The bar's general
+  // values and the AI card each compare against the last loaded or saved
+  // state; the mail form has its own dirty flag.
+  const generalValues = JSON.stringify([language, theme, autostart, startInTray]);
+  const aiValues = JSON.stringify([
+    aiBackend,
+    ollamaModel,
+    anthropicKey,
+    anthropicModel,
+    openaiKey,
+    openaiModel,
+    mistralKey,
+    mistralModel,
+    geminiKey,
+    geminiModel,
+    customUrl,
+    customKey,
+    customModel,
+  ]);
+  const [baseline, setBaseline] = useState<{ general: string; ai: string } | null>(null);
+  /** Set when a load finished: the next render's values are the stored ones. */
+  const captureBaselineRef = useRef(false);
+
   // Backup state
   const [backups, setBackups] = useState<BackupListItem[]>([]);
   const [backupMsg, setBackupMsg] = useState<string>('');
@@ -327,6 +352,7 @@ export function SettingsPage(): React.JSX.Element {
         setCustomKeySet(ollamaStatus.customKeySet ?? false);
         setCustomModel(ollamaStatus.customModel ?? '');
       }
+      captureBaselineRef.current = true;
       setLoaded(true);
     } catch {
       // APP-16: NOT "use defaults" — saving those would overwrite the real
@@ -340,6 +366,21 @@ export function SettingsPage(): React.JSX.Element {
   useEffect(() => {
     if (focusRequest) document.getElementById(focusRequest.id)?.focus();
   }, [focusRequest]);
+
+  useEffect(() => {
+    if (!loaded || !captureBaselineRef.current) return;
+    captureBaselineRef.current = false;
+    setBaseline({ general: generalValues, ai: aiValues });
+  }, [loaded, generalValues, aiValues]);
+
+  const isDirty =
+    loaded &&
+    baseline !== null &&
+    (emailDirty || generalValues !== baseline.general || aiValues !== baseline.ai);
+  useEffect(() => {
+    setUnsavedWork(isDirty ? t('settings.discardConfirm') : null);
+  }, [isDirty, setUnsavedWork, t]);
+  useEffect(() => (): void => setUnsavedWork(null), [setUnsavedWork]);
 
   // #76: a "saved" line is about the values it saved — any edit ends it.
   useEffect(() => {
@@ -541,6 +582,8 @@ export function SettingsPage(): React.JSX.Element {
         applyTheme(theme);
         // The next start shows both before the service answers.
         rememberUiSettings(window.localStorage, { language, theme });
+        const savedGeneral = JSON.stringify([language, theme, autostart, startInTray]);
+        setBaseline((prev) => (prev === null ? prev : { ...prev, general: savedGeneral }));
         const emailError = await saveEmail();
         if (emailError) {
           setSaveMessage(emailError);
@@ -753,6 +796,7 @@ export function SettingsPage(): React.JSX.Element {
         customModel,
       });
       setAiSaved(true);
+      setBaseline((prev) => (prev === null ? prev : { ...prev, ai: aiValues }));
     } catch (err) {
       // A changed endpoint with a stored key must get the key again — the
       // service refuses to send the old key to a new URL (SECRET_REQUIRED).

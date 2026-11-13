@@ -578,7 +578,8 @@
     "autostartOffTitle": "Désactiver le démarrage à l'ouverture de session ?",
     "autostartOffMessage": "Ces tâches démarrent d'elles-mêmes : {{names}}. Sans démarrage à l'ouverture de session, elles ne s'exécutent que si SyncVault a été ouvert à la main.",
     "autostartOffMessageUnknown": "Sans démarrage à l'ouverture de session, les tâches planifiées et surveillées ne s'exécutent que si SyncVault a été ouvert à la main.",
-    "autostartOffConfirm": "Désactiver quand même"
+    "autostartOffConfirm": "Désactiver quand même",
+    "discardConfirm": "Vos paramètres ne sont pas encore enregistrés et seront perdus. Quitter la page quand même ?"
   },
   "compareView": {
     "title": "Vue de comparaison",
