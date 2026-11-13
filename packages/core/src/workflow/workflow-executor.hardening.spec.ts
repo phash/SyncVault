@@ -991,3 +991,41 @@ describe('target inside its own source (COPY_DEST_INSIDE_SOURCE)', () => {
     expect(treeOf(dest)).toEqual(original);
   });
 });
+
+// ── #196: two ledger rows written in the same millisecond ─────────────────
+
+describe('backup ledger ids (review 2026-11-12 #196)', () => {
+  it('records two backups finished in the same millisecond as two rows', async () => {
+    await writeFile(join(src, 'a.txt'), 'a');
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const workflow = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('backup-1', 'backup', {
+          destDir: dest,
+          nameTemplate: 'sich_%YYYY%MM%DD',
+          packed: false,
+          format: '7z',
+        }),
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    vi.spyOn(Math, 'random').mockReturnValue(0.123456789);
+
+    const first = await executor.execute(workflow, 'run-ledger-1');
+    const second = await executor.execute(workflow, 'run-ledger-2');
+
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(true);
+    const rows = ledger.listByWorkflow('wf1');
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((r) => r.id)).size).toBe(2);
+    expect(logs.some((l) => l.message.includes('BACKUP_LEDGER_WRITE_FAILED'))).toBe(false);
+    db.close();
+  });
+});

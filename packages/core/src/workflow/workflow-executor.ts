@@ -5,6 +5,7 @@
 // per-step retry logic, and progress events.
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { lstatSync } from 'node:fs';
@@ -2290,7 +2291,9 @@ export class WorkflowExecutor extends EventEmitter {
         if (this.backupArtifacts) {
           try {
             this.backupArtifacts.insert({
-              id: `ba-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              // Review 2026-11-12 #196: a UUID like every other table; a
+              // millisecond plus six random characters could collide.
+              id: `ba-${randomUUID()}`,
               workflowId: workflow.id,
               runId,
               path: result.path,
