@@ -12,6 +12,13 @@
 //   #12  Source -> Packen -> Ziel: the writer truncated last run's archive in
 //        place and deleted it when the run failed. A failed second run left
 //        no archive at all.
+//   #4   Two sources with the same file name -> one Ziel: the second file
+//        replaced the first in the same run, and the run was green.
+//   #104 / #105  A rerun whose destination mtimes are an hour off (FAT32
+//        after the DST change) failed every file with EEXIST; a new file is
+//        now staged under a temp name and never left torn under its own.
+//   #7   A Sicherung whose source holds the app's own data folder failed
+//        every run; now that folder is left out and the rest backed up.
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '@playwright/test';
@@ -93,6 +100,86 @@ test.describe('Advanced-editor workflows — real runs against a real destinatio
     expect(fs.readdirSync(dirs.destDir).sort()).toEqual(['bericht.docx', 'unveraendert.txt']);
   });
 
+  test('two sources with the same file name do not overwrite each other (#4)', async () => {
+    const srcA = path.join(dirs.sourceDir, 'ProjektA');
+    const srcB = path.join(dirs.sourceDir, 'ProjektB');
+    writeFileRel(srcA, 'Notizen.docx', 'Notizen aus A');
+    writeFileRel(srcB, 'Notizen.docx', 'Notizen aus B, neuer');
+    setMtimeRel(srcB, 'Notizen.docx', Date.now() + 60_000);
+    writeFileRel(srcB, 'nur-b.txt', 'b');
+
+    const step = (id: string, type: string, config: Record<string, unknown>) => ({
+      id,
+      type,
+      config,
+      retryCount: 0,
+      retryDelayMs: 0,
+    });
+    const id = await createWorkflowViaApi(page, {
+      name: 'Zwei Quellen',
+      roots: [dirs.sourceDir, dirs.destDir],
+      steps: [
+        step('source-1', 'source', { path: srcA }),
+        step('source-2', 'source', { path: srcB }),
+        step('dest-1', 'destination', { path: dirs.destDir }),
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'dest-1', condition: 'always' },
+        { id: 'e2', from: 'source-2', to: 'dest-1', condition: 'always' },
+      ],
+    });
+
+    const run = await runBackupWorkflowInUi(page, id);
+
+    // Never green over a file that is missing from the destination.
+    expect(run.status).toBe('error');
+    expect(readRel(dirs.destDir, 'Notizen.docx')).toBe('Notizen aus A');
+    expect(readRel(dirs.destDir, 'nur-b.txt')).toBe('b');
+  });
+
+  test('a rerun with every destination mtime an hour off stays green (#104, #105)', async () => {
+    writeFileRel(dirs.sourceDir, 'a.txt', 'Inhalt A');
+    writeFileRel(dirs.sourceDir, 'ordner/b.txt', 'Inhalt B');
+
+    const id = await createWorkflowViaApi(page, {
+      name: 'Kopie auf Stick',
+      roots: [dirs.sourceDir, dirs.destDir],
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: dirs.sourceDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'copy-1',
+          type: 'copy',
+          config: { destPath: dirs.destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+    });
+
+    const first = await runBackupWorkflowInUi(page, id);
+    expect(first.status, first.errorMessage ?? '').toBe('success');
+    // FAT32 after the autumn DST change: every file reads one hour newer.
+    for (const rel of ['a.txt', 'ordner/b.txt']) {
+      const full = path.join(dirs.destDir, rel);
+      setMtimeRel(dirs.destDir, rel, fs.statSync(full).mtimeMs + 3_600_000);
+    }
+
+    const second = await runBackupWorkflowInUi(page, id);
+    expect(second.status, second.errorMessage ?? '').toBe('success');
+    expect(readRel(dirs.destDir, 'a.txt')).toBe('Inhalt A');
+    expect(readRel(dirs.destDir, 'ordner/b.txt')).toBe('Inhalt B');
+    // No staged temp file was left beside the copies.
+    expect(fs.readdirSync(dirs.destDir).sort()).toEqual(['a.txt', 'ordner']);
+    expect(fs.readdirSync(path.join(dirs.destDir, 'ordner'))).toEqual(['b.txt']);
+  });
+
   // An 8 GiB + 1 byte SPARSE file makes the tar writer throw PACK_TOO_LARGE in
   // pass 2, after the archive has been opened — deterministic, and it costs no
   // disk. Sparse files are a POSIX/tmpfs property; NTFS would write the zeros.
@@ -151,5 +238,69 @@ test.describe('Advanced-editor workflows — real runs against a real destinatio
     expect(fs.existsSync(archive)).toBe(true);
     expect(sha256(archive)).toBe(before);
     expect(fs.readdirSync(dirs.destDir)).toEqual(['daten.tar.gz']);
+  });
+});
+
+// #7: the app's own data folder inside a Sicherung's source. The data folder
+// is pointed into the source (SYNCVAULT_DATA_DIR), which puts it on the
+// always-denied list exactly as %APPDATA%\SyncVault is under C:\Users\Name.
+test.describe('A Sicherung over a folder holding the app data (#7)', () => {
+  test.setTimeout(180_000);
+
+  test.beforeEach(async () => {
+    dirs = makeRealSyncDirs('sv-pipeline-own-data');
+    ({ app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_DATA_DIR: path.join(dirs.sourceDir, 'appdata'),
+    }));
+  });
+
+  test.afterEach(async () => {
+    await app.close();
+    await cleanupRealSync(dirs);
+  });
+
+  test('backs up everything else and does not fail', async () => {
+    writeFileRel(dirs.sourceDir, 'brief.txt', 'Brief');
+    writeFileRel(dirs.sourceDir, 'fotos/urlaub.jpg', 'jpg');
+    writeFileRel(dirs.sourceDir, 'appdata/syncvault.db', 'lebende Datenbank');
+
+    const id = await createWorkflowViaApi(page, {
+      name: 'Profil',
+      roots: [dirs.sourceDir, dirs.destDir],
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: dirs.sourceDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dirs.destDir, nameTemplate: 'profil_%YYYY%MM%DD', packed: false },
+          retryCount: 3,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const run = await runBackupWorkflowInUi(page, id);
+    expect(run.status, run.errorMessage ?? '').toBe('success');
+    const artifact = fs.readdirSync(dirs.destDir).find((n) => n.startsWith('profil_'));
+    expect(artifact).toBeDefined();
+    const files: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else files.push(path.relative(path.join(dirs.destDir, artifact as string), full));
+      }
+    };
+    walk(path.join(dirs.destDir, artifact as string));
+    expect(files.some((f) => f.endsWith('brief.txt'))).toBe(true);
+    expect(files.some((f) => f.endsWith('urlaub.jpg'))).toBe(true);
+    expect(files.some((f) => f.endsWith('syncvault.db'))).toBe(false);
   });
 });
