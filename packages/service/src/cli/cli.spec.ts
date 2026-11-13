@@ -464,6 +464,8 @@ describe('CLI', () => {
           owner?: string;
           onSc?: (args: string[]) => void;
           onNet?: (args: string[]) => void;
+          /** Sees every PowerShell call before it is answered; may throw. */
+          onPowerShell?: (args: string[]) => void;
         } = {},
       ) {
         let state = typeof scm === 'string' ? scm : '';
@@ -482,6 +484,7 @@ describe('CLI', () => {
             if (list[0] === 'start' && state === 'Stopped') state = 'Running';
           }
           if (!String(file).toLowerCase().endsWith('powershell.exe')) return undefined;
+          opts.onPowerShell?.(list);
           // `reconfigure` creates a missing data dir through PowerShell
           // ([IO.Directory]::CreateDirectory with its ACL).
           const dir = execOpts?.env?.['SV_DIR'];
@@ -954,6 +957,242 @@ describe('CLI', () => {
         nodeWindowsInstallEvents.length = 0;
       });
 
+      /**
+       * A service that really starts and stops: `net start`/`net stop` and
+       * node-windows' `svc.start()` move the state. `healthy()` decides
+       * whether the started service answers on its port.
+       */
+      function liveService(opts: {
+        account: string;
+        healthy: (onVirtual: boolean) => boolean;
+        onPowerShell?: (args: string[]) => void;
+        onSc?: (args: string[]) => void;
+      }): { restore: () => void; netStarts: () => number } {
+        let running = false;
+        let onVirtual = false;
+        let netStarts = 0;
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(() => (running ? 'Running' : 'Stopped'), {
+            account: opts.account,
+            onNet: (args) => {
+              if (args[0] === 'start') {
+                netStarts++;
+                running = true;
+              }
+              if (args[0] === 'stop') running = false;
+            },
+            onSc: (args) => {
+              opts.onSc?.(args);
+              if (args.includes('obj=')) onVirtual = args.includes('NT SERVICE\\syncvault.exe');
+            },
+            ...(opts.onPowerShell === undefined ? {} : { onPowerShell: opts.onPowerShell }),
+          }),
+        );
+        healthAnswers(() => running && opts.healthy(onVirtual));
+        const origPush = nodeWindowsLifecycle.push.bind(nodeWindowsLifecycle);
+        nodeWindowsLifecycle.length = 0;
+        nodeWindowsLifecycle.push = (...items: string[]): number => {
+          if (items.includes('start')) running = true;
+          // A (re-)registration leaves the service stopped.
+          if (items.includes('uninstall')) running = false;
+          return origPush(...items);
+        };
+        return {
+          restore: () => Reflect.deleteProperty(nodeWindowsLifecycle, 'push'),
+          netStarts: () => netStarts,
+        };
+      }
+
+      function lastAccountCall(): string[] | undefined {
+        return execCalls()
+          .filter((c) => c.args.includes('obj='))
+          .at(-1)?.args;
+      }
+
+      // Review 2026-11-12 #5: `service install` over a working LocalSystem
+      // service switched it and only then tried a start — with no rollback,
+      // so a refused "Log on as a service" right left it stopped for good.
+      it('install over a LocalSystem service rolls back to LocalSystem when the virtual account cannot start', async () => {
+        await emptyServiceDb();
+        const svc = liveService({ account: 'LocalSystem', healthy: (onVirtual) => !onVirtual });
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+        mockExecFileSync.mockClear();
+        try {
+          await runCommand(['service', 'install']);
+        } finally {
+          svc.restore();
+        }
+
+        expect(mockExit).not.toHaveBeenCalled();
+        expect(lastAccountCall()).toContain('LocalSystem');
+        expect(consoleErrors.join('\n')).not.toMatch(/did not start as NT SERVICE/);
+        expect(consoleErrors.join('\n')).toMatch(/as LocalSystem for now/);
+        expect(consoleLogs.join('\n')).toMatch(/Service is running/);
+      });
+
+      it('install over a LocalSystem service confirms the virtual account once and keeps it', async () => {
+        await emptyServiceDb();
+        const svc = liveService({ account: 'LocalSystem', healthy: () => true });
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+        mockExecFileSync.mockClear();
+        try {
+          await runCommand(['service', 'install']);
+        } finally {
+          svc.restore();
+        }
+
+        expect(mockExit).not.toHaveBeenCalled();
+        expect(lastAccountCall()).toContain('NT SERVICE\\syncvault.exe');
+        // Started (and confirmed) once, by reconfigure — not a second time.
+        expect(svc.netStarts()).toBe(1);
+        expect(nodeWindowsLifecycle).not.toContain('start');
+        expect(consoleLogs.join('\n')).toMatch(/Service is running/);
+      });
+
+      it('a fresh install whose start fails never falls back to LocalSystem', async () => {
+        await emptyServiceDb();
+        const svc = liveService({ account: '', healthy: (onVirtual) => !onVirtual });
+        mockExecFileSync.mockClear();
+        try {
+          await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+        } finally {
+          svc.restore();
+        }
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(
+          execCalls().some((c) => c.args.includes('obj=') && c.args.includes('LocalSystem')),
+        ).toBe(false);
+        expect(consoleErrors.join('\n')).toMatch(/did not start as NT SERVICE/);
+      });
+
+      // Review 2026-11-12 #88: an install that stops inside reconfigure must
+      // not leave a LocalSystem registration that starts by itself at boot.
+      function demandStartCalls(): number {
+        return execCalls().filter((c) => c.args[0] === 'config' && c.args.includes('demand'))
+          .length;
+      }
+      const failLockDown = (args: string[]): void => {
+        if (args.some((a) => a.includes('Set-Acl'))) throw new Error('Access is denied.');
+      };
+
+      it('a fresh install whose data dir cannot be locked is set to manual start', async () => {
+        await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Stopped', { account: '', onPowerShell: failLockDown }),
+        );
+        nodeWindowsLifecycle.length = 0;
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(demandStartCalls()).toBe(1);
+        expect(execCalls().some((c) => c.args.includes('obj='))).toBe(false);
+        expect(nodeWindowsLifecycle).not.toContain('start');
+        expect(consoleErrors.join('\n')).toMatch(/manual start/);
+      });
+
+      it('a fresh install over a user-owned data dir is set to manual start', async () => {
+        await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Stopped', { account: '', owner: 'S-1-5-21-1-2-3-1001' }),
+        );
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(demandStartCalls()).toBe(1);
+      });
+
+      it('a fresh install whose job configuration cannot be read is set to manual start', async () => {
+        const dataDir = join(tmp, 'data');
+        mkdirSync(dataDir, { recursive: true });
+        writeFileSync(join(dataDir, 'syncvault.db'), 'not a database');
+        mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped', { account: '' }));
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleErrors.join('\n')).toMatch(/Could not read the job configuration/);
+        expect(demandStartCalls()).toBe(1);
+      });
+
+      it('an update of a hardened service that stops early goes back to the virtual account', async () => {
+        await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Stopped', {
+            account: 'NT SERVICE\\syncvault.exe',
+            onPowerShell: failLockDown,
+          }),
+        );
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(lastAccountCall()).toContain('NT SERVICE\\syncvault.exe');
+        expect(
+          execCalls().some((c) => c.args.includes('obj=') && c.args.includes('LocalSystem')),
+        ).toBe(false);
+      });
+
+      it('an update of a LocalSystem service that stops early keeps it as it was', async () => {
+        await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Stopped', { account: 'LocalSystem', onPowerShell: failLockDown }),
+        );
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(demandStartCalls()).toBe(0);
+        expect(execCalls().some((c) => c.args.includes('obj='))).toBe(false);
+      });
+
+      it('a plain reconfigure that stops early changes no service setting', async () => {
+        await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Running', { account: 'LocalSystem', onPowerShell: failLockDown }),
+        );
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(execCalls().some((c) => /sc\.exe$/i.test(c.file) && c.args[0] === 'config')).toBe(
+          false,
+        );
+      });
+
+      it('says so when the manual start type cannot be set', async () => {
+        await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Stopped', {
+            account: '',
+            onPowerShell: failLockDown,
+            onSc: (args) => {
+              if (args.includes('demand')) throw new Error('Access is denied.');
+            },
+          }),
+        );
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleErrors.join('\n')).toMatch(/could not set the service to manual start/);
+      });
+
       // Review 2026-11-12 #189: the remedy for a user-owned data dir is pasted
       // into an elevated prompt — its recursive walk must not follow links.
       it('reconfigure prints an ownership remedy that does not follow junctions', async () => {
@@ -1173,7 +1412,13 @@ describe('CLI', () => {
           scmSays('Running');
           nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
           await runCommand(['service', 'install']);
-          expect(nodeWindowsLifecycle).toEqual(['install', 'uninstall', 'install', 'start']);
+          // The LocalSystem service it replaced is started (and confirmed) by
+          // reconfigure, where a failed start still rolls back (#5).
+          expect(nodeWindowsLifecycle).toEqual(['install', 'uninstall', 'install']);
+          expect(execCalls().some((c) => /net\.exe$/i.test(c.file) && c.args[0] === 'start')).toBe(
+            true,
+          );
+          expect(consoleLogs.join('\n')).toMatch(/Service is running/);
         });
       });
 

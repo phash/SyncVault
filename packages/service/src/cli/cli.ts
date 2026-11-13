@@ -55,6 +55,7 @@ import {
   winswLogDir,
   pointWinswLogs,
   vetFolderForGrant,
+  type FolderReadiness,
   type GrantRefusal,
   type GrantVetDeps,
   type PlannedCommand,
@@ -1170,6 +1171,11 @@ async function installWindowsService(): Promise<void> {
   // prepare what that account cannot prepare itself, first. An existing
   // virtual service stays virtual (F6).
   const account = await reconfigureService({ fromInstall: true, previousAccount });
+  if (account === 'switched-running') {
+    // Started and confirmed (fresh /health, stability window) by reconfigure (#5).
+    console.log(chalk.green('Service is running.'));
+    return;
+  }
   if (account === 'not-ready') {
     console.error(chalk.yellow('  Starting the service as LocalSystem for now.'));
   }
@@ -1626,7 +1632,7 @@ interface ReconfigureOptions {
 
 async function reconfigureService(
   opts: ReconfigureOptions = {},
-): Promise<'switched' | 'not-ready'> {
+): Promise<'switched' | 'switched-running' | 'not-ready'> {
   if (process.platform !== 'win32') {
     console.error(chalk.red('Only the Windows Service has a service account.'));
     process.exit(EXIT_ERROR);
@@ -1669,96 +1675,119 @@ async function reconfigureService(
   // work before either.
   const keepVirtual = previous.kind === 'virtual';
 
-  // H3: a missing data dir is CREATED with its protected ACL in one call —
-  // mkdirSync would leave it, for the seconds until the Set-Acl, open to
-  // ProgramData's "Users may create" and to a planted syncvault.db.
-  if (!existsSync(dataDir)) {
-    await runPlanned({
-      label: `create ${dataDir} (protected)`,
-      file: windowsPowerShell(),
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        createProtectedDirectoryScript([serviceSid()]),
-      ],
-      env: { SV_DIR: dataDir },
-    });
-  }
-  // The Set-Acl below runs as an administrator. A directory that is a link,
-  // passes through one, or was created (and can therefore be swapped) by a
-  // standard user would let that user aim it at any directory on the volume.
-  const real = realpathSync.native(dataDir);
-  if (
-    lstatSync(dataDir).isSymbolicLink() ||
-    real.toLowerCase() !== path.resolve(dataDir).toLowerCase()
-  ) {
-    console.error(
-      chalk.red(`Refusing: ${dataDir} is, or passes through, a symbolic link or junction.`),
-    );
+  const sc = system32Binary('sc.exe');
+  // Review 2026-11-12 #88: every early stop below leaves a SAFE registration
+  // when `service install` called this — never a LocalSystem service that
+  // starts by itself at the next boot.
+  const abort = async (): Promise<never> => {
+    if (opts.fromInstall === true) await leaveInstallSafe(sc, previous);
     process.exit(EXIT_ERROR);
-  }
-  const owner = readOwnerSid(dataDir);
-  if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
-    console.error(
-      chalk.red(
-        `Refusing: ${dataDir} is owned by ${owner ?? 'an unreadable owner'}, not by SYSTEM or ` +
-          'Administrators. Delete it if it is not yours, or take ownership first ' +
-          `(icacls "${dataDir}" /setowner *S-1-5-32-544 /T /C /L).`,
-      ),
-    );
-    process.exit(EXIT_ERROR);
-  }
+  };
 
-  // Phase 1 — repair and lock the data dir FIRST (M10): a 0.10.0 install's
-  // database can carry an empty DACL that even an administrator cannot open,
-  // so it is only read after this. Also reduces an older FullControl grant of
-  // the service SID to Modify (F9).
-  const vet = await grantVetDeps();
-  const lockPlan = planReconfigure({
-    dataDir,
-    folders: [],
-    dataDirHasChildren: readdirSync(dataDir).length > 0,
-    sc: system32Binary('sc.exe'),
-    icacls: system32Binary('icacls.exe'),
-    powershell: windowsPowerShell(),
-  });
-  let lockError: string | null = null;
-  try {
-    for (const cmd of lockPlan) await runPlanned(cmd);
-  } catch (err) {
-    lockError = err instanceof Error ? err.message : String(err);
-  }
-  if (lockError !== null) {
-    console.error(chalk.red(`Reconfigure failed: ${lockError}`));
-    console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
-    process.exit(EXIT_ERROR);
-  }
-
-  // Phase 2 — which job folders would the account still be unable to reach?
-  let configured: string[] = [];
-  let readError: string | null = null;
-  try {
-    configured = await readConfiguredFolders();
-  } catch (err) {
-    readError = err instanceof Error ? err.message : String(err);
-  }
-  if (readError !== null) {
-    console.error(chalk.red(`Could not read the job configuration: ${readError}`));
-    process.exit(EXIT_ERROR);
-  }
-  const readiness = classifyFolders(configured, vet);
-  for (const folder of readiness.grantable) {
-    try {
+  /** Phases 1 and 2. Prints its own refusal and throws {@link ReconfigureStop}. */
+  const prepare = async (): Promise<FolderReadiness> => {
+    // H3: a missing data dir is CREATED with its protected ACL in one call —
+    // mkdirSync would leave it, for the seconds until the Set-Acl, open to
+    // ProgramData's "Users may create" and to a planted syncvault.db.
+    if (!existsSync(dataDir)) {
       await runPlanned({
-        label: `access to ${folder}`,
-        file: system32Binary('icacls.exe'),
-        args: grantServiceAccessArgs(folder),
+        label: `create ${dataDir} (protected)`,
+        file: windowsPowerShell(),
+        args: [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          createProtectedDirectoryScript([serviceSid()]),
+        ],
+        env: { SV_DIR: dataDir },
       });
-    } catch (err) {
-      readiness.needsUserGrant.push(folder);
-      console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
     }
+    // The Set-Acl below runs as an administrator. A directory that is a link,
+    // passes through one, or was created (and can therefore be swapped) by a
+    // standard user would let that user aim it at any directory on the volume.
+    const real = realpathSync.native(dataDir);
+    if (
+      lstatSync(dataDir).isSymbolicLink() ||
+      real.toLowerCase() !== path.resolve(dataDir).toLowerCase()
+    ) {
+      console.error(
+        chalk.red(`Refusing: ${dataDir} is, or passes through, a symbolic link or junction.`),
+      );
+      throw new ReconfigureStop();
+    }
+    const owner = readOwnerSid(dataDir);
+    if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
+      console.error(
+        chalk.red(
+          `Refusing: ${dataDir} is owned by ${owner ?? 'an unreadable owner'}, not by SYSTEM or ` +
+            'Administrators. Delete it if it is not yours, or take ownership first ' +
+            `(icacls "${dataDir}" /setowner *S-1-5-32-544 /T /C /L).`,
+        ),
+      );
+      throw new ReconfigureStop();
+    }
+
+    // Phase 1 — repair and lock the data dir FIRST (M10): a 0.10.0 install's
+    // database can carry an empty DACL that even an administrator cannot open,
+    // so it is only read after this. Also reduces an older FullControl grant of
+    // the service SID to Modify (F9).
+    const vet = await grantVetDeps();
+    const lockPlan = planReconfigure({
+      dataDir,
+      folders: [],
+      dataDirHasChildren: readdirSync(dataDir).length > 0,
+      sc,
+      icacls: system32Binary('icacls.exe'),
+      powershell: windowsPowerShell(),
+    });
+    try {
+      for (const cmd of lockPlan) await runPlanned(cmd);
+    } catch (err) {
+      console.error(
+        chalk.red(`Reconfigure failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+      throw new ReconfigureStop();
+    }
+
+    // Phase 2 — which job folders would the account still be unable to reach?
+    let configured: string[];
+    try {
+      configured = await readConfiguredFolders();
+    } catch (err) {
+      console.error(
+        chalk.red(
+          `Could not read the job configuration: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+      throw new ReconfigureStop();
+    }
+    const result = classifyFolders(configured, vet);
+    for (const folder of result.grantable) {
+      try {
+        await runPlanned({
+          label: `access to ${folder}`,
+          file: system32Binary('icacls.exe'),
+          args: grantServiceAccessArgs(folder),
+        });
+      } catch (err) {
+        result.needsUserGrant.push(folder);
+        console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
+      }
+    }
+    return result;
+  };
+
+  let readiness: FolderReadiness;
+  try {
+    readiness = await prepare();
+  } catch (err) {
+    if (!(err instanceof ReconfigureStop)) {
+      console.error(
+        chalk.red(`Reconfigure failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    }
+    return abort();
   }
   // Owner decision 2026-10-03: switch only when nothing would break. Jobs on
   // folders the account cannot reach, or on network shares (reached as the
@@ -1802,7 +1831,6 @@ async function reconfigureService(
 
   // Phase 3 — switch, point winsw's logs into the data dir, restart; any
   // failure goes back to the PREVIOUS state (M11, M18, F5).
-  const sc = system32Binary('sc.exe');
   const wasRunning = (await readScmState(scmName)) === 'running';
   // Only a process running as the service account could swap the log folder
   // while it is created (it may write the data dir). Stopped first — and
@@ -1818,8 +1846,13 @@ async function reconfigureService(
           'needed for the switch. Run the command again once the running job has finished.',
       ),
     );
-    process.exit(EXIT_ERROR);
+    return abort();
   }
+  // Review 2026-11-12 #5: `service install` over a LocalSystem service has
+  // just re-registered it (stopped), so `wasRunning` is false — but a working
+  // service is what is being switched. Its start is confirmed HERE, where a
+  // failure still rolls back to LocalSystem, not after the switch is final.
+  const confirmStart = wasRunning || (opts.fromInstall === true && previous.kind === 'localsystem');
   let winswLogs: { restore: () => void } | null = null;
   let switchError: string | null = null;
   try {
@@ -1827,12 +1860,17 @@ async function reconfigureService(
     // No winsw XML (a dev checkout): the log folder is still needed (F2).
     if (winswLogs === null) ensureWinswLogDirAt(dataDir);
     await switchToVirtualAccount(sc);
-    if (wasRunning) await startAndConfirm(scmName);
+    if (confirmStart) await startAndConfirm(scmName);
   } catch (err) {
     switchError = err instanceof Error ? err.message : String(err);
   }
   if (switchError !== null) {
     console.error(chalk.red(`Switch failed: ${switchError}`));
+    // A start that half-worked (a wrapper restarting a crashing service) is
+    // stopped first, so the install's own start begins from a stopped service.
+    if (confirmStart && !wasRunning && !(await stopServiceAndWait(scmName))) {
+      console.error(chalk.red('  ✗ The service could not be stopped after the failed start.'));
+    }
     const outcome = await rollBackAccountSwitch({
       sc,
       scmName,
@@ -1855,7 +1893,80 @@ async function reconfigureService(
         'them in the SyncVault settings if you use the AI assistant.',
     ),
   );
-  return 'switched';
+  // Already started and confirmed here: a second start + freshness check by
+  // the install would see an "old" process and report a failure (#5).
+  return confirmStart ? 'switched-running' : 'switched';
+}
+
+/** A refusal inside reconfigure that has already been printed. */
+class ReconfigureStop extends Error {
+  constructor() {
+    super('reconfigure stopped');
+    this.name = 'ReconfigureStop';
+  }
+}
+
+/**
+ * Review 2026-11-12 #88: `service install` stopped inside reconfigure, after
+ * node-windows registered the service as LocalSystem with automatic start.
+ * Leave a registration that does not run as LocalSystem by itself at the next
+ * boot — unless LocalSystem is what it ran as before. Every failure is said.
+ */
+async function leaveInstallSafe(
+  sc: string,
+  previous: { kind: ServiceAccountKind; startName: string },
+): Promise<void> {
+  const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  if (previous.kind === 'localsystem') {
+    // That IS the previous state; the re-registration kept it.
+    console.error(chalk.red('The service keeps running as LocalSystem but was NOT started.'));
+    return;
+  }
+  if (previous.kind === 'virtual') {
+    // An update never changes the account: back to what it ran as.
+    try {
+      await switchToVirtualAccount(sc);
+      console.error(
+        chalk.red(
+          `The service keeps its account ${SERVICE_ACCOUNT} but was NOT started. Fix the ` +
+            'problem above and run "syncvault service install" again.',
+        ),
+      );
+      return;
+    } catch (err) {
+      console.error(
+        chalk.red(
+          `  ✗ could not set the service account back to ${SERVICE_ACCOUNT}: ${message(err)}`,
+        ),
+      );
+    }
+  }
+  if (previous.kind === 'other') {
+    console.error(
+      chalk.red(
+        `  ✗ the previous service account (${previous.startName || 'a custom account'}) needs ` +
+          'its password — set it again in Services (services.msc)',
+      ),
+    );
+  }
+  try {
+    await runPlanned(planDemandStart(sc));
+    console.error(
+      chalk.red(
+        'The service is registered but NOT started and set to manual start. Fix the problem ' +
+          'above and run "syncvault service install" again.',
+      ),
+    );
+  } catch (err) {
+    console.error(chalk.red(`  ✗ could not set the service to manual start: ${message(err)}`));
+    console.error(
+      chalk.red(
+        'The service is registered as LocalSystem with automatic start. Run ' +
+          '"sc.exe config syncvault.exe start= demand" from an Administrator prompt, or ' +
+          '"syncvault service uninstall".',
+      ),
+    );
+  }
 }
 
 /**
