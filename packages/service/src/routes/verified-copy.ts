@@ -70,7 +70,12 @@ export async function copyIntoAllowedFolder(
     try {
       // Written through the handle (not a stream that closes it), so the
       // timestamps below are set on the very file we wrote.
-      await out.writeFile(source.handle.createReadStream({ autoClose: false }));
+      const input = source.handle.createReadStream({ autoClose: false });
+      for await (const chunk of input as AsyncIterable<Buffer>) {
+        for (let off = 0; off < chunk.length; ) {
+          off += (await out.write(chunk, off, chunk.length - off)).bytesWritten;
+        }
+      }
       // Keep the capture date: CopyFileW carried the last-write time over.
       await out.utimes(source.stat.atime, source.stat.mtime);
     } finally {
