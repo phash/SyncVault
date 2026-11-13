@@ -43,7 +43,9 @@
   --sv-text-on-accent: #ffffff;
   --sv-text-sidebar: rgba(255, 255, 255, 0.72);
   --sv-text-sidebar-active: #ffffff;
-  --sv-text-sidebar-muted: rgba(255, 255, 255, 0.4);
+  /* >= 4.5:1 on every sidebar colour stop, also for the 12px service status
+     and the version (review 2026-11-12 #46; 0.4 gave 3.7:1). */
+  --sv-text-sidebar-muted: rgba(255, 255, 255, 0.6);
 
   /* === ACCENT (Violet / Purple) === */
   --sv-accent: #7c3aed;

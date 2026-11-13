@@ -175,3 +175,45 @@ describe('accent-coloured text', () => {
     });
   });
 });
+
+// Review 2026-11-12 #46: the sidebar's service status („Dienst läuft“), the
+// collapse label and the version string were white at 40 % alpha (version
+// also at opacity 0.6): 3.7:1 and about 2:1 on the sidebar gradient.
+describe('sidebar muted text', () => {
+  const withAlpha = (value: string, factor: number): string => {
+    const m = value.trim().match(RGBA);
+    if (m === null) {
+      if (factor === 1) return value;
+      const [r, g, b] = parseHexColor(value);
+      return `rgba(${r}, ${g}, ${b}, ${factor})`;
+    }
+    return `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${Number(m[4]) * factor})`;
+  };
+
+  describe.each(THEMES)('%s theme', (theme) => {
+    const tokens = themeTokens(tokenRules, theme);
+    const sidebarBg = declarationFor(componentRules, '.sv-sidebar', 'background') ?? '';
+    const stops = [
+      ...(resolveVar(sidebarBg, tokens).match(/#[0-9a-f]{3,6}\b/gi) ?? []),
+      resolveVar('var(--sv-surface-sidebar)', tokens),
+    ];
+
+    it.each(['.sv-sidebar__status-text', '.sv-sidebar__version-text', '.sv-sidebar__toggle'])(
+      '%s reaches 4.5:1 on every sidebar colour stop',
+      (selector) => {
+        const color = declarationFor(componentRules, selector, 'color');
+        if (color === undefined) throw new Error(`${selector} declares no color`);
+        const opacity = Number(declarationFor(componentRules, selector, 'opacity') ?? '1');
+        const background = declarationFor(componentRules, selector, 'background');
+        expect(stops.length).toBeGreaterThan(1);
+        for (const stop of stops) {
+          const sidebar = parseHexColor(stop);
+          const behind =
+            background === undefined ? sidebar : over(resolveVar(background, tokens), sidebar);
+          const text = over(withAlpha(resolveVar(color, tokens), opacity), behind);
+          expect(contrastRatio(text, behind), `${selector} on ${stop}`).toBeGreaterThanOrEqual(4.5);
+        }
+      },
+    );
+  });
+});

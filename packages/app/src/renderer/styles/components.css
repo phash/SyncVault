@@ -320,7 +320,6 @@
 .sv-sidebar__version-text {
   font-size: 0.7rem;
   color: var(--sv-text-sidebar-muted);
-  opacity: 0.6;
   white-space: nowrap;
 }
 
