@@ -25,7 +25,7 @@ import fs, {
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { LogLevel, RunStatus, TriggerType } from '@syncvault/core';
+import { LogLevel, RunStatus, TriggerType, createRootProber } from '@syncvault/core';
 import type { RootProber, Trigger } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import { SHUTDOWN_ROOT_PROBE_TIMEOUT_MS } from '../constants.js';
@@ -607,6 +607,84 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
       // Staging probe, then the attempt's re-probe — never the start probe.
       const asking = calls.filter((c) => c.some((p) => below(offline, p)));
       expect(asking.length).toBe(2);
+    });
+  });
+
+  // Review 2026-11-12 #55: a NAS that needs longer than one probe budget to
+  // wake up failed every plain job as an Error, although the probe itself had
+  // woken it. The job now waits once more — the request still in flight is
+  // picked up, no second thread-pool request is started.
+  describe('#55 — a drive that answers late gets a second wait', () => {
+    function lateProber(delayMs: number | null): { prober: RootProber; stats: () => number } {
+      let stats = 0;
+      const prober = createRootProber({
+        timeoutMs: 300,
+        optionalTimeoutMs: 300,
+        stat: () => {
+          stats++;
+          return delayMs === null
+            ? new Promise(() => undefined)
+            : new Promise((resolve) => setTimeout(resolve, delayMs));
+        },
+      });
+      return { prober, stats: () => stats };
+    }
+
+    it('a job whose drive answers after the first budget runs', async () => {
+      const late = lateProber(450);
+      syncEngine.useRootProber(late.prober);
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+
+      const runId = syncEngine.runJob(job.id);
+
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+      expect(late.stats()).toBe(1);
+      const logs = repos.logs.findByRunId(runId).map((l) => l.message);
+      expect(logs.some((m) => m.includes('waits once more'))).toBe(true);
+    });
+
+    it('a drive that never answers still ends the run as an Error', async () => {
+      syncEngine.useRootProber(lateProber(null).prober);
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      const runId = syncEngine.runJob(job.id);
+
+      expect((await done).type).toBe('error');
+      expect(repos.runs.findById(runId)?.errorMessage).toContain('root-unreachable');
+      expect(realpathCalls(spy, [src, dst])).toEqual([]);
+    });
+
+    it('a cancel during the second wait ends the run at once', async () => {
+      syncEngine.useRootProber(lateProber(null).prober);
+      const job = localJob(src, dst);
+      const runId = syncEngine.runJob(job.id);
+      await vi.waitFor(() =>
+        expect(
+          repos.logs.findByRunId(runId).some((l) => l.message.includes('waits once more')),
+        ).toBe(true),
+      );
+
+      syncEngine.cancelJob(job.id);
+
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]), { timeout: 200 });
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+    });
+
+    it('a shutdown job does not wait a second time', async () => {
+      let calls = 0;
+      syncEngine.useRootProber(async (paths) => {
+        if (paths.includes(src)) calls++;
+        return { unreachable: [dst], isReachable: (p: string) => !below(dst, p) };
+      });
+      localJob(src, dst, [{ type: TriggerType.SystemShutdown } as never]);
+
+      await syncEngine.runShutdownJobsWithDeadline(5000);
+
+      expect(calls).toBe(1);
     });
   });
 

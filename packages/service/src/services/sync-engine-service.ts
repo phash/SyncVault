@@ -2819,7 +2819,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private async planJob(
     job: Job,
     signal: AbortSignal,
-    { preview = false }: { preview?: boolean } = {},
+    {
+      preview = false,
+      onDriveWait,
+    }: { preview?: boolean; onDriveWait?: (volume: string) => void } = {},
   ): Promise<PlanOutcome> {
     const sourceRoot = job.source.type === 'local' ? job.source.path : '';
     const destRoot = job.destination.type === 'local' ? job.destination.path : '';
@@ -2847,14 +2850,36 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // #185: a shutdown job's wait is capped, so the quit deadline is spent
     // on the sync. Read once: the drain clears the set when it ends.
     const shutdownRun = this.shutdownJobIds.delete(job.id);
-    const drives = await probeUnlessAborted(this.rootProber, [sourceRoot, destRoot], signal, {
+    let drives = await probeUnlessAborted(this.rootProber, [sourceRoot, destRoot], signal, {
       optional: configuredRoots,
       ...(shutdownRun ? { timeoutMs: SHUTDOWN_ROOT_PROBE_TIMEOUT_MS } : {}),
     });
     if (drives === undefined || signal.aborted || this.stopped) {
       return { kind: 'aborted' };
     }
-    const silent = [sourceRoot, destRoot].find((root) => !drives.isReachable(root));
+    // Review 2026-11-12 #55: a NAS waking from sleep can need longer than one
+    // budget, and the probe itself is what woke it. A run waits once more —
+    // the request still in flight is picked up, not started again. Never a
+    // shutdown job (#185 caps its wait) and never the preview.
+    const firstSilent = [sourceRoot, destRoot].find((root) => !drives?.isReachable(root));
+    if (firstSilent !== undefined && !shutdownRun && !preview) {
+      const volume = volumeRootOf(firstSilent);
+      getFileLogger().info(
+        `Drive ${volume} is not answering yet; job "${job.name}" waits once more`,
+        {
+          jobId: job.id,
+        },
+      );
+      onDriveWait?.(volume);
+      drives = await probeUnlessAborted(this.rootProber, [sourceRoot, destRoot], signal, {
+        optional: configuredRoots,
+      });
+      if (drives === undefined || signal.aborted || this.stopped) {
+        return { kind: 'aborted' };
+      }
+    }
+    const reachable = drives;
+    const silent = [sourceRoot, destRoot].find((root) => !reachable.isReachable(root));
     if (silent !== undefined) {
       return {
         kind: 'refused',
@@ -2864,7 +2889,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
     // Narrowing only: an allowed folder on a silent drive is left out, so
     // the policy never has to canonicalise it.
-    const allowedRoots = configuredRoots.filter((root) => drives.isReachable(root));
+    const allowedRoots = configuredRoots.filter((root) => reachable.isReachable(root));
     try {
       resolveSafePath(sourceRoot, { allowedRoots });
       resolveSafePath(destRoot, { allowedRoots });
@@ -3228,7 +3253,22 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         });
       }
 
-      let planning: PlanOutcome | undefined = await this.planJob(job, signal);
+      let planning: PlanOutcome | undefined = await this.planJob(job, signal, {
+        // #55: the second wait for a sleeping drive is in the run's own log.
+        onDriveWait: (volume) => {
+          try {
+            this.repos.logs.create({
+              runId: run.id,
+              level: LogLevel.Info,
+              message: `Drive ${volume} is not answering yet; the job waits once more`,
+              filePath: null,
+              timestamp: Date.now(),
+            });
+          } catch (err) {
+            this.app.log.warn({ err, runId: run.id }, 'Failed to persist the drive wait note');
+          }
+        },
+      });
       if (planning.kind === 'aborted') {
         abandon();
         return;
