@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import {
+  chmod,
   copyFile,
   lstat,
   mkdir,
@@ -50,6 +51,13 @@ export interface SyncExecutorFsOps {
    * sits in the undo trash.
    */
   datasync(path: string): Promise<void>;
+  /**
+   * Review 2026-11-12 #6: a staged copy of a read-only source is read-only
+   * too (copyfile carries the mode / FILE_ATTRIBUTE_READONLY over), and the
+   * write-access open the flush needs fails on it. The temp is made writable
+   * for the flush and given the source's mode back before the rename.
+   */
+  chmod(path: string, mode: number): Promise<void>;
 }
 
 async function datasyncFile(p: string): Promise<void> {
@@ -70,6 +78,7 @@ const defaultExecutorFs: SyncExecutorFsOps = {
   stat: (p) => stat(p),
   utimes: (p, atime, mtime) => utimes(p, atime, mtime),
   datasync: (p) => datasyncFile(p),
+  chmod: (p, mode) => chmod(p, mode),
 };
 
 /**
@@ -576,7 +585,15 @@ export class SyncExecutor extends EventEmitter {
       // ENG-6: the staged bytes reach the device before the rename makes them
       // the destination (one flush per file — the price of a backup tool that
       // never trades the previous version for a zero-length file).
+      // #6: the flush opens the temp for writing, which a read-only copy
+      // refuses (EACCES / EPERM) — so it is made writable for the flush and
+      // read-only again afterwards: the destination keeps the source's mode.
+      // A chmod failure is not swallowed: without write access there is no
+      // flush, and the file must not be committed unflushed.
+      const readOnly = (srcStat.mode & 0o200) === 0;
+      if (readOnly) await this.fs.chmod(tmpPath, (srcStat.mode & 0o7777) | 0o200);
       await this.fs.datasync(tmpPath);
+      if (readOnly) await this.fs.chmod(tmpPath, srcStat.mode & 0o7777);
     } catch (err) {
       await rm(tmpPath, { force: true }).catch(() => undefined);
       throw err;

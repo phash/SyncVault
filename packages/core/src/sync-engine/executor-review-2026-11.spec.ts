@@ -1,0 +1,171 @@
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 — legacy SyncExecutor on real folders. Every case asserts
+// what is ON DISK afterwards, not only the counters.
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  mkdtemp,
+  rm,
+  mkdir,
+  writeFile,
+  readFile,
+  readdir,
+  chmod,
+  stat,
+  rename as fsRename,
+} from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { SyncExecutor } from './sync-executor.js';
+import type { SyncCopyAction, SyncPlan } from '../models/types.js';
+
+let root: string;
+let src: string;
+let dst: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'sv-exec-review-'));
+  src = join(root, 'src');
+  dst = join(root, 'dst');
+  await mkdir(src);
+  await mkdir(dst);
+});
+
+afterEach(async () => {
+  // Read-only files and folders must not stop the cleanup.
+  await chmodTree(root).catch(() => undefined);
+  await rm(root, { recursive: true, force: true });
+});
+
+async function chmodTree(dir: string): Promise<void> {
+  await chmod(dir, 0o755).catch(() => undefined);
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) await chmodTree(p);
+    else if (e.isFile()) await chmod(p, 0o644).catch(() => undefined);
+  }
+}
+
+async function put(base: string, rel: string, content: string): Promise<void> {
+  const p = join(base, rel);
+  await mkdir(dirname(p), { recursive: true });
+  await writeFile(p, content);
+}
+
+function copyAction(rel: string, size: number, direction?: 'forward' | 'reverse'): SyncCopyAction {
+  return {
+    type: 'copy',
+    sourcePath: rel,
+    destPath: rel,
+    fileInfo: { relativePath: rel, size, mtime: Date.now() },
+    ...(direction ? { direction } : {}),
+  };
+}
+
+function plan(...toCopy: SyncCopyAction[]): SyncPlan {
+  return { toCopy, toDelete: [], toSkip: [], conflicts: [] };
+}
+
+async function leftovers(dir: string): Promise<string[]> {
+  return (await readdir(dir, { recursive: true })).filter((n) => String(n).includes('.svtmp-'));
+}
+
+const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+// ── #6 ──────────────────────────────────────────────────────────────────────
+// The staged temp inherits the source's read-only attribute; the 'r+' open
+// for the ENG-6 flush then failed with EACCES / EPERM on every run.
+describe.skipIf(isRoot)('#6 — a read-only source file is copied', () => {
+  it('copies it forward and keeps the destination read-only', async () => {
+    await put(src, 'final.pdf', 'final version');
+    await chmod(join(src, 'final.pdf'), 0o444);
+
+    const result = await new SyncExecutor({ undoDir: join(root, 'undo') }).execute(
+      plan(copyAction('final.pdf', 13)),
+      src,
+      dst,
+      'run-ro',
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.filesCopied).toBe(1);
+    expect(await readFile(join(dst, 'final.pdf'), 'utf-8')).toBe('final version');
+    expect((await stat(join(dst, 'final.pdf'))).mode & 0o200).toBe(0);
+    expect(await leftovers(dst)).toEqual([]);
+  });
+
+  it('replaces a read-only destination from an earlier run (old one goes to undo)', async () => {
+    await put(src, 'final.pdf', 'version two!!');
+    await chmod(join(src, 'final.pdf'), 0o444);
+    await put(dst, 'final.pdf', 'version one');
+    await chmod(join(dst, 'final.pdf'), 0o444);
+
+    const result = await new SyncExecutor({ undoDir: join(root, 'undo') }).execute(
+      plan(copyAction('final.pdf', 13)),
+      src,
+      dst,
+      'run-ro2',
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(await readFile(join(dst, 'final.pdf'), 'utf-8')).toBe('version two!!');
+    expect(await readFile(join(root, 'undo', 'run-ro2', 'final.pdf'), 'utf-8')).toBe('version one');
+  });
+
+  it('copies a read-only file in the reverse direction too', async () => {
+    await put(dst, 'only-dest.txt', 'from the NAS');
+    await chmod(join(dst, 'only-dest.txt'), 0o444);
+
+    const result = await new SyncExecutor().execute(
+      plan(copyAction('only-dest.txt', 12, 'reverse')),
+      src,
+      dst,
+      'run-ro3',
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(await readFile(join(src, 'only-dest.txt'), 'utf-8')).toBe('from the NAS');
+    expect(await leftovers(src)).toEqual([]);
+  });
+
+  it('makes the temp writable before the flush and read-only again before the rename', async () => {
+    await put(src, 'a.txt', 'abc');
+    await chmod(join(src, 'a.txt'), 0o444);
+    const calls: string[] = [];
+    const exec = new SyncExecutor({
+      fsOps: {
+        chmod: async (p, mode) => {
+          calls.push(`chmod:${(mode & 0o200) !== 0 ? 'w' : 'ro'}`);
+          await chmod(p, mode);
+        },
+        datasync: async () => {
+          calls.push('datasync');
+        },
+        rename: async (from, to) => {
+          if (from.includes('.svtmp-')) calls.push('rename');
+          await fsRename(from, to);
+        },
+      },
+    });
+    const result = await exec.execute(plan(copyAction('a.txt', 3)), src, dst, 'run-ro4');
+    expect(result.errors).toEqual([]);
+    expect(calls).toEqual(['chmod:w', 'datasync', 'chmod:ro', 'rename']);
+  });
+
+  it('a failing chmod is a loud per-file error; nothing lands, no temp is left', async () => {
+    await put(src, 'a.txt', 'abc');
+    await chmod(join(src, 'a.txt'), 0o444);
+    const exec = new SyncExecutor({
+      fsOps: {
+        chmod: async () => {
+          throw Object.assign(new Error('EPERM: chmod'), { code: 'EPERM' });
+        },
+      },
+    });
+    const result = await exec.execute(plan(copyAction('a.txt', 3)), src, dst, 'run-ro5');
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.error).toMatch(/EPERM/);
+    expect(await readdir(dst)).toEqual([]);
+  });
+});
