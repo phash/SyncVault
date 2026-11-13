@@ -1420,3 +1420,69 @@ describe('JobCard — run actions in words (#64)', () => {
     expect(spy).toHaveBeenCalledWith('j1', false);
   });
 });
+
+// Review 2026-11-12 #170: after a run the card says what it did — from the
+// stored run row, so a plain job and a reloaded Sicherung show it too.
+describe('JobCard — what the last run did (#170)', () => {
+  const t0 = 1_760_000_000_000;
+  const done: Run = {
+    ...lastRun,
+    startedAt: t0,
+    finishedAt: t0 + 12 * 60_000,
+    filesCopied: 1204,
+    filesDeleted: 812,
+    bytesTotal: 3.2 * 1024 ** 3,
+  };
+
+  it('names copied, deleted, size and duration', () => {
+    render(<JobCard job={baseJob} lastRun={done} onStart={noop} onEdit={noop} onDelete={noop} />);
+    const line = screen.getByTestId('job-run-counts-j1');
+    expect(line).toHaveTextContent(`jobs.cardCopied(${(1204).toLocaleString()})`);
+    expect(line).toHaveTextContent(`jobs.cardDeleted(${(812).toLocaleString()})`);
+    expect(line).toHaveTextContent(formatBytes(3.2 * 1024 ** 3));
+    expect(line).toHaveTextContent('jobs.cardDuration 12 min');
+  });
+
+  it('a run that changed nothing says so', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...done, filesCopied: 0, filesDeleted: 0, bytesTotal: 0 }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-run-counts-j1')).toHaveTextContent('jobs.cardNoChanges');
+  });
+
+  it.each([
+    ['running', { status: RunStatus.Running, finishedAt: null }],
+    ['paused', { status: RunStatus.Paused, finishedAt: null }],
+  ])('a %s run shows no counts', (_name, over) => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...done, ...over }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByTestId('job-run-counts-j1')).toBeNull();
+  });
+
+  it('a Sicherung card without live progress (after a reload) shows them too', () => {
+    render(
+      <JobCard
+        job={{ ...baseJob, type: 'workflow' }}
+        workflow={sampleWorkflow}
+        lastRun={done}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-run-counts-j1')).toHaveTextContent('jobs.cardCopied');
+  });
+});

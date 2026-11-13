@@ -25,7 +25,7 @@ import {
 import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
-import { formatBytes, formatDate } from '../utils/format.js';
+import { formatBytes, formatDate, formatRunDuration } from '../utils/format.js';
 import { stepLogCodeKey } from './step-log-codes.js';
 import { describeJob } from '../utils/job-summary.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
@@ -311,6 +311,29 @@ function JobCardImpl({
           lastRun.startedAt,
           lastRun.finishedAt ?? lastRun.startedAt,
         );
+
+  // Review 2026-11-12 #170: what the last run did, from the stored run row —
+  // a plain job never had a summary, and a Sicherung lost its live one on a
+  // reload. Only for a run that ended (not running or paused).
+  const runCounts = useMemo((): string | null => {
+    if (!lastRun || isRunning) return null;
+    if (lastRun.status === RunStatus.Running || lastRun.status === RunStatus.Paused) return null;
+    if (lastRun.finishedAt === null || lastRun.finishedAt === undefined) return null;
+    const parts: string[] = [];
+    if (lastRun.filesCopied === 0 && lastRun.filesDeleted === 0) {
+      if (lastRun.status === RunStatus.Success) parts.push(t('jobs.cardNoChanges'));
+    } else {
+      parts.push(t('jobs.cardCopied', { files: lastRun.filesCopied.toLocaleString() }));
+      if (lastRun.filesDeleted > 0) {
+        parts.push(t('jobs.cardDeleted', { files: lastRun.filesDeleted.toLocaleString() }));
+      }
+      if (lastRun.bytesTotal > 0) parts.push(formatBytes(lastRun.bytesTotal));
+    }
+    parts.push(
+      `${t('jobs.cardDuration')} ${formatRunDuration(lastRun.finishedAt - lastRun.startedAt)}`,
+    );
+    return parts.join(' \u00B7 ');
+  }, [lastRun, isRunning, t]);
 
   // UI-05: build the step-status map once per runProgress change instead of
   // on every render (it was previously rebuilt inline in the JSX, handing
@@ -605,6 +628,15 @@ function JobCardImpl({
                   })}
                 </>
               )}
+            </span>
+          )}
+          {runCounts !== null && (
+            <span
+              className="sv-job-card__run-counts"
+              title={runCounts}
+              data-testid={`job-run-counts-${job.id}`}
+            >
+              {runCounts}
             </span>
           )}
           {!job.enabled && <span>{t('jobs.cardDisabled')}</span>}

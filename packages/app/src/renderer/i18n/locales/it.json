@@ -302,7 +302,10 @@
     "confirmDeleteBackup": "Eliminare davvero il backup \"{{name}}\"? Viene eliminata anche la sua cronologia. I file di backup già presenti nella cartella di destinazione restano, ma SyncVault non li mostra più e non li pulisce più automaticamente.",
     "cardDiscard": "Scarta",
     "confirmRestartPaused": "L’esecuzione in pausa di \"{{name}}\" viene scartata e il job riparte dall’inizio. L’avanzamento finora viene perso; i file già copiati restano nella destinazione.",
-    "confirmDiscardPaused": "L’esecuzione in pausa di \"{{name}}\" viene terminata e salvata come annullata. L’avanzamento viene perso; i file già copiati restano nella destinazione."
+    "confirmDiscardPaused": "L’esecuzione in pausa di \"{{name}}\" viene terminata e salvata come annullata. L’avanzamento viene perso; i file già copiati restano nella destinazione.",
+    "cardCopied": "{{files}} copiati",
+    "cardDeleted": "{{files}} eliminati",
+    "cardNoChanges": "Nessuna modifica"
   },
   "liveCard": {
     "elapsed": "Durata {{elapsed}}",
