@@ -53,7 +53,7 @@
     "eventDeleted": "archivos eliminados",
     "eventCoveredHint": "Los archivos nuevos y eliminados ya están incluidos en «cualquier cambio».",
     "eventDeletedCopyHint": "Copiar nunca elimina nada en el destino: una eliminación en el origen por sí sola no deja nada que hacer.",
-    "eventDeletedTwoWayHint": "La conciliación no transfiere eliminaciones: un archivo eliminado vuelve desde el otro lado en la siguiente ejecución. Elimínelo en ambos lados si quiere que desaparezca.",
+    "eventDeletedTwoWayHint": "La conciliación no transfiere eliminaciones: un archivo eliminado vuelve desde el otro lado en la siguiente ejecución. Elimínalo en ambos lados si quieres que desaparezca.",
     "backupSectionTitle": "Copia de seguridad",
     "fieldFormat": "Formato",
     "fieldNameTemplate": "Patrón de nombre",
