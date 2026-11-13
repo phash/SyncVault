@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { open, type FileHandle } from 'node:fs/promises';
-import ExifReaderLib from 'exifreader';
+import type ExifReaderLib from 'exifreader';
 import { PhotoSyncError } from '../models/errors.js';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -44,10 +44,35 @@ async function readHead(handle: FileHandle, length: number): Promise<Buffer> {
   return filled === length ? buf : buf.subarray(0, filled);
 }
 
+// ── Lazy library load (review 2026-11-12 #90) ───────────────────────────────
+
+/** The parser API this reader uses. */
+interface ExifParser {
+  load(data: Buffer): ExifReaderLib.Tags;
+}
+
+let parserPromise: Promise<ExifParser> | undefined;
+
+/**
+ * Import exifreader on the first read. Its 133 KB bundle used to load with
+ * the core barrel at every start, although only a Photo-Sync plan parses
+ * EXIF. A failed import is not cached, so a later read retries it.
+ */
+function loadParser(): Promise<ExifParser> {
+  parserPromise ??= import('exifreader').then(
+    (mod) => mod.default,
+    (err: unknown) => {
+      parserPromise = undefined;
+      throw err;
+    },
+  );
+  return parserPromise;
+}
+
 /** Parse EXIF tags; a parse error means "no EXIF here", never a failure. */
-function parseTags(buf: Buffer): ExifReaderLib.Tags | undefined {
+function parseTags(parser: ExifParser, buf: Buffer): ExifReaderLib.Tags | undefined {
   try {
-    return ExifReaderLib.load(buf);
+    return parser.load(buf);
   } catch {
     return undefined;
   }
@@ -79,6 +104,16 @@ export class ExifReader {
     // Review 2026-11-12 #109: read only the head of the file. A RAW of
     // 40 MB used to be buffered whole (8 at a time) just to find a date the
     // first few KB hold — and the plan then streamed it again for the hash.
+    // A library that cannot load is a failure, never "this photo has no
+    // EXIF" — that would silently sort it into the no-date bucket.
+    let parser: ExifParser;
+    try {
+      parser = await loadParser();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new PhotoSyncError('read', `EXIF reader unavailable: ${message}`);
+    }
+
     let handle: FileHandle;
     try {
       handle = await open(filePath, 'r');
@@ -91,11 +126,11 @@ export class ExifReader {
       try {
         size = (await handle.stat()).size;
         let window = Math.min(size, EXIF_HEAD_BYTES);
-        tags = parseTags(await readHead(handle, window));
+        tags = parseTags(parser, await readHead(handle, window));
         // HEIC (iloc) and some TIFF-based RAWs can point further in.
         if (tags?.DateTimeOriginal === undefined && size > window) {
           window = Math.min(size, EXIF_RETRY_BYTES);
-          tags = parseTags(await readHead(handle, window));
+          tags = parseTags(parser, await readHead(handle, window));
         }
       } catch (err: unknown) {
         throw readError(err);
