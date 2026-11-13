@@ -364,7 +364,9 @@ function JobCardImpl({
       >
         {STATUS_ICONS[statusClass] ?? STATUS_ICONS['idle']}
       </span>
-      <span className="sv-job-card__name">{job.name}</span>
+      <span className="sv-job-card__name" title={job.name}>
+        {job.name}
+      </span>
       <span
         className={`sv-job-card__status-text sv-job-card__status-label sv-job-card__status-label--${statusClass}`}
       >

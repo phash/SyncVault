@@ -1866,3 +1866,148 @@ describe('Dashboard wording on the first-run path', () => {
     expect(welcome.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12, run display (ux-runs cluster)
+// ---------------------------------------------------------------------------
+
+/** Shows the page and every param the dashboard navigated with. */
+function NavParamsProbe(): React.JSX.Element {
+  const { currentPage, params } = useNavigation();
+  return <div data-testid="nav-params">{`${currentPage}:${JSON.stringify(params)}`}</div>;
+}
+
+function uxJob(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'job-1',
+    name: 'Praxisdaten',
+    description: '',
+    type: 'mirror',
+    source: { type: 'local', path: '/src' },
+    destination: { type: 'local', path: '/dst' },
+    triggers: [],
+    filters: {},
+    options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+    ...over,
+  };
+}
+
+function uxRun(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'run-1',
+    jobId: 'job-1',
+    kind: 'job',
+    status: 'success',
+    startedAt: Date.now() - 60_000,
+    finishedAt: Date.now() - 1_000,
+    filesScanned: 0,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: null,
+    remainingPlan: null,
+    ...over,
+  };
+}
+
+function stubUx(opts: { jobs?: unknown[]; workflows?: unknown[]; runs?: unknown[] }): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) => {
+      const u = String(url);
+      const payload = u.includes('/api/workflows')
+        ? (opts.workflows ?? [])
+        : u.includes('/api/runs/latest')
+          ? []
+          : u.includes('/api/runs/')
+            ? { run: (opts.runs ?? [])[0], logs: [] }
+            : u.includes('/api/runs')
+              ? (opts.runs ?? [])
+              : u.includes('/api/jobs')
+                ? (opts.jobs ?? [])
+                : [];
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+    }),
+  );
+}
+
+function jobRow(name: string): HTMLElement {
+  const row = within(screen.getByRole('list', { name: 'Jobs' }))
+    .getByText(name)
+    .closest('li');
+  if (!row) throw new Error(`row ${name} missing`);
+  return row;
+}
+
+describe('DashboardPage — run display (review 2026-11-12)', () => {
+  const originalMatchMedia = window.matchMedia;
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket({ isConnected: true });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: originalMatchMedia,
+    });
+  });
+
+  // #178: a name cut off by the ellipsis can still be read in full.
+  it('gives clipped names a tooltip (#178)', async () => {
+    const long = 'Praxisdaten → NAS M: (täglich, 7 Versionen, mit Prüfung)';
+    stubUx({
+      jobs: [
+        uxJob({
+          name: long,
+          description: 'Nachts auf das NAS',
+          triggers: [{ type: 'schedule', cron: '0 2 * * *' }],
+        }),
+      ],
+      runs: [uxRun()],
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const next = document.querySelector('.sv-next-job-card__name');
+    expect(next).toHaveAttribute('title', long);
+    expect(document.querySelector('.sv-next-job-card__desc')).toHaveAttribute(
+      'title',
+      'Nachts auf das NAS',
+    );
+    expect(document.querySelector('.sv-activity-feed__name')).toHaveAttribute('title', long);
+    expect(document.querySelector('.sv-dashboard-job__name')).toHaveAttribute('title', long);
+  });
+
+  // #179: under reduced motion the running card jumps to the section.
+  it.each([
+    [true, 'auto'],
+    [false, 'smooth'],
+  ])('reduce=%s scrolls to the running section with %s (#179)', async (reduce, behavior) => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({ matches: reduce, media: query }),
+    });
+    const scroll = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: scroll,
+    });
+    stubUx({
+      jobs: [uxJob()],
+      runs: [uxRun({ status: 'running', finishedAt: null })],
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const card = await screen.findByRole('button', { name: /Läuft gerade/ });
+    await waitFor(() => expect(card).toHaveTextContent('1'));
+    fireEvent.click(card);
+    expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ behavior }));
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  });
+});

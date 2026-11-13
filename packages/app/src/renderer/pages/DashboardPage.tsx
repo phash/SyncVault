@@ -765,9 +765,13 @@ export function DashboardPage(): React.JSX.Element {
 
               return (
                 <div key={entry.id} className="sv-next-job-card">
-                  <span className="sv-next-job-card__name">{entry.name}</span>
+                  <span className="sv-next-job-card__name" title={entry.name}>
+                    {entry.name}
+                  </span>
                   {entry.description && (
-                    <span className="sv-next-job-card__desc">{entry.description}</span>
+                    <span className="sv-next-job-card__desc" title={entry.description}>
+                      {entry.description}
+                    </span>
                   )}
                   <div className="sv-next-job-card__meta">
                     <span className="sv-next-job-card__time">
@@ -825,7 +829,9 @@ export function DashboardPage(): React.JSX.Element {
                       flexShrink: 0,
                     }}
                   />
-                  <span className="sv-dashboard-job__name">{job.name}</span>
+                  <span className="sv-dashboard-job__name" title={job.name}>
+                    {job.name}
+                  </span>
                   <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
                   <span className="sv-dashboard-job__last-run">
                     {formatDate(lastJobRun?.startedAt ?? null)}
@@ -906,7 +912,7 @@ export function DashboardPage(): React.JSX.Element {
                       flexShrink: 0,
                     }}
                   />
-                  <span className="sv-dashboard-job__name">
+                  <span className="sv-dashboard-job__name" title={wf.name}>
                     {wf.name}
                     <span className="sv-dashboard-job__badge">{row?.badge}</span>
                   </span>
@@ -1015,7 +1021,9 @@ export function DashboardPage(): React.JSX.Element {
                       />
                       {text}
                     </span>
-                    <span className="sv-activity-feed__name">{runName}</span>
+                    <span className="sv-activity-feed__name" title={runName}>
+                      {runName}
+                    </span>
                     <time
                       className="sv-activity-feed__time"
                       dateTime={new Date(run.startedAt).toISOString()}

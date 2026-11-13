@@ -1328,3 +1328,15 @@ describe('JobCard — switch a job off and on (#39)', () => {
     expect(screen.queryByTestId('job-toggle-enabled-j1')).not.toBeInTheDocument();
   });
 });
+
+// Review 2026-11-12 #178: the name is cut off by an ellipsis on a narrow card;
+// its tooltip shows it in full.
+describe('JobCard — the full name on hover (#178)', () => {
+  it('gives the name a title', () => {
+    const name = 'Praxisdaten → NAS M: (täglich, 7 Versionen, mit Prüfung und Bericht)';
+    const { container } = render(
+      <JobCard job={{ ...baseJob, name }} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(container.querySelector('.sv-job-card__name')).toHaveAttribute('title', name);
+  });
+});
