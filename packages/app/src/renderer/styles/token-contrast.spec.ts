@@ -18,6 +18,7 @@ import {
   parseCssRules,
   parseHexColor,
   resolveVar,
+  selectorsOf,
   themeTokens,
   type Rgb,
 } from '../test-utils/css-rules.js';
@@ -95,4 +96,47 @@ describe.each(THEMES)('token text contrast — %s theme', (theme) => {
       ).toBeGreaterThanOrEqual(4.5);
     },
   );
+});
+
+// Review 2026-11-12 #45: a second `.sv-btn--danger` rule further down
+// (white on #ef4444, 3.76:1) overrode the token-based one, and in the light
+// theme its white text stayed on the hover tint (about 1.1:1).
+describe('danger button', () => {
+  const topLevel = (selector: string) =>
+    componentRules.filter((r) => r.atRules.length === 0 && selectorsOf(r).includes(selector));
+  const last = (selector: string, property: string): string | undefined =>
+    topLevel(selector)
+      .map((r) => r.declarations.get(property))
+      .filter((v): v is string => v !== undefined)
+      .at(-1);
+
+  it('has exactly one top-level rule, and hover is only styled while enabled', () => {
+    expect(topLevel('.sv-btn--danger')).toHaveLength(1);
+    expect(topLevel('.sv-btn--danger:hover')).toHaveLength(0);
+  });
+
+  describe.each(THEMES)('%s theme', (theme) => {
+    const tokens = themeTokens(tokenRules, theme);
+    const hex = (name: string): Rgb => parseHexColor(resolveVar(`var(${name})`, tokens));
+    const color = last('.sv-btn--danger', 'color');
+
+    it.each(['--sv-surface-card', '--sv-surface-elevated', '--sv-surface-base'])(
+      'label reaches 4.5:1 at rest and on hover over %s',
+      (surface) => {
+        if (color === undefined) throw new Error('.sv-btn--danger declares no color');
+        const text = parseHexColor(resolveVar(color, tokens));
+        const rest = last('.sv-btn--danger', 'background') ?? 'transparent';
+        const restBg =
+          rest === 'transparent' ? hex(surface) : over(resolveVar(rest, tokens), hex(surface));
+        expect(contrastRatio(text, restBg)).toBeGreaterThanOrEqual(4.5);
+        const hover = last('.sv-btn--danger:hover:not(:disabled)', 'background');
+        if (hover === undefined) throw new Error('no hover background');
+        const hoverBg = over(resolveVar(hover, tokens), hex(surface));
+        const hoverText = last('.sv-btn--danger:hover:not(:disabled)', 'color') ?? color;
+        expect(
+          contrastRatio(parseHexColor(resolveVar(hoverText, tokens)), hoverBg),
+        ).toBeGreaterThanOrEqual(4.5);
+      },
+    );
+  });
 });

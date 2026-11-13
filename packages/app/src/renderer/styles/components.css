@@ -3058,18 +3058,6 @@
   opacity: 1;
 }
 
-/* ── Danger button variant ── */
-
-.sv-btn--danger {
-  background: var(--sv-danger, #ef4444);
-  color: #fff;
-  border: none;
-}
-
-.sv-btn--danger:hover {
-  background: color-mix(in srgb, var(--sv-danger, #ef4444) 85%, black);
-}
-
 /* ── Add Node Button ── */
 
 .sv-add-node-btn {
