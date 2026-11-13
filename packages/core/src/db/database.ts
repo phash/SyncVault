@@ -584,7 +584,8 @@ const ACCESS_DB_CODES: ReadonlyArray<readonly [string, DatabaseAccessCode]> = [
   ['SQLITE_CANTOPEN', 'DB_UNAVAILABLE'],
   ['SQLITE_BUSY', 'DB_UNAVAILABLE'],
   ['SQLITE_LOCKED', 'DB_UNAVAILABLE'],
-  ['SQLITE_PERM', 'DB_UNAVAILABLE'],
+  // A permission problem: waiting never helps, checking the rights does.
+  ['SQLITE_PERM', 'DB_READONLY'],
   ['SQLITE_FULL', 'DB_DISK_FULL'],
   ['SQLITE_READONLY', 'DB_READONLY'],
   ['SQLITE_IOERR', 'DB_IO'],

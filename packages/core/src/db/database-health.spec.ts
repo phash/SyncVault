@@ -258,7 +258,9 @@ describe('database that cannot be opened or written (#30, #170)', () => {
     ['SQLITE_READONLY_DBMOVED', 'attempt to write a readonly database', 'DB_READONLY'],
     ['SQLITE_IOERR_WRITE', 'disk I/O error', 'DB_IO'],
     ['SQLITE_BUSY', 'database is locked', 'DB_UNAVAILABLE'],
-    ['SQLITE_PERM', 'access permission denied', 'DB_UNAVAILABLE'],
+    // Review of fix run 4: a permission problem never goes away by waiting —
+    // the text that names the next step (check the rights) is DB_READONLY.
+    ['SQLITE_PERM', 'access permission denied', 'DB_READONLY'],
   ])('%s (%s) while opening becomes %s and leaves the file as it was', (sqliteCode, msg, code) => {
     const p = dbFile();
     seed(p, 10);

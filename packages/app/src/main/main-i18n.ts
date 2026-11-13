@@ -76,7 +76,7 @@ const DE = {
   'serviceError.dbCorrupt':
     'Die SyncVault-Datenbank ist beschädigt. Bis sie ersetzt ist, laufen keine Synchronisierungen. Die Datei bleibt unverändert erhalten. Spielen Sie eine Konfigurationssicherung zurück.',
   'serviceError.dbUnavailable':
-    'Die SyncVault-Datenbank lässt sich gerade nicht öffnen – ein anderes Programm (etwa ein Virenscanner oder eine Sicherungssoftware) hält sie fest, oder der Ordner {folder} ist nicht erreichbar. Die Datei ist nicht beschädigt und bleibt unverändert. Starten Sie SyncVault in ein paar Minuten neu.',
+    'Die SyncVault-Datenbank lässt sich gerade nicht öffnen – ein anderes Programm (etwa ein Virenscanner oder eine Sicherungssoftware) hält sie fest, oder der Ordner {folder} ist nicht erreichbar. Die Datei ist nicht beschädigt und bleibt unverändert. Starten Sie SyncVault in ein paar Minuten neu. Bleibt die Meldung, prüfen Sie die Zugriffsrechte für diesen Ordner.',
   'serviceError.dbDiskFull':
     'Auf dem Laufwerk mit dem Ordner {folder} ist kein Platz mehr frei. Die SyncVault-Datenbank bleibt unverändert. Geben Sie auf diesem Laufwerk Speicherplatz frei und starten Sie SyncVault neu.',
   'serviceError.dbReadonly':
@@ -178,7 +178,7 @@ const EN: StringTable = {
   'serviceError.dbCorrupt':
     'The SyncVault database is damaged. No syncs run until it is replaced. The file is kept unchanged. Restore a configuration backup.',
   'serviceError.dbUnavailable':
-    'The SyncVault database cannot be opened right now – another program (such as a virus scanner or backup software) is holding it, or the folder {folder} is not available. The file is not damaged and stays unchanged. Start SyncVault again in a few minutes.',
+    'The SyncVault database cannot be opened right now – another program (such as a virus scanner or backup software) is holding it, or the folder {folder} is not available. The file is not damaged and stays unchanged. Start SyncVault again in a few minutes. If this message stays, check the access permissions for that folder.',
   'serviceError.dbDiskFull':
     'The drive with the folder {folder} is full. The SyncVault database stays unchanged. Free up space on that drive and start SyncVault again.',
   'serviceError.dbReadonly':
@@ -276,7 +276,7 @@ const IT: StringTable = {
   'serviceError.dbCorrupt':
     'Il database di SyncVault è danneggiato. Finché non viene sostituito, nessuna sincronizzazione viene eseguita. Il file resta invariato. Ripristina un backup della configurazione.',
   'serviceError.dbUnavailable':
-    'Il database di SyncVault al momento non può essere aperto – un altro programma (ad esempio un antivirus o un software di backup) lo sta usando, oppure la cartella {folder} non è raggiungibile. Il file non è danneggiato e resta invariato. Riavvia SyncVault tra qualche minuto.',
+    'Il database di SyncVault al momento non può essere aperto – un altro programma (ad esempio un antivirus o un software di backup) lo sta usando, oppure la cartella {folder} non è raggiungibile. Il file non è danneggiato e resta invariato. Riavvia SyncVault tra qualche minuto. Se il messaggio rimane, controlla i permessi di accesso di quella cartella.',
   'serviceError.dbDiskFull':
     "L'unità con la cartella {folder} è piena. Il database di SyncVault resta invariato. Libera spazio su quell'unità e riavvia SyncVault.",
   'serviceError.dbReadonly':
@@ -374,7 +374,7 @@ const FR: StringTable = {
   'serviceError.dbCorrupt':
     "La base de données de SyncVault est endommagée. Aucune synchronisation n'a lieu tant qu'elle n'est pas remplacée. Le fichier est conservé tel quel. Restaurez une sauvegarde de la configuration.",
   'serviceError.dbUnavailable':
-    "La base de données de SyncVault ne peut pas être ouverte pour le moment – un autre programme (par exemple un antivirus ou un logiciel de sauvegarde) la bloque, ou le dossier {folder} n'est pas accessible. Le fichier n'est pas endommagé et reste inchangé. Redémarrez SyncVault dans quelques minutes.",
+    "La base de données de SyncVault ne peut pas être ouverte pour le moment – un autre programme (par exemple un antivirus ou un logiciel de sauvegarde) la bloque, ou le dossier {folder} n'est pas accessible. Le fichier n'est pas endommagé et reste inchangé. Redémarrez SyncVault dans quelques minutes. Si le message persiste, vérifiez les droits d'accès à ce dossier.",
   'serviceError.dbDiskFull':
     "Le lecteur contenant le dossier {folder} est plein. La base de données de SyncVault reste inchangée. Libérez de l'espace sur ce lecteur et redémarrez SyncVault.",
   'serviceError.dbReadonly':
@@ -473,7 +473,7 @@ const ES: StringTable = {
   'serviceError.dbCorrupt':
     'La base de datos de SyncVault está dañada. No se ejecuta ninguna sincronización hasta que se sustituya. El archivo se conserva sin cambios. Restaura una copia de la configuración.',
   'serviceError.dbUnavailable':
-    'La base de datos de SyncVault no se puede abrir en este momento: otro programa (por ejemplo, un antivirus o un software de copias) la está usando, o la carpeta {folder} no está disponible. El archivo no está dañado y se conserva sin cambios. Vuelve a iniciar SyncVault en unos minutos.',
+    'La base de datos de SyncVault no se puede abrir en este momento: otro programa (por ejemplo, un antivirus o un software de copias) la está usando, o la carpeta {folder} no está disponible. El archivo no está dañado y se conserva sin cambios. Vuelve a iniciar SyncVault en unos minutos. Si el mensaje persiste, comprueba los permisos de acceso a esa carpeta.',
   'serviceError.dbDiskFull':
     'La unidad con la carpeta {folder} está llena. La base de datos de SyncVault se conserva sin cambios. Libera espacio en esa unidad y vuelve a iniciar SyncVault.',
   'serviceError.dbReadonly':
