@@ -453,7 +453,9 @@ export async function waitForTerminalRuns(
     if (executed.length >= minRuns && executed.every((r) => TERMINAL_RUN_STATUSES.has(r.status))) {
       return rows;
     }
-    await new Promise((r) => setTimeout(r, 150));
+    // The service rate-limits every client to 100 requests a minute; a
+    // 150 ms poll alone used 400, so a run longer than ~15 s got a 429.
+    await new Promise((r) => setTimeout(r, 750));
   }
   throw new Error(
     `job ${jobId} did not reach ${minRuns} terminal run(s) within ${timeoutMs} ms; ` +
