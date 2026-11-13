@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   AI_CHAT_TIMEOUT_MS,
+  AI_MAX_RESPONSE_BYTES,
   AI_TEST_TIMEOUT_MS,
   anthropicProviderChat,
   openAiCompatibleChat,
@@ -113,5 +114,68 @@ describe('time limits (#110)', () => {
 
     await testAnthropicProvider('k', 'm');
     expect(timeouts).toHaveBeenLastCalledWith(AI_TEST_TIMEOUT_MS);
+  });
+});
+
+// Review 2026-11-12 #178: a success body was buffered whole, without a cap.
+describe('a provider answer is read only up to AI_MAX_RESPONSE_BYTES (#178)', () => {
+  function endlessAnswer(): {
+    response: Response;
+    pulls: () => number;
+    cancelled: () => boolean;
+  } {
+    let pulls = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return {
+      response: new Response(stream, { status: 200 }),
+      pulls: () => pulls,
+      cancelled: () => cancelled,
+    };
+  }
+
+  const maxPulls = AI_MAX_RESPONSE_BYTES / (64 * 1024) + 3;
+
+  it('openAiCompatibleChat rejects an endless answer and cancels it', async () => {
+    const answer = endlessAnswer();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(answer.response)),
+    );
+    await expect(openAiCompatibleChat('https://api.example.com/v1', 'k', 'm', [])).rejects.toThrow(
+      /too large/i,
+    );
+    expect(answer.pulls()).toBeLessThan(maxPulls);
+    expect(answer.cancelled()).toBe(true);
+  });
+
+  it('anthropicProviderChat rejects an endless answer and cancels it', async () => {
+    const answer = endlessAnswer();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(answer.response)),
+    );
+    await expect(anthropicProviderChat('k', 'm', [])).rejects.toThrow(/too large/i);
+    expect(answer.pulls()).toBeLessThan(maxPulls);
+    expect(answer.cancelled()).toBe(true);
+  });
+
+  it('a normal answer still comes through', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(okJson({ choices: [{ message: { content: 'hallo' } }] }))),
+    );
+    await expect(openAiCompatibleChat('https://api.example.com/v1', 'k', 'm', [])).resolves.toBe(
+      'hallo',
+    );
   });
 });

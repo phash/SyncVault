@@ -11,7 +11,7 @@
 // ---------------------------------------------------------------------------
 
 import type { Dispatcher } from 'undici';
-import { assertFetchOk } from './fetch-guard.js';
+import { assertFetchOk, readCappedText } from './fetch-guard.js';
 
 /**
  * Review 2026-11-12 #110: how long one chat request may take, body included
@@ -21,6 +21,12 @@ import { assertFetchOk } from './fetch-guard.js';
 export const AI_CHAT_TIMEOUT_MS = 120_000;
 /** A key / endpoint test ("Verbindung testen") answers sooner or fails. */
 export const AI_TEST_TIMEOUT_MS = 15_000;
+/**
+ * Review 2026-11-12 #178: the largest provider answer read. A chat answer is
+ * a few KB; a body past this is a broken or hostile endpoint and is refused
+ * instead of being buffered in the process that runs the syncs.
+ */
+export const AI_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export interface AiCallOptions {
   /** Defaults to {@link AI_CHAT_TIMEOUT_MS}. */
@@ -192,7 +198,7 @@ export async function openAiCompatibleChat(
     buildMessage: (status, body) => `Provider API error ${status}: ${body}`,
   });
 
-  const data = (await res.json()) as {
+  const data = JSON.parse(await readCappedText(res, AI_MAX_RESPONSE_BYTES)) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   return data.choices?.[0]?.message?.content ?? '';
@@ -262,7 +268,9 @@ export async function anthropicProviderChat(
     buildMessage: (status, body) => `Anthropic API error ${status}: ${body}`,
   });
 
-  const data = (await res.json()) as { content: Array<{ type: string; text: string }> };
+  const data = JSON.parse(await readCappedText(res, AI_MAX_RESPONSE_BYTES)) as {
+    content: Array<{ type: string; text: string }>;
+  };
   return data.content.find((c) => c.type === 'text')?.text ?? '';
 }
 

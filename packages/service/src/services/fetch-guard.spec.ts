@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { assertFetchOk } from './fetch-guard.js';
+import { assertFetchOk, readCappedText } from './fetch-guard.js';
 import { AiProviderError } from '../service-errors.js';
 
 function makeResponse(opts: {
@@ -107,5 +107,82 @@ describe('assertFetchOk', () => {
       // expected
     }
     expect(textCalls).toBe(1);
+  });
+});
+
+// Review 2026-11-12 #178: provider bodies were read without a size cap — a
+// multi-MB error page went whole into the error message and the log, and an
+// endless success body was buffered in the process that runs the syncs.
+describe('capped body reads (#178)', () => {
+  /** A stream of `chunkBytes` chunks; `total` undefined = endless. */
+  function countingStream(
+    chunkBytes: number,
+    total?: number,
+  ): { stream: ReadableStream<Uint8Array>; pulls: () => number; cancelled: () => boolean } {
+    let pulls = 0;
+    let sent = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (total !== undefined && sent >= total) {
+          controller.close();
+          return;
+        }
+        sent += chunkBytes;
+        controller.enqueue(new Uint8Array(chunkBytes).fill(0x61));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return { stream, pulls: () => pulls, cancelled: () => cancelled };
+  }
+
+  it('a 1 MB error page becomes a short excerpt that keeps the status', async () => {
+    const res = new Response('x'.repeat(1024 * 1024), { status: 502 });
+    const err = await assertFetchOk(res, {
+      readBody: true,
+      buildMessage: (s, b) => `Provider API error ${s}: ${b}`,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AiProviderError);
+    expect((err as AiProviderError).status).toBe(502);
+    expect((err as Error).message.length).toBeLessThan(5 * 1024);
+    expect((err as Error).message).toMatch(/…$/);
+  });
+
+  it('an endless error body is read only up to the excerpt', async () => {
+    const body = countingStream(64 * 1024);
+    const res = new Response(body.stream, { status: 500 });
+    await expect(
+      assertFetchOk(res, { readBody: true, buildMessage: (s, b) => `${s} ${b}` }),
+    ).rejects.toBeInstanceOf(AiProviderError);
+    expect(body.pulls()).toBeLessThanOrEqual(3);
+    expect(body.cancelled()).toBe(true);
+  });
+
+  it('readCappedText refuses a declared Content-Length above the cap before reading', async () => {
+    const body = countingStream(1024);
+    const res = new Response(body.stream, {
+      status: 200,
+      headers: { 'content-length': String(10 * 1024 * 1024) },
+    });
+    await expect(readCappedText(res, 1024 * 1024)).rejects.toThrow(/too large/i);
+    expect(body.cancelled()).toBe(true);
+    // The stream may prime one pull on construction; no body was consumed.
+    expect(body.pulls()).toBeLessThanOrEqual(1);
+  });
+
+  it('readCappedText stops an endless body at the cap and cancels it', async () => {
+    const body = countingStream(64 * 1024);
+    const res = new Response(body.stream, { status: 200 });
+    await expect(readCappedText(res, 2 * 1024 * 1024)).rejects.toThrow(/too large/i);
+    expect(body.pulls()).toBeLessThan((2 * 1024 * 1024) / (64 * 1024) + 3);
+    expect(body.cancelled()).toBe(true);
+  });
+
+  it('readCappedText returns a body within the cap, multi-byte characters intact', async () => {
+    const res = new Response('Grüße ✓', { status: 200 });
+    await expect(readCappedText(res, 1024)).resolves.toBe('Grüße ✓');
   });
 });
