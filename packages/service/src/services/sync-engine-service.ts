@@ -5,7 +5,7 @@
 
 import { EventEmitter } from 'node:events';
 import { lstat, realpath, stat, rm, rmdir } from 'node:fs/promises';
-import { dirname, join, relative, isAbsolute, resolve as resolvePath } from 'node:path';
+import { basename, dirname, join, relative, isAbsolute, resolve as resolvePath } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
@@ -184,12 +184,13 @@ function workflowWriteFolders(workflow: Workflow): string[] {
  * equal to a source or containing it is never returned: ignoring it would
  * switch the watcher off.
  */
-async function ownWriteRootsInside(
+export async function ownWriteRootsInside(
   watched: readonly string[],
   steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
 ): Promise<string[]> {
+  // `pack` (legacy) writes its archive into its own `destDir` too.
   const keyOf = (type: string): string | null =>
-    type === 'backup'
+    type === 'backup' || type === 'pack'
       ? 'destDir'
       : type === 'destination'
         ? 'path'
@@ -203,9 +204,27 @@ async function ownWriteRootsInside(
   });
   if (targets.length === 0) return [];
   const real = async (p: string): Promise<string | null> => realpath(p).catch(() => null);
+  // A destination the first run has yet to create: its nearest existing
+  // ancestor resolved, the missing tail appended — a subst drive or junction
+  // above it still says where it will land.
+  const realOrAncestor = async (p: string): Promise<string | null> => {
+    const tail: string[] = [];
+    let current = p;
+    for (;;) {
+      try {
+        return join(await realpath(current), ...tail.reverse());
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+        const parent = dirname(current);
+        if (parent === current) return null;
+        tail.push(basename(current));
+        current = parent;
+      }
+    }
+  };
   const [roots, outs] = await Promise.all([
     Promise.all(watched.map(async (w) => ({ watched: w, real: await real(w) }))),
-    Promise.all(targets.map(real)),
+    Promise.all(targets.map(realOrAncestor)),
   ]);
   const found: string[] = [];
   for (const out of outs) {
