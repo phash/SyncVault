@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
-import { readFile, writeFile, unlink, rm } from 'node:fs/promises';
+import { readFile, writeFile, unlink, rm, stat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
@@ -58,6 +58,24 @@ function storePath(): string {
   return path.join(app.getPath('userData'), 'service-client.bin');
 }
 
+/**
+ * Review 2026-11-12 #21: the user's SID does not change while the process
+ * lives. Cached across connects (createPairingDeps runs on every one); only
+ * a real answer is kept, so a whoami that failed once is asked again.
+ */
+let cachedUserSid: string | null = null;
+
+/** True only when `file` certainly does not exist (a denied stat is unknown). */
+async function certainlyMissing(file: string): Promise<boolean> {
+  try {
+    await stat(file);
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
 export async function createPairingDeps(): Promise<PairingDeps> {
   const service = await import('@syncvault/service');
   return {
@@ -93,13 +111,16 @@ export async function createPairingDeps(): Promise<PairingDeps> {
 
     currentUserSid: async () => {
       if (process.platform !== 'win32') return null;
+      if (cachedUserSid !== null) return cachedUserSid;
       const { code, stdout } = await run(
         system32('whoami.exe'),
         ['/user', '/fo', 'csv', '/nh'],
         {},
         QUICK_COMMAND_TIMEOUT_MS,
       );
-      return code === 0 ? parseWhoamiSid(stdout) : null;
+      const sid = code === 0 ? parseWhoamiSid(stdout) : null;
+      if (sid !== null) cachedUserSid = sid;
+      return sid;
     },
     // F-app: trusted only when an administrator (or the service) wrote it.
     readHandover: async (sid) => {
@@ -109,6 +130,10 @@ export async function createPairingDeps(): Promise<PairingDeps> {
       } catch {
         return null;
       }
+      // #21: no PowerShell for a file that is not there. Only a gate — the
+      // owner and content are still read through ONE handle below; a denied
+      // stat (admin-only folder) falls through to that read.
+      if (await certainlyMissing(file)) return null;
       return readAdminOwnedHandover(file, {
         readOwnedFile: async (target) => {
           // The path travels as an environment variable, never as script text.

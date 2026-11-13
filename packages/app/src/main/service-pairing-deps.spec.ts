@@ -17,12 +17,18 @@ vi.mock('electron', () => ({
 }));
 vi.mock('node:child_process', () => ({ execFile, default: { execFile } }));
 
+const handoverDir = vi.hoisted(() => ({ path: '' }));
 vi.mock('@syncvault/service', () => ({
   collectConfiguredFolders: () => ['D:\\Daten'],
   verifyServiceIdentity: vi.fn(),
+  pairingFilePath: (sid: string) => `${handoverDir.path}/${sid}.json`,
+  ownedFileReadScript: () => 'script',
+  parseOwnedFileRead: () => null,
+  ACL_TARGET_ENV: 'SV_ACL_TARGET',
 }));
 
 import {
+  createPairingDeps,
   elevatedArgumentLine,
   findUnreachableAfterConnect,
   isServiceRegistered,
@@ -148,5 +154,38 @@ describe('findUnreachableAfterConnect', () => {
       vi.unstubAllGlobals();
       Object.defineProperty(process, 'platform', { value: original });
     }
+  });
+});
+
+// Review 2026-11-12 #21: an unpaired user spawned whoami.exe and a full
+// PowerShell every 30 s for a hand-over file that does not exist.
+describe('pairing deps without a hand-over file', () => {
+  const SID = 'S-1-5-21-1-2-3-1001';
+  beforeEach(() => {
+    execFile.mockReset();
+    execFile.mockImplementation((file: string, _a: string[], _o: unknown, cb: ExecCallback) =>
+      cb(null, file.toLowerCase().endsWith('whoami.exe') ? `"pc\\u","${SID}"` : ''),
+    );
+    handoverDir.path = `/nonexistent-sv-${process.pid}`;
+    const original = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    return () => Object.defineProperty(process, 'platform', { value: original });
+  });
+
+  const spawned = (name: string): number =>
+    execFile.mock.calls.filter((c) => String(c[0]).toLowerCase().endsWith(name)).length;
+
+  it('asks whoami.exe once per process, not on every connect', async () => {
+    const first = await createPairingDeps();
+    const second = await createPairingDeps();
+    expect(await first.currentUserSid()).toBe(SID);
+    expect(await second.currentUserSid()).toBe(SID);
+    expect(spawned('whoami.exe')).toBeLessThanOrEqual(1);
+  });
+
+  it('starts no PowerShell when the hand-over file does not exist', async () => {
+    const deps = await createPairingDeps();
+    expect(await deps.readHandover(SID)).toBeNull();
+    expect(spawned('powershell.exe')).toBe(0);
   });
 });
