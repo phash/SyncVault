@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events';
 import {
-  chmod,
   copyFile,
   lstat,
   mkdir,
@@ -13,6 +12,7 @@ import {
   utimes,
 } from 'node:fs/promises';
 import { constants as fsConstants, type Stats } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import { dirname, join, relative, isAbsolute, resolve } from 'node:path';
 import type {
   SyncPlan,
@@ -29,6 +29,7 @@ import {
 import type { PauseController } from './pause-controller.js';
 import { executorTempPath } from './temp-files.js';
 import { SPEED_WINDOW_MS } from '../models/transfer-speed.js';
+import { defaultHandleOps, flushStagedFile, type HandleOps } from './plain-file.js';
 
 /**
  * Filesystem seam for the executor's commit path. Production uses
@@ -52,26 +53,19 @@ export interface SyncExecutorFsOps {
    * can leave the NEW name pointing at a zero-length or partly written file
    * on filesystems that commit the rename before the data (ext4 without
    * auto_da_alloc, NTFS write-back) — while the previous version already
-   * sits in the undo trash.
+   * sits in the undo trash. Acts on a handle {@link flushStagedFile} opened
+   * and proved to be the plain staged file; `path` is for reporting.
    */
-  datasync(path: string): Promise<void>;
+  datasync(handle: FileHandle, path: string): Promise<void>;
   /**
    * Review 2026-11-12 #6: a staged copy of a read-only source is read-only
    * too (copyfile carries the mode / FILE_ATTRIBUTE_READONLY over), and the
    * write-access open the flush needs fails on it. The temp is made writable
-   * for the flush and given the source's mode back before the rename.
+   * for the flush and given its mode back before the rename — through a
+   * handle, never through the name (security follow-up: a link planted at
+   * the name made the service change an outside file's mode).
    */
-  chmod(path: string, mode: number): Promise<void>;
-}
-
-async function datasyncFile(p: string): Promise<void> {
-  // 'r+': FlushFileBuffers on Windows needs a handle with write access.
-  const handle = await open(p, 'r+');
-  try {
-    await handle.datasync();
-  } finally {
-    await handle.close();
-  }
+  chmod(handle: FileHandle, mode: number, path: string): Promise<void>;
 }
 
 const defaultExecutorFs: SyncExecutorFsOps = {
@@ -81,8 +75,8 @@ const defaultExecutorFs: SyncExecutorFsOps = {
   unlink: (p) => unlink(p),
   stat: (p) => stat(p),
   utimes: (p, atime, mtime) => utimes(p, atime, mtime),
-  datasync: (p) => datasyncFile(p),
-  chmod: (p, mode) => chmod(p, mode),
+  datasync: (h, p) => defaultHandleOps.datasync(h, p),
+  chmod: (h, mode, p) => defaultHandleOps.chmod(h, mode, p),
 };
 
 /**
@@ -671,12 +665,16 @@ export class SyncExecutor extends EventEmitter {
       // #6: the flush opens the temp for writing, which a read-only copy
       // refuses (EACCES / EPERM) — so it is made writable for the flush and
       // read-only again afterwards: the destination keeps the source's mode.
+      // Everything acts on handles proved to be the plain temp (no link, no
+      // second hard link): a temp swapped for a link to an outside file
+      // fails this file and leaves the outside file's mode alone.
       // A chmod failure is not swallowed: without write access there is no
       // flush, and the file must not be committed unflushed.
-      const readOnly = (srcStat.mode & 0o200) === 0;
-      if (readOnly) await this.fs.chmod(tmpPath, (srcStat.mode & 0o7777) | 0o200);
-      await this.fs.datasync(tmpPath);
-      if (readOnly) await this.fs.chmod(tmpPath, srcStat.mode & 0o7777);
+      const handleOps: HandleOps = {
+        chmod: (h, mode, p) => this.fs.chmod(h, mode, p),
+        datasync: (h, p) => this.fs.datasync(h, p),
+      };
+      await flushStagedFile(tmpPath, handleOps);
     } catch (err) {
       await rm(tmpPath, { force: true }).catch(() => undefined);
       throw err;

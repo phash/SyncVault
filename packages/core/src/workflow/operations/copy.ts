@@ -9,6 +9,11 @@ import path from 'node:path';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 import { PathChangedError, claimNameExclusive } from './safe-fs.js';
 import { executorTempPath } from '../../sync-engine/temp-files.js';
+import {
+  PERMISSION_BITS,
+  flushStagedFile,
+  setPlainFileMode,
+} from '../../sync-engine/plain-file.js';
 
 /**
  * How far apart two mtimes may be and still count as "the same file".
@@ -497,22 +502,15 @@ async function copyFileToChecked(
  * A read-only source gives a read-only temp (copyfile carries the mode /
  * FILE_ATTRIBUTE_READONLY over), and the write-access open the flush needs
  * fails on it. The temp is made writable for the flush and read-only again
- * afterwards, as in the sync engine (review 2026-11-12 #6). A failing chmod
- * is not swallowed: the file is not committed unflushed.
+ * afterwards, as in the sync engine (review 2026-11-12 #6) — through handles
+ * proved to be the plain temp, never through its name (security follow-up:
+ * a link planted at the name made the service change an outside file). A
+ * failing chmod is not swallowed: the file is not committed unflushed.
  */
 async function stageCopy(src: string, tmp: string): Promise<number | null> {
   await fs.copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
   const srcStat = await preserveTimes(src, tmp);
-  const mode = (srcStat?.mode ?? (await fs.stat(tmp)).mode) & 0o7777;
-  const readOnly = (mode & 0o200) === 0;
-  if (readOnly) await fs.chmod(tmp, mode | 0o200);
-  const handle = await fs.open(tmp, 'r+');
-  try {
-    await handle.datasync();
-  } finally {
-    await handle.close();
-  }
-  if (readOnly) await fs.chmod(tmp, mode);
+  await flushStagedFile(tmp);
   return srcStat?.size ?? null;
 }
 
@@ -526,6 +524,9 @@ async function stageCopy(src: string, tmp: string): Promise<number | null> {
  * on another user's file or leave its hard links writable. Only when it is
  * refused with EPERM / EACCES and `dest` is a read-only regular file (`lstat`:
  * a link is never followed) is the flag cleared and the rename tried again.
+ * The flag is changed through a handle proved to be the plain file at that
+ * name (no link, no other hard link — security follow-up): a destination
+ * swapped for a link after the `lstat` fails the file instead.
  * When that still fails, the flag is put back; failing to put it back is
  * said in the error, never swallowed.
  */
@@ -539,14 +540,14 @@ async function replaceWith(tmp: string, dest: string): Promise<void> {
     if (code !== 'EPERM' && code !== 'EACCES') throw err;
     const st = await fs.lstat(dest).catch(() => null);
     if (st === null || !st.isFile() || (st.mode & 0o200) !== 0) throw err;
-    readOnlyMode = st.mode & 0o7777;
+    readOnlyMode = st.mode & PERMISSION_BITS;
   }
-  await fs.chmod(dest, readOnlyMode | 0o200);
+  await setPlainFileMode(dest, readOnlyMode | 0o200);
   try {
     await fs.rename(tmp, dest);
   } catch (err) {
     try {
-      await fs.chmod(dest, readOnlyMode);
+      await setPlainFileMode(dest, readOnlyMode);
     } catch (restoreErr) {
       throw new SyncVaultError(
         `Could not replace "${dest}" (${errorText(err)}), and its read-only flag could not be set back (${errorText(restoreErr)})`,

@@ -18,7 +18,14 @@ import fsp, {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { readdirSync, realpathSync, renameSync, statSync, symlinkSync } from 'node:fs';
+import {
+  constants as fsConstants,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+} from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { copyFiles, copyFileTo } from './copy.js';
@@ -228,8 +235,12 @@ describe('a new file is staged before it takes its name (review 2026-11-12 #105)
     const opened: string[] = [];
     const realOpen = fsp.open.bind(fsp);
     vi.spyOn(fsp, 'open').mockImplementation(async (p: unknown, flags?: unknown) => {
-      if (typeof p === 'string' && flags === 'r+') opened.push(p);
-      return realOpen(p as string, flags as string);
+      // The flush opens the temp for writing (numeric O_RDWR since the
+      // handle-only follow-up; 'r+' before).
+      const forWrite =
+        flags === 'r+' || (typeof flags === 'number' && (flags & fsConstants.O_RDWR) !== 0);
+      if (typeof p === 'string' && forWrite) opened.push(p);
+      return realOpen(p as string, flags as number);
     });
 
     await copyFileTo(f, join(destDir, 'a.txt'));
@@ -335,6 +346,99 @@ describe('overwrite onto a read-only destination (review 2026-11-12 #106)', () =
     expect(await readFile(d, 'utf8')).toBe('old');
   });
 });
+
+// ── #6 / #106 follow-up (security review): modes change through a handle ──
+
+const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+describe.skipIf(isRoot || process.platform === 'win32')(
+  'mode changes never follow a link planted at the name (security follow-up)',
+  () => {
+    let outside: string;
+    beforeEach(async () => {
+      outside = join(dir, 'outside.txt');
+      await writeFile(outside, 'not yours');
+      await chmod(outside, 0o444);
+    });
+    afterEach(async () => {
+      await chmod(outside, 0o644).catch(() => undefined);
+    });
+
+    for (const how of ['symlink', 'hardlink'] as const) {
+      it(`a staged temp swapped for a ${how} before the chmod: the copy fails, the outside file keeps its mode`, async () => {
+        const f = join(srcRoot, 'ro.txt');
+        await writeFile(f, 'read only');
+        await chmod(f, 0o444);
+        const realUtimes = fsp.utimes.bind(fsp);
+        vi.spyOn(fsp, 'utimes').mockImplementation(async (p, a, m) => {
+          await realUtimes(p, a, m);
+          if (typeof p === 'string' && isExecutorTempName(basename(p))) {
+            await rm(p, { force: true });
+            if (how === 'symlink') await symlink(outside, p);
+            else await fsp.link(outside, p);
+          }
+        });
+        try {
+          await expect(copyFileTo(f, join(destDir, 'ro.txt'))).rejects.toThrow();
+          expect((await stat(outside)).mode & 0o777).toBe(0o444);
+          expect(await readFile(outside, 'utf8')).toBe('not yours');
+          await expect(lstat(join(destDir, 'ro.txt'))).rejects.toThrow();
+        } finally {
+          await chmod(f, 0o644);
+        }
+      });
+    }
+
+    function renameLikeWindows(): void {
+      const realRename = fsp.rename.bind(fsp);
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        const st = await lstat(to as string).catch(() => null);
+        if (st !== null && st.isFile() && (st.mode & 0o200) === 0) {
+          throw Object.assign(new Error(`EPERM: operation not permitted, rename`), {
+            code: 'EPERM',
+          });
+        }
+        return realRename(from, to);
+      });
+    }
+
+    it('a read-only destination that is a hard link of an outside file is not made writable', async () => {
+      const d = join(destDir, 'a.txt');
+      await fsp.link(outside, d);
+      await writeFile(join(srcRoot, 'a.txt'), 'new');
+      renameLikeWindows();
+
+      await expect(copyFileTo(join(srcRoot, 'a.txt'), d, { overwrite: true })).rejects.toThrow();
+
+      expect((await stat(outside)).mode & 0o777).toBe(0o444);
+      expect(await readFile(outside, 'utf8')).toBe('not yours');
+    });
+
+    it('a read-only destination swapped for a link after the lstat is not followed', async () => {
+      const d = join(destDir, 'a.txt');
+      await writeFile(d, 'old');
+      await chmod(d, 0o444);
+      await writeFile(join(srcRoot, 'a.txt'), 'new');
+      renameLikeWindows();
+      const realLstat = fsp.lstat.bind(fsp);
+      let swapped = false;
+      vi.spyOn(fsp, 'lstat').mockImplementation((async (p: string, opts?: unknown) => {
+        const st = await realLstat(p, opts as undefined);
+        if (p === d && !swapped) {
+          swapped = true;
+          await rm(d, { force: true });
+          await symlink(outside, d);
+        }
+        return st;
+      }) as typeof fsp.lstat);
+
+      await expect(copyFileTo(join(srcRoot, 'a.txt'), d, { overwrite: true })).rejects.toThrow();
+
+      expect((await stat(outside)).mode & 0o777).toBe(0o444);
+      expect(await readFile(outside, 'utf8')).toBe('not yours');
+    });
+  },
+);
 
 // ── #4: two inputs of one run never share a target silently ──────────────
 

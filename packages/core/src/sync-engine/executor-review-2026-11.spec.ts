@@ -139,9 +139,9 @@ describe.skipIf(isRoot)('#6 — a read-only source file is copied', () => {
     const calls: string[] = [];
     const exec = new SyncExecutor({
       fsOps: {
-        chmod: async (p, mode) => {
+        chmod: async (h, mode) => {
           calls.push(`chmod:${(mode & 0o200) !== 0 ? 'w' : 'ro'}`);
-          await chmod(p, mode);
+          await h.chmod(mode);
         },
         datasync: async () => {
           calls.push('datasync');
@@ -173,6 +173,61 @@ describe.skipIf(isRoot)('#6 — a read-only source file is copied', () => {
     expect(await readdir(dst)).toEqual([]);
   });
 });
+
+// ── #6 follow-up (security review): mode changes act on a handle ────────────
+// chmod(path) followed a link planted at the temp's name between the copy and
+// the chmod: a privileged service made a file outside the job writable.
+describe.skipIf(isRoot || process.platform === 'win32')(
+  '#6 follow-up — the staged temp is changed through a handle, never through its name',
+  () => {
+    let outside: string;
+    beforeEach(async () => {
+      outside = join(root, 'outside.txt');
+      await writeFile(outside, 'not yours');
+      await chmod(outside, 0o444);
+      await put(src, 'a.txt', 'abc');
+      await chmod(join(src, 'a.txt'), 0o444);
+    });
+
+    /** utimes runs right before the flush: swap the temp there. */
+    function swapTempBeforeFlush(how: 'symlink' | 'hardlink') {
+      return async (p: string, atime: Date, mtime: Date): Promise<void> => {
+        await fs.promises.utimes(p, atime, mtime);
+        if (!p.includes('.svtmp-')) return;
+        await rm(p, { force: true });
+        if (how === 'symlink') await symlink(outside, p);
+        else await fs.promises.link(outside, p);
+      };
+    }
+
+    for (const how of ['symlink', 'hardlink'] as const) {
+      it(`a temp swapped for a ${how} to an outside file: its mode stays, the file fails`, async () => {
+        const result = await new SyncExecutor({
+          fsOps: { utimes: swapTempBeforeFlush(how) },
+        }).execute(plan(copyAction('a.txt', 3)), src, dst, `run-swap-${how}`);
+
+        expect(result.filesCopied).toBe(0);
+        expect(result.errors).toHaveLength(1);
+        expect((await stat(outside)).mode & 0o777).toBe(0o444);
+        expect(await readFile(outside, 'utf-8')).toBe('not yours');
+        await expect(stat(join(dst, 'a.txt'))).rejects.toThrow();
+      });
+    }
+
+    it('never carries setuid / setgid / sticky over into the destination', async () => {
+      await put(src, 'tool', '#!/bin/sh\n');
+      await chmod(join(src, 'tool'), 0o6755);
+      const result = await new SyncExecutor().execute(
+        plan(copyAction('tool', 10)),
+        src,
+        dst,
+        'run-setid',
+      );
+      expect(result.errors).toEqual([]);
+      expect((await stat(join(dst, 'tool'))).mode & 0o7777).toBe(0o755);
+    });
+  },
+);
 
 // ── #103 ────────────────────────────────────────────────────────────────────
 // verifyAfterWrite compared the staged copy with the SCAN-time size, so a
