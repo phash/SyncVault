@@ -26,6 +26,8 @@ const ROW_WINDOW_SIZE = 100;
 function photoErrorText(err: unknown, t: (key: string) => string): string {
   if (err instanceof ServiceApiError) {
     if (err.code === 'PATH_POLICY') return t('photoSync.errorPathNotAllowed');
+    // Review 2026-11-12 #73: a relative path is not a missing grant.
+    if (err.code === 'PATH_RELATIVE') return t('photoSync.errorPathRelative');
     const text = err.body?.['error'];
     if (typeof text === 'string' && text !== '') return text;
   }
@@ -63,7 +65,13 @@ export function PhotoSyncPage(): React.JSX.Element {
     failed: number;
   } | null>(null);
 
-  const canScan = sourceDir.trim().length > 0 && pattern.trim().length > 0 && !scanning;
+  // Review 2026-11-12 #73: the destination is required — without it the plan
+  // held relative targets that the service resolved against its own folder.
+  const canScan =
+    sourceDir.trim().length > 0 &&
+    destDir.trim().length > 0 &&
+    pattern.trim().length > 0 &&
+    !scanning;
 
   const handleBrowseSource = useCallback(() => {
     window.syncvault.dialog
@@ -98,11 +106,7 @@ export function PhotoSyncPage(): React.JSX.Element {
     setPlan(null);
     setExecuteResult(null);
     try {
-      const result = await api.fetchPhotoSyncPlan(
-        sourceDir.trim(),
-        pattern.trim(),
-        destDir.trim() || undefined,
-      );
+      const result = await api.fetchPhotoSyncPlan(sourceDir.trim(), pattern.trim(), destDir.trim());
       setPlan(result);
       setActiveTab('moves');
       setVisibleRows(ROW_WINDOW_SIZE);

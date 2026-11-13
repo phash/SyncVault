@@ -79,7 +79,11 @@ describe('photo-routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/photo-sync/plan',
-        payload: { sourceDir: 'C:\\photos', pattern: '{year}/{month}/{filename}' },
+        payload: {
+          sourceDir: 'C:\\photos',
+          pattern: '{year}/{month}/{filename}',
+          destDir: 'D:\\sorted',
+        },
       });
 
       expect(res.statusCode).toBe(200);
@@ -88,7 +92,7 @@ describe('photo-routes', () => {
       expect(mockOrganize).toHaveBeenCalledWith(
         'C:\\photos',
         '{year}/{month}/{filename}',
-        undefined,
+        'D:\\sorted',
       );
     });
 
@@ -101,6 +105,21 @@ describe('photo-routes', () => {
       });
 
       expect(res.statusCode).toBe(400);
+    });
+
+    // Review 2026-11-12 #73: without a destination the plan held relative
+    // targets that /execute resolved against the process's working folder.
+    it('should return 400 when destDir is missing or blank', async () => {
+      const app = await buildApp();
+      for (const destDir of [undefined, '', '   ']) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/photo-sync/plan',
+          payload: { sourceDir: 'C:\\photos', pattern: '{year}/{filename}', destDir },
+        });
+        expect(res.statusCode).toBe(400);
+      }
+      expect(mockOrganize).not.toHaveBeenCalled();
     });
 
     it('should return 400 when pattern is missing', async () => {
@@ -121,7 +140,11 @@ describe('photo-routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/photo-sync/plan',
-        payload: { sourceDir: 'C:\\photos', pattern: '{year}/{month}/{filename}' },
+        payload: {
+          sourceDir: 'C:\\photos',
+          pattern: '{year}/{month}/{filename}',
+          destDir: 'D:\\sorted',
+        },
       });
 
       expect(res.statusCode).toBe(500);
@@ -140,7 +163,7 @@ describe('photo-routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/photo-sync/plan',
-        payload: { sourceDir: 'C:\\empty', pattern: '{year}/{filename}' },
+        payload: { sourceDir: 'C:\\empty', pattern: '{year}/{filename}', destDir: 'D:\\sorted' },
       });
 
       expect(res.statusCode).toBe(200);
@@ -203,7 +226,11 @@ describe('photo-routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/photo-sync/plan',
-        payload: { sourceDir: 'C:\\photos', pattern: '{year}/{month}/{filename}' },
+        payload: {
+          sourceDir: 'C:\\photos',
+          pattern: '{year}/{month}/{filename}',
+          destDir: 'D:\\sorted',
+        },
       });
 
       expect(res.statusCode).toBe(200);
@@ -221,7 +248,7 @@ describe('photo-routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/photo-sync/plan',
-        payload: { sourceDir: '/etc/passwd', pattern: '{year}/{filename}' },
+        payload: { sourceDir: '/etc/passwd', pattern: '{year}/{filename}', destDir: 'D:\\sorted' },
       });
 
       expect(res.statusCode).toBe(403);
@@ -256,6 +283,27 @@ describe('photo-routes', () => {
         payload: { moves },
       });
       expect(res.statusCode).toBe(400);
+    });
+
+    it('refuses a relative path with 400 PATH_RELATIVE and writes nothing (#73)', async () => {
+      const { existsSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const { tmpdir } = await import('node:os');
+      const app = await buildApp();
+      for (const move of [
+        { from: join(tmpdir(), 'a.jpg'), to: 'sv-photo-rel-2024/05/IMG.jpg' },
+        { from: 'IMG.jpg', to: join(tmpdir(), 'b.jpg') },
+      ]) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/photo-sync/execute',
+          payload: { moves: [move] },
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json()).toMatchObject({ code: 'PATH_RELATIVE' });
+      }
+      expect(mockResolveSafePath).not.toHaveBeenCalled();
+      expect(existsSync(join(process.cwd(), 'sv-photo-rel-2024'))).toBe(false);
     });
 
     it('rejects with 403 when any move path fails the allowlist', async () => {

@@ -669,7 +669,7 @@
     "sourceDirHint": "Absoluter Pfad zum Ordner mit Ihren Fotos.",
     "destDir": "Zielverzeichnis",
     "destDirPlaceholder": "z.B. D:\\Fotos\\Sortiert",
-    "destDirHint": "Wohin die organisierten Fotos verschoben werden. Leer lassen für relative Pfade.",
+    "destDirHint": "Wohin die organisierten Fotos kopiert werden – die Originale bleiben unverändert. Pflichtfeld.",
     "browse": "…",
     "pattern": "Zielmuster",
     "patternHint": "Platzhalter: {year}, {month}, {day}, {filename}. Beispiel: {year}/{month}/{filename}",
@@ -696,7 +696,8 @@
     "executeResult": "{{copied}} kopiert, {{skipped}} übersprungen, {{failed}} fehlgeschlagen von {{total}}",
     "failedReason": "Grund",
     "failedNotice": "{{count}} Foto(s) konnten nicht gelesen werden (z. B. gesperrt oder keine Berechtigung) und werden nicht organisiert.",
-    "errorPathNotAllowed": "SyncVault darf auf diesen Ordner nicht zugreifen – er ist noch nicht freigegeben. Bitte den Ordner unter dem Feld freigeben (oder unter Einstellungen › Ordner & Zugriff) und erneut versuchen."
+    "errorPathNotAllowed": "SyncVault darf auf diesen Ordner nicht zugreifen – er ist noch nicht freigegeben. Bitte den Ordner unter dem Feld freigeben (oder unter Einstellungen › Ordner & Zugriff) und erneut versuchen.",
+    "errorPathRelative": "Bitte Quell- und Zielordner mit vollständigem Pfad angeben (z. B. D:\\Fotos) – am einfachsten über die Schaltfläche „…“ neben dem Feld."
   },
   "update": {
     "title": "Updates",

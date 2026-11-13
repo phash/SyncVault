@@ -85,6 +85,12 @@ function createErrorFetch(message: string) {
   );
 }
 
+/** Source and destination are both required to scan (review 2026-11-12 #73). */
+function fillForm(source: string, dest = 'D:\\Sorted'): void {
+  fireEvent.change(screen.getByTestId('photo-source-input'), { target: { value: source } });
+  fireEvent.change(screen.getByTestId('photo-dest-input'), { target: { value: dest } });
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -130,12 +136,37 @@ describe('PhotoSyncPage', () => {
     expect(screen.getByTestId('photo-dest-browse')).toBeInTheDocument();
   });
 
-  it('should enable the scan button when source dir is filled', () => {
+  // Review 2026-11-12 #73: without a destination the plan held relative
+  // targets, and "Organisieren" then failed with a false "not granted".
+  it('keeps the scan button disabled until a destination is given', () => {
     render(<PhotoSyncPage />, { wrapper: Wrapper });
     fireEvent.change(screen.getByTestId('photo-source-input'), {
       target: { value: 'C:\\Photos' },
     });
+    expect(screen.getByTestId('scan-button')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('photo-dest-input'), { target: { value: '   ' } });
+    expect(screen.getByTestId('scan-button')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('photo-dest-input'), {
+      target: { value: 'D:\\Sorted' },
+    });
     expect(screen.getByTestId('scan-button')).not.toBeDisabled();
+  });
+
+  it('says plainly that a relative path is refused (PATH_RELATIVE)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        text: () => Promise.resolve('{"error":"Relative path","code":"PATH_RELATIVE"}'),
+      }),
+    );
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fillForm('Fotos', 'Sortiert');
+    fireEvent.click(screen.getByTestId('scan-button'));
+    const box = await screen.findByTestId('error-message');
+    expect(box).toHaveTextContent(/vollständigem Pfad/i);
+    expect(box.textContent).not.toContain('Relative path');
   });
 
   it('should set sourceDir from directory dialog on browse click', async () => {
@@ -194,9 +225,7 @@ describe('PhotoSyncPage', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Photos' },
-    });
+    fillForm('C:\\Photos');
     fireEvent.click(screen.getByTestId('scan-button'));
 
     await waitFor(() => {
@@ -211,9 +240,7 @@ describe('PhotoSyncPage', () => {
     vi.stubGlobal('fetch', createPlanFetch());
 
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Photos' },
-    });
+    fillForm('C:\\Photos');
     fireEvent.click(screen.getByTestId('scan-button'));
 
     await waitFor(() => {
@@ -229,9 +256,7 @@ describe('PhotoSyncPage', () => {
     vi.stubGlobal('fetch', createErrorFetch('Permission denied'));
 
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Photos' },
-    });
+    fillForm('C:\\Photos');
     fireEvent.click(screen.getByTestId('scan-button'));
 
     await waitFor(() => {
@@ -245,9 +270,7 @@ describe('PhotoSyncPage', () => {
     vi.stubGlobal('fetch', createPlanFetch());
 
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Photos' },
-    });
+    fillForm('C:\\Photos');
     fireEvent.click(screen.getByTestId('scan-button'));
 
     await waitFor(() => {
@@ -263,9 +286,7 @@ describe('PhotoSyncPage', () => {
     vi.stubGlobal('fetch', createPlanFetch());
 
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Photos' },
-    });
+    fillForm('C:\\Photos');
     fireEvent.click(screen.getByTestId('scan-button'));
 
     await waitFor(() => {
@@ -290,9 +311,7 @@ describe('PhotoSyncPage', () => {
     );
 
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Photos' },
-    });
+    fillForm('C:\\Photos');
     fireEvent.click(screen.getByTestId('scan-button'));
 
     expect(await screen.findByTestId('photo-failed-notice')).toHaveTextContent('1');
@@ -305,9 +324,7 @@ describe('PhotoSyncPage', () => {
   it('hides the failed tab when every photo could be read', async () => {
     vi.stubGlobal('fetch', createPlanFetch());
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Photos' },
-    });
+    fillForm('C:\\Photos');
     fireEvent.click(screen.getByTestId('scan-button'));
     await screen.findByTestId('tab-noExif');
     expect(screen.queryByTestId('tab-failed')).toBeNull();
@@ -318,9 +335,7 @@ describe('PhotoSyncPage', () => {
     vi.stubGlobal('fetch', createPlanFetch(emptyPlan));
 
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Empty' },
-    });
+    fillForm('C:\\Empty');
     fireEvent.click(screen.getByTestId('scan-button'));
 
     await waitFor(() => {
@@ -337,9 +352,7 @@ describe('PhotoSyncPage', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     render(<PhotoSyncPage />, { wrapper: Wrapper });
-    fireEvent.change(screen.getByTestId('photo-source-input'), {
-      target: { value: 'C:\\Photos' },
-    });
+    fillForm('C:\\Photos');
     fireEvent.keyDown(screen.getByTestId('photo-source-input'), { key: 'Enter' });
 
     await waitFor(() => {
@@ -363,9 +376,7 @@ describe('PhotoSyncPage', () => {
     it('explains a refused folder instead of printing the response body', async () => {
       vi.stubGlobal('fetch', refusedFetch());
       render(<PhotoSyncPage />, { wrapper: Wrapper });
-      fireEvent.change(screen.getByTestId('photo-source-input'), {
-        target: { value: 'E:\\Fotos' },
-      });
+      fillForm('E:\\Fotos');
       fireEvent.click(screen.getByTestId('scan-button'));
       const box = await screen.findByTestId('error-message');
       expect(box).toHaveTextContent(/nicht freigegeben/i);

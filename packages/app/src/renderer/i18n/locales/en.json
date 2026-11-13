@@ -669,7 +669,7 @@
     "sourceDirHint": "Absolute path to the folder containing your photos.",
     "destDir": "Destination Directory",
     "destDirPlaceholder": "e.g. D:\\Photos\\Sorted",
-    "destDirHint": "Where organized photos will be moved to. Leave empty for relative paths.",
+    "destDirHint": "Where the organized photos are copied to – the originals stay untouched. Required.",
     "browse": "…",
     "pattern": "Destination Pattern",
     "patternHint": "Placeholders: {year}, {month}, {day}, {filename}. Example: {year}/{month}/{filename}",
@@ -696,7 +696,8 @@
     "executeResult": "{{copied}} copied, {{skipped}} skipped, {{failed}} failed of {{total}}",
     "failedReason": "Reason",
     "failedNotice": "{{count}} photo(s) could not be read (e.g. locked or no permission) and will not be organized.",
-    "errorPathNotAllowed": "SyncVault may not access this folder – it has not been allowed yet. Please allow the folder below the field (or in Settings › Folders & access) and try again."
+    "errorPathNotAllowed": "SyncVault may not access this folder – it has not been allowed yet. Please allow the folder below the field (or in Settings › Folders & access) and try again.",
+    "errorPathRelative": "Please enter the source and destination folders as full paths (e.g. D:\\Photos) – the easiest way is the “…” button next to the field."
   },
   "update": {
     "title": "Updates",

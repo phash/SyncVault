@@ -436,7 +436,7 @@ export interface ServiceApi {
   fetchPhotoSyncPlan: (
     sourceDir: string,
     pattern: string,
-    destDir?: string,
+    destDir: string,
   ) => Promise<OrganizePlan>;
   /**
    * FS2 (audit v0.4.2): apply a previously-computed OrganizePlan on disk.
@@ -855,10 +855,10 @@ export function useServiceApi(): ServiceApi {
   // -- Photo Sync -----------------------------------------------------------
 
   const fetchPhotoSyncPlan = useCallback(
-    (sourceDir: string, pattern: string, destDir?: string): Promise<OrganizePlan> => {
+    (sourceDir: string, pattern: string, destDir: string): Promise<OrganizePlan> => {
       return request<OrganizePlan>('/api/photo-sync/plan', {
         method: 'POST',
-        body: JSON.stringify({ sourceDir, pattern, ...(destDir ? { destDir } : {}) }),
+        body: JSON.stringify({ sourceDir, pattern, destDir }),
       });
     },
     [],

@@ -669,7 +669,7 @@
     "sourceDirHint": "Percorso assoluto della cartella contenente le foto.",
     "destDir": "Directory di destinazione",
     "destDirPlaceholder": "es. D:\\Photos\\Sorted",
-    "destDirHint": "Dove verranno spostate le foto organizzate. Lasciare vuoto per percorsi relativi.",
+    "destDirHint": "Dove vengono copiate le foto organizzate: gli originali restano invariati. Obbligatorio.",
     "browse": "…",
     "pattern": "Pattern di destinazione",
     "patternHint": "Segnaposto: {year}, {month}, {day}, {filename}. Esempio: {year}/{month}/{filename}",
@@ -696,7 +696,8 @@
     "executeResult": "{{copied}} copiati, {{skipped}} saltati, {{failed}} falliti su {{total}}",
     "failedReason": "Motivo",
     "failedNotice": "{{count}} foto non sono leggibili (ad es. bloccate o senza autorizzazione) e non verranno organizzate.",
-    "errorPathNotAllowed": "SyncVault non può accedere a questa cartella: non è ancora autorizzata. Autorizza la cartella sotto il campo (o in Impostazioni › Cartelle e accessi) e riprova."
+    "errorPathNotAllowed": "SyncVault non può accedere a questa cartella: non è ancora autorizzata. Autorizza la cartella sotto il campo (o in Impostazioni › Cartelle e accessi) e riprova.",
+    "errorPathRelative": "Indica la cartella di origine e di destinazione con il percorso completo (es. D:\\Foto): il modo più semplice è il pulsante “…” accanto al campo."
   },
   "update": {
     "title": "Aggiornamenti",

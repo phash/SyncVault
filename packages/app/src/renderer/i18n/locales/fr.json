@@ -669,7 +669,7 @@
     "sourceDirHint": "Chemin absolu vers le dossier contenant vos photos.",
     "destDir": "Répertoire de destination",
     "destDirPlaceholder": "ex. D:\\Photos\\Triees",
-    "destDirHint": "Où les photos organisées seront déplacées. Laissez vide pour des chemins relatifs.",
+    "destDirHint": "Où les photos organisées sont copiées – les originaux restent intacts. Obligatoire.",
     "browse": "…",
     "pattern": "Modèle de destination",
     "patternHint": "Espaces réservés : {year}, {month}, {day}, {filename}. Exemple : {year}/{month}/{filename}",
@@ -696,7 +696,8 @@
     "executeResult": "{{copied}} copié(s), {{skipped}} ignoré(s), {{failed}} échoué(s) sur {{total}}",
     "failedReason": "Raison",
     "failedNotice": "{{count}} photo(s) n’ont pas pu être lues (p. ex. verrouillées ou sans autorisation) et ne seront pas classées.",
-    "errorPathNotAllowed": "SyncVault ne peut pas accéder à ce dossier – il n’est pas encore autorisé. Autorisez le dossier sous le champ (ou dans Paramètres › Dossiers et accès) et réessayez."
+    "errorPathNotAllowed": "SyncVault ne peut pas accéder à ce dossier – il n’est pas encore autorisé. Autorisez le dossier sous le champ (ou dans Paramètres › Dossiers et accès) et réessayez.",
+    "errorPathRelative": "Indiquez les dossiers source et destination avec leur chemin complet (ex. D:\\Photos) – le plus simple est le bouton « … » à côté du champ."
   },
   "update": {
     "title": "Mises à jour",

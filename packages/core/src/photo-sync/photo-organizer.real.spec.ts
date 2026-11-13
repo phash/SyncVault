@@ -47,7 +47,7 @@ describe('PhotoOrganizer (real filesystem, CORE-23)', () => {
     fs.writeFileSync(path.join(src, 'b', 'img.JPG'), 'two');
     const organizer = new PhotoOrganizer({ exifReader: DATED, platform: 'win32' });
 
-    const plan = await organizer.organize(src, '{year}/{filename}');
+    const plan = await organizer.organize(src, '{year}/{filename}', dest);
 
     const keys = plan.moves.map((m) => m.to.toLowerCase());
     expect(new Set(keys).size).toBe(2);

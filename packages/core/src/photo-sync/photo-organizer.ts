@@ -4,9 +4,10 @@
 
 import { readdir, lstat } from 'node:fs/promises';
 import { createReadStream, type Dirent } from 'node:fs';
-import { join, extname, posix } from 'node:path';
+import { join, extname, isAbsolute, posix } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ExifReader, type ExifData } from './exif-reader.js';
+import { PhotoSyncError } from '../models/errors.js';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -95,10 +96,17 @@ export class PhotoOrganizer {
    *
    * @param sourceDir  - Absolute path to the source directory.
    * @param pattern    - Destination pattern, e.g. `"{year}/{month}/{filename}"`.
+   * @param destDir    - Absolute destination folder; every planned target lies below it.
    * @returns An {@link OrganizePlan} describing the proposed moves, duplicates,
    *   and files without EXIF dates.
    */
-  async organize(sourceDir: string, pattern: string, destDir?: string): Promise<OrganizePlan> {
+  async organize(sourceDir: string, pattern: string, destDir: string): Promise<OrganizePlan> {
+    // Review 2026-11-12 #73: without an absolute destination the plan held
+    // relative targets, which /execute resolved against the process's
+    // working folder (System32 for the service) — never what the user meant.
+    if (!destDir || !isAbsolute(destDir)) {
+      throw new PhotoSyncError('organize', 'An absolute destination folder is required');
+    }
     const moves: MoveEntry[] = [];
     const duplicates: DuplicateEntry[] = [];
     const noExif: string[] = [];
@@ -186,7 +194,7 @@ export class PhotoOrganizer {
         duplicates.push({ file: filePath, existingFile: target.existing });
         continue;
       }
-      const destination = destDir ? join(destDir, target.rel) : target.rel;
+      const destination = join(destDir, target.rel);
 
       moves.push({ from: filePath, to: destination });
     }
@@ -279,7 +287,7 @@ export class PhotoOrganizer {
     relPath: string,
     fileHash: string,
     assigned: Set<string>,
-    destDir: string | undefined,
+    destDir: string,
   ): Promise<{ kind: 'move'; rel: string } | { kind: 'duplicate'; existing: string }> {
     const norm = (p: string): string => p.replace(/\\/g, '/');
     const key = (p: string): string => (this.foldCase ? norm(p).toLowerCase() : norm(p));
@@ -295,7 +303,6 @@ export class PhotoOrganizer {
     // overwriting anyway.
     const probe = async (p: string): Promise<'free' | 'taken' | 'same'> => {
       if (assigned.has(key(p))) return 'taken';
-      if (destDir === undefined) return 'free';
       const target = join(destDir, p);
       let isFile: boolean;
       try {
@@ -318,7 +325,7 @@ export class PhotoOrganizer {
     for (let counter = 0; ; counter++) {
       const candidate = counter === 0 ? relPath : `${base}-${counter}${ext}`;
       const state = await probe(candidate);
-      if (state === 'same') return { kind: 'duplicate', existing: join(destDir!, candidate) };
+      if (state === 'same') return { kind: 'duplicate', existing: join(destDir, candidate) };
       if (state === 'free') {
         assigned.add(key(candidate));
         return { kind: 'move', rel: candidate };

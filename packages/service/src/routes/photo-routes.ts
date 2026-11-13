@@ -20,7 +20,9 @@ import {
 const PlanBodySchema = z.object({
   sourceDir: z.string().min(1),
   pattern: z.string().min(1),
-  destDir: z.string().optional(),
+  // Review 2026-11-12 #73: required. Without it the plan held relative
+  // targets that /execute resolved against the process's working folder.
+  destDir: z.string().trim().min(1),
 });
 
 // FS2 (audit v0.4.2): execute a previously-computed OrganizePlan on disk.
@@ -67,10 +69,10 @@ export default function photoRoutes(app: FastifyInstance): void {
     // raw strings and then handing the raw strings to the organizer let a
     // link swapped in between point the scan somewhere the policy never saw.
     let safeSource: string;
-    let safeDest: string | undefined;
+    let safeDest: string;
     try {
       safeSource = resolveSafePath(sourceDir, { allowedRoots });
-      safeDest = destDir ? resolveSafePath(destDir, { allowedRoots }) : undefined;
+      safeDest = resolveSafePath(destDir, { allowedRoots });
     } catch (err) {
       // PHOTO-PLAN-PATH-LEAK: the policy message embeds the attempted path;
       // keep it server-side and return only a generic code, matching the
@@ -114,6 +116,14 @@ export default function photoRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
       }
       const { moves, overwrite } = parsed.data;
+
+      // Review 2026-11-12 #73: a relative path would be resolved against the
+      // process's working folder (System32 for the service) — refuse it
+      // before anything is checked or written, with its own code so the UI
+      // does not tell the user to grant a folder.
+      if (moves.some(({ from, to }) => !path.isAbsolute(from) || !path.isAbsolute(to))) {
+        return reply.status(400).send({ error: 'Relative path', code: 'PATH_RELATIVE' });
+      }
 
       const allowedRoots = resolveAllowedRootsForSync(
         app.repos.settings.get('file_path_allowed_roots'),
