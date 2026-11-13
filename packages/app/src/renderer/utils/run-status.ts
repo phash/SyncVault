@@ -11,21 +11,21 @@ import { RunStatus } from '@syncvault/core';
 export function runStatusIcon(status: RunStatus): string {
   switch (status) {
     case RunStatus.Running:
-      return '▶';
+      return '\u25B6';
     case RunStatus.Success:
-      return '✓';
+      return '\u2713';
     case RunStatus.Warning:
-      return '⚠';
+      return '\u26A0';
     case RunStatus.Error:
-      return '✗';
+      return '\u2717';
     case RunStatus.Cancelled:
-      return '—';
+      return '\u2014';
     case RunStatus.Skipped:
-      return '↷';
+      return '\u21B7';
     case RunStatus.Paused:
-      return '⏸';
+      return '\u23F8';
     default:
-      return '○';
+      return '\u25CB';
   }
 }
 
