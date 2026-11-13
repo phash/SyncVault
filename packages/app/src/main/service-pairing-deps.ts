@@ -299,6 +299,18 @@ export async function grantServiceAccess(folders: readonly string[]): Promise<nu
  * after a lost connection the token is released again only on `verified`,
  * and a withheld token ends the scan instead of going on to the next folder.
  */
+/**
+ * Only a scan that ran to completion has an answer: a withheld token ends it
+ * with this error, and the callers (`.catch`) keep the list they have — a
+ * partial (or empty) one would clear or shrink the notice.
+ */
+export class FolderScanWithheldError extends Error {
+  constructor() {
+    super('The folder scan stopped: the service token was withheld');
+    this.name = 'FolderScanWithheldError';
+  }
+}
+
 export async function findUnreachableAfterConnect(baseUrl: string): Promise<string[]> {
   if (process.platform !== 'win32') return [];
   const service = await import('@syncvault/service/client');
@@ -311,7 +323,7 @@ export async function findUnreachableAfterConnect(baseUrl: string): Promise<stri
     }
     return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   };
-  return findUnreachableJobFolders({
+  const found = await findUnreachableJobFolders({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
     shouldContinue: () => !withheld,
     getJson: async (p) => {
@@ -351,6 +363,8 @@ export async function findUnreachableAfterConnect(baseUrl: string): Promise<stri
       }
     },
   });
+  if (withheld) throw new FolderScanWithheldError();
+  return found;
 }
 
 /**

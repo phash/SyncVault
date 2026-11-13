@@ -217,9 +217,13 @@ describe('findUnreachableAfterConnect', () => {
       });
       vi.stubGlobal('fetch', fetchMock);
       try {
-        const left = await findUnreachableAfterConnect('http://127.0.0.1:7432');
+        // Review of fix run 4: a partial list (empty when /api/jobs was
+        // already withheld) replaced the correct earlier one. An aborted
+        // scan rejects; the callers keep the list they have.
+        await expect(findUnreachableAfterConnect('http://127.0.0.1:7432')).rejects.toThrow(
+          /withheld/,
+        );
         expect(sentAfterLoss).toEqual([]);
-        expect(left).toEqual(['D:\\A']);
         expect(fetchMock).toHaveBeenCalledTimes(3);
       } finally {
         folders.list = ['D:\\Daten'];
