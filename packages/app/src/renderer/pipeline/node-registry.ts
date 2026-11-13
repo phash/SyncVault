@@ -520,7 +520,9 @@ export const RELEVANCE_MAP: Record<string, Record<string, number>> = {
   },
   'copy-action': { 'local-dest': 1.0 },
   'move-action': { 'local-dest': 1.0 },
-  'pack-action': { 'copy-action': 0.9, 'local-dest': 0.8 },
+  // Review 2026-11-12 #11: Packen writes into the destination right after
+  // it — Packen → Kopieren left no archive, so it is no longer suggested.
+  'pack-action': { 'local-dest': 1.0 },
   'wait-action': { 'copy-action': 0.8, 'move-action': 0.7 },
   'delete-action': {}, // terminal — no successors
   'delete-condition-action': {}, // terminal — no successors

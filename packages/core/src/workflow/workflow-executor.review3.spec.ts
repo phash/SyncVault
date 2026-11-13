@@ -146,3 +146,122 @@ describe('delete-condition step (review 2026-11-12 #6, owner decision R3 #6)', (
     expect(logs.some((l) => l.level === 'warn' && /no copy/.test(l.message))).toBe(true);
   });
 });
+
+// ── #11: a writing step without its destination right after it ───────────
+describe('copy / move / pack need the destination right after them (review 2026-11-12 #11)', () => {
+  let dest: string;
+  beforeEach(() => {
+    dest = join(tempDir, 'dest');
+  });
+
+  it.each([
+    ['pack', { format: 'zip', outputName: 'archiv' }],
+    ['move', {}],
+    ['copy', {}],
+  ] as const)('%s → filter → destination fails loudly and writes nothing', async (type, cfg) => {
+    await aged('a.txt', 1);
+    await aged('b.tmp', 1);
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('w-1', type, cfg),
+        step('filter-1', 'filter', { exclude: '*.tmp' }),
+        step('dest-1', 'destination', { path: dest }),
+      ],
+      edges: chain('source-1', 'w-1', 'filter-1', 'dest-1'),
+    });
+    const executor = new WorkflowExecutor();
+    const codes: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => {
+      if (e.code !== undefined) codes.push(e.code);
+    });
+
+    const result = await executor.execute(wf, 'run-1');
+
+    expect(result.success).toBe(false);
+    expect(result.stepResults.find((r) => r.stepId === 'w-1')?.success).toBe(false);
+    expect(codes).toContain('STEP_NO_DESTINATION');
+    expect(existsSync(dest) ? treeOf(dest) : []).toEqual([]);
+    expect(treeOf(src)).toEqual(['a.txt', 'b.tmp']);
+  });
+
+  it('pack → destination still writes the archive', async () => {
+    await aged('a.txt', 1);
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('p-1', 'pack', { format: 'zip', outputName: 'archiv' }),
+        step('dest-1', 'destination', { path: dest }),
+      ],
+      edges: chain('source-1', 'p-1', 'dest-1'),
+    });
+    const result = await new WorkflowExecutor().execute(wf, 'run-1');
+    expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
+    expect(treeOf(dest)).toEqual(['archiv.zip']);
+  });
+
+  it('pack reads its own destDir and archiveName, which the schema accepts', async () => {
+    await aged('a.txt', 1);
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('p-1', 'pack', { format: 'zip', destDir: dest, archiveName: 'x' }),
+      ],
+      edges: chain('source-1', 'p-1'),
+    });
+    const result = await new WorkflowExecutor().execute(wf, 'run-1');
+    expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
+    expect(treeOf(dest)).toEqual(['x.zip']);
+  });
+});
+
+// ── #69: a delete after a step that wrote files ───────────────────────────
+describe('a delete never receives what a step before it just wrote (review 2026-11-12 #69)', () => {
+  let dest: string;
+  beforeEach(() => {
+    dest = join(tempDir, 'dest');
+  });
+
+  it.each([
+    ['delete', {}],
+    ['delete-condition', { nameRegex: '.' }],
+  ] as const)('pack → %s keeps the archive and fails the step', async (type, cfg) => {
+    await aged('a.txt', 1);
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('p-1', 'pack', { format: 'zip', outputName: 'archiv', destDir: dest }),
+        step('del-1', type, cfg),
+      ],
+      edges: chain('source-1', 'p-1', 'del-1'),
+    });
+    const executor = new WorkflowExecutor();
+    const codes: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => {
+      if (e.code !== undefined) codes.push(e.code);
+    });
+
+    const result = await executor.execute(wf, 'run-1');
+
+    expect(result.success).toBe(false);
+    expect(codes).toContain('DELETE_STEP_OUTPUT');
+    expect(treeOf(dest)).toEqual(['archiv.zip']);
+    expect(treeOf(src)).toEqual(['a.txt']);
+  });
+
+  it('copy → destination → … a delete fed by the copy keeps the copies', async () => {
+    await aged('a.txt', 1);
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('c-1', 'copy', { destPath: dest }),
+        step('filter-1', 'filter', {}),
+        step('del-1', 'delete', {}),
+      ],
+      edges: chain('source-1', 'c-1', 'filter-1', 'del-1'),
+    });
+    const result = await new WorkflowExecutor().execute(wf, 'run-1');
+    expect(result.success).toBe(false);
+    expect(treeOf(dest)).toEqual(['a.txt']);
+  });
+});

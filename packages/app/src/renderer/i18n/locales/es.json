@@ -882,7 +882,7 @@
       "moveAction": "Mover",
       "moveActionDesc": "Mover archivos a una carpeta de destino.",
       "deleteAction": "Eliminar",
-      "deleteActionDesc": "Eliminar todos los archivos de la canalización.",
+      "deleteActionDesc": "Elimina los archivos que entrega el paso anterior. Justo después de un origen, son los archivos de origen.",
       "deleteConditionAction": "Eliminación condicional",
       "deleteConditionActionDesc": "Elimina los archivos del paso anterior que cumplen TODAS las condiciones rellenadas. Los campos vacíos y el 0 se ignoran. Los archivos eliminados se pueden recuperar en «Deshacer / Restaurar».",
       "packAction": "Empaquetar",
@@ -983,6 +983,8 @@
       "unconfigured": "Algunos nodos no están configurados.",
       "disconnected": "Algunos nodos no están conectados.",
       "cycle": "Las conexiones forman un bucle. Quita una conexión.",
+      "needsDestination": "Copiar, Mover y Comprimir necesitan un destino justo después. Conecta el destino directamente a este paso (sin filtro ni espera en medio).",
+      "deletesOutput": "Este paso de eliminación borraría lo que un paso anterior acaba de crear (copias, archivo comprimido o copia de seguridad). Conecta la eliminación directamente al origen, o usa «Mover» para limpiar después de copiar.",
       "isolatedGraph": "Algunos nodos forman subgrafos aislados que no son accesibles desde ningún origen.",
       "panelLabel": "Errores en la canalización",
       "focusNode": "Mostrar nodo"

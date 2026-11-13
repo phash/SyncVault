@@ -21,6 +21,9 @@ describe('saveErrorKey', () => {
     [{ code: 'BACKUP_DEST_INSIDE_SOURCE' }, 'simpleJob.error.destInsideSource'],
     [{ code: 'COPY_DEST_INSIDE_SOURCE' }, 'simpleJob.error.copyDestInsideSource'],
     [{ code: 'WORKFLOW_CYCLE' }, 'pipeline.errorCycle'],
+    // Review 2026-11-12 #11 / #69.
+    [{ code: 'STEP_NO_DESTINATION' }, 'pipeline.validation.needsDestination'],
+    [{ code: 'DELETE_STEP_OUTPUT' }, 'pipeline.validation.deletesOutput'],
     [{ code: 'adapter-not-wired' }, 'pipeline.errorAdapterNotWired'],
     // Review 2026-11-12 #0: a folder on a drive that does not reply.
     [{ code: 'root-unreachable', field: 'destination' }, 'simpleJob.error.driveUnreachable'],

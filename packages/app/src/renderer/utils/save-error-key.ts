@@ -36,6 +36,9 @@ export function saveErrorKey(err: unknown, fallbackKey: string): string {
   if (err.code === 'BACKUP_DEST_INSIDE_SOURCE') return 'simpleJob.error.destInsideSource';
   if (err.code === 'COPY_DEST_INSIDE_SOURCE') return 'simpleJob.error.copyDestInsideSource';
   if (err.code === 'WORKFLOW_CYCLE') return 'pipeline.errorCycle';
+  // Review 2026-11-12 #11 / #69: the service's copy of the editor's checks.
+  if (err.code === 'STEP_NO_DESTINATION') return 'pipeline.validation.needsDestination';
+  if (err.code === 'DELETE_STEP_OUTPUT') return 'pipeline.validation.deletesOutput';
   if (err.code === 'adapter-not-wired') return 'pipeline.errorAdapterNotWired';
   // Review 2026-11-12 #0: a folder on a drive that does not reply.
   if (err.code === 'root-unreachable') return 'simpleJob.error.driveUnreachable';

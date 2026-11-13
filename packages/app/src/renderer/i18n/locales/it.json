@@ -882,7 +882,7 @@
       "moveAction": "Sposta",
       "moveActionDesc": "Sposta i file in una cartella di destinazione.",
       "deleteAction": "Elimina",
-      "deleteActionDesc": "Elimina tutti i file nella pipeline.",
+      "deleteActionDesc": "Elimina i file forniti dal passaggio precedente. Subito dopo un’origine, sono i file di origine.",
       "deleteConditionAction": "Eliminazione condizionale",
       "deleteConditionActionDesc": "Elimina i file del passaggio precedente che soddisfano TUTTE le condizioni compilate. I campi vuoti e 0 vengono ignorati. I file eliminati si possono recuperare in “Annulla / Ripristina”.",
       "packAction": "Comprimi",
@@ -983,6 +983,8 @@
       "unconfigured": "Alcuni nodi non sono configurati.",
       "disconnected": "Alcuni nodi non sono connessi.",
       "cycle": "I collegamenti formano un ciclo. Rimuovi un collegamento.",
+      "needsDestination": "Copia, Sposta e Comprimi hanno bisogno di una destinazione subito dopo. Collega la destinazione direttamente a questo passaggio (senza filtro o attesa in mezzo).",
+      "deletesOutput": "Questo passaggio di eliminazione eliminerebbe ciò che un passaggio precedente ha appena creato (copie, archivio o backup). Collega l’eliminazione direttamente all’origine, oppure usa “Sposta” per fare pulizia dopo la copia.",
       "isolatedGraph": "Alcuni nodi formano sottografi isolati non raggiungibili da alcuna origine.",
       "panelLabel": "Errori nella pipeline",
       "focusNode": "Mostra nodo"

@@ -13,6 +13,7 @@ import {
   VALID_WORKFLOW_STEP_TYPES,
   findNestedBackupPaths,
   findWorkflowCycle,
+  findWorkflowShapeProblem,
   resolveAllowedRootsForSync,
 } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
@@ -220,6 +221,19 @@ function workflowGraphProblem(
         code: 'BACKUP_DEST_INSIDE_SOURCE',
       };
     }
+  }
+
+  // Review 2026-11-12 #11 / #69: a copy / move / pack step without its
+  // destination right after it, or a delete fed by a step's own output.
+  const shape = findWorkflowShapeProblem(steps, edges);
+  if (shape !== null) {
+    return {
+      error:
+        shape.code === 'STEP_NO_DESTINATION'
+          ? `Step "${shape.stepId}" needs a destination connected directly after it`
+          : `Step "${shape.stepId}" would delete files an earlier step just wrote`,
+      code: shape.code,
+    };
   }
 
   for (const st of steps) {

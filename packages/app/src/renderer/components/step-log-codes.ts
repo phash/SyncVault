@@ -100,6 +100,10 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // would copy the previous output again one level deeper. Refused, nothing
   // written; the saved layout has to change.
   COPY_DEST_INSIDE_SOURCE: 'simpleJob.error.copyDestInsideSource',
+  // Review 2026-11-12 #11 / #69: a saved graph the editor now refuses —
+  // the same sentence as the editor's own check.
+  STEP_NO_DESTINATION: 'pipeline.validation.needsDestination',
+  DELETE_STEP_OUTPUT: 'pipeline.validation.deletesOutput',
   // Cancelled (or the time limit hit) in a non-Sicherung step.
   WORKFLOW_ABORTED: 'simpleJob.error.workflowAborted',
   // A stored workflow whose connections loop back on themselves.

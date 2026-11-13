@@ -882,7 +882,7 @@
       "moveAction": "Verschieben",
       "moveActionDesc": "Dateien in einen Zielordner verschieben.",
       "deleteAction": "Löschen",
-      "deleteActionDesc": "Alle Dateien in der Pipeline löschen.",
+      "deleteActionDesc": "Löscht die Dateien, die der vorherige Schritt liefert. Direkt nach einer Quelle sind das die Quelldateien.",
       "deleteConditionAction": "Bedingtes Löschen",
       "deleteConditionActionDesc": "Löscht die Dateien aus dem vorherigen Schritt, die ALLE ausgefüllten Bedingungen erfüllen. Leere Felder und 0 werden ignoriert. Gelöschte Dateien lassen sich unter „Wiederherstellen“ zurückholen.",
       "packAction": "Packen",
@@ -983,6 +983,8 @@
       "unconfigured": "Einige Knoten sind nicht konfiguriert.",
       "disconnected": "Einige Knoten sind nicht verbunden.",
       "cycle": "Die Verbindungen bilden eine Schleife. Bitte eine Verbindung entfernen.",
+      "needsDestination": "Kopieren, Verschieben und Packen brauchen direkt danach ein Ziel. Bitte das Ziel direkt an diesen Schritt anschließen (ohne Filter oder Warten dazwischen).",
+      "deletesOutput": "Dieser Löschschritt würde löschen, was ein Schritt davor gerade erstellt hat (Kopien, Archiv oder Sicherung). Bitte den Löschschritt direkt an die Quelle anschließen – oder zum Aufräumen nach dem Kopieren „Verschieben“ verwenden.",
       "isolatedGraph": "Einige Knoten bilden isolierte Teilgraphen, die von keiner Quelle erreichbar sind.",
       "panelLabel": "Fehler in der Pipeline",
       "focusNode": "Knoten anzeigen"

@@ -315,3 +315,36 @@ export class WorkflowAbortedError extends SyncVaultError {
     this.name = 'WorkflowAbortedError';
   }
 }
+
+/**
+ * Review 2026-11-12 #11: a copy / move / pack step with no destination
+ * connected directly after it (see `stepLacksDestination`). It used to hand
+ * its inputs on unchanged — the run went green without the archive or the
+ * move. Never retried: the saved graph has to change.
+ */
+export class StepNoDestinationError extends SyncVaultError {
+  constructor(stepId: string, stepType: string) {
+    super(
+      `Step "${stepId}" (${stepType}) has no destination connected directly after it; nothing was written`,
+      'STEP_NO_DESTINATION',
+      { stepId, stepType },
+    );
+    this.name = 'StepNoDestinationError';
+  }
+}
+
+/**
+ * Review 2026-11-12 #69: a delete / delete-condition step that would receive
+ * the output of a copy, move, pack, backup or destination step upstream — the
+ * fresh copies or the archive just made. Refused before the first deletion.
+ */
+export class DeleteStepOutputError extends SyncVaultError {
+  constructor(stepId: string, producerId: string) {
+    super(
+      `Step "${stepId}" would delete the files step "${producerId}" just wrote; nothing was deleted`,
+      'DELETE_STEP_OUTPUT',
+      { stepId, producerId },
+    );
+    this.name = 'DeleteStepOutputError';
+  }
+}

@@ -50,7 +50,13 @@ import {
   resolveSafeWritePath,
 } from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
-import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
+import {
+  SyncVaultError,
+  WorkflowAbortedError,
+  StepNoDestinationError,
+  DeleteStepOutputError,
+} from '../models/errors.js';
+import { deleteFedByStepOutput } from '../models/workflow-schemas.js';
 import { isAccessProbeName, isExecutorTempName } from '../sync-engine/temp-files.js';
 import {
   copyFileNoFollow,
@@ -134,6 +140,9 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'WORKFLOW_ABORTED',
   // The step is missing destDir / nameTemplate — a saved-config problem.
   'BACKUP_CONFIG_INCOMPLETE',
+  // Review 2026-11-12 #11 / #69: the saved graph is wrong; a retry is too.
+  'STEP_NO_DESTINATION',
+  'DELETE_STEP_OUTPUT',
   // A copy / move / destination target inside its own source. The layout is
   // the saved configuration; a retry would hit the same folders.
   'COPY_DEST_INSIDE_SOURCE',
@@ -1615,8 +1624,11 @@ export class WorkflowExecutor extends EventEmitter {
    * for backward compatibility with older workflows.
    */
   private resolveDestPath(step: WorkflowStep, workflow: Workflow): string {
-    // 1. Check step's own config (legacy / migration)
-    const own = cfgStr(step.config['destPath']);
+    // 1. Check step's own config (legacy / migration). A pack step's schema
+    // field is `destDir` (review 2026-11-12 #11: it was accepted, never read).
+    const own =
+      cfgStr(step.config['destPath']) ||
+      (step.type === 'pack' ? cfgStr(step.config['destDir']) : '');
     if (own) return own;
 
     // 2. Walk outgoing edges to find a successor destination step
@@ -1902,6 +1914,16 @@ export class WorkflowExecutor extends EventEmitter {
         size: before.size,
       });
     };
+  }
+
+  /**
+   * Review 2026-11-12 #69: refuse a delete / delete-condition step fed by the
+   * output of a copy, move, pack, backup or destination step — it would
+   * delete the copies or the archive just made. Before the first deletion.
+   */
+  private assertNotDeletingStepOutput(step: WorkflowStep, workflow: Workflow): void {
+    const producer = deleteFedByStepOutput(step.id, workflow.steps, workflow.edges);
+    if (producer !== undefined) throw new DeleteStepOutputError(step.id, producer);
   }
 
   /** Progress reporter for a copy / move / destination step. */
@@ -2205,7 +2227,9 @@ export class WorkflowExecutor extends EventEmitter {
 
       case 'copy': {
         const destPath = this.resolveDestPath(step, workflow);
-        if (!destPath || inputPaths.length === 0) return inputPaths;
+        if (inputPaths.length === 0) return inputPaths;
+        // Review 2026-11-12 #11: no target is a failure, not a pass-through.
+        if (!destPath) throw new StepNoDestinationError(step.id, step.type);
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
@@ -2234,7 +2258,8 @@ export class WorkflowExecutor extends EventEmitter {
 
       case 'move': {
         const destPath = this.resolveDestPath(step, workflow);
-        if (!destPath || inputPaths.length === 0) return inputPaths;
+        if (inputPaths.length === 0) return inputPaths;
+        if (!destPath) throw new StepNoDestinationError(step.id, step.type);
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
@@ -2267,6 +2292,7 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       case 'delete': {
+        this.assertNotDeletingStepOutput(step, workflow);
         this.emitStepLog(runId, step.id, `Deleting ${inputPaths.length} file(s)`);
         // SEC-C2: validate EVERY path before the first deletion — a policy
         // violation half-way through must not leave half the list deleted.
@@ -2296,6 +2322,7 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       case 'delete-condition': {
+        this.assertNotDeletingStepOutput(step, workflow);
         this.emitStepLog(
           runId,
           step.id,
@@ -2348,9 +2375,13 @@ export class WorkflowExecutor extends EventEmitter {
 
       case 'pack': {
         const destPath = this.resolveDestPath(step, workflow);
-        const outputName = cfgStr(cfg['outputName']) || 'archive';
+        // #11: `archiveName` is the schema's own field; `outputName` the editor's.
+        const outputName = cfgStr(cfg['outputName']) || cfgStr(cfg['archiveName']) || 'archive';
         const format = (typeof cfg['format'] === 'string' ? cfg['format'] : 'zip') as PackFormat;
-        if (!destPath || inputPaths.length === 0) return inputPaths;
+        if (inputPaths.length === 0) return inputPaths;
+        if (!destPath) throw new StepNoDestinationError(step.id, step.type);
+        // An archive inside its own source would be packed again next run.
+        this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
         const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);

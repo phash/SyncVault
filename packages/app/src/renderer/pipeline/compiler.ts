@@ -303,6 +303,100 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
     errors.push({ type: 'cycle', nodeId: loopNode, messageKey: 'pipeline.validation.cycle' });
   }
 
+  errors.push(...writingStepsWithoutDestination(realNodes, edges));
+  errors.push(...deletesOfStepOutput(realNodes, edges));
+
+  return errors;
+}
+
+/** Steps that write into the destination that DIRECTLY follows them. */
+const NEEDS_NEXT_DESTINATION: ReadonlySet<string> = new Set<ActionType>([
+  'copy-action',
+  'move-action',
+  'pack-action',
+]);
+
+/**
+ * Review 2026-11-12 #11: Kopieren, Verschieben and Packen write into the
+ * destination connected right after them. With a filter or a wait in
+ * between, the step had no target, silently did nothing, and the run went
+ * green — a "Packen" without an archive. The engine now fails such a step;
+ * the editor says it before the save. A loaded job's own action is not a
+ * workflow step (it is saved as the job's sync), so it is left alone.
+ */
+function writingStepsWithoutDestination(
+  nodes: Node<PipelineNodeData>[],
+  edges: Edge[],
+): PipelineError[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const errors: PipelineError[] = [];
+  for (const node of nodes) {
+    if (node.data.jobPrimary === true || !NEEDS_NEXT_DESTINATION.has(node.data.nodeType)) continue;
+    const own = node.data.config['destPath'] ?? node.data.config['destDir'];
+    if (typeof own === 'string' && own.trim() !== '') continue;
+    const hasNext = edges.some(
+      (e) => e.source === node.id && byId.get(e.target)?.data.category === 'destination',
+    );
+    if (hasNext) continue;
+    errors.push({
+      type: 'needs-destination',
+      nodeId: node.id,
+      messageKey: 'pipeline.validation.needsDestination',
+    });
+  }
+  return errors;
+}
+
+/** Steps whose output is files they just wrote (copies, an archive, a Sicherung). */
+const OUTPUT_PRODUCERS: ReadonlySet<string> = new Set<ActionType>([
+  'copy-action',
+  'move-action',
+  'pack-action',
+  'backup-action',
+]);
+
+const DELETE_NODE_TYPES: ReadonlySet<string> = new Set<ActionType>([
+  'delete-action',
+  'delete-condition-action',
+]);
+
+/**
+ * Review 2026-11-12 #69: a delete step receives what the step before it
+ * delivers. After Kopieren, Packen or Sichern that is the fresh copies or
+ * the archive — "back up, then clear the folder" deleted the backup in a
+ * green run. Any such step upstream of a delete is refused.
+ */
+function deletesOfStepOutput(nodes: Node<PipelineNodeData>[], edges: Edge[]): PipelineError[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const errors: PipelineError[] = [];
+  for (const node of nodes) {
+    if (!DELETE_NODE_TYPES.has(node.data.nodeType)) continue;
+    const seen = new Set<string>([node.id]);
+    const queue = [node.id];
+    let producer = false;
+    while (queue.length > 0 && !producer) {
+      const current = queue.shift();
+      for (const e of edges) {
+        if (e.target !== current || seen.has(e.source)) continue;
+        seen.add(e.source);
+        queue.push(e.source);
+        const up = byId.get(e.source);
+        if (
+          up !== undefined &&
+          (OUTPUT_PRODUCERS.has(up.data.nodeType) || up.data.category === 'destination')
+        ) {
+          producer = true;
+        }
+      }
+    }
+    if (producer) {
+      errors.push({
+        type: 'deletes-output',
+        nodeId: node.id,
+        messageKey: 'pipeline.validation.deletesOutput',
+      });
+    }
+  }
   return errors;
 }
 

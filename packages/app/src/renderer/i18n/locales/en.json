@@ -882,7 +882,7 @@
       "moveAction": "Move",
       "moveActionDesc": "Move files to a destination folder.",
       "deleteAction": "Delete",
-      "deleteActionDesc": "Delete all files in the pipeline.",
+      "deleteActionDesc": "Deletes the files the previous step delivers. Right after a source, those are the source files.",
       "deleteConditionAction": "Conditional Delete",
       "deleteConditionActionDesc": "Deletes the files from the previous step that meet ALL filled-in conditions. Empty fields and 0 are ignored. Deleted files can be brought back under “Undo / Restore”.",
       "packAction": "Pack",
@@ -983,6 +983,8 @@
       "unconfigured": "Some nodes are not configured.",
       "disconnected": "Some nodes are not connected.",
       "cycle": "The connections form a loop. Please remove one connection.",
+      "needsDestination": "Copy, Move and Pack need a destination right after them. Connect the destination directly to this step (no filter or wait in between).",
+      "deletesOutput": "This delete step would delete what an earlier step just created (copies, archive or backup). Connect the delete step directly to the source – or use “Move” to clear up after copying.",
       "isolatedGraph": "Some nodes form isolated subgraphs that are not reachable from any source.",
       "panelLabel": "Pipeline errors",
       "focusNode": "Show node"

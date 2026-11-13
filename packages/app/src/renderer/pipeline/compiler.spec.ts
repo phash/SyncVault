@@ -1154,3 +1154,70 @@ describe('validatePipeline — loops (#37)', () => {
     expect(validatePipeline(nodes, edges)).toEqual([]);
   });
 });
+
+// Review 2026-11-12 #11: Kopieren, Verschieben and Packen write only into a
+// destination that follows them DIRECTLY. With a filter or a wait in between
+// the step silently did nothing and the run went green without the archive.
+describe('validatePipeline — a writing step needs its destination next (#11)', () => {
+  it.each(['copy-action', 'move-action', 'pack-action'])(
+    '%s followed by a filter, then the destination',
+    (nodeType) => {
+      const nodes = [
+        makeNode('s', 'source', 'local-source', { path: '/a' }),
+        makeNode('w', 'action', nodeType, { format: 'zip', outputName: 'archiv' }),
+        makeNode('f', 'action', 'filter', { exclude: '*.tmp' }),
+        makeNode('d', 'destination', 'local-dest', { path: '/b' }),
+      ];
+      const edges = [makeEdge('s', 'w'), makeEdge('w', 'f'), makeEdge('f', 'd')];
+      const errors = validatePipeline(nodes, edges).filter((e) => e.type === 'needs-destination');
+      expect(errors).toEqual([
+        {
+          type: 'needs-destination',
+          nodeId: 'w',
+          messageKey: 'pipeline.validation.needsDestination',
+        },
+      ]);
+    },
+  );
+
+  it('accepts the destination right after the step', () => {
+    const nodes = [
+      makeNode('s', 'source', 'local-source', { path: '/a' }),
+      makeNode('p', 'action', 'pack-action', { format: 'zip', outputName: 'archiv' }),
+      makeNode('d', 'destination', 'local-dest', { path: '/b' }),
+    ];
+    expect(validatePipeline(nodes, [makeEdge('s', 'p'), makeEdge('p', 'd')])).toEqual([]);
+  });
+});
+
+// Review 2026-11-12 #69: Löschen after Kopieren, Packen or Sichern deletes
+// what that step just made — the copies, the archive, the Sicherung.
+describe('validatePipeline — no deleting a step’s own output (#69)', () => {
+  it.each([
+    ['backup-action', { destDir: '/b', nameTemplate: 'x' }],
+    ['pack-action', { format: 'zip', outputName: 'a' }],
+    ['copy-action', {}],
+  ])('%s → … → delete', (producer, config) => {
+    const nodes = [
+      makeNode('s', 'source', 'local-source', { path: '/a' }),
+      makeNode('p', 'action', producer, config),
+      makeNode('f', 'action', 'filter', { exclude: '*.tmp' }),
+      makeNode('x', 'action', 'delete-condition-action', { olderThanDays: 3 }),
+      makeNode('d', 'destination', 'local-dest', { path: '/b' }),
+    ];
+    const edges = [makeEdge('s', 'p'), makeEdge('p', 'd'), makeEdge('p', 'f'), makeEdge('f', 'x')];
+    const errors = validatePipeline(nodes, edges).filter((e) => e.type === 'deletes-output');
+    expect(errors).toEqual([
+      { type: 'deletes-output', nodeId: 'x', messageKey: 'pipeline.validation.deletesOutput' },
+    ]);
+  });
+
+  it('accepts a delete straight after the source', () => {
+    const nodes = [
+      makeNode('s', 'source', 'local-source', { path: '/a' }),
+      makeNode('f', 'action', 'filter', { exclude: '*.pdf' }),
+      makeNode('x', 'action', 'delete-action'),
+    ];
+    expect(validatePipeline(nodes, [makeEdge('s', 'f'), makeEdge('f', 'x')])).toEqual([]);
+  });
+});

@@ -380,3 +380,103 @@ export function findWorkflowCycle(
   }
   return null;
 }
+
+interface ShapeStep {
+  id: string;
+  type: string;
+  config: Readonly<Record<string, unknown>>;
+}
+type ShapeEdge = { from: string; to: string };
+
+/**
+ * Step types that write into the destination step DIRECTLY after them
+ * (or into their own legacy `destPath` / `destDir`).
+ */
+const WRITES_INTO_NEXT_DESTINATION: ReadonlySet<string> = new Set(['copy', 'move', 'pack']);
+
+/** Step types whose output paths are files they just wrote. */
+const OUTPUT_PRODUCING_STEP_TYPES: ReadonlySet<string> = new Set([
+  'copy',
+  'move',
+  'pack',
+  'backup',
+  'destination',
+]);
+
+function nonEmpty(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/**
+ * Review 2026-11-12 #11: whether a copy / move / pack step has nowhere to
+ * write. It writes into its own legacy `destPath` (pack: `destDir`) or into
+ * a `destination` step connected DIRECTLY after it. With a filter or a wait
+ * in between, the step used to return its inputs unchanged and the run went
+ * green — a "Packen" without an archive, a "Verschieben" that moved nothing.
+ */
+export function stepLacksDestination(
+  step: ShapeStep,
+  steps: ReadonlyArray<ShapeStep>,
+  edges: ReadonlyArray<ShapeEdge>,
+): boolean {
+  if (!WRITES_INTO_NEXT_DESTINATION.has(step.type)) return false;
+  if (nonEmpty(step.config['destPath'])) return false;
+  if (step.type === 'pack' && nonEmpty(step.config['destDir'])) return false;
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  return !edges.some((e) => {
+    if (e.from !== step.id) return false;
+    const next = byId.get(e.to);
+    return next?.type === 'destination' && nonEmpty(next.config['path']);
+  });
+}
+
+/**
+ * Review 2026-11-12 #69: the step upstream of a `delete` / `delete-condition`
+ * step whose OUTPUT the delete would receive — the copies, the archive or the
+ * Sicherung just written — or `undefined`. "Back up, then clear the folder"
+ * deleted the backup in a green run.
+ */
+export function deleteFedByStepOutput(
+  stepId: string,
+  steps: ReadonlyArray<ShapeStep>,
+  edges: ReadonlyArray<ShapeEdge>,
+): string | undefined {
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  const seen = new Set<string>([stepId]);
+  const queue = [stepId];
+  for (;;) {
+    const current = queue.shift();
+    if (current === undefined) return undefined;
+    for (const e of edges) {
+      if (e.to !== current || seen.has(e.from)) continue;
+      seen.add(e.from);
+      const up = byId.get(e.from);
+      if (up === undefined) continue;
+      if (OUTPUT_PRODUCING_STEP_TYPES.has(up.type)) return up.id;
+      queue.push(up.id);
+    }
+  }
+}
+
+/**
+ * The graph rules of #11 and #69 for a whole workflow, for the save routes
+ * (the executor applies the same rules per step at run time, as the backstop
+ * for rows saved before them). `null` when the shape is fine.
+ */
+export function findWorkflowShapeProblem(
+  steps: ReadonlyArray<ShapeStep>,
+  edges: ReadonlyArray<ShapeEdge>,
+): { code: 'STEP_NO_DESTINATION' | 'DELETE_STEP_OUTPUT'; stepId: string } | null {
+  for (const step of steps) {
+    if (stepLacksDestination(step, steps, edges)) {
+      return { code: 'STEP_NO_DESTINATION', stepId: step.id };
+    }
+    if (
+      (step.type === 'delete' || step.type === 'delete-condition') &&
+      deleteFedByStepOutput(step.id, steps, edges) !== undefined
+    ) {
+      return { code: 'DELETE_STEP_OUTPUT', stepId: step.id };
+    }
+  }
+  return null;
+}

@@ -182,8 +182,9 @@ describe('WorkflowExecutor — step-level events', () => {
       // setup. We'll test both success and make a simple error case.
 
       // Use a source with a file path (not directory) to cause scan to return []
-      // This doesn't actually throw. Let's test a pack step with missing destPath
-      // and ensure it returns inputPaths (success).
+      // This doesn't actually throw. (A pack step with no destination used to
+      // return its inputs as a success; since review 2026-11-12 #11 it fails
+      // with STEP_NO_DESTINATION — see workflow-executor.review3.spec.ts.)
 
       // For a real error test: create a step that depends on copy to a read-only
       // or invalid path. Actually, the simplest is a delete step with a file that

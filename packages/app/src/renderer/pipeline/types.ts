@@ -147,6 +147,8 @@ export interface PipelineError {
     | 'disconnected'
     | 'cycle'
     | 'legacy-adapter'
+    | 'needs-destination'
+    | 'deletes-output'
     | 'isolated-graph';
   nodeId?: string;
   messageKey: string;

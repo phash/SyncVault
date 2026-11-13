@@ -93,6 +93,8 @@ export {
   DatabaseCorruptError,
   DatabaseTooNewError,
   WorkflowAbortedError,
+  StepNoDestinationError,
+  DeleteStepOutputError,
 } from './errors.js';
 export type { ConfigRestoreRefusal } from './errors.js';
 
@@ -143,6 +145,9 @@ export {
   WorkflowStepSchema,
   VALID_WORKFLOW_STEP_TYPES,
   findWorkflowCycle,
+  findWorkflowShapeProblem,
+  stepLacksDestination,
+  deleteFedByStepOutput,
 } from './workflow-schemas.js';
 export { CONFLICT_RESOLUTIONS } from './types.js';
 export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';

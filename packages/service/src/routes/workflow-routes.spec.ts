@@ -616,6 +616,56 @@ describe('Workflow Routes', () => {
 
   // ── CORE-10 / CORE-20 graph validation ─────────────────────────────────
   describe('graph validation (CORE-10 / CORE-20)', () => {
+    // Review 2026-11-12 #11 / #69: graphs the editor refuses, refused for
+    // API callers too.
+    const st = (id: string, type: string, config: Record<string, unknown> = {}) => ({
+      id,
+      type,
+      config,
+      retryCount: 0,
+      retryDelayMs: 0,
+    });
+    const line = (...ids: string[]) =>
+      ids.slice(1).map((to, i) => ({ id: `e${i}`, from: ids[i], to, condition: 'always' }));
+
+    it('refuses a pack step whose destination is not right after it (#11)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({
+          steps: [
+            st('source-1', 'source', { path: '/tmp/wf-src' }),
+            st('pack-1', 'pack', { format: 'zip', outputName: 'a' }),
+            st('filter-1', 'filter', { exclude: '*.tmp' }),
+            st('dest-1', 'destination', { path: '/tmp/wf-dest' }),
+          ],
+          edges: line('source-1', 'pack-1', 'filter-1', 'dest-1'),
+        }),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('STEP_NO_DESTINATION');
+    });
+
+    it('refuses a delete fed by a backup step (#69)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({
+          steps: [
+            st('source-1', 'source', { path: '/tmp/wf-src' }),
+            st('backup-1', 'backup', {
+              destDir: '/tmp/wf-dest',
+              nameTemplate: 'sich_%YYYY%MM%DD',
+            }),
+            st('delete-1', 'delete'),
+          ],
+          edges: line('source-1', 'backup-1', 'delete-1'),
+        }),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('DELETE_STEP_OUTPUT');
+    });
+
     const cyclicEdges = [
       { id: 'e1', from: 'source-1', to: 'dest-1', condition: 'always' },
       { id: 'e2', from: 'dest-1', to: 'source-1', condition: 'always' },
