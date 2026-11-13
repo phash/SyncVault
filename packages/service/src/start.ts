@@ -1,3 +1,5 @@
+// Review 2026-11-12 #19: before any other import — libuv sizes its pool once.
+import './threadpool-size.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
