@@ -73,10 +73,12 @@ function runIdOf(name: string): string | undefined {
 export const DEFAULT_TEMP_SWEEP_MIN_AGE_MS = 60 * 60 * 1000;
 
 /**
- * Default ceiling on directory entries the sweep visits. The sweep runs at
- * service start over every job root; a root holding millions of files must
- * not turn it into minutes of disk churn. What is left over is swept at the
- * next start.
+ * Default ceiling on directory entries the sweep visits. The service sweeps
+ * the folders of jobs whose run was cut short (review 2026-11-12 #13); a
+ * root holding millions of files must not turn that into minutes of disk
+ * churn. The walk stops at the same place every time, so staging files
+ * beyond the limit are NOT reached by a later start either — the service
+ * logs it and keeps the job queued.
  */
 export const DEFAULT_TEMP_SWEEP_MAX_ENTRIES = 200_000;
 

@@ -168,12 +168,29 @@ export class RunRepository {
    * Returns the number of rows that were swept.
    */
   sweepOrphanRunningRuns(errorMessage = 'Service restarted mid-run'): number {
-    const result = this.db
-      .prepare(
-        "UPDATE runs SET status = 'error', finished_at = ?, error_message = ? WHERE status = 'running'",
-      )
-      .run(Date.now(), errorMessage);
-    return result.changes;
+    return this.sweepOrphanRunningRunsDetailed(errorMessage).length;
+  }
+
+  /**
+   * As {@link sweepOrphanRunningRuns}, returning the swept rows with their
+   * owner (review 2026-11-12 #13: the temp-file sweep walks only the folders
+   * of jobs that were interrupted). Read and update in one transaction, so a
+   * row is reported exactly when it is swept.
+   */
+  sweepOrphanRunningRunsDetailed(
+    errorMessage = 'Service restarted mid-run',
+  ): Array<{ id: string; jobId: string | null; workflowId: string | null }> {
+    return this.db.transaction(() => {
+      const rows = this.db
+        .prepare("SELECT id, job_id, workflow_id FROM runs WHERE status = 'running'")
+        .all() as Array<{ id: string; job_id: string | null; workflow_id: string | null }>;
+      this.db
+        .prepare(
+          "UPDATE runs SET status = 'error', finished_at = ?, error_message = ? WHERE status = 'running'",
+        )
+        .run(Date.now(), errorMessage);
+      return rows.map((r) => ({ id: r.id, jobId: r.job_id, workflowId: r.workflow_id }));
+    })();
   }
 
   /**

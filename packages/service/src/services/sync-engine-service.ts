@@ -18,6 +18,7 @@ import {
   PauseController,
   WorkflowExecutor,
   RunStatus,
+  JobType,
   LogLevel,
   TriggerType,
   resolveAllowedRootsForSync,
@@ -88,6 +89,15 @@ const SYNC_FILE_CONCURRENCY = 4;
 // carry a 30-day expiry; a 6h cadence keeps both the undo_items table and the
 // on-disk undo-trash bounded without adding meaningful load.
 const UNDO_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Review 2026-11-12 #13: job ids whose folders may hold staging debris (JSON
+ * list). Internal bookkeeping, persisted so a crash during the sweep does not
+ * lose it; a job leaves the list only after its folders were swept.
+ */
+const TEMP_SWEEP_PENDING_KEY = 'temp_sweep_pending_jobs';
+/** Set once every job has been queued for one full sweep (installs before #13). */
+const TEMP_SWEEP_FULL_DONE_KEY = 'temp_sweep_full_done';
 
 // REL-07: persisted paused-run state. A paused run may only be resumed
 // against the SAME roots it was started with, so the resolved source/dest
@@ -960,11 +970,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // S4 (audit v0.4.2 re-review): sweep orphan `status='running'` rows
     // left over by a previous crash / taskkill / power loss. Without this
     // the Dashboard and `GET /api/runs` show a ghost active job forever.
-    const swept = this.repos.runs.sweepOrphanRunningRuns();
+    const orphans = this.repos.runs.sweepOrphanRunningRunsDetailed();
+    const swept = orphans.length;
     if (swept > 0) {
       getFileLogger().info(`Startup: marked ${swept} orphan running run(s) as error`);
       this.app.log.info(`Startup: marked ${swept} orphan running run(s) as error`);
     }
+    // #13: only an interrupted run can leave staging files behind — its job's
+    // folders are queued for the temp-file sweep below (persisted first).
+    this.queueTempSweep(orphans.flatMap((r) => (r.jobId === null ? [] : [r.jobId])));
 
     const enabledJobs = this.repos.jobs.findEnabled();
     this.scheduler.start(enabledJobs);
@@ -1015,10 +1029,48 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     });
   }
 
+  /** #13: the persisted list of job ids whose folders still need a sweep. */
+  private readTempSweepPending(): string[] {
+    try {
+      const parsed: unknown = JSON.parse(this.repos.settings.get(TEMP_SWEEP_PENDING_KEY) ?? '[]');
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * #13: add `jobIds` to the persisted sweep list. On the first start after
+   * this change every job is queued once (debris from before it may exist
+   * anywhere). Best effort: a settings failure is logged, never thrown.
+   */
+  private queueTempSweep(jobIds: string[]): void {
+    try {
+      const pending = new Set(this.readTempSweepPending());
+      if (this.repos.settings.get(TEMP_SWEEP_FULL_DONE_KEY) === null) {
+        for (const job of this.repos.jobs.findAll()) pending.add(job.id);
+      }
+      for (const id of jobIds) pending.add(id);
+      this.repos.settings.set(TEMP_SWEEP_PENDING_KEY, JSON.stringify([...pending]));
+      this.repos.settings.set(TEMP_SWEEP_FULL_DONE_KEY, '1');
+    } catch (err) {
+      getFileLogger().warn('Temp-file sweep: could not record the jobs to sweep', { err });
+    }
+  }
+
   /**
    * CORE-22: remove the `*.svtmp-<runId>` staging files a crash, taskkill or
    * power loss left in job folders. Only roots that pass the allowlist are
    * touched. Best effort: every failure is logged and the start carries on.
+   *
+   * Review 2026-11-12 #13: only the folders of jobs whose run was cut short
+   * are walked (the persisted list from {@link queueTempSweep}) — not every
+   * source and destination of every job at every start, NAS included: the
+   * destination of every job type, and the source only for a two-way job,
+   * whose reverse copies stage there. A job leaves the list once all its
+   * folders were walked to the end (or are gone / no longer allowed); a
+   * folder on a silent drive or a walk cut short by the entry limit keeps
+   * it queued for the next start.
    *
    * This runs while the scheduler is ALREADY live (a file-watcher or a
    * catch-up trigger can start a run mid-sweep), so three things keep it off
@@ -1026,21 +1078,36 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * core default — a file being written has a fresh mtime; only the exact
    * `.svtmp-<uuid>` shape counts, ENG-7); the active run ids are
    * asked per file, right before the unlink, instead of snapshotted per root;
-   * and a root nested inside another is walked once, not twice. The walk is
-   * bounded per root; the remainder waits for the next start.
+   * and a root nested inside another is walked once, not twice.
    */
   private async sweepStaleTempFiles(): Promise<void> {
+    const pending = this.readTempSweepPending();
+    if (pending.length === 0) return;
+    /** Job id → its candidate roots; a job with none left is done. */
+    const jobRoots = new Map<string, string[]>();
     let roots: string[];
+    /** Canonical root → the jobs whose folder it is (or contains). */
+    const rootJobs = new Map<string, Set<string>>();
+    /** Jobs that keep a folder for a later start (silent drive). */
+    const deferred = new Set<string>();
     try {
       const configuredRoots = resolveAllowedRootsForSync(
         this.repos.settings.get('file_path_allowed_roots'),
       );
       const candidates = new Set<string>();
-      for (const job of this.repos.jobs.findAll()) {
-        if (job.source.type === 'local' && job.source.path) candidates.add(job.source.path);
-        if (job.destination.type === 'local' && job.destination.path) {
-          candidates.add(job.destination.path);
+      for (const id of pending) {
+        const job = this.repos.jobs.findById(id);
+        const mine: string[] = [];
+        if (job) {
+          if (job.destination.type === 'local' && job.destination.path) {
+            mine.push(job.destination.path);
+          }
+          if (job.type === JobType.SyncTwo && job.source.type === 'local' && job.source.path) {
+            mine.push(job.source.path);
+          }
         }
+        jobRoots.set(id, mine);
+        for (const root of mine) candidates.add(root);
       }
       // Review 2026-11-12 #0: the policy canonicalises allowlist entries one
       // by one until one matches, so an allowed folder on a silent drive froze
@@ -1049,10 +1116,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       const drives = await this.rootProber([...candidates, ...configuredRoots]);
       if (this.stopped) return;
       const allowedRoots = configuredRoots.filter((root) => drives.isReachable(root));
-      const safe: string[] = [];
+      const safe = new Map<string, Set<string>>();
+      const ownersOf = (raw: string): string[] =>
+        [...jobRoots].filter(([, list]) => list.includes(raw)).map(([id]) => id);
       for (const root of candidates) {
         if (this.stopped) return;
-        if (!drives.isReachable(root)) continue;
+        if (!drives.isReachable(root)) {
+          for (const id of ownersOf(root)) deferred.add(id);
+          continue;
+        }
         // Field report 0.10.4: start() runs in the Electron main process and
         // resolveSafePath is synchronous. On a mapped NAS drive still waking
         // up, that realpath can freeze every IPC call of the UI. Wait for the
@@ -1060,16 +1132,27 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // root is skipped, a present one is then resolved without the wait.
         if (!(await pathExists(root))) continue;
         try {
-          safe.push(resolveSafePath(root, { allowedRoots }));
+          const canonical = resolveSafePath(root, { allowedRoots });
+          const owners = safe.get(canonical) ?? new Set<string>();
+          for (const id of ownersOf(root)) owners.add(id);
+          safe.set(canonical, owners);
         } catch {
           // Outside the allowlist: not ours to clean.
         }
       }
-      // Shortest first, so a parent is kept and its nested roots dropped.
-      safe.sort((a, b) => a.length - b.length);
+      // Shortest first, so a parent is kept and its nested roots dropped —
+      // their jobs ride along with the parent's walk.
+      const sorted = [...safe.keys()].sort((a, b) => a.length - b.length);
       roots = [];
-      for (const root of safe) {
-        if (!roots.some((kept) => isPathWithinRoot(root, kept))) roots.push(root);
+      for (const root of sorted) {
+        const parent = roots.find((kept) => isPathWithinRoot(root, kept));
+        const owners = safe.get(root) ?? new Set<string>();
+        if (parent === undefined) {
+          roots.push(root);
+          rootJobs.set(root, owners);
+        } else {
+          for (const id of owners) rootJobs.get(parent)?.add(id);
+        }
       }
     } catch (err) {
       getFileLogger().warn('Temp-file sweep: could not enumerate job roots', { err });
@@ -1087,6 +1170,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       if (this.stopped) return;
       try {
         const result = await sweepExecutorTempFiles(root, { isRunActive });
+        if (result.truncated) {
+          // The walk stops at the same place every time; the job stays
+          // queued so at least the debris before that point keeps going.
+          for (const id of rootJobs.get(root) ?? []) deferred.add(id);
+        }
         if (result.removed.length > 0) {
           getFileLogger().info(
             `Temp-file sweep: removed ${result.removed.length} stale staging file(s)`,
@@ -1094,7 +1182,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           );
         }
         if (result.truncated) {
-          getFileLogger().info('Temp-file sweep: stopped early in a large folder', { root });
+          getFileLogger().info(
+            'Temp-file sweep: stopped early in a large folder; staging files beyond the limit stay',
+            { root },
+          );
         }
         for (const e of result.errors.slice(0, 20)) {
           getFileLogger().warn('Temp-file sweep: could not remove a staging file', e);
@@ -1106,8 +1197,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           );
         }
       } catch (err) {
+        for (const id of rootJobs.get(root) ?? []) deferred.add(id);
         getFileLogger().warn('Temp-file sweep failed for a job root', { root, err });
       }
+    }
+
+    // #13: every queued job whose folders were all walked is done. Re-read
+    // the list: a start may have queued more meanwhile.
+    try {
+      const done = new Set(pending.filter((id) => !deferred.has(id)));
+      const left = this.readTempSweepPending().filter((id) => !done.has(id));
+      this.repos.settings.set(TEMP_SWEEP_PENDING_KEY, JSON.stringify(left));
+    } catch (err) {
+      getFileLogger().warn('Temp-file sweep: could not update the jobs to sweep', { err });
     }
   }
 

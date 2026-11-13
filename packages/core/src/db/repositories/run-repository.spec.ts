@@ -297,6 +297,22 @@ describe('RunRepository', () => {
     });
   });
 
+  // Review 2026-11-12 #13: the temp-file sweep needs to know WHICH jobs
+  // were interrupted, so it walks only their folders.
+  describe('sweepOrphanRunningRunsDetailed', () => {
+    it('returns the swept rows with their owners and marks them as error', () => {
+      const r1 = runRepo.create({ jobId: testJobId });
+      const done = runRepo.create({ jobId: testJobId });
+      runRepo.markAsFinished(done.id, RunStatus.Success);
+
+      const swept = runRepo.sweepOrphanRunningRunsDetailed();
+      expect(swept).toEqual([{ id: r1.id, jobId: testJobId, workflowId: null }]);
+      expect(runRepo.findById(r1.id)!.status).toBe(RunStatus.Error);
+      expect(runRepo.findById(done.id)!.status).toBe(RunStatus.Success);
+      expect(runRepo.sweepOrphanRunningRunsDetailed()).toEqual([]);
+    });
+  });
+
   describe('clearRemainingPlan', () => {
     it('should set remaining_plan to null', () => {
       const run = runRepo.create({ jobId: testJobId });
