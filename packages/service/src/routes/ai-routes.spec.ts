@@ -988,4 +988,99 @@ describe('AI Routes', () => {
       expect(seen.models).toEqual([fallback]);
     });
   });
+
+  // ── Review 2026-11-12 #176: "Testen" with a stored key uses that key ─────
+  describe('POST /api/ai/provider/test with a stored key (#176)', () => {
+    let authHeaders: string[];
+
+    beforeEach(async () => {
+      const dnsMod = await import('node:dns');
+      vi.mocked(dnsMod.promises.lookup).mockReset();
+      vi.mocked(dnsMod.promises.lookup).mockResolvedValue(lookupResult('52.31.0.1') as never);
+      const keytar = await import('keytar');
+      vi.mocked(keytar.default.getPassword).mockImplementation(async (_s, account) =>
+        account === 'ai-key-custom'
+          ? 'sk-stored-custom'
+          : account === 'ai-key-openai'
+            ? 'sk-stored-openai'
+            : account === 'ai-key-anthropic'
+              ? 'sk-stored-anthropic'
+              : null,
+      );
+      app.repos.settings.set('ai_custom_url', 'https://llm.example.com/v1');
+      authHeaders = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          const headers = new Headers(init?.headers);
+          authHeaders.push(headers.get('authorization') ?? headers.get('x-api-key') ?? '');
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: 'ok' } }],
+              content: [{ type: 'text', text: 'ok' }],
+            }),
+            { status: 200 },
+          );
+        }),
+      );
+    });
+
+    afterEach(async () => {
+      vi.unstubAllGlobals();
+      const keytar = await import('keytar');
+      vi.mocked(keytar.default.getPassword).mockReset();
+      vi.mocked(keytar.default.getPassword).mockResolvedValue(null);
+    });
+
+    it('custom: the stored key goes to the stored URL', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'custom', baseUrl: 'https://llm.example.com/v1', model: 'm' },
+      });
+      expect(authHeaders).toEqual(['Bearer sk-stored-custom']);
+      expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(true);
+    });
+
+    it('custom: the stored key never goes to a different URL (SEC-11)', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'custom', baseUrl: 'https://other.example.com/v1', model: 'm' },
+      });
+      expect(authHeaders.join(' ')).not.toContain('sk-stored');
+    });
+
+    it('custom: a typed key wins over the stored one', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'https://llm.example.com/v1',
+          apiKey: 'sk-typed',
+          model: 'm',
+        },
+      });
+      expect(authHeaders).toEqual(['Bearer sk-typed']);
+    });
+
+    it('openai: without a typed key the stored key is used', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'openai' },
+      });
+      expect(authHeaders).toEqual(['Bearer sk-stored-openai']);
+    });
+
+    it('anthropic: without a typed key the stored key is used', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'anthropic' },
+      });
+      expect(authHeaders).toEqual(['sk-stored-anthropic']);
+    });
+  });
 });

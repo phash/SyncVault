@@ -828,7 +828,18 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Invalid request' });
       }
-      const { provider, apiKey = '', baseUrl = '', model = '' } = parsed.data;
+      const { provider, baseUrl = '', model = '' } = parsed.data;
+      let apiKey = parsed.data.apiKey?.trim() ?? '';
+      // #176: no typed key means "test the stored one". A named provider's URL
+      // is fixed, so its stored key may always be used. The custom key only
+      // ever goes to the URL it was stored with (SEC-11): a different URL
+      // needs the key typed again.
+      if (apiKey === '' && provider !== 'ollama') {
+        const storedUrl = repos.settings.get(SETTINGS_CUSTOM_URL) ?? '';
+        const keyMayTravel =
+          provider !== 'custom' || (storedUrl !== '' && storedUrl === baseUrl.trim());
+        if (keyMayTravel) apiKey = (await loadApiKey(provider)) ?? '';
+      }
 
       // SEC-C3 / SSRF-REBIND: Validate user-supplied baseUrl before any
       // outbound fetch AND pin the connection to the validated addresses.

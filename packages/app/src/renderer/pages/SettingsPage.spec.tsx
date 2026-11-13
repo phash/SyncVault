@@ -1450,6 +1450,53 @@ describe('SettingsPage', () => {
     });
   });
 
+  // Review 2026-11-12 #176: a stored key could not be tested — the named
+  // providers' button stayed disabled, and the custom test sent no key.
+  describe('a stored AI key can be tested (#176)', () => {
+    it.each([
+      ['openai', { openaiKeySet: true }],
+      ['anthropic', { anthropicKeySet: true }],
+      ['custom', { customKeySet: true, customUrl: 'https://llm.example.com/v1' }],
+    ] as const)(
+      '%s: the test runs with an empty key field and sends no key',
+      async (backend, extra) => {
+        const fetchMock = stubRoutes((url) => {
+          if (url.includes('/api/ai/ollama/status')) {
+            return { backend, running: false, models: [], ...extra };
+          }
+          if (url.includes('/api/ai/provider/test')) return { data: { valid: true } };
+          return {};
+        });
+        render(<SettingsPage />, { wrapper: Wrapper });
+        await screen.findByText('Einstellungen');
+        fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+        const button = await screen.findByRole('button', { name: /Verbindung testen/i });
+        await vi.waitFor(() => expect(button).toBeEnabled());
+        fireEvent.click(button);
+        await vi.waitFor(() => expect(callsTo(fetchMock, '/api/ai/provider/test')).toHaveLength(1));
+        const init = callsTo(fetchMock, '/api/ai/provider/test')[0]?.[1] as RequestInit;
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+          string,
+          unknown
+        >;
+        expect(body['provider']).toBe(backend);
+        expect(body['apiKey']).toBeUndefined();
+      },
+    );
+
+    it('openai: without a stored or typed key the test stays disabled', async () => {
+      stubRoutes((url) =>
+        url.includes('/api/ai/ollama/status')
+          ? { backend: 'openai', running: false, models: [], openaiKeySet: false }
+          : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+      expect(await screen.findByRole('button', { name: /Verbindung testen/i })).toBeDisabled();
+    });
+  });
+
   // Review 2026-11-12 #184: typed settings were dropped without a question
   // when the user left the page or the window reloaded after pairing.
   describe('unsaved settings are registered (#184)', () => {

@@ -868,13 +868,14 @@ export function SettingsPage(): React.JSX.Element {
 
   const handleTestAnthropicKey = async (): Promise<void> => {
     const key = anthropicKey.trim();
-    if (!key) return;
+    // #176: an empty field with a stored key tests the stored key.
+    if (!key && !anthropicKeySet) return;
     setAnthropicTesting(true);
     setAnthropicKeyValid(null);
     try {
       const result = await api.testProvider({
         provider: 'anthropic',
-        apiKey: key,
+        apiKey: key || undefined,
         model: anthropicModel,
       });
       setAnthropicKeyValid(result.valid);
@@ -894,7 +895,10 @@ export function SettingsPage(): React.JSX.Element {
       setValid: (v: boolean | null) => void,
     ) =>
     async (): Promise<void> => {
-      if (!apiKey.trim() && provider !== 'custom') return;
+      // #176: an empty field with a stored key tests the stored key (the
+      // service reads it; the custom key only for its stored URL).
+      const keyStored = { openai: openaiKeySet, mistral: mistralKeySet, gemini: geminiKeySet };
+      if (!apiKey.trim() && provider !== 'custom' && !keyStored[provider]) return;
       if (provider === 'custom' && !customUrl.trim()) return;
       setTesting(true);
       setValid(null);
@@ -1586,7 +1590,7 @@ export function SettingsPage(): React.JSX.Element {
                       type="button"
                       className="sv-btn sv-btn--secondary"
                       onClick={() => void handleTestAnthropicKey()}
-                      disabled={anthropicTesting || !anthropicKey.trim()}
+                      disabled={anthropicTesting || (!anthropicKey.trim() && !anthropicKeySet)}
                     >
                       {anthropicTesting ? t('ai.anthropicTesting') : t('ai.anthropicTest')}
                     </button>
@@ -1665,7 +1669,7 @@ export function SettingsPage(): React.JSX.Element {
                           setOpenaiValid,
                         )()
                       }
-                      disabled={openaiTesting || !openaiKey.trim()}
+                      disabled={openaiTesting || (!openaiKey.trim() && !openaiKeySet)}
                     >
                       {openaiTesting ? t('ai.openaiTesting') : t('ai.openaiTest')}
                     </button>
@@ -1736,7 +1740,7 @@ export function SettingsPage(): React.JSX.Element {
                           setMistralValid,
                         )()
                       }
-                      disabled={mistralTesting || !mistralKey.trim()}
+                      disabled={mistralTesting || (!mistralKey.trim() && !mistralKeySet)}
                     >
                       {mistralTesting ? t('ai.mistralTesting') : t('ai.mistralTest')}
                     </button>
@@ -1807,7 +1811,7 @@ export function SettingsPage(): React.JSX.Element {
                           setGeminiValid,
                         )()
                       }
-                      disabled={geminiTesting || !geminiKey.trim()}
+                      disabled={geminiTesting || (!geminiKey.trim() && !geminiKeySet)}
                     >
                       {geminiTesting ? t('ai.geminiTesting') : t('ai.geminiTest')}
                     </button>
