@@ -698,6 +698,11 @@ describe('CLI', () => {
         expect(execCalls().some((c) => c.args.includes('obj='))).toBe(false);
         expect(existsSync(join(dataDir, 'logs'))).toBe(false);
         expect(consoleErrors.join('\n')).toMatch(/could not be stopped/);
+        // Review 2026-11-12 #188: Phase 1 and 2 already ran — saying "nothing
+        // was changed" contradicts the ✓ lines printed above it.
+        expect(consoleErrors.join('\n')).not.toMatch(/Nothing was changed/);
+        expect(consoleErrors.join('\n')).toMatch(/service account was NOT changed/);
+        expect(consoleErrors.join('\n')).toMatch(/permissions .* were already applied/);
       });
 
       // F1: SCM "running" is only the winsw wrapper — the service has to

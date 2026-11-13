@@ -1786,8 +1786,11 @@ async function reconfigureService(
   if (wasRunning && !(await stopServiceAndWait(scmName))) {
     console.error(
       chalk.red(
-        'Reconfigure aborted: the service could not be stopped. Nothing was changed; the ' +
-          'service keeps running as before.',
+        // Review 2026-11-12 #188: Phase 1 and 2 have already run by now.
+        'Reconfigure aborted: the service could not be stopped. The service account was NOT ' +
+          'changed and the service keeps running as before. The data directory permissions ' +
+          'and the folder grants listed above were already applied; they are harmless and are ' +
+          'needed for the switch. Run the command again once the running job has finished.',
       ),
     );
     process.exit(EXIT_ERROR);
