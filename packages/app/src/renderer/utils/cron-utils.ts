@@ -19,8 +19,11 @@ export interface ScheduleConfig {
   frequency: Frequency;
   /** "HH:MM" (24 h) — used for daily/weekly/monthly */
   time: string;
-  /** 0 = Sun … 6 = Sat (only for weekly) */
-  dayOfWeek?: number;
+  /**
+   * 0 = Sun … 6 = Sat, sorted, no duplicates (only for weekly). Several days
+   * since review 2026-11-12 (2) #158 — a workday backup needed raw cron.
+   */
+  daysOfWeek?: number[];
   /** 1 – 31 (only for monthly) */
   dayOfMonth?: number;
   /** Repeat interval — e.g. every N seconds/minutes/hours (default 1) */
@@ -31,7 +34,38 @@ export interface ScheduleConfig {
 // parseCron
 // ---------------------------------------------------------------------------
 
-const SIMPLE_CRON = /^(\d{1,2})\s+(\d{1,2})\s+(\*|\d{1,2})\s+\*\s+(\*|\d{1,2})$/;
+const SIMPLE_CRON = /^(\d{1,2})\s+(\d{1,2})\s+(\*|\d{1,2})\s+\*\s+(\*|\d{1,2}(?:,\d{1,2})*|\d-\d)$/;
+
+/** Minute steps that divide the hour evenly (review 2026-11-12 (2) #158). */
+export const EVEN_MINUTE_STEPS: readonly number[] = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30];
+/** Hour steps that divide the day evenly. */
+export const EVEN_HOUR_STEPS: readonly number[] = [1, 2, 3, 4, 6, 8, 12];
+
+/** The weekday field as a sorted list of 0–6, or null when it is not one. */
+function parseDaysOfWeek(field: string): number[] | null {
+  let days: number[];
+  const range = /^(\d)-(\d)$/.exec(field);
+  if (range) {
+    const from = Number(range[1]);
+    const to = Number(range[2]);
+    if (from > to) return null;
+    days = Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  } else {
+    days = field.split(',').map(Number);
+  }
+  if (days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) return null;
+  return [...new Set(days)].sort((a, b) => a - b);
+}
+
+/** Sorted days as cron: one run of three or more as `a-b`, else a list. */
+function formatDaysOfWeek(days: readonly number[]): string {
+  const sorted = [...new Set(days)].sort((a, b) => a - b);
+  if (sorted.length === 0) return '1';
+  const first = sorted[0] ?? 1;
+  const last = sorted[sorted.length - 1] ?? first;
+  if (sorted.length >= 3 && last - first === sorted.length - 1) return `${first}-${last}`;
+  return sorted.join(',');
+}
 
 /** Matches secondly patterns: star-slash-N for 6-field node-cron */
 const SECONDLY_CRON = /^\*\/(\d{1,2})\s+\*\s+\*\s+\*\s+\*\s+\*$/;
@@ -92,11 +126,11 @@ export function parseCron(cron: string): ScheduleConfig | null {
     return { frequency: 'daily', time };
   }
 
-  // weekly: * * * N → dom is wildcard, dow is a number
-  if (dom === '*' && dow !== '*') {
-    const dayOfWeek = Number(dow);
-    if (dayOfWeek < 0 || dayOfWeek > 6) return null;
-    return { frequency: 'weekly', time, dayOfWeek };
+  // weekly: * * * N → dom is wildcard, dow is one day, a list or a range
+  if (dom === '*' && dow !== undefined && dow !== '*') {
+    const daysOfWeek = parseDaysOfWeek(dow);
+    if (!daysOfWeek) return null;
+    return { frequency: 'weekly', time, daysOfWeek };
   }
 
   // monthly: N * * → dom is a number, dow is wildcard
@@ -133,7 +167,7 @@ export function toCron(config: ScheduleConfig): string {
     }
     case 'weekly': {
       const [hourStr, minStr] = config.time.split(':');
-      return `${Number(minStr)} ${Number(hourStr)} * * ${config.dayOfWeek ?? 1}`;
+      return `${Number(minStr)} ${Number(hourStr)} * * ${formatDaysOfWeek(config.daysOfWeek ?? [1])}`;
     }
     case 'monthly': {
       const [hourStr, minStr] = config.time.split(':');
@@ -148,6 +182,9 @@ export function toCron(config: ScheduleConfig): string {
 
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 
+/** Monday to Friday, as cron weekdays. */
+export const WORKDAYS: readonly number[] = [1, 2, 3, 4, 5];
+
 /**
  * Human-readable description of a schedule configuration.
  */
@@ -156,15 +193,26 @@ export function describeSchedule(config: ScheduleConfig, t: TFunction): string {
   switch (config.frequency) {
     case 'secondly':
       return t('schedule.descSecondly', { interval: n });
+    // (2) #158: a step that does not divide the hour (or day) restarts at
+    // the full hour (or midnight); the last gap is shorter, and says so.
     case 'minutely':
-      return t('schedule.descMinutely', { interval: n });
+      return EVEN_MINUTE_STEPS.includes(n)
+        ? t('schedule.descMinutely', { interval: n })
+        : t('schedule.descMinutelyUneven', { interval: n });
     case 'hourly':
-      return t('schedule.descHourly', { interval: n });
+      return EVEN_HOUR_STEPS.includes(n)
+        ? t('schedule.descHourly', { interval: n })
+        : t('schedule.descHourlyUneven', { interval: n });
     case 'daily':
       return t('schedule.descDaily', { time: config.time });
     case 'weekly': {
-      const dayKey = DAY_KEYS[config.dayOfWeek ?? 1] as string;
-      const day = t(`schedule.days.${dayKey}`);
+      const days = [...new Set(config.daysOfWeek ?? [1])].sort((a, b) => a - b);
+      if (days.join(',') === WORKDAYS.join(',')) {
+        return t('schedule.descWeekdays', { time: config.time });
+      }
+      // Monday first, Sunday last — as the day buttons are laid out.
+      const ordered = [...days.filter((d) => d !== 0), ...days.filter((d) => d === 0)];
+      const day = ordered.map((d) => t(`schedule.days.${DAY_KEYS[d] ?? 'mon'}`)).join(', ');
       return t('schedule.descWeekly', { day, time: config.time });
     }
     case 'monthly':

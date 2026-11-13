@@ -2,10 +2,11 @@
 // SyncVault — SchedulePicker unit tests
 // ---------------------------------------------------------------------------
 
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
+import { axe } from 'jest-axe';
 import { SchedulePicker } from './SchedulePicker.js';
 
 // ---------------------------------------------------------------------------
@@ -128,7 +129,8 @@ describe('SchedulePicker', () => {
   it('highlights the active day-of-week button', () => {
     renderPicker('0 8 * * 3');
     const wedBtn = screen.getByTestId('schedule-dow-wed');
-    expect(wedBtn.getAttribute('aria-checked')).toBe('true');
+    expect(wedBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('schedule-dow-mon')).toHaveAttribute('aria-pressed', 'false');
   });
 
   // ── Review 2026-11-12 #50 ────────────────────────────────────────────────
@@ -173,28 +175,115 @@ describe('SchedulePicker', () => {
       expect(screen.queryByTestId('schedule-raw-error')).toBeNull();
     });
 
-    it('limits "every N hours" to 23 — a larger step only ever fires at midnight', () => {
-      const { onChange } = renderPicker('0 */2 * * *');
-
-      fireEvent.change(screen.getByTestId('schedule-interval'), { target: { value: '30' } });
-
-      expect(onChange).toHaveBeenLastCalledWith('0 */23 * * *');
+    // (2) #158: only steps that divide the day — never one past 23.
+    it('offers no "every N hours" step that only ever fires at midnight', () => {
+      renderPicker('0 */2 * * *');
+      const values = within(screen.getByTestId('schedule-interval'))
+        .getAllByRole('option')
+        .map((o) => Number(o.getAttribute('value') ?? ''));
+      expect(Math.max(...values)).toBeLessThanOrEqual(23);
     });
 
     it('brings a large interval down when the frequency is switched to hourly', () => {
-      const { onChange } = renderPicker('*/45 * * * *');
+      const { onChange } = renderPicker('*/30 * * * *');
 
       fireEvent.change(screen.getByTestId('schedule-frequency'), { target: { value: 'hourly' } });
 
-      expect(onChange).toHaveBeenLastCalledWith('0 */23 * * *');
+      expect(onChange).toHaveBeenLastCalledWith('0 */12 * * *');
     });
 
-    it('still allows every 45 minutes', () => {
+    it('still allows every 30 minutes', () => {
       const { onChange } = renderPicker('*/5 * * * *');
 
-      fireEvent.change(screen.getByTestId('schedule-interval'), { target: { value: '45' } });
+      fireEvent.change(screen.getByTestId('schedule-interval'), { target: { value: '30' } });
 
-      expect(onChange).toHaveBeenLastCalledWith('*/45 * * * *');
+      expect(onChange).toHaveBeenLastCalledWith('*/30 * * * *');
+    });
+  });
+
+  // ── Review 2026-11-12 (2) #52 ────────────────────────────────────────────
+  describe('a day of the month that some months do not have (#52)', () => {
+    it('says that months without the 31st get no run', () => {
+      renderPicker('0 2 31 * *');
+      expect(screen.getByTestId('schedule-dom-hint')).toHaveTextContent('31.');
+      expect(screen.getByTestId('schedule-dom')).toHaveAccessibleDescription(/ohne einen 31\./);
+    });
+
+    it('says nothing for the 28th', () => {
+      renderPicker('0 2 28 * *');
+      expect(screen.queryByTestId('schedule-dom-hint')).not.toBeInTheDocument();
+    });
+
+    it('shows the hint once 30 is typed', () => {
+      renderPicker('0 2 1 * *');
+      fireEvent.change(screen.getByTestId('schedule-dom'), { target: { value: '30' } });
+      expect(screen.getByTestId('schedule-dom-hint')).toHaveTextContent('30.');
+    });
+
+    it('has no axe violations with the hint shown', async () => {
+      const { container } = renderPicker('0 2 31 * *');
+      expect(await axe(container)).toHaveNoViolations();
+    });
+  });
+
+  // ── Review 2026-11-12 (2) #158 ───────────────────────────────────────────
+  describe('choices that fit a backup (#158)', () => {
+    const optionValues = (): string[] =>
+      within(screen.getByTestId('schedule-interval'))
+        .getAllByRole('option')
+        .map((o) => o.getAttribute('value') ?? '');
+
+    it('does not offer "Sekündlich" for a new schedule', () => {
+      renderPicker('0 2 * * *');
+      const values = within(screen.getByTestId('schedule-frequency'))
+        .getAllByRole('option')
+        .map((o) => o.getAttribute('value') ?? '');
+      expect(values).not.toContain('secondly');
+    });
+
+    it('keeps a stored every-N-seconds schedule as it is', () => {
+      const { onChange } = renderPicker('*/10 * * * * *');
+      expect(screen.getByTestId('schedule-frequency')).toHaveValue('secondly');
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('lets several weekdays be chosen', () => {
+      const { onChange } = renderPicker('0 2 * * 1');
+      fireEvent.click(screen.getByTestId('schedule-dow-fri'));
+      expect(onChange).toHaveBeenLastCalledWith('0 2 * * 1,5');
+      expect(screen.getByTestId('schedule-dow-mon')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('schedule-dow-fri')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('group', { name: i18n.t('schedule.dayOfWeek') })).toBeInTheDocument();
+    });
+
+    it('chooses Monday to Friday in one click', () => {
+      const { onChange } = renderPicker('0 2 * * 1');
+      fireEvent.click(screen.getByTestId('schedule-workdays'));
+      expect(onChange).toHaveBeenLastCalledWith('0 2 * * 1-5');
+      expect(screen.getByTestId('schedule-summary')).toHaveTextContent(/Montag bis Freitag/);
+    });
+
+    it('never leaves no weekday chosen', () => {
+      const { onChange } = renderPicker('0 2 * * 3');
+      fireEvent.click(screen.getByTestId('schedule-dow-wed'));
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.getByTestId('schedule-dow-wed')).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('offers only steps that divide the hour or the day', () => {
+      renderPicker('*/5 * * * *');
+      expect(optionValues()).toEqual(['1', '2', '3', '4', '5', '6', '10', '12', '15', '20', '30']);
+      fireEvent.change(screen.getByTestId('schedule-frequency'), { target: { value: 'hourly' } });
+      expect(optionValues()).toEqual(['1', '2', '3', '4', '6', '8', '12']);
+    });
+
+    it('keeps a stored uneven step and says what it does', () => {
+      const { onChange } = renderPicker('*/7 * * * *');
+      expect(screen.getByTestId('schedule-interval')).toHaveValue('7');
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.getByTestId('schedule-summary')).toHaveTextContent(
+        i18n.t('schedule.descMinutelyUneven', { interval: 7 }),
+      );
     });
   });
 });

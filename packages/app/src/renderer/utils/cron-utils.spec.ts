@@ -27,7 +27,7 @@ describe('parseCron', () => {
     expect(parseCron('30 14 * * 5')).toEqual({
       frequency: 'weekly',
       time: '14:30',
-      dayOfWeek: 5,
+      daysOfWeek: [5],
     });
   });
 
@@ -51,7 +51,7 @@ describe('parseCron', () => {
     expect(parseCron('0 8 * * 0')).toEqual({
       frequency: 'weekly',
       time: '08:00',
-      dayOfWeek: 0,
+      daysOfWeek: [0],
     });
   });
 
@@ -75,8 +75,29 @@ describe('parseCron', () => {
     expect(parseCron('0 2-4 * * *')).toBeNull();
   });
 
-  it('returns null for complex expressions (list)', () => {
-    expect(parseCron('0 2 * * 1,3,5')).toBeNull();
+  // Review 2026-11-12 (2) #158: several weekdays are a weekly schedule.
+  it('parses a weekday range', () => {
+    expect(parseCron('0 22 * * 1-5')).toEqual({
+      frequency: 'weekly',
+      time: '22:00',
+      daysOfWeek: [1, 2, 3, 4, 5],
+    });
+  });
+
+  it('parses a weekday list', () => {
+    expect(parseCron('0 2 * * 1,3,5')).toEqual({
+      frequency: 'weekly',
+      time: '02:00',
+      daysOfWeek: [1, 3, 5],
+    });
+  });
+
+  it('returns null for a backwards weekday range', () => {
+    expect(parseCron('0 22 * * 5-1')).toBeNull();
+  });
+
+  it('returns null for a list of hours (complex)', () => {
+    expect(parseCron('0 2,4 * * *')).toBeNull();
   });
 
   it('returns null for invalid minute', () => {
@@ -126,11 +147,18 @@ describe('toCron', () => {
   });
 
   it('produces weekly cron', () => {
-    expect(toCron({ frequency: 'weekly', time: '14:30', dayOfWeek: 5 })).toBe('30 14 * * 5');
+    expect(toCron({ frequency: 'weekly', time: '14:30', daysOfWeek: [5] })).toBe('30 14 * * 5');
   });
 
   it('produces monthly cron', () => {
     expect(toCron({ frequency: 'monthly', time: '00:00', dayOfMonth: 1 })).toBe('0 0 1 * *');
+  });
+
+  it('writes several weekdays as a list, a run of three or more as a range', () => {
+    expect(toCron({ frequency: 'weekly', time: '22:00', daysOfWeek: [5, 1] })).toBe('0 22 * * 1,5');
+    expect(toCron({ frequency: 'weekly', time: '22:00', daysOfWeek: [1, 2, 3, 4, 5] })).toBe(
+      '0 22 * * 1-5',
+    );
   });
 
   it('defaults dayOfWeek to 1 (Monday) when missing', () => {
@@ -149,11 +177,19 @@ describe('toCron', () => {
 describe('round-trip parseCron ↔ toCron', () => {
   const configs: ScheduleConfig[] = [
     { frequency: 'daily', time: '02:00' },
-    { frequency: 'weekly', time: '14:30', dayOfWeek: 5 },
+    { frequency: 'weekly', time: '14:30', daysOfWeek: [5] },
     { frequency: 'monthly', time: '00:00', dayOfMonth: 15 },
-    { frequency: 'weekly', time: '08:00', dayOfWeek: 0 },
+    { frequency: 'weekly', time: '08:00', daysOfWeek: [0] },
     { frequency: 'monthly', time: '23:59', dayOfMonth: 31 },
+    { frequency: 'weekly', time: '22:00', daysOfWeek: [1, 2, 3, 4, 5] },
+    { frequency: 'weekly', time: '22:00', daysOfWeek: [1, 3, 5] },
   ];
+
+  it.each(['0 22 * * 1-5', '0 22 * * 1,3,5'])('toCron(parseCron(%s)) gives it back', (cron) => {
+    const parsed = parseCron(cron);
+    expect(parsed).not.toBeNull();
+    if (parsed) expect(toCron(parsed)).toBe(cron);
+  });
 
   for (const config of configs) {
     it(`round-trips ${config.frequency} ${config.time}`, () => {
@@ -188,6 +224,11 @@ describe('describeSchedule', () => {
     if (key === 'schedule.descWeekly') return `Jeden ${String(opts?.day)} um ${String(opts?.time)}`;
     if (key === 'schedule.descMonthly')
       return `Monatlich am ${String(opts?.day)}. um ${String(opts?.time)}`;
+    if (key === 'schedule.descWeekdays') return `Montag bis Freitag um ${String(opts?.time)}`;
+    if (key === 'schedule.descMinutelyUneven') return `uneven minutes ${String(opts?.interval)}`;
+    if (key === 'schedule.descHourlyUneven') return `uneven hours ${String(opts?.interval)}`;
+    if (key === 'schedule.descMinutely') return `Alle ${String(opts?.interval)} Minuten`;
+    if (key === 'schedule.descHourly') return `Alle ${String(opts?.interval)} Stunden`;
     return key;
   }) as unknown as import('i18next').TFunction;
 
@@ -196,8 +237,32 @@ describe('describeSchedule', () => {
   });
 
   it('describes weekly schedule', () => {
-    expect(describeSchedule({ frequency: 'weekly', time: '14:30', dayOfWeek: 5 }, t)).toBe(
+    expect(describeSchedule({ frequency: 'weekly', time: '14:30', daysOfWeek: [5] }, t)).toBe(
       'Jeden Fr um 14:30',
+    );
+  });
+
+  it('names every chosen weekday, Monday first', () => {
+    expect(describeSchedule({ frequency: 'weekly', time: '22:00', daysOfWeek: [0, 1, 3] }, t)).toBe(
+      'Jeden Mo, Mi, So um 22:00',
+    );
+  });
+
+  it('says Monday to Friday for the workdays', () => {
+    expect(
+      describeSchedule({ frequency: 'weekly', time: '22:00', daysOfWeek: [1, 2, 3, 4, 5] }, t),
+    ).toBe('Montag bis Freitag um 22:00');
+  });
+
+  it('says when an interval does not divide the hour or the day evenly', () => {
+    expect(describeSchedule({ frequency: 'minutely', time: '00:00', interval: 15 }, t)).toBe(
+      'Alle 15 Minuten',
+    );
+    expect(describeSchedule({ frequency: 'minutely', time: '00:00', interval: 7 }, t)).toBe(
+      'uneven minutes 7',
+    );
+    expect(describeSchedule({ frequency: 'hourly', time: '00:00', interval: 5 }, t)).toBe(
+      'uneven hours 5',
     );
   });
 

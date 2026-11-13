@@ -8,7 +8,15 @@
 
 import React, { useCallback, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { parseCron, toCron, describeSchedule, isRunnableCron } from '../utils/cron-utils.js';
+import {
+  parseCron,
+  toCron,
+  describeSchedule,
+  isRunnableCron,
+  EVEN_HOUR_STEPS,
+  EVEN_MINUTE_STEPS,
+  WORKDAYS,
+} from '../utils/cron-utils.js';
 import type { Frequency, ScheduleConfig } from '../utils/cron-utils.js';
 
 // ---------------------------------------------------------------------------
@@ -24,7 +32,24 @@ export interface SchedulePickerProps {
 // Constants
 // ---------------------------------------------------------------------------
 
-const FREQUENCIES: Frequency[] = ['secondly', 'minutely', 'hourly', 'daily', 'weekly', 'monthly'];
+// Review 2026-11-12 (2) #158: no "Sekündlich" for a new schedule — a backup
+// started every second writes a "läuft bereits" row per tick. A stored one
+// still loads (and is shown) unchanged.
+const FREQUENCIES: Frequency[] = ['minutely', 'hourly', 'daily', 'weekly', 'monthly'];
+
+/** The steps offered: those that divide the hour (or the day) evenly. */
+function intervalSteps(frequency: Frequency): readonly number[] {
+  return frequency === 'hourly' ? EVEN_HOUR_STEPS : EVEN_MINUTE_STEPS;
+}
+
+/** The largest offered step that is not above `n` (#158). */
+function snapInterval(frequency: Frequency, n: number): number {
+  const steps = intervalSteps(frequency);
+  return [...steps].reverse().find((s) => s <= n) ?? steps[0] ?? 1;
+}
+
+/** From this day of the month on, some months have no such day (#52). */
+const FIRST_DAY_NOT_IN_EVERY_MONTH = 29;
 
 /** Day-of-week buttons: index = cron value (0=Sun) */
 const DOW_KEYS = [
@@ -40,13 +65,6 @@ const DOW_KEYS = [
 /** A complete `HH:MM` from the time field. A cleared field gives `''`. */
 const TIME_PATTERN = /^\d{1,2}:\d{2}$/;
 
-// The largest sensible step per frequency (review 2026-11-12 #50). "Every 30
-// hours" is a step of 30 in the cron hour field, which matches hour 0 and
-// nothing else — a schedule that says 30 hours and runs at midnight.
-function maxInterval(frequency: Frequency): number {
-  return frequency === 'hourly' ? 23 : 59;
-}
-
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -54,6 +72,7 @@ function maxInterval(frequency: Frequency): number {
 export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.JSX.Element {
   const { t } = useTranslation();
   const rawErrorId = useId();
+  const domHintId = useId();
 
   const parsed = useMemo(() => parseCron(cron), [cron]);
   const [advancedMode, setAdvancedMode] = useState(parsed === null);
@@ -62,15 +81,15 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
   // Local state for the visual picker — derived from parsed cron
   const [frequency, setFrequency] = useState<Frequency>(parsed?.frequency ?? 'daily');
   const [time, setTime] = useState(parsed?.time ?? '02:00');
-  const [dayOfWeek, setDayOfWeek] = useState(parsed?.dayOfWeek ?? 1);
+  const [daysOfWeek, setDaysOfWeek] = useState<number[]>(parsed?.daysOfWeek ?? [1]);
   const [dayOfMonth, setDayOfMonth] = useState(parsed?.dayOfMonth ?? 1);
   const [interval, setInterval_] = useState(parsed?.interval ?? 1);
 
   // Build config from local state and emit
   const emitChange = useCallback(
-    (f: Frequency, t_: string, dow: number, dom: number, intv: number) => {
+    (f: Frequency, t_: string, dow: number[], dom: number, intv: number) => {
       const config: ScheduleConfig = { frequency: f, time: t_ };
-      if (f === 'weekly') config.dayOfWeek = dow;
+      if (f === 'weekly') config.daysOfWeek = dow;
       if (f === 'monthly') config.dayOfMonth = dom;
       if (f === 'secondly' || f === 'minutely' || f === 'hourly') config.interval = intv;
       const cronStr = toCron(config);
@@ -82,9 +101,9 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
 
   const handleFrequencyChange = (f: Frequency): void => {
     setFrequency(f);
-    const clamped = Math.min(interval, maxInterval(f));
+    const clamped = f === 'secondly' ? interval : snapInterval(f, interval);
     if (clamped !== interval) setInterval_(clamped);
-    emitChange(f, time, dayOfWeek, dayOfMonth, clamped);
+    emitChange(f, time, daysOfWeek, dayOfMonth, clamped);
   };
 
   const handleTimeChange = (t_: string): void => {
@@ -93,24 +112,36 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
     // changes nothing; the last complete one stays in effect.
     if (!TIME_PATTERN.test(t_)) return;
     setTime(t_);
-    emitChange(frequency, t_, dayOfWeek, dayOfMonth, interval);
+    emitChange(frequency, t_, daysOfWeek, dayOfMonth, interval);
   };
 
-  const handleDayOfWeekChange = (dow: number): void => {
-    setDayOfWeek(dow);
-    emitChange(frequency, time, dow, dayOfMonth, interval);
+  /** Toggle one weekday; the last chosen day cannot be switched off (#158). */
+  const toggleDayOfWeek = (dow: number): void => {
+    const on = daysOfWeek.includes(dow);
+    if (on && daysOfWeek.length === 1) return;
+    const next = on
+      ? daysOfWeek.filter((d) => d !== dow)
+      : [...daysOfWeek, dow].sort((a, b) => a - b);
+    setDaysOfWeek(next);
+    emitChange(frequency, time, next, dayOfMonth, interval);
+  };
+
+  const chooseWorkdays = (): void => {
+    const next = [...WORKDAYS];
+    setDaysOfWeek(next);
+    emitChange(frequency, time, next, dayOfMonth, interval);
   };
 
   const handleDayOfMonthChange = (dom: number): void => {
     const clamped = Math.max(1, Math.min(31, dom));
     setDayOfMonth(clamped);
-    emitChange(frequency, time, dayOfWeek, clamped, interval);
+    emitChange(frequency, time, daysOfWeek, clamped, interval);
   };
 
   const handleIntervalChange = (n: number): void => {
-    const clamped = Math.max(1, Math.min(maxInterval(frequency), n));
-    setInterval_(clamped);
-    emitChange(frequency, time, dayOfWeek, dayOfMonth, clamped);
+    if (!Number.isInteger(n) || n < 1) return;
+    setInterval_(n);
+    emitChange(frequency, time, daysOfWeek, dayOfMonth, n);
   };
 
   const handleRawChange = (value: string): void => {
@@ -125,7 +156,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
       if (p) {
         setFrequency(p.frequency);
         setTime(p.time);
-        if (p.dayOfWeek !== undefined) setDayOfWeek(p.dayOfWeek);
+        if (p.daysOfWeek !== undefined) setDaysOfWeek(p.daysOfWeek);
         if (p.dayOfMonth !== undefined) setDayOfMonth(p.dayOfMonth);
         if (p.interval !== undefined) setInterval_(p.interval);
         setAdvancedMode(false);
@@ -138,13 +169,21 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
 
   // Build current config for the summary
   const currentConfig: ScheduleConfig = { frequency, time };
-  if (frequency === 'weekly') currentConfig.dayOfWeek = dayOfWeek;
+  if (frequency === 'weekly') currentConfig.daysOfWeek = daysOfWeek;
   if (frequency === 'monthly') currentConfig.dayOfMonth = dayOfMonth;
   if (frequency === 'secondly' || frequency === 'minutely' || frequency === 'hourly')
     currentConfig.interval = interval;
 
   // Review 2026-11-12 #50: say at once that a typed expression cannot run.
   const rawInvalid = advancedMode && !isRunnableCron(rawCron);
+  // A stored frequency or step the lists no longer offer is shown as it is,
+  // never silently rewritten (#158).
+  const frequencyChoices = FREQUENCIES.includes(frequency)
+    ? FREQUENCIES
+    : [frequency, ...FREQUENCIES];
+  const steps = intervalSteps(frequency);
+  const stepChoices = steps.includes(interval) ? steps : [...steps, interval].sort((a, b) => a - b);
+  const domSkipsMonths = frequency === 'monthly' && dayOfMonth >= FIRST_DAY_NOT_IN_EVERY_MONTH;
 
   return (
     <div className="sv-schedule-picker" data-testid="schedule-picker">
@@ -193,7 +232,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
               onChange={(e) => handleFrequencyChange(e.target.value as Frequency)}
               data-testid="schedule-frequency"
             >
-              {FREQUENCIES.map((f) => (
+              {frequencyChoices.map((f) => (
                 <option key={f} value={f}>
                   {t(`schedule.${f}`)}
                 </option>
@@ -207,17 +246,19 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
               <label htmlFor="schedule-interval" className="sv-label sv-label--sm">
                 {t('schedule.interval')}
               </label>
-              <input
+              <select
                 id="schedule-interval"
-                type="number"
-                className="sv-input"
-                min={1}
-                max={maxInterval(frequency)}
-                value={interval}
+                className="sv-select"
+                value={String(interval)}
                 onChange={(e) => handleIntervalChange(Number(e.target.value))}
-                style={{ width: 80 }}
                 data-testid="schedule-interval"
-              />
+              >
+                {stepChoices.map((n) => (
+                  <option key={n} value={String(n)}>
+                    {n}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 
@@ -242,24 +283,35 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
           {frequency === 'weekly' && (
             <div className="sv-schedule-picker__row">
               <span className="sv-label sv-label--sm">{t('schedule.dayOfWeek')}</span>
+              {/* #158: toggle buttons — several days, at least one. */}
               <div
                 className="sv-schedule-picker__day-btns"
-                role="radiogroup"
+                role="group"
                 aria-label={t('schedule.dayOfWeek')}
               >
-                {DOW_KEYS.map(({ value, key }) => (
-                  <button
-                    key={key}
-                    type="button"
-                    role="radio"
-                    aria-checked={dayOfWeek === value}
-                    className={`sv-schedule-picker__day-btn${dayOfWeek === value ? ' sv-schedule-picker__day-btn--active' : ''}`}
-                    onClick={() => handleDayOfWeekChange(value)}
-                    data-testid={`schedule-dow-${key}`}
-                  >
-                    {t(`schedule.days.${key}`)}
-                  </button>
-                ))}
+                {DOW_KEYS.map(({ value, key }) => {
+                  const on = daysOfWeek.includes(value);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={on}
+                      className={`sv-schedule-picker__day-btn${on ? ' sv-schedule-picker__day-btn--active' : ''}`}
+                      onClick={() => toggleDayOfWeek(value)}
+                      data-testid={`schedule-dow-${key}`}
+                    >
+                      {t(`schedule.days.${key}`)}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="sv-schedule-picker__day-btn"
+                  onClick={chooseWorkdays}
+                  data-testid="schedule-workdays"
+                >
+                  {t('schedule.workdays')}
+                </button>
               </div>
             </div>
           )}
@@ -279,8 +331,17 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
                 value={dayOfMonth}
                 onChange={(e) => handleDayOfMonthChange(Number(e.target.value))}
                 style={{ width: 80 }}
+                aria-describedby={domSkipsMonths ? domHintId : undefined}
                 data-testid="schedule-dom"
               />
+              {/* Review 2026-11-12 (2) #52: the scheduler skips a month
+                  without this day — no run, no row, no warning. */}
+              {domSkipsMonths && (
+                <p id={domHintId} className="sv-help-text" data-testid="schedule-dom-hint">
+                  <span aria-hidden="true">ⓘ</span>{' '}
+                  {t('schedule.domSkipsMonths', { day: dayOfMonth })}
+                </p>
+              )}
             </div>
           )}
 
