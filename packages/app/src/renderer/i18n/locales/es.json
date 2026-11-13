@@ -1502,6 +1502,7 @@
     "destinationUnreachable": "No se puede acceder al destino. Comprueba que la unidad o el recurso compartido esté conectado.",
     "nestedRoots": "El origen y el destino están uno dentro del otro. Elige dos carpetas separadas para la tarea.",
     "pauseLifted": "La pausa terminó sola tras 24 horas; después, el trabajo volvió a ejecutarse automáticamente.",
+    "restoredSnapshot": "Esta ejecución seguía en curso cuando se creó la copia de la configuración restaurada. Su resultado no está incluido.",
     "timestampsNotKept": "Los archivos se copiaron, pero el destino no conserva las fechas de modificación, por lo que se vuelven a copiar en cada ejecución. Revisa la configuración del recurso compartido o cómo está montada la unidad."
   }
 }

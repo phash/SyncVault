@@ -20,6 +20,7 @@ import Database from 'better-sqlite3';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ConfigBackupError, ConfigRestoreRefusedError } from '../models/errors.js';
 import { LATEST_SCHEMA_VERSION, createDatabase } from '../db/database.js';
+import { RunStatus } from '../models/types.js';
 
 const DB_FILE_NAME = 'syncvault.db';
 const SIDECARS = ['-wal', '-shm'] as const;
@@ -95,6 +96,15 @@ const OPERATIONAL_TABLES = ['backup_artifacts', 'undo_items'] as const;
  * service spec `settings-keys.spec.ts` checks the list against SENSITIVE_KEYS.
  */
 export const RESTORE_RESET_SETTINGS: readonly string[] = ['auth_token', 'auth_clients'];
+
+/**
+ * Review 2026-11-12 #169: the reason on a run that was running or paused when
+ * the snapshot was taken. The restore closes such a run as Cancelled — the
+ * start-up sweep would otherwise report a failure that never happened (and
+ * walk the job's folders for temp files), and a paused run would come back
+ * with a plan that no longer matches the disk.
+ */
+export const RUN_RESTORED_SNAPSHOT_CODE = 'RUN_RESTORED_SNAPSHOT';
 
 /** Tables every SyncVault database has had since schema version 1. */
 const REQUIRED_TABLES = ['schema_version', 'jobs', 'settings'] as const;
@@ -649,9 +659,23 @@ export class ConfigBackupService {
       try {
         const del = copy.prepare('DELETE FROM settings WHERE key = ?');
         const left = copy.prepare('SELECT COUNT(*) AS n FROM settings WHERE key = ?');
-        copy.transaction(() => {
+        const closeRuns = copy.prepare(
+          `UPDATE runs SET status = ?, finished_at = COALESCE(finished_at, started_at),
+             error_code = ?, error_message = ?, remaining_plan = NULL
+           WHERE status IN (?, ?)`,
+        );
+        const closed = copy.transaction(() => {
           for (const key of RESTORE_RESET_SETTINGS) del.run(key);
+          return closeRuns.run(
+            RunStatus.Cancelled,
+            RUN_RESTORED_SNAPSHOT_CODE,
+            'Snapshot taken while this run was in progress',
+            RunStatus.Running,
+            RunStatus.Paused,
+          ).changes;
         })();
+        if (closed > 0)
+          logger.info('Closed runs that were in progress in the snapshot', { closed });
         // Whatever the snapshot holds, a reset key that survived the scrub
         // must never go live.
         for (const key of RESTORE_RESET_SETTINGS) {

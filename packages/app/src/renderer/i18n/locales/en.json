@@ -1502,6 +1502,7 @@
     "destinationUnreachable": "The destination cannot be reached. Please check that the drive or share is connected.",
     "nestedRoots": "Source and destination lie inside each other. Please choose two separate folders for the job.",
     "pauseLifted": "The pause ended by itself after 24 hours; the job then ran automatically again.",
+    "restoredSnapshot": "This run was still in progress when the restored settings backup was taken. Its outcome is not part of it.",
     "timestampsNotKept": "The files were copied, but the destination does not keep modification times, so they are copied again on every run. Check the share's settings or how the drive is mounted."
   }
 }

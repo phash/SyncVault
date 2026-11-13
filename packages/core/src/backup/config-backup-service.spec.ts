@@ -21,6 +21,8 @@ import {
 } from './config-backup-service.js';
 import { ConfigRestoreRefusedError } from '../models/errors.js';
 import { LATEST_SCHEMA_VERSION, createDatabase } from '../db/database.js';
+import { RunRepository } from '../db/repositories/run-repository.js';
+import { RunStatus } from '../models/types.js';
 
 // Review 2026-11-12 #193: hashing read the whole database into memory (and
 // failed for good past 2 GiB with ERR_FS_FILE_TOO_LARGE).
@@ -756,6 +758,49 @@ describe('ConfigBackupService.restoreBackup', () => {
       logger: createConsoleLogger('test-restore'),
     });
     expect(readSetting(dbPath, 'theme')).toBe('REAL');
+  });
+
+  // Review 2026-11-12 #169: a snapshot taken while a job ran restored that
+  // run as `running`; the start-up sweep then turned it into a failure that
+  // never happened (red tray, temp-file walk of the job's folders).
+  it('closes runs that were in progress when the snapshot was taken', async () => {
+    const snap = join(tempDir, 'mid-run.db');
+    const d = createDatabase(snap);
+    addJob(d, 'job-1', 'Praxisdaten');
+    const runs = new RunRepository(d);
+    const running = runs.create({ jobId: 'job-1' });
+    const paused = runs.create({ jobId: 'job-1' });
+    runs.markAsPaused(paused.id, '{"toCopy":[]}');
+    const done = runs.create({ jobId: 'job-1' });
+    runs.markAsFinished(done.id, RunStatus.Success);
+    d.pragma('wal_checkpoint(TRUNCATE)');
+    d.pragma('journal_mode = DELETE');
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+
+    await ConfigBackupService.restoreBackup({
+      source: snap,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const restored = createDatabase(dbPath);
+    try {
+      const repo = new RunRepository(restored);
+      for (const id of [running.id, paused.id]) {
+        const row = repo.findById(id);
+        expect(row?.status).toBe(RunStatus.Cancelled);
+        expect(row?.errorCode).toBe('RUN_RESTORED_SNAPSHOT');
+        expect(row?.remainingPlan).toBeNull();
+        expect(row?.finishedAt).not.toBeNull();
+      }
+      expect(repo.findById(done.id)?.status).toBe(RunStatus.Success);
+      expect(repo.findById(done.id)?.errorCode ?? null).toBeNull();
+      expect(repo.sweepOrphanRunningRunsDetailed()).toEqual([]);
+    } finally {
+      restored.close();
+    }
   });
 
   it('restores from a backup folder, moving the current DB aside', async () => {
