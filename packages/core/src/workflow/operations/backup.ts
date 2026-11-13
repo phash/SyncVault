@@ -2065,9 +2065,15 @@ async function judgeRunFolderCopyFailure(
 }
 
 /**
- * Whether `file` is a regular file that can be opened and read to its end.
- * The read honours a Stop between chunks — a multi-GB source over a dropped
+ * Whether `file` can be opened and read to its end as a regular file. The
+ * read honours a Stop between chunks — a multi-GB source over a dropped
  * share must not hold the run past the user's Stop.
+ *
+ * Security review 2026-11-13 #6: judged through the OPENED handle, never by
+ * `lstat`. The pre-flight follows links, so a source may be a link to a
+ * readable file; `lstat` called it "not a file", and a destination failure
+ * (ENOSPC, a dropped share) became a source skip and a short, published run
+ * folder. Only an open, stat or read failure means "unreadable".
  */
 async function sourceStillReadable(
   file: string,
@@ -2075,9 +2081,8 @@ async function sourceStillReadable(
 ): Promise<'readable' | 'unreadable' | 'aborted'> {
   let handle: FileHandle | undefined;
   try {
-    const st = await fsp.lstat(file);
-    if (!st.isFile()) return 'unreadable';
     handle = await fsp.open(file, 'r');
+    if (!(await handle.stat()).isFile()) return 'unreadable';
     const buffer = Buffer.alloc(64 * 1024);
     for (;;) {
       if (signal?.aborted === true) return 'aborted';

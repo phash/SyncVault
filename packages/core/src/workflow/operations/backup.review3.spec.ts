@@ -213,6 +213,8 @@ describe('unpacked Sicherung: a stop reason never races copies in flight', () =>
       if (probing && String(p) === failing) {
         // An endless (multi-GB, slow) source: every read returns data.
         return {
+          // A regular file: the judgement asks the handle, not the path (#6).
+          stat: async () => ({ isFile: () => true }),
           read: async (buf: Buffer) => {
             controller.abort();
             await sleep(1);
@@ -229,6 +231,40 @@ describe('unpacked Sicherung: a stop reason never races copies in flight', () =>
     ).rejects.toMatchObject({ code: 'BACKUP_ABORTED' });
     expect(destEntries()).toEqual([]);
   }, 5000);
+});
+
+// ── Security review 2026-11-13 #6: a linked source is judged by its bytes ──
+// The pre-flight follows links; the failure judgement used lstat, so a
+// source that is a link to a readable file read as "unreadable" and a
+// DESTINATION failure became a source skip — a short run folder, published.
+describe('unpacked Sicherung: a linked source and a failing destination (#6)', () => {
+  it('fails with BACKUP_WRITE_FAILED and records nothing', async () => {
+    const files = await makeFiles(3);
+    const target = path.join(tmp, 'outside.txt');
+    await fsp.writeFile(target, 'linked bytes');
+    const link = path.join(src, 'link.txt');
+    await fsp.symlink(target, link);
+    const real = fsp.copyFile.bind(fsp);
+    vi.spyOn(fsp, 'copyFile').mockImplementation(async (from, to, mode) => {
+      if (String(from) === link) {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      return real(from, to, mode);
+    });
+    const errors: string[] = [];
+
+    await expect(
+      createBackup(
+        [...files, link],
+        options(),
+        ctxWith({ onFileError: (f) => (errors.push(f), true) }),
+      ),
+    ).rejects.toMatchObject({ code: 'BACKUP_WRITE_FAILED' });
+
+    expect(errors).toEqual([]);
+    expect(destEntries()).toEqual([]);
+    expect(fs.readFileSync(target, 'utf8')).toBe('linked bytes');
+  });
 });
 
 // ── #66: a source that vanishes after the pre-flight is a skip ────────────
