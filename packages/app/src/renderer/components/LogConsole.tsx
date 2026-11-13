@@ -127,7 +127,7 @@ export function LogConsole({
         ? t('dashboard.jobFinished', {
             name,
             duration: formatEstimatedDuration(stats.durationMs, t),
-            files: stats.files,
+            count: stats.files,
           })
         : t('dashboard.jobFinishedShort', { name });
       return { message: `\u2713 ${text}`, level: 'success' };

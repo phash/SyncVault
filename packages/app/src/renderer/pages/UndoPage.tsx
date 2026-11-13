@@ -544,9 +544,9 @@ export function UndoPage(): React.JSX.Element {
         <ConfirmDialog
           title={t('undo.confirmBatchTitle')}
           message={[
-            t('undo.confirmBatchMessage', { files: pendingBatch.ids.length }),
+            t('undo.confirmBatchMessage', { count: pendingBatch.ids.length }),
             pendingBatch.overwrites > 0
-              ? t('undo.confirmBatchOverwrites', { files: pendingBatch.overwrites })
+              ? t('undo.confirmBatchOverwrites', { count: pendingBatch.overwrites })
               : '',
             pendingBatch.reversed > 0
               ? t('undo.confirmBatchReversed', { count: pendingBatch.reversed })

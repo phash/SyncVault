@@ -192,16 +192,16 @@ export function describeSchedule(config: ScheduleConfig, t: TFunction): string {
   const n = config.interval ?? 1;
   switch (config.frequency) {
     case 'secondly':
-      return t('schedule.descSecondly', { interval: n });
+      return t('schedule.descSecondly', { count: n });
     // (2) #158: a step that does not divide the hour (or day) restarts at
     // the full hour (or midnight); the last gap is shorter, and says so.
     case 'minutely':
       return EVEN_MINUTE_STEPS.includes(n)
-        ? t('schedule.descMinutely', { interval: n })
+        ? t('schedule.descMinutely', { count: n })
         : t('schedule.descMinutelyUneven', { interval: n });
     case 'hourly':
       return EVEN_HOUR_STEPS.includes(n)
-        ? t('schedule.descHourly', { interval: n })
+        ? t('schedule.descHourly', { count: n })
         : t('schedule.descHourlyUneven', { interval: n });
     case 'daily':
       return t('schedule.descDaily', { time: config.time });

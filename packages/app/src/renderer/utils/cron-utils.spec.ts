@@ -227,8 +227,8 @@ describe('describeSchedule', () => {
     if (key === 'schedule.descWeekdays') return `Montag bis Freitag um ${String(opts?.time)}`;
     if (key === 'schedule.descMinutelyUneven') return `uneven minutes ${String(opts?.interval)}`;
     if (key === 'schedule.descHourlyUneven') return `uneven hours ${String(opts?.interval)}`;
-    if (key === 'schedule.descMinutely') return `Alle ${String(opts?.interval)} Minuten`;
-    if (key === 'schedule.descHourly') return `Alle ${String(opts?.interval)} Stunden`;
+    if (key === 'schedule.descMinutely') return `Alle ${String(opts?.count)} Minuten`;
+    if (key === 'schedule.descHourly') return `Alle ${String(opts?.count)} Stunden`;
     return key;
   }) as unknown as import('i18next').TFunction;
 
