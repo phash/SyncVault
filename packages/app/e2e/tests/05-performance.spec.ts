@@ -69,13 +69,26 @@ test.describe('Performance benchmarks', () => {
     firstWindowMs: number;
     /** First window until the app shell is mounted. */
     appShellMs: number;
+    /**
+     * `electron.launch()` until the Dashboard shows data from the real
+     * service (the fresh profile's "no jobs" text).
+     */
+    firstDataMs: number;
   }
 
   /**
    * One REAL cold start: fresh user-data dir, embedded service booting for
-   * real (no `SYNCVAULT_E2E`, no fetch mock, no reload), so the clock covers
-   * DB creation + migrations + the first /api round-trips the shell waits
-   * for — the path a user's first launch takes.
+   * real (no `SYNCVAULT_E2E`, no fetch mock, no reload).
+   *
+   * Two milestones (review 2026-11-12 #22):
+   *   - first paint — launch, first window and the app-shell mount. The shell
+   *     mounts from a bootstrap that does NOT wait for the service, so this
+   *     alone never saw a slow service start;
+   *   - first data — from launch until the Dashboard rendered the jobs and
+   *     workflows lists answered by the embedded service: its import, DB
+   *     creation + migrations, listen, engine start and the first /api
+   *     round-trips. `dashboard-no-jobs` renders only after both lists
+   *     arrived without an error, so it is that point on a fresh profile.
    */
   async function launchMeasured(): Promise<RunTiming> {
     const uniqueUserData = path.join(
@@ -101,6 +114,7 @@ test.describe('Performance benchmarks', () => {
     // 7432 and the next launch fails on the port probe.
     let firstWindowMs: number;
     let appShellMs: number;
+    let firstDataMs: number;
     try {
       const windowStart = Date.now();
       const page = await app.firstWindow();
@@ -109,6 +123,9 @@ test.describe('Performance benchmarks', () => {
       const appShellStart = Date.now();
       await page.waitForSelector('[data-testid="app-shell"]', { timeout: 20_000 });
       appShellMs = Date.now() - appShellStart;
+
+      await page.waitForSelector('[data-testid="dashboard-no-jobs"]', { timeout: 20_000 });
+      firstDataMs = Date.now() - launchStart;
     } finally {
       await app.close();
     }
@@ -120,7 +137,7 @@ test.describe('Performance benchmarks', () => {
       /* best-effort */
     }
 
-    return { launchMs, firstWindowMs, appShellMs };
+    return { launchMs, firstWindowMs, appShellMs, firstDataMs };
   }
 
   function median(xs: number[]): number {
@@ -160,6 +177,7 @@ test.describe('Performance benchmarks', () => {
     const firstWindowValues = measured.map((m) => m.firstWindowMs);
     const appShellValues = measured.map((m) => m.appShellMs);
     const totalValues = measured.map((m) => m.launchMs + m.firstWindowMs + m.appShellMs);
+    const firstDataValues = measured.map((m) => m.firstDataMs);
 
     const result = {
       runs: MEASURED_RUNS,
@@ -181,10 +199,17 @@ test.describe('Performance benchmarks', () => {
         p95: p95(appShellValues),
         samples: appShellValues,
       },
+      /** First paint: launch + first window + app-shell mount. */
       total: {
         median: median(totalValues),
         p95: p95(totalValues),
         samples: totalValues,
+      },
+      /** Launch until the Dashboard shows the service's data (#22). */
+      firstData: {
+        median: median(firstDataValues),
+        p95: p95(firstDataValues),
+        samples: firstDataValues,
       },
     };
 
@@ -195,6 +220,13 @@ test.describe('Performance benchmarks', () => {
     expect(
       result.total.median,
       `cold start median ${result.total.median} ms exceeds ${COLD_START_BUDGET_MS} ms × ${E2E_TOLERANCE}`,
+    ).toBeLessThan(ceiling);
+    // The user waits for the data, not for the frame (#22): a slow service
+    // start (a heavy import, an awaited sweep, a listen retry) fails here
+    // even while the shell still mounts at once.
+    expect(
+      result.firstData.median,
+      `time to first data median ${result.firstData.median} ms exceeds ${COLD_START_BUDGET_MS} ms × ${E2E_TOLERANCE}`,
     ).toBeLessThan(ceiling);
 
     // Stash for the per-page navigation test below
