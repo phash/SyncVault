@@ -47,6 +47,8 @@ const DE = {
     'Diese Datei ist keine SyncVault-Sicherung. Es wurde nichts geändert. Wähle einen Sicherungsordner, den SyncVault angelegt hat.',
   'restore.schemaTooNew':
     'Diese Sicherung stammt aus einer neueren SyncVault-Version. Es wurde nichts geändert. Aktualisiere SyncVault zuerst und stelle sie dann wieder her.',
+  'restore.invalidSource':
+    'Diese Sicherung liegt nicht im Sicherungsordner von SyncVault und wird deshalb nicht wiederhergestellt. Es wurde nichts geändert. Wählen Sie eine Sicherung aus der Liste.',
   'restore.manifestMismatch':
     'Die Sicherung ist beschädigt oder wurde verändert: Ihre Prüfsumme stimmt nicht mehr. Es wurde nichts geändert. Wähle eine andere Sicherung.',
   'serviceError.portInUse':
@@ -106,6 +108,8 @@ const EN: StringTable = {
     'This file is not a SyncVault backup. Nothing was changed. Choose a backup folder that SyncVault created.',
   'restore.schemaTooNew':
     'This backup comes from a newer SyncVault version. Nothing was changed. Update SyncVault first, then restore it.',
+  'restore.invalidSource':
+    'This backup is not in the SyncVault backup folder, so it is not restored. Nothing was changed. Choose a backup from the list.',
   'restore.manifestMismatch':
     'The backup is damaged or was changed: its checksum no longer matches. Nothing was changed. Choose another backup.',
   'serviceError.portInUse':
@@ -162,6 +166,8 @@ const IT: StringTable = {
     'Questo file non è un backup di SyncVault. Non è stato modificato nulla. Scegli una cartella di backup creata da SyncVault.',
   'restore.schemaTooNew':
     'Questo backup proviene da una versione più recente di SyncVault. Non è stato modificato nulla. Aggiorna prima SyncVault, poi ripristinalo.',
+  'restore.invalidSource':
+    "Questo backup non si trova nella cartella dei backup di SyncVault, quindi non viene ripristinato. Non è stato modificato nulla. Scegli un backup dall'elenco.",
   'restore.manifestMismatch':
     'Il backup è danneggiato o è stato modificato: il suo checksum non corrisponde più. Non è stato modificato nulla. Scegli un altro backup.',
   'serviceError.portInUse':
@@ -217,6 +223,8 @@ const FR: StringTable = {
     "Ce fichier n'est pas une sauvegarde SyncVault. Rien n'a été modifié. Choisissez un dossier de sauvegarde créé par SyncVault.",
   'restore.schemaTooNew':
     "Cette sauvegarde provient d'une version plus récente de SyncVault. Rien n'a été modifié. Mettez d'abord SyncVault à jour, puis restaurez-la.",
+  'restore.invalidSource':
+    "Cette sauvegarde ne se trouve pas dans le dossier de sauvegarde de SyncVault ; elle n'est donc pas restaurée. Rien n'a été modifié. Choisissez une sauvegarde dans la liste.",
   'restore.manifestMismatch':
     "La sauvegarde est endommagée ou a été modifiée : sa somme de contrôle ne correspond plus. Rien n'a été modifié. Choisissez une autre sauvegarde.",
   'serviceError.portInUse':
@@ -273,6 +281,8 @@ const ES: StringTable = {
     'Este archivo no es una copia de seguridad de SyncVault. No se ha cambiado nada. Elige una carpeta de copia que haya creado SyncVault.',
   'restore.schemaTooNew':
     'Esta copia procede de una versión más reciente de SyncVault. No se ha cambiado nada. Actualiza primero SyncVault y después restáurala.',
+  'restore.invalidSource':
+    'Esta copia no está en la carpeta de copias de SyncVault, por eso no se restaura. No se ha cambiado nada. Elige una copia de la lista.',
   'restore.manifestMismatch':
     'La copia está dañada o se ha modificado: su suma de comprobación ya no coincide. No se ha cambiado nada. Elige otra copia.',
   'serviceError.portInUse':

@@ -2,7 +2,7 @@
 // SyncVault — ipc-handlers tests
 // ---------------------------------------------------------------------------
 
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -112,8 +112,14 @@ const startupPrefsDir = path.join(tmpdir(), `sv-ipc-startup-${process.pid}-${Dat
 beforeAll(() => mkdir(startupPrefsDir, { recursive: true }));
 afterAll(() => rm(startupPrefsDir, { recursive: true, force: true }));
 
+// Review 2026-11-12 #147: a restore source must lie in the backups folder.
+const backupsRoot = path.join(startupPrefsDir, 'backups');
+const BACKUP_ENTRY = path.join(backupsRoot, 'syncvault-backup-x');
+beforeAll(() => mkdir(BACKUP_ENTRY, { recursive: true }));
+
 const stubHooks = {
   startupPrefsFile: path.join(startupPrefsDir, 'startup-prefs.json'),
+  backupsRoot,
   restoreConfig: vi.fn<(source: string) => Promise<void>>().mockResolvedValue(undefined),
   trust: rendererTrustFor(false, RENDERER_INDEX),
   confirmInstall: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
@@ -854,7 +860,7 @@ describe('registerIpcHandlers', () => {
         vi.mocked(auth.getServiceLinkState).mockReturnValue(link);
         const { registerIpcHandlers } = await import('./ipc-handlers.js');
         registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-        const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+        const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
         expect(result).toEqual({ success: false, code: 'service-mode', error: expect.any(String) });
         expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
       },
@@ -864,8 +870,8 @@ describe('registerIpcHandlers', () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockResolvedValue(undefined);
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
-      expect(stubHooks.restoreConfig).toHaveBeenCalledWith('/path/to/backup');
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      expect(stubHooks.restoreConfig).toHaveBeenCalledWith(await realpath(BACKUP_ENTRY));
       expect(result).toEqual({ success: true });
     });
 
@@ -875,7 +881,7 @@ describe('registerIpcHandlers', () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockRejectedValue(new JobsRunningError(3));
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
       expect(result).toEqual({
         success: false,
         code: 'jobs-running',
@@ -890,7 +896,7 @@ describe('registerIpcHandlers', () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockRejectedValue(new RestoreStartFailedError());
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
       expect(result).toEqual({
         success: false,
         code: 'restore-start-failed',
@@ -916,7 +922,7 @@ describe('registerIpcHandlers', () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockRejectedValue(refused);
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
       expect(result).toEqual({ success: false, code, error: expect.stringMatching(/\S/) });
       expect(JSON.stringify(result)).not.toContain('Config restore refused');
     });
@@ -925,7 +931,7 @@ describe('registerIpcHandlers', () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockRejectedValue(new Error('DB locked'));
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
       expect(result).toEqual({ success: false, error: 'DB locked' });
     });
 
@@ -943,6 +949,37 @@ describe('registerIpcHandlers', () => {
       const result = await (await getHandler('backup:restore'))(undefined, 42);
       expect(result).toEqual({ success: false, error: 'Invalid backup source' });
       expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+    });
+    // Review 2026-11-12 #147: any renderer-supplied path (a share, any SQLite
+    // file) became the live database.
+    describe('refuses a source outside the backups folder', () => {
+      const outside = path.join(startupPrefsDir, 'elsewhere');
+      const link = path.join(backupsRoot, 'link-out');
+      beforeAll(async () => {
+        await mkdir(outside, { recursive: true });
+        await symlink(outside, link, 'dir').catch(() => undefined);
+      });
+
+      it.each([
+        ['a UNC share', '\\\\h\\s\\x'],
+        ['a // share', '//h/s/x'],
+        ['a relative path', 'backups/x'],
+        ['a folder elsewhere', outside],
+        ['a link out of the folder', link],
+        ['the folder itself', backupsRoot],
+        ['a missing entry', path.join(backupsRoot, 'gone')],
+        ['an overlong path', `/${'a'.repeat(5000)}`],
+      ])('%s', async (_label, source) => {
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, source);
+        expect(result).toEqual({
+          success: false,
+          code: 'invalid-source',
+          error: expect.stringMatching(/\S/),
+        });
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+      });
     });
   });
 });

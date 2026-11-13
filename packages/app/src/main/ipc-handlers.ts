@@ -9,7 +9,7 @@ import type { MainStringKey } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import type { ServiceManager } from './service-manager.js';
 import {
   getServiceLinkState,
@@ -129,6 +129,11 @@ export interface IpcHooks {
   /** Where the "start in tray" choice is stored (see startup-mode.ts). */
   startupPrefsFile: string;
   restoreConfig: (source: string) => Promise<void>;
+  /**
+   * Review 2026-11-12 #147: the folder config backups are listed from
+   * (`<userData>/backups`). A restore source must lie inside it.
+   */
+  backupsRoot: string;
   /** SEC-16: which document may invoke the bridge (see renderer-trust.ts). */
   trust: RendererTrust;
   /**
@@ -470,6 +475,9 @@ export function registerIpcHandlers(
     if (typeof source !== 'string' || source.length === 0) {
       return { success: false, error: 'Invalid backup source' };
     }
+    // Review 2026-11-12 #147: never a share (no SMB logon), never a relative
+    // path — before anything else happens.
+    if (source.length > 4096 || !isDriveLetterFolder(source)) return invalidRestoreSource();
     // F3: restore swaps the APP's own database. Linked to the Windows Service
     // that database is not the one in use: the restore changed nothing the
     // service runs and still reported success. Refuse, and say why — after
@@ -478,8 +486,12 @@ export function registerIpcHandlers(
     if (getServiceLinkState() !== 'embedded') {
       return { success: false, code: 'service-mode', error: mt('restore.serviceMode') };
     }
+    // Only an entry of the backups folder, by its canonical path (SEC-M4):
+    // any other SQLite file would become the live configuration.
+    const canonical = await backupEntryWithin(source, hooks.backupsRoot);
+    if (canonical === null) return invalidRestoreSource();
     try {
-      await hooks.restoreConfig(source);
+      await hooks.restoreConfig(canonical);
       return { success: true };
     } catch (err) {
       // APP-22: syncs still running at the deadline → stable code so the
@@ -507,6 +519,27 @@ export function registerIpcHandlers(
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+}
+
+function invalidRestoreSource(): { success: false; code: 'invalid-source'; error: string } {
+  return { success: false, code: 'invalid-source', error: mt('restore.invalidSource') };
+}
+
+/**
+ * The canonical path of `source` when it lies strictly inside `root` (both
+ * with links resolved), else null — also when either does not exist.
+ */
+async function backupEntryWithin(source: string, root: string): Promise<string | null> {
+  try {
+    const [canonicalRoot, canonicalSource] = await Promise.all([realpath(root), realpath(source)]);
+    const rel = path.relative(canonicalRoot, canonicalSource);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return null;
+    }
+    return canonicalSource;
+  } catch {
+    return null;
+  }
 }
 
 /**

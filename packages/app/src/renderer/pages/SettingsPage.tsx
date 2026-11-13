@@ -525,6 +525,7 @@ export function SettingsPage(): React.JSX.Element {
         setBackupMsg(
           (res?.code === 'jobs-running' ||
             res?.code === 'service-mode' ||
+            res?.code === 'invalid-source' ||
             res?.code === 'restore-start-failed') &&
             res.error
             ? res.error

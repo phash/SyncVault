@@ -579,6 +579,8 @@ function createWindow(startHidden = false): void {
   // Wire up IPC handlers
   registerIpcHandlers(mainWindow, serviceManager, {
     startupPrefsFile: startupPrefsFile(),
+    // The folder GET /api/backup lists in embedded mode (<dataDir>/backups).
+    backupsRoot: path.join(app.getPath('userData'), 'backups'),
     trust: rendererTrust,
     runMode,
     confirmInstall: () => confirmRunning('install'),

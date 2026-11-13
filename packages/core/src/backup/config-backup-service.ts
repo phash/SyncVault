@@ -294,6 +294,11 @@ export class ConfigBackupService {
     logger: StructuredLogger;
   }): Promise<RestoreResult> {
     const { source, dbPath, logger } = opts;
+    // Review 2026-11-12 #147: never open a share (\\host, //host or a mix of
+    // both separators) — Windows would log on to that host as the user.
+    if (/^[\\/]{2}/.test(source)) {
+      throw new ConfigBackupError('restore', 'A network path is not accepted as a restore source');
+    }
     let preRestore: string | null = null;
     const tmp = `${dbPath}.restore-tmp-${stamp()}`;
     try {

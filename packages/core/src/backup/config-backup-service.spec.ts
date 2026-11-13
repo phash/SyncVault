@@ -270,6 +270,27 @@ describe('ConfigBackupService.restoreBackup', () => {
     return err as ConfigRestoreRefusedError;
   }
 
+  // Review 2026-11-12 #147: a share as the source made Windows log on to
+  // that host as the user before anything was checked.
+  it.each(['\\\\attacker\\s\\evil.db', '//attacker/s/evil.db', '\\/attacker/s/evil.db'])(
+    'refuses the network path %s before any file access',
+    async (source) => {
+      const statSpy = vi.spyOn(fsp, 'stat');
+      try {
+        await expect(
+          ConfigBackupService.restoreBackup({
+            source,
+            dbPath: join(tempDir, 'syncvault.db'),
+            logger: createConsoleLogger('test-restore'),
+          }),
+        ).rejects.toThrow(/network path/i);
+        expect(statSpy).not.toHaveBeenCalled();
+      } finally {
+        statSpy.mockRestore();
+      }
+    },
+  );
+
   // Review 2026-11-12 #97: any sound SQLite file was swapped in; migrations
   // then built an empty SyncVault inside it and the UI said "restored".
   it('refuses a SQLite file that is not a SyncVault database, before touching the live DB', async () => {
