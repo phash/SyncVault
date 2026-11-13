@@ -1,11 +1,11 @@
 // ---------------------------------------------------------------------------
 // SyncVault — backup-history fan-out test (M4)
 // ---------------------------------------------------------------------------
-// Its own file because it mocks `node:fs`'s `promises.access`, and that must
+// Its own file because it mocks `node:fs`'s `promises.stat`, and that must
 // not leak into the rest of `workflow-routes.spec.ts`.
 //
 // What it pins: the route resolves `exists` with a BOUNDED number of
-// `fs.promises.access` calls in flight. `fs.promises.access` runs on the
+// `fs.promises.stat` calls in flight (`access` before #98). It runs on the
 // libuv threadpool — four threads by default, and nothing in this repo raises
 // `UV_THREADPOOL_SIZE` — so the previous `Promise.all(rows.map(…))` fired one
 // stat per row at once. Against an offline SMB share, which is exactly what
@@ -30,19 +30,22 @@ vi.mock('node:fs', async (importOriginal) => {
     default: actual.default,
     promises: {
       ...actual.promises,
-      access: async (...args: Parameters<typeof actual.promises.access>): Promise<void> => {
+      // Review 2026-11-12 #98: the route stats the artifact (its size is
+      // compared with the ledger) — before, it called `access`.
+      stat: async (
+        ...args: Parameters<typeof actual.promises.stat>
+      ): ReturnType<typeof actual.promises.stat> => {
         probe.calls += 1;
         probe.inFlight += 1;
         probe.peak = Math.max(probe.peak, probe.inFlight);
         try {
           // Long enough that every task the route starts overlaps with the
-          // others — a stand-in for the offline share, minus the wait.
+          // others — a stand-in for the offline share, minus the wait. With
+          // `hang` (the dead NAS) the delay outlasts the route's deadline;
+          // the real answer that follows is then ignored by the route, so
+          // the test process still exits.
           await new Promise((resolve) => setTimeout(resolve, probe.delayMs));
-          // `hang` is the dead NAS: an `access` that never comes back inside
-          // the route's deadline. Resolved after the delay above rather than
-          // never, so the test process still exits.
-          if (probe.hang) return undefined;
-          return await actual.promises.access(...args);
+          return await actual.promises.stat(...args);
         } finally {
           probe.inFlight -= 1;
         }

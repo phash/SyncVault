@@ -24,7 +24,11 @@ import { useServiceLink } from '../hooks/useServiceLink.js';
 import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
-import { BackupHistoryList, type BackupHistoryApi } from '../components/BackupHistoryList.js';
+import {
+  BackupHistoryList,
+  type BackupHistoryApi,
+  type BackupVerifyResult,
+} from '../components/BackupHistoryList.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import {
   applyTemplate,
@@ -781,7 +785,8 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     () => ({
       listBackups: (id: string): ReturnType<typeof api.fetchWorkflowBackups> =>
         api.fetchWorkflowBackups(id),
-      verifyBackup: (id: string, artifactId: string) => api.verifyWorkflowBackup(id, artifactId),
+      verifyBackup: (id: string, artifactId: string): Promise<BackupVerifyResult> =>
+        api.verifyWorkflowBackup(id, artifactId),
     }),
     [api],
   );
