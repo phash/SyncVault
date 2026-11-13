@@ -989,6 +989,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private endJobRun(jobId: string, endedWell: boolean): void {
     if (!this.followUpWanted.delete(jobId)) return;
     if (!endedWell || this.stopped) return;
+    this.armJobFollowUp(jobId);
+  }
+
+  /** Start one follow-up run of the job after FOLLOW_UP_DELAY_MS. */
+  private armJobFollowUp(jobId: string): void {
     this.clearJobFollowUp(jobId);
     const timer = setTimeout(() => {
       this.jobFollowUpTimers.delete(jobId);
@@ -2599,9 +2604,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * watcher never sees that change again.
    */
   removeJobFromScheduler(jobId: string, { keepFollowUp = false }: SchedulerRemoval = {}): void {
+    // A watcher change still waiting out its debounce dies with the timer
+    // below, and the new watcher never sees it: re-armed as a follow-up, as
+    // removeWorkflowFromScheduler does.
+    const armed = keepFollowUp && this.scheduler.hasPendingTrigger(jobId);
     this.scheduler.removeJob(jobId);
     // #9: a disabled or deleted job gets no follow-up run.
-    if (!keepFollowUp) this.dropFollowUp(jobId);
+    if (!keepFollowUp) {
+      this.dropFollowUp(jobId);
+    } else if (armed && !this.stopped) {
+      if (this.runningJobs.has(jobId)) this.followUpWanted.add(jobId);
+      else this.armJobFollowUp(jobId);
+    }
   }
 
   /**

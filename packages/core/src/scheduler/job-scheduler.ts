@@ -189,6 +189,14 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
   }
 
   /**
+   * Whether a file-watcher trigger of this job is waiting out its debounce —
+   * a change that `removeJob` would drop with the timer.
+   */
+  hasPendingTrigger(jobId: string): boolean {
+    return (this.watchers.get(jobId) ?? []).some((info) => info.debounceTimer !== null);
+  }
+
+  /**
    * Check if scheduler is running.
    */
   isRunning(): boolean {

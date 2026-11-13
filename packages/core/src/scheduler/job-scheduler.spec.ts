@@ -341,6 +341,19 @@ describe('JobScheduler', () => {
     });
   });
 
+  // Review of fix run 4: an edit re-registers the triggers; the service must
+  // know a change was waiting out its debounce, or it is lost with the timer.
+  it('hasPendingTrigger tells whether a watcher debounce is armed', () => {
+    const job = makeJob({ id: 'pending-job', triggers: [fileWatcherTrigger()] });
+    scheduler.start([job]);
+    expect(scheduler.hasPendingTrigger('pending-job')).toBe(false);
+    mockWatcherInstances[0]!.emit('change', '/watch/path/file.txt');
+    expect(scheduler.hasPendingTrigger('pending-job')).toBe(true);
+    vi.advanceTimersByTime(30_000);
+    expect(scheduler.hasPendingTrigger('pending-job')).toBe(false);
+    expect(scheduler.hasPendingTrigger('unknown')).toBe(false);
+  });
+
   it('should use custom debounce value from trigger', () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);

@@ -969,6 +969,25 @@ describe('SyncEngineService — run control', () => {
       await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
     });
 
+    // Review of fix run 4: the same edit with the job IDLE and a watcher
+    // change still waiting out its debounce. removeJob cleared that timer and
+    // the new watcher never sees the change — the destination stayed stale.
+    it('an edit while a watcher change waits out its debounce still runs the job', async () => {
+      const job = localJob();
+      const scheduler = (
+        syncEngine as unknown as { scheduler: { hasPendingTrigger(id: string): boolean } }
+      ).scheduler;
+      vi.spyOn(scheduler, 'hasPendingTrigger').mockImplementation((id) => id === job.id);
+
+      syncEngine.removeJobFromScheduler(job.id, { keepFollowUp: true });
+      syncEngine.addJobToScheduler(job);
+
+      await vi.waitFor(() => expect(realRuns(job.id)).toHaveLength(1), {
+        timeout: FOLLOW_UP_WAIT_MS,
+      });
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+    });
+
     it('a job disabled before the follow-up is due does not run again', async () => {
       const job = localJob();
       const { gate } = heldRun(job.id);
