@@ -259,7 +259,7 @@ describe('database that cannot be opened or written (#30, #170)', () => {
     ['SQLITE_IOERR_WRITE', 'disk I/O error', 'DB_IO'],
     ['SQLITE_BUSY', 'database is locked', 'DB_UNAVAILABLE'],
     ['SQLITE_PERM', 'access permission denied', 'DB_UNAVAILABLE'],
-  ])('%s while opening becomes %s and leaves the file as it was', (sqliteCode, msg, code) => {
+  ])('%s (%s) while opening becomes %s and leaves the file as it was', (sqliteCode, msg, code) => {
     const p = dbFile();
     seed(p, 10);
     const before = hashOf(p);
