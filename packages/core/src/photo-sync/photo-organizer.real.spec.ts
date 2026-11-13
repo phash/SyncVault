@@ -89,6 +89,30 @@ describe('PhotoOrganizer (real filesystem, CORE-23)', () => {
     expect(fs.readdirSync(path.join(dest, '2024')).sort()).toEqual(['IMG.jpg', 'X.jpg']);
   });
 
+  // A re-scan of an organised library on a NAS read every same-named
+  // destination file in full, one at a time. A file of another size cannot
+  // hold the same bytes: it is taken without being read.
+  it('reads an existing destination file only when its size matches', async () => {
+    fs.writeFileSync(path.join(src, 'a', 'IMG.jpg'), 'one');
+    fs.mkdirSync(path.join(dest, '2024'));
+    fs.writeFileSync(path.join(dest, '2024', 'IMG.jpg'), 'a different, longer photo');
+    const organizer = new PhotoOrganizer({ exifReader: DATED });
+    const hashed: string[] = [];
+    const unsafe = organizer as unknown as { hashFile: (p: string) => Promise<string> };
+    const real = unsafe.hashFile.bind(organizer);
+    unsafe.hashFile = (p: string): Promise<string> => {
+      hashed.push(p);
+      return real(p);
+    };
+
+    const plan = await organizer.organize(src, '{year}/{filename}', dest);
+
+    expect(plan.moves).toEqual([
+      { from: path.join(src, 'a', 'IMG.jpg'), to: path.join(dest, '2024', 'IMG-1.jpg') },
+    ]);
+    expect(hashed).not.toContain(path.join(dest, '2024', 'IMG.jpg'));
+  });
+
   it('recognises a copy left at a -N name by an earlier run', async () => {
     fs.writeFileSync(path.join(src, 'a', 'IMG.jpg'), 'one');
     fs.mkdirSync(path.join(dest, '2024'));

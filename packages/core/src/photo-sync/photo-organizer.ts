@@ -142,12 +142,13 @@ export class PhotoOrganizer {
           // Only hash files that have a usable date — files routed to noExif
           // never enter duplicate detection, so their hash is wasted work.
           const hasValidDate = !!exif.dateTimeOriginal && this.parseExifDate(exif.dateTimeOriginal);
-          const hash = hasValidDate ? await this.hashFile(filePath) : undefined;
-          return { exif, hash, error: undefined };
+          const hashed = hasValidDate ? await this.hashWithSize(filePath) : undefined;
+          return { exif, hash: hashed?.hash, size: hashed?.size, error: undefined };
         } catch (err) {
           return {
             exif: undefined,
             hash: undefined,
+            size: undefined,
             error: err instanceof Error ? err.message : String(err),
           };
         }
@@ -157,7 +158,7 @@ export class PhotoOrganizer {
     // Assemble the plan serially in input order (cheap, in-memory).
     for (let i = 0; i < candidates.length; i++) {
       const { filePath, filename } = candidates[i]!;
-      const { exif, hash, error } = probed[i]!;
+      const { exif, hash, size, error } = probed[i]!;
       if (error !== undefined || exif === undefined) {
         failed.push({ file: filePath, error: error ?? 'unreadable' });
         continue;
@@ -189,7 +190,13 @@ export class PhotoOrganizer {
         filename,
       });
       // FUNC-H-02: ensure no two distinct photos share a destination.
-      const target = await this.disambiguateDestination(relPath, fileHash, assignedDests, destDir);
+      const target = await this.disambiguateDestination(
+        relPath,
+        fileHash,
+        size,
+        assignedDests,
+        destDir,
+      );
       if (target.kind === 'duplicate') {
         duplicates.push({ file: filePath, existingFile: target.existing });
         continue;
@@ -262,12 +269,21 @@ export class PhotoOrganizer {
    * Streaming keeps memory flat regardless of image size.
    */
   private hashFile(filePath: string): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
+    return this.hashWithSize(filePath).then((r) => r.hash);
+  }
+
+  /** {@link hashFile}, plus the number of bytes it read. */
+  private hashWithSize(filePath: string): Promise<{ hash: string; size: number }> {
+    return new Promise((resolve, reject) => {
       const hash = createHash('sha256');
+      let size = 0;
       const stream = createReadStream(filePath);
       stream.on('error', reject);
-      stream.on('data', (chunk) => hash.update(chunk));
-      stream.on('end', () => resolve(hash.digest('hex')));
+      stream.on('data', (chunk) => {
+        size += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+        hash.update(chunk);
+      });
+      stream.on('end', () => resolve({ hash: hash.digest('hex'), size }));
     });
   }
 
@@ -286,6 +302,7 @@ export class PhotoOrganizer {
   private async disambiguateDestination(
     relPath: string,
     fileHash: string,
+    fileSize: number | undefined,
     assigned: Set<string>,
     destDir: string,
   ): Promise<{ kind: 'move'; rel: string } | { kind: 'duplicate'; existing: string }> {
@@ -304,13 +321,16 @@ export class PhotoOrganizer {
     const probe = async (p: string): Promise<'free' | 'taken' | 'same'> => {
       if (assigned.has(key(p))) return 'taken';
       const target = join(destDir, p);
-      let isFile: boolean;
+      let st: Awaited<ReturnType<typeof lstat>>;
       try {
-        isFile = (await lstat(target)).isFile();
+        st = await lstat(target);
       } catch {
         return 'free';
       }
-      if (!isFile) return 'taken';
+      if (!st.isFile()) return 'taken';
+      // Another size cannot be the same bytes: taken, without reading the
+      // file (a re-scan of a NAS library read every same-named photo).
+      if (fileSize !== undefined && st.size !== fileSize) return 'taken';
       try {
         return (await this.hashFile(target)) === fileHash ? 'same' : 'taken';
       } catch {
