@@ -856,8 +856,10 @@ export default function aiRoutes(app: FastifyInstance): void {
         } else {
           // openai / mistral / gemini
           const url = PROVIDER_BASE_URLS[provider] ?? baseUrl;
-          const defaultModel = PROVIDER_DEFAULT_MODELS[provider] ?? model;
-          valid = await testOpenAiCompatible(url, apiKey, defaultModel);
+          // #81: test the model the user entered — the one chat will use —
+          // and fall back to the default only when none was given.
+          const testModel = model.trim() || PROVIDER_DEFAULT_MODELS[provider] || '';
+          valid = await testOpenAiCompatible(url, apiKey, testModel);
         }
       } catch {
         valid = false;

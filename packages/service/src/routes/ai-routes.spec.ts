@@ -923,4 +923,69 @@ describe('AI Routes', () => {
       expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(false);
     });
   });
+
+  // ── Review 2026-11-12 #81: "Testen" tests the model the user entered ────
+  describe('POST /api/ai/provider/test uses the entered model (#81)', () => {
+    /** A provider that knows only `knownModel`; records each request body's model. */
+    function providerKnowing(knownModel: string): { models: string[] } {
+      const seen = { models: [] as string[] };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          const raw = typeof init?.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(raw) as { model: string };
+          seen.models.push(body.model);
+          if (body.model !== knownModel) {
+            return new Response('{"error":"model not found"}', { status: 404 });
+          }
+          return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+            status: 200,
+          });
+        }),
+      );
+      return seen;
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each(['openai', 'mistral', 'gemini'] as const)(
+      '%s: the request carries the entered model',
+      async (provider) => {
+        const seen = providerKnowing('my-model');
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/ai/provider/test',
+          payload: { provider, apiKey: 'k', model: 'my-model' },
+        });
+        expect(seen.models).toEqual(['my-model']);
+        expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(true);
+      },
+    );
+
+    it('a mistyped model is reported invalid although the default model works', async () => {
+      providerKnowing('gpt-4o-mini');
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'openai', apiKey: 'k', model: 'gpt-4o-mni' },
+      });
+      expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(false);
+    });
+
+    it.each([
+      ['openai', 'gpt-4o-mini'],
+      ['mistral', 'mistral-small-latest'],
+      ['gemini', 'gemini-2.0-flash'],
+    ] as const)('%s without a model falls back to %s', async (provider, fallback) => {
+      const seen = providerKnowing(fallback);
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider, apiKey: 'k', model: '  ' },
+      });
+      expect(seen.models).toEqual([fallback]);
+    });
+  });
 });
