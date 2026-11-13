@@ -37,11 +37,20 @@ export type PlannedCommand = {
 
 /**
  * Written into the data directory once the recursive icacls walk succeeded
- * (by the LocalSystem service or by `reconfigure`), so later runs touch only
+ * (by the LocalSystem service), so its later runs touch only
  * the directory itself. Trusted only when SYSTEM / Administrators own it and
  * it is not a link.
  */
 export const TREE_HARDENED_MARKER = '.syncvault-acl-v2';
+
+/**
+ * Written ONLY by `reconfigure` after its own re-own + reset walks for the
+ * virtual account. Distinct from {@link TREE_HARDENED_MARKER}: the LocalSystem
+ * service writes that one after hardening for SYSTEM / Administrators, which
+ * does not make the existing contents inherit the virtual account's grant
+ * (undo trash renamed in from job folders, locked staging folders).
+ */
+export const VIRTUAL_TREE_RESET_MARKER = '.syncvault-acl-v3-virtual';
 
 export interface ReconfigurePlanInput {
   dataDir: string;

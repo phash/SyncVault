@@ -976,7 +976,7 @@ describe('CLI', () => {
           mockExecFileSync.mockClear();
           await runCommand(['service', 'reconfigure']).catch(() => undefined);
           expect(walks()).toBe(2);
-          expect(existsSync(join(dataDir, '.syncvault-acl-v2'))).toBe(true);
+          expect(existsSync(join(dataDir, '.syncvault-acl-v3-virtual'))).toBe(true);
 
           mockExecFileSync.mockImplementation(
             fakeWindowsTools('Running', { account: 'LocalSystem' }),
@@ -986,10 +986,26 @@ describe('CLI', () => {
           expect(walks()).toBe(0);
         });
 
+        // Review of fix run 4: the LocalSystem service-main writes the v2
+        // marker after ITS walk (0.10.1+). That walk hardened the tree for
+        // SYSTEM / Administrators; it did not make the contents inherit the
+        // grant for the virtual account. The first switch must still walk.
+        it('walks on the first switch although service-main left its own marker', async () => {
+          const dataDir = await emptyServiceDb();
+          packagedLayout(dataDir);
+          writeFileSync(join(dataDir, '.syncvault-acl-v2'), 'service-main');
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', { account: 'LocalSystem' }),
+          );
+          mockExecFileSync.mockClear();
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+          expect(walks()).toBe(2);
+        });
+
         it('walks again when the marker is owned by a standard user', async () => {
           const dataDir = await emptyServiceDb();
           packagedLayout(dataDir);
-          const marker = join(dataDir, '.syncvault-acl-v2');
+          const marker = join(dataDir, '.syncvault-acl-v3-virtual');
           writeFileSync(marker, 'planted');
           mockExecFileSync.mockImplementation(
             fakeWindowsTools('Running', {

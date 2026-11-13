@@ -65,7 +65,7 @@ import {
   pointWinswLogs,
   vetFolderForGrant,
   vetDataDirAncestors,
-  TREE_HARDENED_MARKER,
+  VIRTUAL_TREE_RESET_MARKER,
   type FolderReadiness,
   type GrantRefusal,
   type GrantVetDeps,
@@ -2182,7 +2182,10 @@ async function reconfigureService(
     // on every click — a marker only SYSTEM / Administrators can have written
     // (never a link) says they already did. Without one (a 0.10.0 tree, M10)
     // they still run before the database is read.
-    const marker = path.join(dataDir, TREE_HARDENED_MARKER);
+    // Only reconfigure's OWN marker counts: service-main's
+    // TREE_HARDENED_MARKER says the tree was hardened for LocalSystem, not
+    // reset to inherit the virtual account's grant.
+    const marker = path.join(dataDir, VIRTUAL_TREE_RESET_MARKER);
     const markerTrusted = ((): boolean => {
       try {
         if (lstatSync(marker).isSymbolicLink()) return false;
