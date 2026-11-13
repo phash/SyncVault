@@ -527,6 +527,44 @@ describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => 
   });
 });
 
+// Review 2026-11-12 (3) #175: a workflow has no integrity check. Converting a
+// job that hashes every file dropped the check without a word.
+describe('PipelineEditorPage — converting a job with the integrity check (#175)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function convert(verifyIntegrity: boolean | undefined): Promise<void> {
+    requiresWorkflowApiOverride.value = true;
+    mockFetchJob.mockResolvedValue({
+      ...JOB_FIXTURE,
+      options: {
+        conflictStrategy: 'newer-wins',
+        deleteOrphans: false,
+        ...(verifyIntegrity !== undefined ? { verifyIntegrity } : {}),
+      },
+    });
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Kopie' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+  }
+
+  it('refuses, names the reason and asks nothing', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await convert(true);
+    expect(await screen.findByText(/Integritätsprüfung/i)).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mockCreateWorkflow).not.toHaveBeenCalled();
+    expect(mockDeleteJob).not.toHaveBeenCalled();
+  });
+
+  it('converts a job without the check as before', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await convert(false);
+    await waitFor(() => expect(mockCreateWorkflow).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/Integritätsprüfung/i)).not.toBeInTheDocument();
+  });
+});
+
 // Review 2026-11-12 #37: a refused save always said "try again", although a
 // retry can never help; the simple builder names the reason.
 describe('PipelineEditorPage — why a save was refused (#37)', () => {

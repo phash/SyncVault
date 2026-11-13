@@ -570,6 +570,12 @@ function PipelineEditorInner(): React.JSX.Element {
             setSaveError('pipeline.errorConvertSyncMode');
             return;
           }
+          // Review 2026-11-12 (3) #175: a workflow cannot check file content.
+          // Converting would quietly drop the job's integrity check.
+          if (base?.options.verifyIntegrity === true) {
+            setSaveError('pipeline.errorConvertIntegrity');
+            return;
+          }
           // The conversion deletes the job and its restore copies (Undo):
           // asked like a delete, before anything is created.
           if (!window.confirm(t('jobs.convertConfirm'))) return;

@@ -1024,6 +1024,7 @@
     "loadError": "The job could not be loaded. Nothing was changed.",
     "errorConvertPartial": "The new backup was saved, but the old job could not be removed. Saving again only removes the old job.",
     "errorConvertSyncMode": "This job mirrors or syncs both ways. A workflow cannot mirror or sync both ways – remove the new steps, or create a separate workflow for them.",
+    "errorConvertIntegrity": "This job checks the content of every file (integrity check). A workflow cannot do that – remove the new steps, or create a separate workflow for them.",
     "errorConflictSkipJob": "\"Skip\" exists only in a workflow. Under \"If target file already exists\", choose \"Overwrite\" or \"Overwrite if newer\".",
     "a11y": {
       "nodeDescription": "Enter opens the settings of this step. Delete removes it after a confirmation.",
