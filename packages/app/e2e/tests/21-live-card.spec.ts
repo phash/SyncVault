@@ -100,7 +100,7 @@ test.describe('live job card — running 7z Sicherung', () => {
     const step = page.getByTestId(`workflow-live-step-${id}`);
     await expect(step).toContainText('Schritt 3 von 4', { timeout: 30_000 });
     await expect(step).toContainText('Archiv packen (7z)');
-    await expect(step).toContainText('Läuft seit');
+    await expect(step).toContainText('Laufzeit');
     // Determinate: a number from 7-Zip, not a sweep.
     await expect(page.getByTestId(`workflow-live-percent-${id}`)).toHaveText(/^\d{1,3}\s?%$/, {
       timeout: 30_000,

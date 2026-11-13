@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // SyncVault — live status of a running Sicherung (0.10.4 §B.2)
 // ---------------------------------------------------------------------------
-//   Läuft seit 02:14 · Schritt 3 von 4: Archiv packen (7z)
+//   Laufzeit 02:14 · Schritt 3 von 4: Archiv packen (7z)
 //   [████████████░░░░░░░░░░░]  52 %   daten/rechnung.pdf
 //   Letzte Aktivität vor 1 s
 //   ~~~~ speed curve ~~~~  Jetzt 48.2 MB/s · Ø 41.7 MB/s

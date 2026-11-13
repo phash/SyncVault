@@ -301,9 +301,9 @@
     "cardPausing": "Pause après le fichier en cours …"
   },
   "liveCard": {
-    "elapsed": "En cours depuis {{elapsed}}",
-    "elapsedStep": "En cours depuis {{elapsed}} · Étape {{index}} sur {{total}} : {{step}}",
-    "elapsedStepNoIndex": "En cours depuis {{elapsed}} · {{step}}",
+    "elapsed": "Durée {{elapsed}}",
+    "elapsedStep": "Durée {{elapsed}} · Étape {{index}} sur {{total}} : {{step}}",
+    "elapsedStepNoIndex": "Durée {{elapsed}} · {{step}}",
     "percent": "{{percent}} %",
     "files": "{{done}} fichiers sur {{total}}",
     "working": "En cours…",

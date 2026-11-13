@@ -301,9 +301,9 @@
     "cardPausing": "Wird nach der aktuellen Datei pausiert …"
   },
   "liveCard": {
-    "elapsed": "Läuft seit {{elapsed}}",
-    "elapsedStep": "Läuft seit {{elapsed}} · Schritt {{index}} von {{total}}: {{step}}",
-    "elapsedStepNoIndex": "Läuft seit {{elapsed}} · {{step}}",
+    "elapsed": "Laufzeit {{elapsed}}",
+    "elapsedStep": "Laufzeit {{elapsed}} · Schritt {{index}} von {{total}}: {{step}}",
+    "elapsedStepNoIndex": "Laufzeit {{elapsed}} · {{step}}",
     "percent": "{{percent}} %",
     "files": "{{done}} von {{total}} Dateien",
     "working": "Arbeitet …",
@@ -346,7 +346,7 @@
       "files": "Kopieren",
       "scan": "Suchen"
     },
-    "phaseDone": "{{phase}}: fertig in {{duration}}, Ø {{speed}}",
+    "phaseDone": "{{phase}}: fertig nach {{duration}}, Ø {{speed}}",
     "bytesOf": "{{done}} von {{total}}"
   },
   "jobEditor": {
