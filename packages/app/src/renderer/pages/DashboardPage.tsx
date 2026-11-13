@@ -412,8 +412,15 @@ export function DashboardPage(): React.JSX.Element {
   /** A failed "run now", shown until the user dismisses it. */
   const [runError, setRunError] = useState<string | null>(null);
 
+  // Review 2026-11-12 #37: a start in flight disables its "Starten" — a
+  // double click sent two starts and answered the second with "läuft schon".
+  const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(new Set());
+  const startingRef = useRef(new Set<string>());
   const handleQuickRun = useCallback(
     async (id: string, isWorkflow: boolean) => {
+      if (startingRef.current.has(id)) return;
+      startingRef.current.add(id);
+      setStartingIds(new Set(startingRef.current));
       try {
         if (isWorkflow) {
           await api.runWorkflow(id);
@@ -427,6 +434,9 @@ export function DashboardPage(): React.JSX.Element {
         // this from the start and was never wired up — the TODO that used to
         // sit here outlived several releases.
         setRunError(t(runStartErrorKey(err)));
+      } finally {
+        startingRef.current.delete(id);
+        setStartingIds(new Set(startingRef.current));
       }
     },
     [api, t],
@@ -933,7 +943,8 @@ export function DashboardPage(): React.JSX.Element {
                       onClick={() => void handleQuickRun(job.id, false)}
                       // #39: switched off means "no automatic runs"; a start by
                       // hand stays possible, as on the Jobs page.
-                      disabled={isRunning}
+                      disabled={isRunning || startingIds.has(job.id)}
+                      aria-busy={startingIds.has(job.id) || undefined}
                     >
                       {t('dashboard.runNow')}
                     </button>
@@ -1022,7 +1033,8 @@ export function DashboardPage(): React.JSX.Element {
                     className="sv-btn sv-btn--primary sv-btn--sm"
                     aria-label={`${t('dashboard.runNow')}: ${wf.name}`}
                     onClick={() => void handleQuickRun(wf.id, true)}
-                    disabled={wfRunning}
+                    disabled={wfRunning || startingIds.has(wf.id)}
+                    aria-busy={startingIds.has(wf.id) || undefined}
                   >
                     {t('dashboard.runNow')}
                   </button>

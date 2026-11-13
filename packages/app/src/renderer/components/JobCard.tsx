@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
 import { RunStatus, averageBytesPerSecond, pauseEndsAt } from '@syncvault/core';
@@ -250,6 +250,9 @@ function SyncLiveStrip({
  * Review 2026-11-12 #161: the job types with a hyphen have camel-case keys —
  * `jobs.sync-two` is no key, so the card showed the raw type.
  */
+/** Review 2026-11-12 #37: how long a Stop that just replaced Start ignores clicks. */
+export const STOP_ARM_DELAY_MS = 1000;
+
 function JobCardImpl({
   job,
   lastRun,
@@ -288,6 +291,23 @@ function JobCardImpl({
       (runProgress?.isRunning === true &&
         lastRun?.id === runProgress.runId &&
         lastRun.status === RunStatus.Cancelled));
+  // Review 2026-11-12 #37: Stop appears where Start was. It arms only after
+  // STOP_ARM_DELAY_MS, so the second click of a double click (or a click
+  // delayed by RDP) does not stop the run it just started. A card that is
+  // already running when it is shown is armed at once. Adjusted during
+  // render when the running state flips (no setState in an effect).
+  const [stopGuard, setStopGuard] = useState({ running: isRunning, armed: true });
+  if (stopGuard.running !== isRunning) {
+    setStopGuard({ running: isRunning, armed: !isRunning });
+  }
+  useEffect(() => {
+    if (!isRunning || stopGuard.armed) return undefined;
+    const timer = setTimeout(() => {
+      setStopGuard((g) => (g.running ? { running: true, armed: true } : g));
+    }, STOP_ARM_DELAY_MS);
+    return (): void => clearTimeout(timer);
+  }, [isRunning, stopGuard.armed]);
+  const stopArmed = stopGuard.armed && !starting;
   const [expanded, setExpanded] = useState(false);
   // The saved keep count of a simple Sicherung, or null for anything else.
   const backupKeepCount = useMemo((): number | null => {
@@ -468,10 +488,16 @@ function JobCardImpl({
                 e.stopPropagation();
                 if (onStop) void onStop(job.id, isWorkflow);
               }}
-              disabled={isCancelling}
+              disabled={isCancelling || !stopArmed}
               aria-busy={isCancelling || undefined}
               aria-label={t('jobs.cardStop')}
-              title={isCancelling ? t('jobs.cancelling') : t('jobs.cardStop')}
+              title={
+                isCancelling
+                  ? t('jobs.cancelling')
+                  : stopArmed
+                    ? t('jobs.cardStop')
+                    : t('jobs.cardRunning')
+              }
               data-testid={`job-stop-${job.id}`}
             >
               {/* #56: the word, not only a square glyph. */}

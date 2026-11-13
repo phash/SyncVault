@@ -8,7 +8,7 @@ import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
-import { JobsPage } from './JobsPage.js';
+import { JobsPage, START_SEEN_FALLBACK_MS } from './JobsPage.js';
 import localeDe from '../i18n/locales/de.json';
 import {
   createFakeWebSocket,
@@ -760,6 +760,33 @@ describe('JobsPage — start while the previous run is still stopping (#47)', ()
     const alert = await screen.findByTestId('jobs-run-error');
     expect(alert.textContent).toMatch(/wird noch beendet/i);
     expect(alert.textContent).not.toMatch(/Dienst erreichbar/i);
+  });
+});
+
+// Review 2026-11-12 #37: the start is in flight until the card is seen
+// running — Start stays disabled (and Stop unarmed) meanwhile.
+describe('JobsPage — a start stays pending until the run is seen (#37)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps Start disabled after the request returned, until the fallback passes', async () => {
+    const fetchMock = stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const start = screen.getByTestId('job-start-job-1');
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/jobs/job-1/run'),
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    expect(screen.getByTestId('job-start-job-1')).toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId('job-start-job-1')).toBeEnabled(), {
+      timeout: START_SEEN_FALLBACK_MS + 1000,
+    });
   });
 });
 

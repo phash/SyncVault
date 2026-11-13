@@ -1,8 +1,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
-import { render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { JobCard } from './JobCard.js';
+import { JobCard, STOP_ARM_DELAY_MS } from './JobCard.js';
 import type { DisplayJob } from './JobCard.js';
 import type { Job, Run, SyncProgress, Workflow, WorkflowStep } from '@syncvault/core';
 import { formatBytes, formatCount, formatDate } from '../utils/format.js';
@@ -1476,6 +1476,73 @@ describe('JobCard — run actions in words (#64)', () => {
       within(screen.getByRole('alertdialog')).getByRole('button', { name: label }),
     );
     expect(spy).toHaveBeenCalledWith('j1', false);
+  });
+});
+
+// Review 2026-11-12 #37: Start turns into Stop in the same place. A double
+// click (or RDP lag) must not stop the run it just started.
+describe('JobCard — Stop arms after the start (#37)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const running: Run = { ...lastRun, status: RunStatus.Running, finishedAt: null };
+
+  it('a Stop that just appeared ignores the click; it works a moment later', () => {
+    vi.useFakeTimers();
+    const onStop = vi.fn();
+    const { rerender } = render(
+      <JobCard job={baseJob} onStop={onStop} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    rerender(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        onStop={onStop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const stop = screen.getByTestId('job-stop-j1');
+    expect(stop).toBeDisabled();
+    fireEvent.click(stop);
+    expect(onStop).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(STOP_ARM_DELAY_MS);
+    });
+    expect(stop).toBeEnabled();
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledWith('j1', false);
+  });
+
+  it('a card that is already running when shown can be stopped at once', () => {
+    const onStop = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        onStop={onStop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-stop-j1')).toBeEnabled();
+  });
+
+  it('Stop stays disabled while the start request is in flight', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        starting
+        onStop={noop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-stop-j1')).toBeDisabled();
   });
 });
 

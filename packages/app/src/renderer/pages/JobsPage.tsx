@@ -52,6 +52,12 @@ const AiJobChatPanel = lazy(() =>
 type SortKey = 'name' | 'type' | 'status' | 'lastRun' | 'schedule';
 
 /**
+ * Review 2026-11-12 #37: how long a start that returned stays "starting"
+ * when no running state arrives (a run that ended at once, a lost event).
+ */
+export const START_SEEN_FALLBACK_MS = 2000;
+
+/**
  * Review 2026-11-12 #132: "Status" ascending lists what needs attention first.
  * A job that never ran sorts last.
  */
@@ -231,8 +237,19 @@ export function JobsPage(): React.JSX.Element {
   const [errorDialog, setErrorDialog] = useState<string | null>(null);
   /** APP-7: a failed "start", shown until dismissed. */
   const [runError, setRunError] = useState<string | null>(null);
-  /** APP-7: ids whose start request is in flight (button disabled). */
+  /**
+   * APP-7: ids whose start request is in flight (button disabled). #37: kept
+   * until the card is seen running, or {@link START_SEEN_FALLBACK_MS}.
+   */
   const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(new Set());
+  const startFallbackTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = startFallbackTimers.current;
+    return (): void => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
   /**
    * Review 2026-11-12 #46: ids whose Stop was sent and whose run has not ended
    * yet. The card says "being cancelled" and Stop is disabled meanwhile.
@@ -352,6 +369,21 @@ export function JobsPage(): React.JSX.Element {
             liveProgressByJob.has(id) ||
             (currentRunForWorkflow(workflowRuns, id)?.isRunning ??
               lastRunByJob.get(id)?.status === RunStatus.Running),
+        ),
+      );
+      return next.size === prev.size ? prev : next;
+    });
+    // #37: a start is no longer pending once its card is seen running.
+    setStartingIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(
+        [...prev].filter(
+          (id) =>
+            !(
+              liveProgressByJob.has(id) ||
+              (currentRunForWorkflow(workflowRuns, id)?.isRunning ??
+                lastRunByJob.get(id)?.status === RunStatus.Running)
+            ),
         ),
       );
       return next.size === prev.size ? prev : next;
@@ -535,25 +567,41 @@ export function JobsPage(): React.JSX.Element {
 
   // -- Card action handlers -------------------------------------------------
 
+  const dropStarting = useCallback((id: string): void => {
+    setStartingIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+
   const handleStart = useCallback(
     async (id: string, isWorkflow: boolean) => {
       setStartingIds((prev) => new Set(prev).add(id));
+      const pending = startFallbackTimers.current.get(id);
+      if (pending !== undefined) clearTimeout(pending);
       try {
         if (isWorkflow) await api.runWorkflow(id);
         else await api.runJob(id);
+        // Review 2026-11-12 #37: still "starting" until the card is seen
+        // running (pruned below) or the fallback passes — the Stop that
+        // replaces Start must not catch the second click of a double click.
+        startFallbackTimers.current.set(
+          id,
+          setTimeout(() => {
+            startFallbackTimers.current.delete(id);
+            dropStarting(id);
+          }, START_SEEN_FALLBACK_MS),
+        );
       } catch (err) {
         // APP-7: NOT silent — the user pressed "start" on a backup; without
         // a word they walk away believing it runs.
         setRunError(t(runStartErrorKey(err)));
-      } finally {
-        setStartingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
+        dropStarting(id);
       }
     },
-    [api, t],
+    [api, t, dropStarting],
   );
 
   // APP-27 / review 2026-11-12 #10: the card's preview opens the read-only

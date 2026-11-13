@@ -487,6 +487,44 @@ describe('DashboardPage — a failed quick run is announced', () => {
   });
 });
 
+// Review 2026-11-12 #37: a double click on "Starten" sends one start.
+describe('DashboardPage — a double click starts once (#37)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('two quick clicks call the run endpoint once', async () => {
+    let release: () => void = () => undefined;
+    const posts: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && /\/run$/.test(String(url))) {
+          posts.push(String(url));
+          return new Promise((resolve) => {
+            release = () =>
+              resolve({ ok: true, status: 200, json: () => Promise.resolve({ runId: 'r' }) });
+          });
+        }
+        const payload =
+          String(url).includes('/api/jobs') && !String(url).includes('/api/runs')
+            ? [uxJob({ name: 'Nightly' })]
+            : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const runButton = await screen.findByRole('button', { name: /Starten: Nightly/i });
+    fireEvent.click(runButton);
+    fireEvent.click(runButton);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(runButton).toBeDisabled();
+    act(() => release());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posts).toHaveLength(1);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // APP-5 / APP-14 / APP-15 — live refresh behaviour
 // ---------------------------------------------------------------------------
