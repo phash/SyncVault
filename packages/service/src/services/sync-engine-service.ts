@@ -522,6 +522,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private historyStartTimer: NodeJS.Timeout | undefined;
   private historyPruneTimer: NodeJS.Timeout | undefined;
   private historyPrune: Promise<number> | undefined;
+  private historyPruneAgain = false;
   private undoSweepAgain = false;
   /**
    * SVC-7: pending file-watcher debounce timers per workflow. Kept so that
@@ -1207,7 +1208,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * logged, never thrown. One prune at a time.
    */
   pruneHistory(): Promise<number> {
-    this.historyPrune ??= this.pruneHistoryOnce().finally(() => {
+    // A call while a prune runs (a lowered setting saved during the start-up
+    // prune) gets one more pass after it, which reads the setting again —
+    // like the undo sweep. Without it the new value waited for the daily timer.
+    if (this.historyPrune !== undefined) {
+      this.historyPruneAgain = true;
+      return this.historyPrune;
+    }
+    this.historyPrune = (async () => {
+      let removed = 0;
+      do {
+        this.historyPruneAgain = false;
+        removed += await this.pruneHistoryOnce();
+      } while (this.historyPruneAgain && !this.stopped);
+      return removed;
+    })().finally(() => {
       this.historyPrune = undefined;
     });
     return this.historyPrune;
@@ -1230,6 +1245,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         logs += chunk.logsDeleted;
         if (!chunk.more || this.stopped) break;
         await new Promise<void>((resolve) => setImmediate(resolve));
+        // Again after the turn: a stop (and the database closed after it)
+        // during it must not run one more chunk on a closed handle.
+        if (this.stopped) break;
       }
       if (removed > 0 || logs > 0) {
         getFileLogger().info('Run history pruned', { days, runs: removed, logRows: logs });

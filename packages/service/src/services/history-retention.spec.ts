@@ -135,4 +135,35 @@ describe('history retention (review 2026-11-12 #37)', () => {
     expect(ok.statusCode).toBe(200);
     await vi.waitFor(() => expect(runIds()).toEqual(['new']));
   });
+
+  // Follow-up: a call while a prune runs used to get THAT prune back, which
+  // had read the setting when it began — a lowered value waited a day.
+  it('a setting changed while a prune runs is applied once that prune ends', async () => {
+    seedRun('old', 200, 12_000);
+    seedRun('mid', 40, 1);
+    seedRun('recent', 1, 1);
+
+    const first = app.syncEngine.pruneHistory();
+    app.repos.settings.set(HISTORY_RETENTION_DAYS_KEY, '30');
+    const second = app.syncEngine.pruneHistory();
+
+    await first;
+    await second;
+    expect(runIds()).toEqual(['recent']);
+  });
+
+  // Follow-up: `stopped` was only looked at before the event-loop turn, so a
+  // stop (and a closed database) during it still ran one more chunk.
+  it('runs no further chunk once the engine stopped during the turn between chunks', async () => {
+    seedRun('old', 200, 12_000);
+    seedRun('recent', 1, 1);
+    const chunk = vi.spyOn(app.repos.runs, 'pruneHistoryChunk');
+
+    const pending = app.syncEngine.pruneHistory();
+    expect(chunk).toHaveBeenCalledTimes(1);
+    app.syncEngine.stop();
+
+    await pending;
+    expect(chunk).toHaveBeenCalledTimes(1);
+  });
 });
