@@ -33,6 +33,7 @@
     "conflictSource": "Vince sempre l'origine",
     "conflictManual": "Non toccare – segnala come conflitto",
     "conflictManualHint": "Il file resta invariato su entrambi i lati e l'esecuzione termina con un avviso finché non allinea personalmente le due versioni.",
+    "conflictOneWayHint": "Con copia e mirroring vince sempre l'origine: un file modificato nella destinazione viene sovrascritto. La versione precedente si trova in \"Annulla / Ripristina\".",
     "browse": "Sfoglia",
     "save": "Salva job",
     "cancel": "Annulla",

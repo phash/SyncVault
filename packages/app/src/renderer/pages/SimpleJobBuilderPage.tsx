@@ -1282,6 +1282,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   Kopieren and Spiegeln always let the source win, and the
                   engine ignores the strategy there. Hidden, not reset:
                   form.conflict stays as stored, so a job round-trips. */}
+              {/* (2) #48: in its place, what happens instead. */}
+              {form.mode !== 'two-way' && (
+                <p className="sv-simple-job__hint" data-testid="simple-conflict-oneway-hint">
+                  {t('simpleJob.conflictOneWayHint')}
+                </p>
+              )}
               {form.mode === 'two-way' && (
                 <div className="sv-form-group">
                   <label htmlFor="simple-conflict" className="sv-label">

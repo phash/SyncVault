@@ -1131,6 +1131,28 @@ describe('Editing an existing Sicherung workflow', () => {
     },
   );
 
+  // Review 2026-11-12 (2) #48: say instead that the source always wins.
+  it.each(['copy', 'mirror'] as const)(
+    'says for %s that the source wins and where an overwritten file is kept',
+    async (mode) => {
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user);
+      await user.click(screen.getByTestId(`simple-mode-${mode}`));
+      expect(screen.getByTestId('simple-conflict-oneway-hint')).toHaveTextContent(
+        /Wiederherstellen/,
+      );
+    },
+  );
+
+  it.each(['two-way', 'backup'] as const)('shows no source-wins hint for %s', async (mode) => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user);
+    await user.click(screen.getByTestId(`simple-mode-${mode}`));
+    expect(screen.queryByTestId('simple-conflict-oneway-hint')).not.toBeInTheDocument();
+  });
+
   it('says what "leave both untouched" does in a two-way job, linked to the select', async () => {
     const user = userEvent.setup();
     renderBuilder();

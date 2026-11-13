@@ -33,6 +33,7 @@
     "conflictSource": "Quelle gewinnt immer",
     "conflictManual": "Nicht anfassen – als Konflikt melden",
     "conflictManualHint": "Die Datei bleibt auf beiden Seiten unverändert, und der Lauf endet mit einer Warnung, bis Sie beide Fassungen selbst angleichen.",
+    "conflictOneWayHint": "Beim Kopieren und Spiegeln gewinnt immer die Quelle: Eine im Ziel geänderte Datei wird überschrieben. Die vorherige Fassung finden Sie unter „Wiederherstellen“.",
     "browse": "Durchsuchen",
     "save": "Job speichern",
     "cancel": "Abbrechen",

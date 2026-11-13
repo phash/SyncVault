@@ -33,6 +33,7 @@
     "conflictSource": "El origen siempre gana",
     "conflictManual": "No tocar – informar como conflicto",
     "conflictManualHint": "El archivo no cambia en ninguno de los dos lados y la ejecución termina con una advertencia hasta que usted iguale las dos versiones.",
+    "conflictOneWayHint": "Al copiar y reflejar, el origen siempre gana: un archivo modificado en el destino se sobrescribe. La versión anterior está en «Deshacer / Restaurar».",
     "browse": "Examinar",
     "save": "Guardar tarea",
     "cancel": "Cancelar",

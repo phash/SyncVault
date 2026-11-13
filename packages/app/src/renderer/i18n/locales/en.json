@@ -33,6 +33,7 @@
     "conflictSource": "Source always wins",
     "conflictManual": "Leave both untouched – report as conflict",
     "conflictManualHint": "The file stays unchanged on both sides, and the run ends with a warning until you make the two versions match yourself.",
+    "conflictOneWayHint": "When copying and mirroring, the source always wins: a file changed in the destination is overwritten. You find the previous version under \"Undo / Restore\".",
     "browse": "Browse",
     "save": "Save job",
     "cancel": "Cancel",
