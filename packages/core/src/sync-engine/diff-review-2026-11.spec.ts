@@ -204,3 +204,59 @@ describe('#135 — blind paths at scale', () => {
     expect(plan.toCopy).toEqual([]);
   });
 });
+
+// ── Review 2026-11-12 #101 ──────────────────────────────────────────────────
+// A large unchanged tree: the diff built a twin index (one array per source
+// path, then emptied — off win32 a twin cannot exist), one array per
+// destination file and a full set of folded keys, on every run.
+describe('#101 — the diff of a large unchanged tree allocates per file once', () => {
+  const N = 50_000;
+  const big = (): FileTree => {
+    const t: FileTree = new Map();
+    for (let i = 0; i < N; i++) {
+      const rel = `d${i % 100}/f${i}.txt`;
+      t.set(rel, { relativePath: rel, size: 1, mtime: 1_000_000 });
+    }
+    return t;
+  };
+
+  it('off win32: one map entry per destination file, no twin index', () => {
+    const source = big();
+    const dest = big();
+    const calc = new DiffCalculator({ platform: 'linux' });
+    const setCalls = { n: 0 };
+    const realSet = Map.prototype.set;
+    Map.prototype.set = function <K, V>(this: Map<K, V>, k: K, v: V): Map<K, V> {
+      setCalls.n++;
+      return realSet.call(this, k, v) as Map<K, V>;
+    };
+    let plan;
+    try {
+      plan = calc.calculate(source, dest, JobType.SyncOne, ConflictStrategy.SourceWins, true);
+    } finally {
+      Map.prototype.set = realSet;
+    }
+    expect(plan.toSkip).toHaveLength(N);
+    expect(plan.toCopy).toHaveLength(0);
+    expect(plan.toDelete).toHaveLength(0);
+    expect(setCalls.n).toBeLessThanOrEqual(N + 100);
+  });
+
+  it('on win32 the twins and the case-only rename still work', () => {
+    const win = new DiffCalculator({ platform: 'win32' });
+    const plan = win.calculate(
+      tree(['Rechnung.pdf', 1], ['rechnung.pdf', 2], ['Neu.txt', 3]),
+      tree(['neu.txt', 3], ['A.txt', 1], ['a.TXT', 1]),
+      JobType.SyncOne,
+      ConflictStrategy.SourceWins,
+      true,
+    );
+    expect(plan.toCopy.map((a) => a.fileInfo.relativePath)).toEqual(['Neu.txt']);
+    expect(plan.toSkip.map((a) => a.fileInfo.relativePath).sort()).toEqual([
+      'Rechnung.pdf',
+      'rechnung.pdf',
+    ]);
+    // Destination twins only there: a mirror deletes both, one by one.
+    expect(plan.toDelete.map((a) => a.fileInfo.relativePath).sort()).toEqual(['A.txt', 'a.TXT']);
+  });
+});

@@ -67,13 +67,15 @@ export class DiffCalculator {
    * kept on every action for the actual I/O.
    */
   private readonly fold: (rel: string) => string;
+  /** Review 2026-11-12 #101: off win32 `fold` is the identity — no twins. */
+  private readonly folds: boolean;
 
   constructor(options: DiffCalculatorOptions = {}) {
     const platform = options.platform ?? process.platform;
-    this.fold =
-      platform === 'win32'
-        ? (rel: string): string => rel.toLowerCase()
-        : (rel: string): string => rel;
+    this.folds = platform === 'win32';
+    this.fold = this.folds
+      ? (rel: string): string => rel.toLowerCase()
+      : (rel: string): string => rel;
   }
 
   /**
@@ -139,14 +141,26 @@ export class DiffCalculator {
     // CORE-3: index the destination by folded key (identity off win32). A
     // case-sensitive share mounted on Windows can hold two names that fold to
     // one key, hence the list.
-    const destByKey = new Map<string, FileInfo[]>();
+    // Review 2026-11-12 #101: one entry per file, and a list only for a key
+    // that really has twins — not a one-element array per destination file.
+    const destByKey = new Map<string, FileInfo>();
+    const destTwins = new Map<string, FileInfo[]>();
     for (const info of dest.values()) {
       const key = this.fold(info.relativePath);
-      const bucket = destByKey.get(key);
-      if (bucket) bucket.push(info);
-      else destByKey.set(key, [info]);
+      const first = destByKey.get(key);
+      if (first === undefined) {
+        destByKey.set(key, info);
+        continue;
+      }
+      const twins = destTwins.get(key);
+      if (twins) twins.push(info);
+      else destTwins.set(key, [first, info]);
     }
+    // Folded source keys; off win32 the source tree itself answers (#101).
     const sourceKeys = new Set<string>();
+    const inSource = this.folds
+      ? (key: string): boolean => sourceKeys.has(key)
+      : (key: string): boolean => source.has(key);
 
     // #9: on win32 two SOURCE names can fold to one key too (`Rechnung.pdf` +
     // `rechnung.pdf` on a case-sensitive share). Both would be written onto
@@ -166,13 +180,15 @@ export class DiffCalculator {
     for (const [relativePath, sourceInfo] of source) {
       const key = this.fold(relativePath);
       if (sourceTwins.has(key)) continue;
-      sourceKeys.add(key);
+      if (this.folds) sourceKeys.add(key);
       if (filtered.has(key)) {
         plan.toSkip.push(this.makeSkipAction(sourceInfo));
         continue;
       }
-      const bucket = destByKey.get(key);
-      const destInfo = bucket?.find((d) => d.relativePath === relativePath) ?? bucket?.[0];
+      const twins = destTwins.get(key);
+      const destInfo = twins
+        ? (twins.find((d) => d.relativePath === relativePath) ?? twins[0])
+        : destByKey.get(key);
 
       if (!destInfo) {
         // File only in source → copy to destination — unless, in a two-way
@@ -205,11 +221,27 @@ export class DiffCalculator {
     }
 
     // Process files only in the destination tree.
-    for (const [key, bucket] of destByKey) {
-      if (sourceKeys.has(key)) {
+    const destOnly = (destInfo: FileInfo, key: string): void => {
+      if (filtered.has(key)) {
+        // ENG-2: present on the source side but outside the size window.
+        plan.toSkip.push(this.makeSkipAction(destInfo));
+        return;
+      }
+      if (inBlind(destInfo.relativePath, sourceBlind)) {
+        // CORE-1: the source side of this path was never seen. Neither a
+        // delete (mirror) nor a reverse copy (two-way, which would overwrite
+        // a source file we could not compare) is safe — keep it untouched.
+        plan.toSkip.push(this.makeSkipAction(destInfo));
+        return;
+      }
+      this.handleDestOnly(destInfo, jobType, deleteOrphans, plan);
+    };
+    for (const [key, first] of destByKey) {
+      const bucket = destTwins.get(key);
+      if (inSource(key)) {
         // Already handled above. #9: other same-key names on the destination
         // are left alone — and said so, not silently.
-        if (bucket.length > 1 && !sourceTwins.has(key)) {
+        if (bucket && !sourceTwins.has(key)) {
           const names = bucket.map((d) => d.relativePath);
           const handled = bucket.find((d) => source.has(d.relativePath)) ?? bucket[0];
           for (const d of bucket) {
@@ -218,7 +250,11 @@ export class DiffCalculator {
         }
         continue;
       }
-      if (jobType === JobType.SyncTwo && bucket.length > 1) {
+      if (!bucket) {
+        destOnly(first, key);
+        continue;
+      }
+      if (jobType === JobType.SyncTwo) {
         // #9: two destination-only twins would be copied back onto ONE source
         // file. Left alone on both sides and reported.
         const names = bucket.map((d) => d.relativePath);
@@ -228,21 +264,7 @@ export class DiffCalculator {
         }
         continue;
       }
-      for (const destInfo of bucket) {
-        if (filtered.has(key)) {
-          // ENG-2: present on the source side but outside the size window.
-          plan.toSkip.push(this.makeSkipAction(destInfo));
-          continue;
-        }
-        if (inBlind(destInfo.relativePath, sourceBlind)) {
-          // CORE-1: the source side of this path was never seen. Neither a
-          // delete (mirror) nor a reverse copy (two-way, which would overwrite
-          // a source file we could not compare) is safe — keep it untouched.
-          plan.toSkip.push(this.makeSkipAction(destInfo));
-          continue;
-        }
-        this.handleDestOnly(destInfo, jobType, deleteOrphans, plan);
-      }
+      for (const destInfo of bucket) destOnly(destInfo, key);
     }
 
     // ENG-4: an empty source never empties the destination. Only deletions
@@ -262,15 +284,23 @@ export class DiffCalculator {
 
   /** #9: folded keys shared by two or more names (only ever on win32). */
   private twinKeys(names: Iterable<string>): Map<string, string[]> {
-    const byKey = new Map<string, string[]>();
+    const twins = new Map<string, string[]>();
+    // #101: off win32 two names never fold to one key.
+    if (!this.folds) return twins;
+    // The first name per key, and a list only once a second one turns up.
+    const firstByKey = new Map<string, string>();
     for (const rel of names) {
       const key = this.fold(rel);
-      const list = byKey.get(key);
+      const first = firstByKey.get(key);
+      if (first === undefined) {
+        firstByKey.set(key, rel);
+        continue;
+      }
+      const list = twins.get(key);
       if (list) list.push(rel);
-      else byKey.set(key, [rel]);
+      else twins.set(key, [first, rel]);
     }
-    for (const [key, list] of byKey) if (list.length < 2) byKey.delete(key);
-    return byKey;
+    return twins;
   }
 
   /**

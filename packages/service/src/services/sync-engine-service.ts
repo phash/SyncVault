@@ -3038,7 +3038,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         });
       }
 
-      const planning = await this.planJob(job, signal);
+      let planning: PlanOutcome | undefined = await this.planJob(job, signal);
       if (planning.kind === 'aborted') {
         abandon();
         return;
@@ -3047,7 +3047,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         failEarly(planning.message, planning.code);
         return;
       }
-      const { plan, sourceTree, sourceRoot, destRoot, allowedRoots } = planning;
+      const { plan, sourceRoot, destRoot, allowedRoots } = planning;
+      // Review 2026-11-12 #101: after the copy only the source's skipped
+      // links are read. The trees themselves (a million entries for a large
+      // job) are let go here instead of living until the run ends.
+      const skippedLinks = planning.sourceTree.skippedLinks;
+      planning = undefined;
       const plannedFiles =
         plan.toCopy.length + plan.toDelete.length + plan.toSkip.length + plan.conflicts.length;
       this.repos.runs.updateStats(run.id, { filesScanned: plannedFiles });
@@ -3206,7 +3211,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           code: RUN_REASON_CODES.conflicts,
         })),
         // ENG-3: links are deliberately not followed; say which ones.
-        ...sourceTree.skippedLinks.map((rel) => ({
+        ...skippedLinks.map((rel) => ({
           runId: run.id,
           level: LogLevel.Info,
           message: `Link / junction in the source not followed: ${rel}`,
