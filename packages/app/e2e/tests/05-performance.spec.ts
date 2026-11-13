@@ -30,12 +30,16 @@
 
 import { test, expect } from '@playwright/test';
 import { _electron as electron } from 'playwright';
-import { writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { FETCH_MOCK_SCRIPT } from '../helpers/service-mock.js';
-import { assertServicePortFree } from '../helpers/real-sync-helper.js';
+import {
+  assertServicePortFree,
+  createJobViaApi,
+  launchRealApp,
+} from '../helpers/real-sync-helper.js';
 
 // Launch via app root (not main script) so app.getVersion() reads
 // the real SyncVault version — see PR #73 deep-review finding.
@@ -54,7 +58,8 @@ const E2E_TOLERANCE = 1.5;
 const WARM_NAV_PASSES = 3;
 
 // Each cold-start run is launch + mount + teardown (a few seconds with the
-// port-release wait); 8 runs plus margin fit comfortably in 180 s.
+// port-release wait); 8 runs plus margin fit comfortably in 180 s. The
+// returning-user test adds a seeding launch: 9 launches, same budget.
 test.describe('Performance benchmarks', () => {
   test.setTimeout(180_000);
 
@@ -90,12 +95,25 @@ test.describe('Performance benchmarks', () => {
    *     round-trips. `dashboard-no-jobs` renders only after both lists
    *     arrived without an error, so it is that point on a fresh profile.
    */
-  async function launchMeasured(): Promise<RunTiming> {
-    const uniqueUserData = path.join(
-      os.tmpdir(),
-      'syncvault-e2e-perf',
-      `${Date.now()}-${randomBytes(4).toString('hex')}`,
-    );
+  interface LaunchOptions {
+    /**
+     * Review 2026-11-12 #94: an existing profile to start against (kept
+     * afterwards). Without it every launch gets a brand-new one.
+     */
+    userDataDir?: string;
+    /** What "first data" means; default: the fresh profile's "no jobs" text. */
+    firstDataSelector?: string;
+  }
+
+  async function launchMeasured(opts: LaunchOptions = {}): Promise<RunTiming> {
+    const uniqueUserData =
+      opts.userDataDir ??
+      path.join(
+        os.tmpdir(),
+        'syncvault-e2e-perf',
+        `${Date.now()}-${randomBytes(4).toString('hex')}`,
+      );
+    const firstDataSelector = opts.firstDataSelector ?? '[data-testid="dashboard-no-jobs"]';
 
     await assertServicePortFree();
     const launchStart = Date.now();
@@ -124,10 +142,13 @@ test.describe('Performance benchmarks', () => {
       await page.waitForSelector('[data-testid="app-shell"]', { timeout: 20_000 });
       appShellMs = Date.now() - appShellStart;
 
-      await page.waitForSelector('[data-testid="dashboard-no-jobs"]', { timeout: 20_000 });
+      await page.waitForSelector(firstDataSelector, { timeout: 20_000 });
       firstDataMs = Date.now() - launchStart;
     } finally {
       await app.close();
+    }
+    if (opts.userDataDir !== undefined) {
+      return { launchMs, firstWindowMs, appShellMs, firstDataMs };
     }
     try {
       await import('node:fs/promises').then((fs) =>
@@ -232,6 +253,105 @@ test.describe('Performance benchmarks', () => {
     // Stash for the per-page navigation test below
     void globalThis;
     (globalThis as Record<string, unknown>).__coldStartResult = result;
+  });
+
+  // ──────────────────────────────────────────────────────────────────────
+  // Cold start — returning user (review 2026-11-12 #94)
+  // ──────────────────────────────────────────────────────────────────────
+  //
+  // Every launch above starts on an empty, brand-new profile, so the costs a
+  // returning user pays at EVERY start never reach the gate: the clean-
+  // shutdown skip of the database start check (a full quick_check costs
+  // seconds on a large DB), migration checks against an existing file, work
+  // that grows with the runs/logs tables. This test seeds one profile with a
+  // job, quits it the way a user does (before-quit → server close → clean-
+  // shutdown marker) and then measures starts against that same profile.
+
+  /** "Database start check" lines of the profile's file log, oldest first. */
+  function startCheckLines(userDataDir: string): Array<{ ran: boolean; ms: number }> {
+    const logDir = path.join(userDataDir, 'logs');
+    if (!existsSync(logDir)) return [];
+    const out: Array<{ ran: boolean; ms: number }> = [];
+    for (const name of readdirSync(logDir)
+      .filter((n) => /^app-.*\.log$/.test(n))
+      .sort()) {
+      for (const line of readFileSync(path.join(logDir, name), 'utf8').split('\n')) {
+        const m = /Database start check (\{.*\})\s*$/.exec(line);
+        if (m?.[1] !== undefined) out.push(JSON.parse(m[1]) as { ran: boolean; ms: number });
+      }
+    }
+    return out;
+  }
+
+  test('cold start — returning user (existing profile, clean previous quit)', async () => {
+    const root = path.join(
+      os.tmpdir(),
+      'syncvault-e2e-perf',
+      `returning-${Date.now()}-${randomBytes(4).toString('hex')}`,
+    );
+    const userDataDir = path.join(root, 'profile');
+    const sourceDir = path.join(root, 'src');
+    const destDir = path.join(root, 'dst');
+    mkdirSync(sourceDir, { recursive: true });
+    mkdirSync(destDir, { recursive: true });
+
+    try {
+      // Seed: one job, then a clean quit (app.close() runs before-quit).
+      const { app, page } = await launchRealApp(userDataDir);
+      try {
+        await createJobViaApi(page, sourceDir, destDir, { name: 'Perf returning user' });
+      } finally {
+        await app.close();
+      }
+
+      // The job row is the dashboard's first data on this profile.
+      const firstDataSelector = '.sv-dashboard-job';
+      const warmups: RunTiming[] = [];
+      for (let i = 0; i < WARMUP_RUNS; i++) {
+        warmups.push(await launchMeasured({ userDataDir, firstDataSelector }));
+      }
+      const checksBefore = startCheckLines(userDataDir).length;
+      const measured: RunTiming[] = [];
+      for (let i = 0; i < MEASURED_RUNS; i++) {
+        measured.push(await launchMeasured({ userDataDir, firstDataSelector }));
+      }
+
+      // Every measured start followed a clean quit: the full start check
+      // must have been skipped. A lost clean-shutdown marker fails HERE,
+      // loudly, instead of as a timing wobble on a small test database.
+      const checks = startCheckLines(userDataDir).slice(checksBefore);
+      expect(checks, 'one "Database start check" line per measured start').toHaveLength(
+        MEASURED_RUNS,
+      );
+      expect(
+        checks.filter((c) => c.ran),
+        'start check ran although the previous quit was clean',
+      ).toEqual([]);
+
+      const firstDataValues = measured.map((m) => m.firstDataMs);
+      const totalValues = measured.map((m) => m.launchMs + m.firstWindowMs + m.appShellMs);
+      const result = {
+        runs: MEASURED_RUNS,
+        warmups: WARMUP_RUNS,
+        total: { median: median(totalValues), p95: p95(totalValues), samples: totalValues },
+        firstData: {
+          median: median(firstDataValues),
+          p95: p95(firstDataValues),
+          samples: firstDataValues,
+        },
+        startChecks: checks,
+      };
+      console.log('COLD-START (returning user):', JSON.stringify(result, null, 2));
+      (globalThis as Record<string, unknown>).__returningUserResult = result;
+
+      const ceiling = COLD_START_BUDGET_MS * E2E_TOLERANCE;
+      expect(
+        result.firstData.median,
+        `returning-user time to first data median ${result.firstData.median} ms exceeds ${COLD_START_BUDGET_MS} ms × ${E2E_TOLERANCE}`,
+      ).toBeLessThan(ceiling);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   // ──────────────────────────────────────────────────────────────────────
@@ -390,6 +510,8 @@ test.describe('Performance benchmarks', () => {
       platform: process.platform,
       nodeVersion: process.version,
       coldStart: coldStartResult ?? null,
+      coldStartReturningUser:
+        (globalThis as Record<string, unknown>)['__returningUserResult'] ?? null,
       navigation: navResult,
     };
     writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2));
