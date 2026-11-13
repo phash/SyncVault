@@ -869,6 +869,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         message: `Automatic start held back while the job is paused (until ${untilIso}) — resume or stop the job to let automatic runs start again sooner`,
         filePath: null,
         timestamp: Date.now(),
+        // #135: the UI tells it in the user's language and local time.
+        code: RUN_LOG_LINE_CODES.heldBackPaused,
+        params: { until },
       });
     } catch (err) {
       logRouteWarn(this.app.log, 'Could not note a held-back automatic start', {

@@ -11,7 +11,7 @@ import es from '../i18n/locales/es.json';
 import fr from '../i18n/locales/fr.json';
 import itLocale from '../i18n/locales/it.json';
 import { runLogLineText } from './run-log-line.js';
-import { formatBytes } from './format.js';
+import { formatBytes, formatDate } from './format.js';
 
 const LOCALES = { de, en, it: itLocale, fr, es } as const;
 type Lang = keyof typeof LOCALES;
@@ -95,6 +95,18 @@ describe('runLogLineText (#58)', () => {
     expect(text).not.toContain('4831838208');
   });
 
+  // Review 2026-11-12 #135: the note on a paused run named the end of the
+  // pause as an English UTC timestamp; the job card shows local time.
+  it('tells a held-back automatic start with the local end of the pause', async () => {
+    const t = await realT('de');
+    const until = Date.UTC(2026, 10, 14, 16);
+    const text = runLogLineText(entry('RUN_HELD_BACK_PAUSED', { until }), t);
+    expect(text).toContain(formatDate(until));
+    expect(text).toContain('pausiert');
+    expect(text).not.toMatch(/\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+    expect(runLogLineText(entry('RUN_HELD_BACK_PAUSED', {}), t)).toBeNull();
+  });
+
   it('leaves every other line alone', async () => {
     const t = await realT('de');
     expect(runLogLineText(entry(null, null), t)).toBeNull();
@@ -116,6 +128,7 @@ describe('runLogLineText (#58)', () => {
         entry('WF_RUN_FINISHED', { status: 'error', filesScanned: 1, filesCopied: 0, bytes: 0 }),
         t,
       ),
+      runLogLineText(entry('RUN_HELD_BACK_PAUSED', { until: 1 }), t),
     ];
     for (const line of lines) {
       expect(line).not.toBeNull();

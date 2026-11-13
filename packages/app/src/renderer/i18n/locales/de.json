@@ -447,7 +447,8 @@
     "line": {
       "stepStarted": "Schritt {{position}}/{{total}} gestartet: {{step}}",
       "stepFinished": "Schritt {{position}}/{{total}} fertig: {{step}} ({{duration}})",
-      "runFinished": "Sicherung beendet: {{status}} – Dateien gefunden: {{found}}, geschrieben: {{written}}, Größe: {{size}}"
+      "runFinished": "Sicherung beendet: {{status}} – Dateien gefunden: {{found}}, geschrieben: {{written}}, Größe: {{size}}",
+      "heldBackPaused": "Automatischer Start zurückgehalten: Der Auftrag ist bis {{until}} pausiert. Mit „Fortsetzen“ oder „Stoppen“ starten automatische Läufe früher wieder."
     }
   },
   "settings": {

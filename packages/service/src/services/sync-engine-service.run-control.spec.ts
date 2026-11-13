@@ -774,6 +774,10 @@ describe('SyncEngineService — run control', () => {
         .findByRunId(pausedId, { limit: 50, offset: 0 })
         .find((l) => l.message.includes('held back'));
       expect(note?.message).toContain(new Date(until ?? 0).toISOString());
+      // Review 2026-11-12 #135: the UI tells the note in the user's language
+      // and local time from its code — not the English UTC sentence.
+      expect(note?.code).toBe('RUN_HELD_BACK_PAUSED');
+      expect(note?.params).toEqual({ until });
     });
 
     it('a manual start still supersedes the paused run (SVC-11)', async () => {

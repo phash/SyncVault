@@ -63,6 +63,8 @@ export const RUN_LOG_LINE_CODES = {
   stepStarted: 'WF_STEP_STARTED',
   stepFinished: 'WF_STEP_FINISHED',
   runFinished: 'WF_RUN_FINISHED',
+  /** #135: a job's paused run held an automatic start back; params `{ until }`. */
+  heldBackPaused: 'RUN_HELD_BACK_PAUSED',
 } as const;
 
 function formatDuration(ms: number): string {

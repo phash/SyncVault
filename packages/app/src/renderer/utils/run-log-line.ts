@@ -12,7 +12,7 @@
 import type { TFunction } from 'i18next';
 import { RunStatus } from '@syncvault/core';
 import type { LogEntry, LogParams } from '@syncvault/core';
-import { formatBytes, formatRunDuration } from './format.js';
+import { formatBytes, formatDate, formatRunDuration } from './format.js';
 import { runStatusLabelKey } from './run-status.js';
 import { stepLabelOf } from './step-label.js';
 
@@ -88,6 +88,13 @@ export function runLogLineText(
         written,
         size: formatBytes(bytes),
       });
+    }
+    case 'RUN_HELD_BACK_PAUSED': {
+      // Review 2026-11-12 #135: local time, as on the job card.
+      const until = num(params, 'until');
+      return until === undefined
+        ? null
+        : t('runLog.line.heldBackPaused', { until: formatDate(until) });
     }
     default:
       return null;

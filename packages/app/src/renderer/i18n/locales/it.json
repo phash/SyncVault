@@ -447,7 +447,8 @@
     "line": {
       "stepStarted": "Passo {{position}}/{{total}} avviato: {{step}}",
       "stepFinished": "Passo {{position}}/{{total}} completato: {{step}} ({{duration}})",
-      "runFinished": "Backup terminato: {{status}} – file trovati: {{found}}, scritti: {{written}}, dimensione: {{size}}"
+      "runFinished": "Backup terminato: {{status}} – file trovati: {{found}}, scritti: {{written}}, dimensione: {{size}}",
+      "heldBackPaused": "Avvio automatico trattenuto: il lavoro è in pausa fino a {{until}}. Riprendilo o fermalo perché le esecuzioni automatiche ripartano prima."
     }
   },
   "settings": {

@@ -447,7 +447,8 @@
     "line": {
       "stepStarted": "Étape {{position}}/{{total}} démarrée : {{step}}",
       "stepFinished": "Étape {{position}}/{{total}} terminée : {{step}} ({{duration}})",
-      "runFinished": "Sauvegarde terminée : {{status}} – fichiers trouvés : {{found}}, écrits : {{written}}, taille : {{size}}"
+      "runFinished": "Sauvegarde terminée : {{status}} – fichiers trouvés : {{found}}, écrits : {{written}}, taille : {{size}}",
+      "heldBackPaused": "Démarrage automatique retenu : la tâche est en pause jusqu’à {{until}}. Reprenez-la ou arrêtez-la pour que les exécutions automatiques redémarrent plus tôt."
     }
   },
   "settings": {

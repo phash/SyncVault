@@ -447,7 +447,8 @@
     "line": {
       "stepStarted": "Step {{position}}/{{total}} started: {{step}}",
       "stepFinished": "Step {{position}}/{{total}} finished: {{step}} ({{duration}})",
-      "runFinished": "Backup finished: {{status}} – files found: {{found}}, written: {{written}}, size: {{size}}"
+      "runFinished": "Backup finished: {{status}} – files found: {{found}}, written: {{written}}, size: {{size}}",
+      "heldBackPaused": "Automatic start held back: the job is paused until {{until}}. Resume or stop it to let automatic runs start again sooner."
     }
   },
   "settings": {

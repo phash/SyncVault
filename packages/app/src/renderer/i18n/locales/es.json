@@ -447,7 +447,8 @@
     "line": {
       "stepStarted": "Paso {{position}}/{{total}} iniciado: {{step}}",
       "stepFinished": "Paso {{position}}/{{total}} terminado: {{step}} ({{duration}})",
-      "runFinished": "Copia terminada: {{status}} – archivos encontrados: {{found}}, escritos: {{written}}, tamaño: {{size}}"
+      "runFinished": "Copia terminada: {{status}} – archivos encontrados: {{found}}, escritos: {{written}}, tamaño: {{size}}",
+      "heldBackPaused": "Inicio automático retenido: la tarea está en pausa hasta {{until}}. Reanúdala o detenla para que las ejecuciones automáticas vuelvan a empezar antes."
     }
   },
   "settings": {
