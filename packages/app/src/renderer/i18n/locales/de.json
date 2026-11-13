@@ -677,7 +677,7 @@
     "scanning": "Wird gescannt…",
     "results": "Ergebnisse",
     "tab": {
-      "moves": "Verschiebungen",
+      "moves": "Geplante Kopien",
       "duplicates": "Duplikate",
       "noExif": "Kein EXIF-Datum",
       "failed": "Nicht lesbar"
@@ -1094,7 +1094,7 @@
       },
       "photoSync": {
         "p1": "Foto-Sync liest das Aufnahmedatum (EXIF) Ihrer Fotos und sortiert sie in Datumsordner, z. B. nach dem Muster {{pattern}}.",
-        "p2": "„Scannen“ zeigt vorab alle geplanten Verschiebungen, Duplikate und Fotos ohne EXIF-Datum — erst danach wird etwas verschoben.",
+        "p2": "„Scannen“ zeigt vorab alle geplanten Kopien, Duplikate und Fotos ohne EXIF-Datum — erst danach wird etwas kopiert. Die Originale bleiben im Quellordner.",
         "alt": "Foto-Sync mit Scan-Einstellungen und Vorschau",
         "caption": "Foto-Sync — Fotos nach Datum ordnen"
       },

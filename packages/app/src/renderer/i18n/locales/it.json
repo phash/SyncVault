@@ -677,7 +677,7 @@
     "scanning": "Scansione in corso…",
     "results": "Risultati",
     "tab": {
-      "moves": "Spostamenti",
+      "moves": "Copie previste",
       "duplicates": "Duplicati",
       "noExif": "Senza data EXIF",
       "failed": "Non leggibili"
@@ -1094,7 +1094,7 @@
       },
       "photoSync": {
         "p1": "Sincronizzazione foto legge la data di scatto (EXIF) delle foto e le ordina in cartelle per data, ad es. con lo schema {{pattern}}.",
-        "p2": "“Scansiona” mostra prima tutti gli spostamenti previsti, i duplicati e le foto senza data EXIF: nulla viene spostato prima della conferma.",
+        "p2": "“Scansiona” mostra prima tutte le copie previste, i duplicati e le foto senza data EXIF: nulla viene copiato prima della conferma. Gli originali restano nella cartella di origine.",
         "alt": "Sincronizzazione foto con impostazioni di scansione e anteprima",
         "caption": "Sincronizzazione foto — ordinare le foto per data"
       },

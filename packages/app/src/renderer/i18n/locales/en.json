@@ -677,7 +677,7 @@
     "scanning": "Scanning…",
     "results": "Results",
     "tab": {
-      "moves": "Moves",
+      "moves": "Planned copies",
       "duplicates": "Duplicates",
       "noExif": "No EXIF Date",
       "failed": "Unreadable"
@@ -1094,7 +1094,7 @@
       },
       "photoSync": {
         "p1": "Photo sync reads the capture date (EXIF) of your photos and sorts them into date folders, e.g. using the pattern {{pattern}}.",
-        "p2": "“Scan” first previews every planned move, duplicates and photos without an EXIF date — nothing moves before you confirm.",
+        "p2": "“Scan” first previews every planned copy, duplicates and photos without an EXIF date — nothing is copied before you confirm. The originals stay in the source folder.",
         "alt": "Photo sync with scan settings and preview",
         "caption": "Photo sync — organize photos by date"
       },

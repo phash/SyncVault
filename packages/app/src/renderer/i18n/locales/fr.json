@@ -677,7 +677,7 @@
     "scanning": "Analyse en cours…",
     "results": "Résultats",
     "tab": {
-      "moves": "Déplacements",
+      "moves": "Copies prévues",
       "duplicates": "Doublons",
       "noExif": "Sans date EXIF",
       "failed": "Illisibles"
@@ -1094,7 +1094,7 @@
       },
       "photoSync": {
         "p1": "La synchronisation photo lit la date de prise de vue (EXIF) et range les photos dans des dossiers par date, p. ex. selon le modèle {{pattern}}.",
-        "p2": "« Analyser » montre d’abord tous les déplacements prévus, les doublons et les photos sans date EXIF — rien n’est déplacé avant votre confirmation.",
+        "p2": "« Analyser » montre d’abord toutes les copies prévues, les doublons et les photos sans date EXIF — rien n’est copié avant votre confirmation. Les originaux restent dans le dossier source.",
         "alt": "Synchronisation photo avec réglages d’analyse et aperçu",
         "caption": "Synchronisation photo — classer les photos par date"
       },

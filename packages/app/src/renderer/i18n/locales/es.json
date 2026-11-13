@@ -677,7 +677,7 @@
     "scanning": "Escaneando…",
     "results": "Resultados",
     "tab": {
-      "moves": "Movimientos",
+      "moves": "Copias previstas",
       "duplicates": "Duplicados",
       "noExif": "Sin fecha EXIF",
       "failed": "No legibles"
@@ -1094,7 +1094,7 @@
       },
       "photoSync": {
         "p1": "La sincronización de fotos lee la fecha de captura (EXIF) y ordena las fotos en carpetas por fecha, p. ej. con el patrón {{pattern}}.",
-        "p2": "«Analizar» muestra primero todos los movimientos previstos, los duplicados y las fotos sin fecha EXIF: nada se mueve antes de confirmar.",
+        "p2": "«Analizar» muestra primero todas las copias previstas, los duplicados y las fotos sin fecha EXIF: nada se copia antes de confirmar. Los originales se quedan en la carpeta de origen.",
         "alt": "Sincronización de fotos con ajustes de análisis y vista previa",
         "caption": "Sincronización de fotos — ordenar las fotos por fecha"
       },
