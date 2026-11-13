@@ -4,8 +4,8 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'node:events';
-import { lstat, stat, rm, rmdir } from 'node:fs/promises';
-import { dirname, join, resolve as resolvePath } from 'node:path';
+import { lstat, realpath, stat, rm, rmdir } from 'node:fs/promises';
+import { dirname, join, relative, isAbsolute, resolve as resolvePath } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
@@ -169,6 +169,52 @@ function workflowWriteFolders(workflow: Workflow): string[] {
     if (typeof value === 'string' && value.trim() !== '') out.push(value);
   }
   return out;
+}
+
+/**
+ * Review 2026-11-12 #31: the folders a workflow writes to (backup `destDir`,
+ * copy / move `destPath`, destination `path`) that lie INSIDE one of its
+ * watched source folders once links, junctions and subst drives are resolved
+ * — given in the watched folder's own spelling, the one its watcher reports.
+ * Resolved on the thread pool (a silent NAS must not block the event loop);
+ * a folder that does not resolve (missing, offline) is left out. A folder
+ * equal to a source or containing it is never returned: ignoring it would
+ * switch the watcher off.
+ */
+async function ownWriteRootsInside(
+  watched: readonly string[],
+  steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
+): Promise<string[]> {
+  const keyOf = (type: string): string | null =>
+    type === 'backup'
+      ? 'destDir'
+      : type === 'destination'
+        ? 'path'
+        : type === 'copy' || type === 'move'
+          ? 'destPath'
+          : null;
+  const targets = steps.flatMap((step) => {
+    const key = keyOf(step.type);
+    const value = key === null ? undefined : step.config[key];
+    return typeof value === 'string' && value.trim() !== '' ? [value.trim()] : [];
+  });
+  if (targets.length === 0) return [];
+  const real = async (p: string): Promise<string | null> => realpath(p).catch(() => null);
+  const [roots, outs] = await Promise.all([
+    Promise.all(watched.map(async (w) => ({ watched: w, real: await real(w) }))),
+    Promise.all(targets.map(real)),
+  ]);
+  const found: string[] = [];
+  for (const out of outs) {
+    if (out === null) continue;
+    for (const root of roots) {
+      if (root.real === null) continue;
+      const rel = relative(root.real, out);
+      if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue;
+      found.push(join(root.watched, rel), out);
+    }
+  }
+  return [...new Set(found)];
 }
 
 // REL-07: persisted paused-run state. A paused run may only be resumed
@@ -2608,6 +2654,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // not walked or watched (the source step does not follow them).
       // A source folder that is ITSELF a link is watched under its real path
       // (`watchSourceRoots`): the source step follows it, the watcher must too.
+      // #31: filled in once the folders are resolved (asynchronously).
+      let ownWriteRoots: readonly string[] = [];
       const watcher = watchSourceRoots(
         watchPaths,
         {
@@ -2616,7 +2664,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           atomic: true,
           followSymlinks: false,
         },
-        () => createWorkflowWatchIgnore(),
+        () => createWorkflowWatchIgnore(() => ownWriteRoots),
+      );
+      void ownWriteRootsInside(watchPaths, workflow.steps).then(
+        (roots) => {
+          ownWriteRoots = roots;
+        },
+        (err: unknown) => {
+          logRouteWarn(this.app.log, 'Could not resolve the folders a workflow writes to', {
+            workflowId: workflow.id,
+            err,
+          });
+        },
       );
       const debouncedRun = (): void => {
         this.triggerWorkflowDebounced(workflow.id, debounceMs);

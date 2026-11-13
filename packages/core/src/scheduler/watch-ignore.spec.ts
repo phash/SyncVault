@@ -100,6 +100,27 @@ describe('createJobWatchIgnore (#33)', () => {
   });
 });
 
+// Review 2026-11-12 #31: a Sicherung writing into its own watched source
+// under another spelling (junction, subst) started itself again after every
+// run — its own archive was a "file change".
+describe("createWorkflowWatchIgnore and the workflow's own write folders (#31)", () => {
+  const root = path.join(path.sep, 'data', 'src');
+
+  it('ignores what lies in an own write folder, nothing else', () => {
+    const archiv = path.join(root, 'archiv');
+    const ignore = createWorkflowWatchIgnore(() => [archiv]);
+    expect(ignore(path.join(archiv, 'sich_2026.zip'), file)).toBe(true);
+    expect(ignore(archiv, dir)).toBe(true);
+    expect(ignore(path.join(root, 'doc.txt'), file)).toBe(false);
+    expect(ignore(path.join(root, 'archiv-alt', 'x.txt'), file)).toBe(false);
+  });
+
+  it('without own write folders, behaves as before', () => {
+    const ignore = createWorkflowWatchIgnore(() => []);
+    expect(ignore(path.join(root, 'archiv', 'x.zip'), file)).toBe(false);
+  });
+});
+
 describe('createWorkflowWatchIgnore (#33)', () => {
   it('ignores staging and temp files, never hidden files (a source step reads them)', () => {
     const root = path.join(path.sep, 'data', 'src');

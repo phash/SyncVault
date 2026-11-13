@@ -107,6 +107,44 @@ describe('SyncEngineService workflow file watcher vs. Sicherung staging (WATCHER
     syncEngine.removeWorkflowFromScheduler('watcher-b1-workflow');
   });
 
+  // Review 2026-11-12 #31: the backup's destination reaches INTO the watched
+  // source through a link (a junction or subst on Windows) — the save check
+  // compares spellings and lets it through. Every run's own archive then
+  // started the next run, forever.
+  it.skipIf(process.platform === 'win32')(
+    'does not start itself again for its own archive written into the source through a link',
+    async () => {
+      const src = join(dir, 'src');
+      const archiv = join(src, 'archiv');
+      mkdirSync(archiv, { recursive: true });
+      const dest = join(dir, 'dest');
+      symlinkSync(archiv, dest);
+      const runWorkflowSpy = vi.spyOn(syncEngine, 'runWorkflow');
+
+      syncEngine.addWorkflowToScheduler({
+        id: 'own-archive-workflow',
+        enabled: true,
+        triggers: [{ type: TriggerType.FileWatcher, debounceMs: DEBOUNCE_MS }],
+        steps: [
+          { type: 'source', config: { path: src } },
+          { type: 'backup', config: { destDir: dest, nameTemplate: 'sich', packed: true } },
+        ],
+      });
+      await wait(SETTLE_MS);
+
+      writeFileSync(join(dest, 'sich_2026.zip'), 'archive');
+      await wait(100);
+      rmSync(join(dest, 'sich_2026.zip'));
+      await wait(SETTLE_MS);
+      expect(runWorkflowSpy).not.toHaveBeenCalled();
+
+      writeFileSync(join(src, 'brief.txt'), 'a real change');
+      await vi.waitFor(() => expect(runWorkflowSpy).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+
+      syncEngine.removeWorkflowFromScheduler('own-archive-workflow');
+    },
+  );
+
   // Review 2026-11-12 #24: a Sicherung over two folders watched only the
   // first. A change in the second never started a run — real chokidar here,
   // because the point is that the second tree really is being watched.

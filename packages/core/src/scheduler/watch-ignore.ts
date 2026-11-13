@@ -100,7 +100,21 @@ export function createJobWatchIgnore(
  * only the engine's own temp files and staging trees are ignored — and links,
  * which the source step does not follow either (#23).
  */
-export function createWorkflowWatchIgnore(): WatchIgnore {
+export function createWorkflowWatchIgnore(
+  ownWriteRoots: () => readonly string[] = () => [],
+  pathApi: PathApi = nodePath,
+): WatchIgnore {
+  // Review 2026-11-12 #31: folders the workflow itself writes to that lie
+  // INSIDE a watched source (in the watcher's spelling). Its own archive or
+  // copy there is not a change the user made — counting it started the
+  // Sicherung again after every run, for good.
+  const inOwnWriteRoot = (path: string): boolean =>
+    ownWriteRoots().some((root) => {
+      const rel = pathApi.relative(root, path);
+      return rel === '' || (!rel.startsWith('..') && !pathApi.isAbsolute(rel));
+    });
   return (path, stats) =>
-    isEngineOwnPath(path, forwardSlashes(path).split('/')) || stats?.isSymbolicLink?.() === true;
+    isEngineOwnPath(path, forwardSlashes(path).split('/')) ||
+    stats?.isSymbolicLink?.() === true ||
+    inOwnWriteRoot(path);
 }
