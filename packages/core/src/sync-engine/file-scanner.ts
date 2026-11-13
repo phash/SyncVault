@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { stat, lstat, readdir } from 'node:fs/promises';
 import { createReadStream, type Dirent, type Stats } from 'node:fs';
 import { join, relative } from 'node:path';
-import { Minimatch } from 'minimatch';
+import type { Minimatch } from 'minimatch';
+import { compileScanPattern, wholeDirectoryExclude } from './scan-patterns.js';
 import type { FileInfo, FileTree } from '../models/types.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 import { isExecutorTempName } from './temp-files.js';
@@ -496,13 +497,10 @@ export class FileScanner {
     const excludes = options.excludePatterns;
     if (!excludes || excludes.length === 0) return false;
     const dirRel = relative(rootPath, dirPath).split('\\').join('/');
-    return excludes.some(
-      (pattern) =>
-        !pattern.startsWith('!') &&
-        pattern.endsWith('/**') &&
-        pattern.length > 3 &&
-        this.matcher(pattern.slice(0, -3), false).match(dirRel),
-    );
+    return excludes.some((pattern) => {
+      const folder = wholeDirectoryExclude(pattern);
+      return folder !== undefined && this.matcher(folder, false).match(dirRel);
+    });
   }
 
   /** The compiled form of `pattern` (`dot`, plus `matchBase` when asked). */
@@ -510,7 +508,7 @@ export class FileScanner {
     const key = `${matchBase ? 'b' : 'd'}\0${pattern}`;
     let m = this.compiled.get(key);
     if (m === undefined) {
-      m = new Minimatch(pattern, matchBase ? { dot: true, matchBase: true } : { dot: true });
+      m = compileScanPattern(pattern, matchBase);
       this.compiled.set(key, m);
     }
     return m;

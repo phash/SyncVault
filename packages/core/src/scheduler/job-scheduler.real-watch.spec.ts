@@ -15,7 +15,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JobScheduler } from './job-scheduler.js';
@@ -27,7 +27,7 @@ const DEBOUNCE_MS = 40;
 /** Comfortably past one debounce window, short enough to keep the suite fast. */
 const SETTLE_MS = 350;
 
-function makeJob(watchPath: string): Job {
+function makeJob(watchPath: string, filters: Job['filters'] = {}): Job {
   return {
     id: 'watcher-b1-job',
     name: 'WATCHER-B1 job',
@@ -36,7 +36,7 @@ function makeJob(watchPath: string): Job {
     source: { type: 'local', path: watchPath },
     destination: { type: 'local', path: watchPath },
     triggers: [{ type: TriggerType.FileWatcher, debounceMs: DEBOUNCE_MS }],
-    filters: {},
+    filters,
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
       deleteOrphans: false,
@@ -126,4 +126,67 @@ describe('JobScheduler file watcher vs. Sicherung staging (WATCHER-B1)', () => {
       triggerType: TriggerType.FileWatcher,
     });
   });
+});
+
+// Review 2026-11-12 #33 / #23: the watcher ignores what the scanner skips —
+// hidden folders, excluded files, the engine's own temp files — and does not
+// walk or watch through links (the scanner does not follow them either).
+describe('JobScheduler file watcher ignores what the scan skips (#33, #23)', () => {
+  let dir: string;
+  let outside: string | undefined;
+  let scheduler: JobScheduler | undefined;
+
+  afterEach(() => {
+    scheduler?.stop();
+    scheduler = undefined;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (outside) rmSync(outside, { recursive: true, force: true });
+    outside = undefined;
+  });
+
+  it('no trigger for .git, an excluded file or a temp file; one for an ordinary file', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-watch-ignore-'));
+    mkdirSync(join(dir, '.git'));
+    scheduler = new JobScheduler();
+    const triggerHandler = vi.fn();
+    scheduler.on('job:trigger', triggerHandler);
+    scheduler.start([makeJob(dir, { exclude: ['*.tmp'] })]);
+    await wait(SETTLE_MS);
+
+    writeFileSync(join(dir, '.git', 'index'), 'git');
+    await wait(100);
+    writeFileSync(join(dir, 'a.tmp'), 'scratch');
+    await wait(100);
+    writeFileSync(join(dir, 'x.txt.svtmp-0f8e2c1a-1b2c-4d3e-8f90-123456789abc'), 'half');
+    await wait(SETTLE_MS);
+    expect(triggerHandler).not.toHaveBeenCalled();
+
+    writeFileSync(join(dir, 'a.txt'), 'real');
+    await vi.waitFor(() => expect(triggerHandler).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'a change behind a linked folder does not trigger',
+    async () => {
+      dir = mkdtempSync(join(tmpdir(), 'sv-watch-link-'));
+      outside = mkdtempSync(join(tmpdir(), 'sv-watch-link-target-'));
+      writeFileSync(join(outside, 'elsewhere.txt'), 'x');
+      symlinkSync(outside, join(dir, 'linked'));
+      scheduler = new JobScheduler();
+      const triggerHandler = vi.fn();
+      scheduler.on('job:trigger', triggerHandler);
+      scheduler.start([makeJob(dir)]);
+      await wait(SETTLE_MS);
+
+      writeFileSync(join(outside, 'elsewhere.txt'), 'changed');
+      writeFileSync(join(outside, 'new.txt'), 'new');
+      await wait(SETTLE_MS);
+      expect(triggerHandler).not.toHaveBeenCalled();
+
+      writeFileSync(join(dir, 'a.txt'), 'real');
+      await vi.waitFor(() => expect(triggerHandler).toHaveBeenCalledTimes(1), {
+        timeout: 5_000,
+      });
+    },
+  );
 });

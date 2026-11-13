@@ -4,7 +4,6 @@ import type { Job, Trigger, ScheduleTrigger, FileWatcherTrigger } from '../model
 import { JobType, ConflictStrategy, TriggerType } from '../models/types.js';
 import { JobScheduler } from './job-scheduler.js';
 import { MISSED_RUN_TOLERANCE_MS } from './cron-options.js';
-import { isStagingWatchPath } from '../workflow/operations/backup.js';
 // Event types available from './job-scheduler.js' if needed
 
 // ── Mock chokidar ───────────────────────────────────────────────────────────
@@ -301,8 +300,11 @@ describe('JobScheduler', () => {
       // WATCHER-B1: this options-object assertion is necessarily weak on its
       // own (it would pass even with a wrong or inert `ignored` value) — the
       // behavioural proof that it actually filters real events, without
-      // over-filtering, is `job-scheduler.real-watch.spec.ts`.
-      ignored: isStagingWatchPath,
+      // over-filtering, is `job-scheduler.real-watch.spec.ts`. Since review
+      // 2026-11-12 #33 it ignores everything the scanner skips
+      // (`watch-ignore.spec.ts`); #23: links are not followed.
+      followSymlinks: false,
+      ignored: expect.any(Function),
     });
   });
 

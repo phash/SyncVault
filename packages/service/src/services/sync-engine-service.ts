@@ -24,7 +24,7 @@ import {
   resolveAllowedRootsForSync,
   resolveSafePath,
   isPathWithinRoot,
-  isStagingWatchPath,
+  createWorkflowWatchIgnore,
   sweepExecutorTempFiles,
   findSyncRootOverlap,
   describeOverlap,
@@ -2080,11 +2080,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // trigger, and the 30 s debounce is re-armed by the run's own
       // output — the loop never terminates. `isStagingWatchPath` is
       // name-only by design; see its doc comment in `backup.ts`.
+      // Review 2026-11-12 #33: the executor's temp files too; #23: links are
+      // not walked or watched (the source step does not follow them).
       const watcher = watch(watchPaths, {
         ignoreInitial: true,
         persistent: true,
         atomic: true,
-        ignored: isStagingWatchPath,
+        followSymlinks: false,
+        ignored: createWorkflowWatchIgnore(),
       });
       const debouncedRun = (): void => {
         this.triggerWorkflowDebounced(workflow.id, debounceMs);

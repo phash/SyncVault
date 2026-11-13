@@ -15,7 +15,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -145,4 +145,39 @@ describe('SyncEngineService workflow file watcher vs. Sicherung staging (WATCHER
     await wait(SETTLE_MS);
     expect(runWorkflowSpy).toHaveBeenCalledTimes(1);
   });
+
+  // Review 2026-11-12 #33 / #23: the executor's temp files and changes behind
+  // a linked folder (the source step does not follow links) start no run.
+  it.skipIf(process.platform === 'win32')(
+    'ignores temp files and changes behind a link, but not an ordinary file',
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'sv-wf-watch-link-target-'));
+      try {
+        writeFileSync(join(outside, 'elsewhere.txt'), 'x');
+        symlinkSync(outside, join(dir, 'linked'));
+        const runWorkflowSpy = vi.spyOn(syncEngine, 'runWorkflow');
+        syncEngine.addWorkflowToScheduler({
+          id: 'ignore-own',
+          enabled: true,
+          triggers: [{ type: TriggerType.FileWatcher, debounceMs: DEBOUNCE_MS }],
+          steps: [{ type: 'source', config: { path: dir } }],
+        });
+        await wait(SETTLE_MS);
+
+        writeFileSync(join(dir, 'x.txt.svtmp-0f8e2c1a-1b2c-4d3e-8f90-123456789abc'), 'half');
+        await wait(100);
+        writeFileSync(join(outside, 'elsewhere.txt'), 'changed');
+        await wait(SETTLE_MS);
+        expect(runWorkflowSpy).not.toHaveBeenCalled();
+
+        writeFileSync(join(dir, 'befund.pdf'), 'echt');
+        await vi.waitFor(() => expect(runWorkflowSpy).toHaveBeenCalledTimes(1), {
+          timeout: 5_000,
+        });
+        syncEngine.removeWorkflowFromScheduler('ignore-own');
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
 });

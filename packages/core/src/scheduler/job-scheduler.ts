@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import cron, { type ScheduledTask } from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
-import { isStagingWatchPath } from '../workflow/operations/backup.js';
+import { createJobWatchIgnore } from './watch-ignore.js';
 import { lateRunCronOptions } from './cron-options.js';
 import type {
   Job,
@@ -287,11 +287,18 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     // root since S7). Without `ignored`, this job's own watcher re-triggers
     // itself on that OTHER feature's staging churn too. `isStagingWatchPath`
     // is name-only by design — see its doc comment.
+    //
+    // Review 2026-11-12 #33: and everything else the scanner skips — hidden
+    // entries, excluded files, the executor's temp files. Each of those
+    // started a full scan of both trees that copied nothing.
+    // #23: links are not followed — the scanner does not follow them either,
+    // and chokidar walked and watched every file behind a junction.
     const watcher = watch(watchPath, {
       ignoreInitial: true,
       persistent: true,
       atomic: true,
-      ignored: isStagingWatchPath,
+      followSymlinks: false,
+      ignored: createJobWatchIgnore(watchPath, job.filters),
     });
 
     const info: WatcherInfo = {
