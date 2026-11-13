@@ -192,6 +192,27 @@ export function FolderAccessNotice({
     }
   }, [check, path, t]);
 
+  /** The drive did not answer: check again (and grant a picked folder). */
+  const handleRecheck = useCallback(async () => {
+    if (!path) return;
+    setGranting(true);
+    setFailure(null);
+    try {
+      let next = await check(path);
+      if (autoGrant && next.status === 'not-allowed') {
+        try {
+          await grant(path);
+          next = await check(path);
+        } catch (err) {
+          setFailure({ path, message: grantFailure(err) });
+        }
+      }
+      setVerdict(next);
+    } finally {
+      setGranting(false);
+    }
+  }, [autoGrant, check, grant, grantFailure, path]);
+
   const handleGrant = useCallback(async () => {
     if (!path) return;
     setGranting(true);
@@ -239,12 +260,23 @@ export function FolderAccessNotice({
 
   // Review 2026-11-12 #0: the folder's drive did not reply. No grant button:
   // the service did not look at the folder, and a grant would not wake it.
+  // Picking the same folder again changes no prop, so the check is offered
+  // here once the drive is back.
   if (status === 'unreachable') {
     return (
       <div className="sv-folder-access" data-testid="folder-access-notice">
         <p className="sv-error-text" role="alert">
           <span aria-hidden="true">⚠</span> {t('simpleJob.access.driveUnreachable')}
         </p>
+        <button
+          type="button"
+          className="sv-btn sv-btn--secondary"
+          onClick={() => void handleRecheck()}
+          disabled={granting}
+          data-testid="folder-access-recheck"
+        >
+          {t('simpleJob.access.recheck')}
+        </button>
       </div>
     );
   }

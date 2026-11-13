@@ -158,7 +158,8 @@
       "networkPath": "Einen Netzwerkordner (\\\\Server\\Freigabe) kann SyncVault nicht direkt verwenden. Verbinden Sie die Freigabe als Netzlaufwerk (z. B. M:) und wählen Sie den Ordner dort aus.",
       "grantListFull": "Die Liste der erlaubten Ordner ist voll (höchstens {{max}}). Entfernen Sie unter Einstellungen › Ordner & Zugriff einen Ordner, den kein Job mehr braucht.",
       "sourceMissing": "Dieser Ordner existiert nicht. Bitte die Schreibweise prüfen oder den Ordner mit „Durchsuchen“ auswählen.",
-      "driveUnreachable": "Das Laufwerk dieses Ordners antwortet gerade nicht. Bitte prüfen Sie, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und wählen Sie den Ordner dann erneut aus.",
+      "driveUnreachable": "Das Laufwerk dieses Ordners antwortet gerade nicht. Bitte prüfen Sie, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und klicken Sie dann auf „Erneut prüfen“.",
+      "recheck": "Erneut prüfen",
       "serviceCannotSeeDrive": "Der SyncVault-Dienst sieht dieses Laufwerk nicht – es ist nur in Ihrer Windows-Sitzung verbunden (z. B. ein Netzlaufwerk). Netzlaufwerke Ihrer Anmeldung kann der Dienst nicht verwenden; ihm Zugriff zu geben hilft hier nicht. Wählen Sie einen Ordner auf einem lokalen Laufwerk. Liegt Ihr Ziel auf einem NAS, nutzen Sie SyncVault ohne Windows-Dienst, als App in Ihrer Anmeldung.",
       "serviceGrantRefused": "Zugriff verweigert: SyncVault gibt dem Dienst keinen automatischen Zugriff auf diesen Ordner, etwa weil der Pfad über eine Verknüpfung führt, andere Benutzer den Ordner ersetzen können, er fehlt oder geschützt ist. Eine Wiederholung hilft nicht. Ein Administrator sieht den Grund mit „syncvault service grant <Ordner>“ in einer Konsole oder gibt „NT SERVICE\\syncvault.exe“ in den Ordnereigenschaften selbst Zugriff."
     },

@@ -158,7 +158,8 @@
       "networkPath": "SyncVault cannot use a network folder (\\\\server\\share) directly. Connect the share as a network drive (e.g. M:) and choose the folder there.",
       "grantListFull": "The list of allowed folders is full (at most {{max}}). Remove a folder no job needs any more under Settings › Folders & access.",
       "sourceMissing": "This folder does not exist. Please check the spelling or choose the folder with “Browse”.",
-      "driveUnreachable": "This folder’s drive is not answering right now. Please check that the network drive is connected and the device is switched on, then choose the folder again.",
+      "driveUnreachable": "This folder’s drive is not answering right now. Please check that the network drive is connected and the device is switched on, then click “Check again”.",
+      "recheck": "Check again",
       "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). The service cannot use the network drives of your sign-in, not even with access granted. Choose a folder on a local drive. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in.",
       "serviceGrantRefused": "Grant refused: SyncVault does not grant this folder to the service automatically, for example because the path runs through a link, other users can replace the folder, or it is missing or protected. Trying again will not help. An administrator can see the reason by running “syncvault service grant <folder>” in a console, or give “NT SERVICE\\syncvault.exe” access in the folder's properties."
     },

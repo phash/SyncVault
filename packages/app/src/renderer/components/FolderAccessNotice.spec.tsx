@@ -155,6 +155,37 @@ describe('FolderAccessNotice', () => {
     expect(lastPutRoots(fetchMock)).toBeNull();
   });
 
+  // Review of fix run 4: picking the same folder again changes no prop, so
+  // nothing re-checked it and the warning stayed after the NAS woke up.
+  it('checks the folder again on request once the drive answers', async () => {
+    let answer = 'unreachable';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve(
+              String(url).includes('/check') ? { data: { status: answer } } : { data: [DOCS] },
+            ),
+          text: () => Promise.resolve(''),
+        }),
+      ),
+    );
+
+    render(<FolderAccessNotice path="M:\\Sicherung" autoGrant />, { wrapper: Wrapper });
+
+    const recheck = await screen.findByRole('button', {
+      name: i18n.t('simpleJob.access.recheck'),
+    });
+    answer = 'allowed';
+    fireEvent.click(recheck);
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+  });
+
   // The check is a courtesy; the engine enforces the policy either way. A
   // service hiccup must not produce a scary warning on a perfectly good folder.
   it('says nothing when the check could not be made', async () => {
