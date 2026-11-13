@@ -76,12 +76,6 @@ export function NavigationProvider({
   const unsavedRef = useRef<string | null>(null);
   const [unsavedWork, setUnsavedFlag] = useState(false);
 
-  const setUnsavedWork = useCallback((confirmText: string | null) => {
-    unsavedRef.current = confirmText;
-    setUnsavedFlag(confirmText !== null);
-  }, []);
-
-  const { t } = useTranslation();
   /**
    * Review 2026-11-12 #35: the leave question is SyncVault's own dialog. The
    * native window.confirm looked unlike every other question, gave the focus
@@ -96,10 +90,20 @@ export function NavigationProvider({
     question: string;
   } | null>(null);
 
+  const setUnsavedWork = useCallback((confirmText: string | null) => {
+    unsavedRef.current = confirmText;
+    setUnsavedFlag(confirmText !== null);
+    // Nothing unsaved any more (a save finished meanwhile): a leave question
+    // still open has nothing left to ask about.
+    if (confirmText === null) setPending(null);
+  }, []);
+
+  const { t } = useTranslation();
   const go = useCallback((page: Page, nextParams: Record<string, string>) => {
     // The input belongs to the page being left.
     unsavedRef.current = null;
     setUnsavedFlag(false);
+    setPending(null);
     setCurrentPage(page);
     setParams(nextParams);
   }, []);

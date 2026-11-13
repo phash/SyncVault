@@ -139,6 +139,33 @@ describe('NavigationContext — unsaved work', () => {
     expect(screen.getByTestId('page')).toHaveTextContent('jobs');
   });
 
+  // Review of fix run 4: a leave question opened while a save was in flight
+  // outlived it — the save navigated to the jobs page, and "discard unsaved
+  // input?" stayed open over it although nothing was unsaved any more.
+  it('a finished save closes the leave question it made obsolete', () => {
+    const { nav, unsaved } = setup();
+    act(() => unsaved().setUnsavedWork('Verwerfen?'));
+    act(() => nav().navigate('dashboard'));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+
+    act(() => {
+      unsaved().setUnsavedWork(null);
+      nav().navigate('jobs', { saved: 'job-1' });
+    });
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByTestId('page')).toHaveTextContent('jobs');
+    expect(screen.getByTestId('params')).toHaveTextContent('{"saved":"job-1"}');
+  });
+
+  it('clearing the unsaved state closes an open leave question', () => {
+    const { nav, unsaved } = setup();
+    act(() => unsaved().setUnsavedWork('Verwerfen?'));
+    act(() => nav().navigate('dashboard'));
+    act(() => unsaved().setUnsavedWork(null));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('outside a provider it reports nothing unsaved instead of throwing', () => {
     let seen: Unsaved | null = null;
     function Bare() {
