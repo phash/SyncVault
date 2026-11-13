@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { act, render, screen } from '@testing-library/react';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import type { RunSummaryEvent } from '@syncvault/core';
@@ -21,11 +21,11 @@ const NAMES = new Map([
 
 let socket: FakeWebSocket;
 
-function renderConsole(names: ReadonlyMap<string, string> = NAMES) {
+function renderConsole(names: ReadonlyMap<string, string> = NAMES, maxLines?: number) {
   return render(
     <I18nextProvider i18n={i18n}>
       <FakeWebSocketProvider socket={socket}>
-        <LogConsole names={names} />
+        <LogConsole names={names} maxLines={maxLines} />
       </FakeWebSocketProvider>
     </I18nextProvider>,
   );
@@ -269,5 +269,149 @@ describe('LogConsole — hidden window', () => {
     expect(lines()).toHaveLength(2);
     expect(lines()[0]).toContain('Test Backup');
     expect(scrolls).toBeGreaterThan(0);
+  });
+});
+
+// Review 2026-11-12 #27: parallel runs no longer flood the console with one
+// line per file, the start/end/error lines outlive the per-file lines, and a
+// user who scrolled up stays where they are.
+describe('LogConsole — parallel runs (#27)', () => {
+  const T0 = 1_760_000_000_000;
+  function progress(runId: string, file: string): Parameters<FakeWebSocket['emit']>[0] {
+    return {
+      type: 'job:progress',
+      payload: {
+        runId,
+        currentFile: file,
+        filesTotal: 100,
+        filesCopied: 1,
+        bytesTotal: 1000,
+        bytesCopied: 10,
+        bytesPerSecond: 0,
+      },
+    };
+  }
+
+  beforeEach(async () => {
+    socket = createFakeWebSocket();
+    await i18n.changeLanguage('en');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('logs at most one progress line per run and second', () => {
+    renderConsole();
+    for (let i = 0; i < 20; i++) {
+      vi.setSystemTime(T0 + i * 25);
+      socket.emit(progress(i % 2 === 0 ? 'run-a' : 'run-b', `file-${i}.txt`));
+    }
+    expect(lines()).toHaveLength(2);
+    vi.setSystemTime(T0 + 1_500);
+    socket.emit(progress('run-a', 'later.txt'));
+    expect(lines()).toHaveLength(3);
+  });
+
+  it('two runs alternating between the same two files log each once', () => {
+    renderConsole();
+    socket.emit(progress('run-a', 'file1'), progress('run-b', 'file2'));
+    vi.setSystemTime(T0 + 2_000);
+    socket.emit(progress('run-a', 'file1'), progress('run-b', 'file2'));
+    expect(lines()).toHaveLength(2);
+  });
+
+  it('a full console drops progress lines before an error line', () => {
+    renderConsole(NAMES, 10);
+    socket.emit({
+      type: 'job:error',
+      payload: { runId: 'run-x', jobId: 'job-1', error: 'Disk full' },
+    });
+    for (let i = 0; i < 50; i++) {
+      vi.setSystemTime(T0 + (i + 1) * 1_000);
+      socket.emit(progress(`run-${i % 3}`, `f-${i}`));
+    }
+    expect(lines()).toHaveLength(10);
+    expect(document.querySelector('.sv-log-console__line--error')).not.toBeNull();
+  });
+
+  it('follows new lines only while the view is at the bottom', () => {
+    renderConsole();
+    const el = screen.getByTestId('log-console');
+    let top = 0;
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => 1000 });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => {
+        top = v;
+      },
+    });
+    // Scrolled up: stays put.
+    top = 0;
+    act(() => {
+      el.dispatchEvent(new Event('scroll'));
+    });
+    socket.emit({ type: 'job:started', payload: { runId: 'run-1', jobId: 'job-1' } });
+    expect(top).toBe(0);
+    // Back at the bottom: follows again.
+    top = 760;
+    act(() => {
+      el.dispatchEvent(new Event('scroll'));
+    });
+    socket.emit({ type: 'job:started', payload: { runId: 'run-2', jobId: 'job-1' } });
+    expect(top).toBe(1000);
+  });
+});
+
+// Review 2026-11-12 #66: a screen reader hears starts, ends and errors —
+// not every copied file path.
+describe('LogConsole — what a screen reader hears (#66)', () => {
+  beforeEach(async () => {
+    socket = createFakeWebSocket();
+    await i18n.changeLanguage('en');
+  });
+
+  function announced(): string {
+    return screen.getByTestId('log-console-announce').textContent ?? '';
+  }
+
+  it('the visual console is not a live region; progress paths are never announced', () => {
+    renderConsole();
+    socket.emit({ type: 'job:started', payload: { runId: 'run-1', jobId: 'job-1' } });
+    socket.emit({
+      type: 'job:progress',
+      payload: {
+        runId: 'run-1',
+        currentFile: 'D:\\praxisdaten\\Befund_0012.pdf',
+        filesTotal: 5000,
+        filesCopied: 12,
+        bytesTotal: 1000,
+        bytesCopied: 10,
+        bytesPerSecond: 0,
+      },
+    });
+    expect(screen.getByTestId('log-console')).toHaveAttribute('aria-live', 'off');
+    expect(lines().some((l) => l.includes('Befund_0012.pdf'))).toBe(true);
+    for (const region of document.querySelectorAll(
+      '[aria-live="polite"], [aria-live="assertive"]',
+    )) {
+      expect(region.textContent).not.toContain('Befund_0012.pdf');
+    }
+    expect(announced()).toContain('Test Backup');
+  });
+
+  it('announces the end and the error of a run', () => {
+    renderConsole();
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'run-1', jobId: 'job-1', status: 'success' },
+    });
+    expect(announced()).toContain('Test Backup');
+    socket.emit({
+      type: 'job:error',
+      payload: { runId: 'run-2', jobId: 'job-1', error: 'Connection refused' },
+    });
+    expect(announced()).toContain('Connection refused');
   });
 });
