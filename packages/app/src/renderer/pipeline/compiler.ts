@@ -539,7 +539,11 @@ export function compilePipeline(
   // Review 2026-11-12 (3) #10: a new pipeline is a copy job, and a copy
   // includes dot-files (owner decision #50). A loaded job keeps what it was
   // saved with — decompile shows a stored `true` as a filter node.
-  if (base === undefined) filters.includeHidden = dotFilesDefaultForJobType(jobType);
+  // Without a filter node the graph shows the mode's default: written for a
+  // new pipeline and for a loaded job that stored a value (a stored value
+  // other than the default came with a filter node — removing it resets).
+  // An old job that never stored one stays as it was.
+  const writeDotFileDefault = base === undefined || base.includeHidden !== undefined;
 
   for (const node of ordered) {
     const { category, nodeType, config } = node.data;
@@ -591,6 +595,10 @@ export function compilePipeline(
       // B4 (audit v0.4.2): `version-backup`, `encrypt` branches removed —
       // those node types no longer exist in the registry.
     }
+  }
+
+  if (filters.includeHidden === undefined && writeDotFileDefault) {
+    filters.includeHidden = dotFilesDefaultForJobType(jobType);
   }
 
   const triggers: Trigger[] = metadata.triggers.map(metaTriggerToTrigger);
@@ -741,7 +749,9 @@ export function decompilePipeline(job: Job): {
     (job.filters.exclude && job.filters.exclude.length > 0) ||
     job.filters.minSize !== undefined ||
     job.filters.maxSize !== undefined ||
-    job.filters.includeHidden === true;
+    // Only a stored choice OTHER than the mode's default needs a node to show it.
+    (job.filters.includeHidden !== undefined &&
+      job.filters.includeHidden !== dotFilesDefaultForJobType(job.type));
 
   if (hasFilters) {
     const filterId = `node-${nodeIndex++}`;
@@ -809,7 +819,13 @@ export function decompilePipeline(job: Job): {
     description: job.description,
     triggers: job.triggers.map(triggerToMetaTrigger),
     enabled: job.enabled,
-    jobSettings: { type: job.type, options: job.options },
+    jobSettings: {
+      type: job.type,
+      options: job.options,
+      ...(job.filters.includeHidden !== undefined
+        ? { includeHidden: job.filters.includeHidden }
+        : {}),
+    },
   };
 
   return { nodes, edges, metadata };

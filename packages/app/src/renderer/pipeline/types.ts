@@ -164,6 +164,13 @@ export interface PipelineError {
 export interface PipelineJobSettings {
   type: JobType;
   options: JobOptions;
+  /**
+   * The loaded job's stored `filters.includeHidden`. A value equal to the
+   * mode's default shows no filter node; without a filter node the save
+   * writes the mode's default for a stored value and leaves an unset one
+   * unset (review of fix run 4, #10).
+   */
+  includeHidden?: boolean;
 }
 
 /** Metadata for the pipeline (job name, description, triggers). */

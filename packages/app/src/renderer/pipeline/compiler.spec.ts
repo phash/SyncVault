@@ -1258,6 +1258,74 @@ describe('dot-files from the advanced editor (#10)', () => {
     expect(result.filters.includeHidden).not.toBe(true);
   });
 
+  // Review of fix run 4: a copy job saved from the editor stores
+  // includeHidden: true. On reopen that showed a "Filter" node nobody placed;
+  // deleting it and saving dropped the value, and .ssh / .git / .env were
+  // silently left out of every later run.
+  it('a loaded copy job that includes them shows no filter node and keeps them on save', () => {
+    const job: Job = {
+      id: 'job-dot',
+      name: 'Copy',
+      type: JobType.Backup,
+      source: { type: 'local', path: 'C:\\Source' },
+      destination: { type: 'local', path: 'D:\\Backup' },
+      triggers: [{ type: TriggerType.Manual }],
+      filters: { includeHidden: true },
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const { nodes, edges, metadata } = decompilePipeline(job);
+    expect(nodes.some((n) => n.data.nodeType === 'filter')).toBe(false);
+    expect(compilePipeline(nodes, edges, metadata).filters.includeHidden).toBe(true);
+  });
+
+  it('removing the filter node of a loaded copy job that includes them keeps them', () => {
+    const job: Job = {
+      id: 'job-dot2',
+      name: 'Copy',
+      type: JobType.Backup,
+      source: { type: 'local', path: 'C:\\Source' },
+      destination: { type: 'local', path: 'D:\\Backup' },
+      triggers: [{ type: TriggerType.Manual }],
+      filters: { includeHidden: true, exclude: ['*.tmp'] },
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const { nodes, edges, metadata } = decompilePipeline(job);
+    const filter = nodes.find((n) => n.data.nodeType === 'filter');
+    expect(filter).toBeDefined();
+    const kept = nodes.filter((n) => n !== filter);
+    const src = kept.find((n) => n.data.category === 'source')!;
+    const rest = kept.filter((n) => n.data.category !== 'source');
+    const rewired = [
+      ...edges.filter((e) => e.source !== filter!.id && e.target !== filter!.id),
+      makeEdge(src.id, rest[0]!.id),
+    ];
+    expect(compilePipeline(kept, rewired, metadata).filters.includeHidden).toBe(true);
+  });
+
+  it('a loaded mirror that includes them shows the filter node, ticked', () => {
+    const job: Job = {
+      id: 'job-dot3',
+      name: 'Mirror',
+      type: JobType.SyncOne,
+      source: { type: 'local', path: 'C:\\Source' },
+      destination: { type: 'local', path: 'D:\\Backup' },
+      triggers: [{ type: TriggerType.Manual }],
+      filters: { includeHidden: true },
+      options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: true },
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const filter = decompilePipeline(job).nodes.find((n) => n.data.nodeType === 'filter');
+    expect(filter?.data.config['includeHidden']).toBe(true);
+  });
+
   it('a filter node left at its default includes them in a new job', () => {
     const f = makeNode('f1', 'action', 'filter', { exclude: '*.tmp' });
     const result = compilePipeline(
