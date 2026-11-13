@@ -41,6 +41,8 @@ vi.mock('./hooks/useWebSocket.js', () => ({
     anyRunActive: false,
   }),
   useServiceEvents: () => undefined,
+  // The pipeline editor reads its live runs through this since 3f832752.
+  useWorkflowRuns: () => new Map(),
   jobErrorText: (p: { error?: string; message?: string }) => p.error ?? p.message ?? '',
 }));
 
