@@ -80,6 +80,18 @@ export interface CopyOptions {
    */
   resolveTarget?: (target: string, root: string) => string;
   /**
+   * Review 2026-11-12 #2 (workflow half): the READ-path policy for every
+   * source file that lies inside one of the source roots. In production
+   * `resolveSafeReadPath(src, { allowedRoots, root })`: the parent resolved,
+   * a link at the leaf refused, the canonical result required inside the
+   * canonical root. A source folder swapped for a link after the scan used to
+   * make the engine read — with its own rights — a file from outside the job.
+   * Called before anything is created and again right before the read; only
+   * the returned path is read. A file outside every root (another step's
+   * product) is not judged here.
+   */
+  resolveSource?: (src: string, root: string) => string;
+  /**
    * Per-file failures go here instead of aborting the batch. Without it the
    * first failure throws, which is what `moveFiles` relies on: no original
    * may be unlinked after a copy that did not happen.
@@ -202,13 +214,34 @@ export class CopyFailedError extends SyncVaultError {
  */
 export function relativeToDeepestRoot(src: string, roots: readonly string[]): string {
   const resolved = path.resolve(src);
-  let best: string | null = null;
+  const best = deepestRootOf(src, roots);
+  return best === undefined ? path.basename(resolved) : path.relative(best, resolved);
+}
+
+/** The deepest root in `roots` that strictly contains `src` (resolved), if any. */
+function deepestRootOf(src: string, roots: readonly string[]): string | undefined {
+  const resolved = path.resolve(src);
+  let best: string | undefined;
   for (const root of roots) {
     const rel = path.relative(path.resolve(root), resolved);
     if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
-    if (best === null || root.length > best.length) best = path.resolve(root);
+    if (best === undefined || root.length > best.length) best = path.resolve(root);
   }
-  return best === null ? path.basename(resolved) : path.relative(best, resolved);
+  return best;
+}
+
+/**
+ * #2: the path `src` is read from — {@link CopyOptions.resolveSource} against
+ * the root it lies in, or `src` itself without a resolver or a root.
+ */
+function readPathOf(
+  src: string,
+  sourceRoot: string | readonly string[] | undefined,
+  options: CopyOptions,
+): string {
+  if (options.resolveSource === undefined || sourceRoot === undefined) return src;
+  const root = deepestRootOf(src, typeof sourceRoot === 'string' ? [sourceRoot] : sourceRoot);
+  return root === undefined ? src : options.resolveSource(src, root);
 }
 
 /**
@@ -312,6 +345,8 @@ async function copyOneConfined(
       : sourceRoot !== undefined
         ? relativeToDeepestRoot(src, sourceRoot)
         : path.basename(src);
+  // #2: the read side first, so a refused source leaves nothing behind.
+  const readFrom = readPathOf(src, sourceRoot, options);
   const target = path.join(destDir, relPath);
   if (!isStrictlyInside(destDir, target)) {
     throw new CopyTargetOutsideDestError(src, target, 'it is not inside the destination folder');
@@ -325,7 +360,11 @@ async function copyOneConfined(
   await mkdirWithoutLinks(destDir, path.dirname(before), src, verifiedDirs);
   const after = resolve(before, destDir);
   if (after !== before) throw new PathChangedError(target, before, after);
-  return copyFileToChecked(src, after, options, true);
+  // Again right before the read: a folder swapped for a link during the
+  // mkdir changes the answer, and nothing is read.
+  const readNow = readPathOf(src, sourceRoot, options);
+  if (readNow !== readFrom) throw new PathChangedError(src, readFrom, readNow);
+  return copyFileToChecked(readNow, after, options, true);
 }
 
 /** True when `child` lies strictly below `root` (lexically). */

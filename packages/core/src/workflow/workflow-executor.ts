@@ -45,6 +45,7 @@ import {
   PathNotAllowedError,
   PathTraversalError,
   resolveSafePath,
+  resolveSafeReadPath,
   resolveSafeWritePath,
 } from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
@@ -650,6 +651,23 @@ export interface RefusedPath {
  * failing the whole list (review 2026-11-12 #7). Any other error still
  * throws. The policy itself is untouched: a refused path is never used.
  */
+/** #2: the deepest of `roots` that strictly contains `p` (lexically), if any. */
+function deepestContainingRoot(p: string, roots: readonly string[]): string | undefined {
+  const resolved = path.resolve(p);
+  let best: string | undefined;
+  for (const root of roots) {
+    const rel = path.relative(path.resolve(root), resolved);
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    if (best === undefined || root.length > best.length) best = root;
+  }
+  return best;
+}
+
+/** True for a read-side refusal of `resolveSafeReadPath` (#2): a link. */
+function isLinkRefusal(message: string): boolean {
+  return message.includes('through a symbolic link') || message.includes('leaves the folder');
+}
+
 export async function partitionPathsYielding(
   paths: readonly string[],
   validate: (p: string) => string,
@@ -1397,6 +1415,24 @@ export class WorkflowExecutor extends EventEmitter {
   }
 
   /**
+   * Review 2026-11-12 #2 (workflow half): {@link safe} for a file a copy /
+   * move / destination step READS. `resolveSafePath` follows links, so a
+   * source folder swapped for a link after the scan used to hand the copy a
+   * canonical path outside the job. A file inside one of `roots` (the step's
+   * configured source roots, as written) goes through `resolveSafeReadPath`
+   * instead: parent resolved, a link at the leaf refused, the result required
+   * inside that root. Anything else (another step's product) as before.
+   */
+  private safeRead(p: string, roots: readonly string[]): string {
+    const root = deepestContainingRoot(p, roots);
+    if (root === undefined) return this.safe(p);
+    if (this.rootProbe !== undefined && !this.rootProbe.isReachable(p)) {
+      throw new RootUnreachableError(volumeRootOf(p));
+    }
+    return resolveSafeReadPath(p, { allowedRoots: this.allowedRoots, root });
+  }
+
+  /**
    * Validate an array of paths against the allowedRoots policy, yielding to
    * the event loop every
    * {@link PATH_VALIDATION_BATCH} paths.
@@ -1431,8 +1467,11 @@ export class WorkflowExecutor extends EventEmitter {
     runId: string,
     step: WorkflowStep,
     ctx: RunContext,
+    readRoots?: readonly string[],
   ): Promise<string[]> {
-    const { ok, refused } = await partitionPathsYielding(paths, (p) => this.safe(p));
+    const { ok, refused } = await partitionPathsYielding(paths, (p) =>
+      readRoots === undefined ? this.safe(p) : this.safeRead(p, readRoots),
+    );
     if (refused.length === 0) return ok;
     const first = refused[0];
     if (ok.length === 0 && first !== undefined) {
@@ -1455,7 +1494,7 @@ export class WorkflowExecutor extends EventEmitter {
     if (other.length > 0) {
       const described = other.map(
         (r) =>
-          `${r.path} (${r.code === 'PATH_TRAVERSAL' ? 'unsupported name' : 'protected location'} — not copied)`,
+          `${r.path} (${r.code === 'PATH_TRAVERSAL' ? 'unsupported name' : isLinkRefusal(r.message) ? 'reached through a link' : 'protected location'} — not copied)`,
       );
       const shown = described.slice(0, 3).join('; ');
       const more = described.length > 3 ? ` (and ${described.length - 3} more)` : '';
@@ -1464,7 +1503,9 @@ export class WorkflowExecutor extends EventEmitter {
       this.emitStepLog(
         runId,
         step.id,
-        `${other.length} file(s) are in a protected location or have a name Windows cannot use, and were left out: ${shown}${more}`,
+        other.some((r) => isLinkRefusal(r.message))
+          ? `${other.length} file(s) are in a protected location, have a name Windows cannot use or were reached through a link put in place after the scan, and were left out: ${shown}${more}`
+          : `${other.length} file(s) are in a protected location or have a name Windows cannot use, and were left out: ${shown}${more}`,
         'warn',
       );
     }
@@ -1668,6 +1709,9 @@ export class WorkflowExecutor extends EventEmitter {
       skipIdentical: true,
       resolveTarget: (target, root) =>
         resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
+      // #2: the read side gets the same rules, against the root it is read from.
+      resolveSource: (src, root) =>
+        resolveSafeReadPath(src, { allowedRoots: this.allowedRoots, root }),
       claimTarget: (src, target) => {
         const key = foldForFs(target);
         const first = ctx.claims.get(key);
@@ -1784,6 +1828,23 @@ export class WorkflowExecutor extends EventEmitter {
    */
   private resolveRelativeRoots(step: WorkflowStep, workflow: Workflow): string[] {
     const roots: string[] = [];
+    for (const p of this.configuredRelativeRoots(step, workflow)) {
+      try {
+        roots.push(this.safe(p));
+      } catch {
+        // See above: dropping a root can only flatten, never redirect.
+      }
+    }
+    return roots;
+  }
+
+  /**
+   * The roots of {@link resolveRelativeRoots} as configured, not resolved —
+   * the form the source walk's paths start with, so #2's read check can tell
+   * which root a listed file was found under.
+   */
+  private configuredRelativeRoots(step: WorkflowStep, workflow: Workflow): string[] {
+    const roots: string[] = [];
     for (const predecessor of this.collectUpstreamSteps(step.id, workflow)) {
       let p = '';
       if (predecessor.type === 'source') {
@@ -1793,12 +1854,7 @@ export class WorkflowExecutor extends EventEmitter {
       } else if (predecessor.type === 'copy' || predecessor.type === 'move') {
         p = this.resolveDestPath(predecessor, workflow);
       }
-      if (!p) continue;
-      try {
-        roots.push(this.safe(p));
-      } catch {
-        // See above: dropping a root can only flatten, never redirect.
-      }
+      if (p) roots.push(p);
     }
     return roots;
   }
@@ -1960,7 +2016,13 @@ export class WorkflowExecutor extends EventEmitter {
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
+        const safeInputs = await this.safeInputsYielding(
+          inputPaths,
+          runId,
+          step,
+          ctx,
+          this.configuredRelativeRoots(step, workflow),
+        );
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
         const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
         const result = await this.copyStepFiles(
@@ -1983,7 +2045,13 @@ export class WorkflowExecutor extends EventEmitter {
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
+        const safeInputs = await this.safeInputsYielding(
+          inputPaths,
+          runId,
+          step,
+          ctx,
+          this.configuredRelativeRoots(step, workflow),
+        );
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
         // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
@@ -2983,7 +3051,13 @@ export class WorkflowExecutor extends EventEmitter {
         // copy/move/pack branches so a standalone `destination` step cannot be
         // used to bypass the allowlist.
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
+        const safeInputs = await this.safeInputsYielding(
+          inputPaths,
+          runId,
+          step,
+          ctx,
+          this.configuredRelativeRoots(step, workflow),
+        );
         this.emitStepLog(
           runId,
           step.id,

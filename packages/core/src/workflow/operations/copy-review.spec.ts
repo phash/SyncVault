@@ -30,6 +30,7 @@ import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { copyFiles, copyFileTo } from './copy.js';
 import { isExecutorTempName } from '../../sync-engine/temp-files.js';
+import { resolveSafeReadPath } from '../../models/file-path-policy.js';
 
 let dir: string;
 let srcRoot: string;
@@ -439,6 +440,51 @@ describe.skipIf(isRoot || process.platform === 'win32')(
     });
   },
 );
+
+// ── #2 (workflow half): the read side is confined to its source root ─────
+
+describe.skipIf(process.platform === 'win32')('resolveSource (review 2026-11-12 #2)', () => {
+  it('a source subfolder swapped for a link to outside copies nothing from outside', async () => {
+    const outside = join(dir, 'outside');
+    await mkdir(outside);
+    await writeFile(join(outside, 'f.xlsx'), 'ADMIN ONLY');
+    await mkdir(join(srcRoot, 'x'));
+    await writeFile(join(srcRoot, 'x', 'f.xlsx'), 'dummy');
+    await writeFile(join(srcRoot, 'keep.txt'), 'mine');
+    // The scan listed src/x/f.xlsx; now the folder is a link.
+    await rm(join(srcRoot, 'x'), { recursive: true });
+    await symlink(outside, join(srcRoot, 'x'));
+    const failed: string[] = [];
+
+    const out = await copyFiles(
+      [join(srcRoot, 'keep.txt'), join(srcRoot, 'x', 'f.xlsx')],
+      destDir,
+      [srcRoot],
+      {
+        resolveSource: (src, root) => resolveSafeReadPath(src, { root }),
+        onFileError: (file) => failed.push(file),
+      },
+    );
+
+    expect(out).toEqual([join(destDir, 'keep.txt')]);
+    expect(failed).toEqual([join(srcRoot, 'x', 'f.xlsx')]);
+    expect(await readFile(join(destDir, 'keep.txt'), 'utf8')).toBe('mine');
+    await expect(lstat(join(destDir, 'x'))).rejects.toThrow();
+  });
+
+  it('a file swapped for a link is refused too', async () => {
+    const outside = join(dir, 'outside.txt');
+    await writeFile(outside, 'ADMIN ONLY');
+    await symlink(outside, join(srcRoot, 'f.txt'));
+
+    await expect(
+      copyFiles([join(srcRoot, 'f.txt')], destDir, srcRoot, {
+        resolveSource: (src, root) => resolveSafeReadPath(src, { root }),
+      }),
+    ).rejects.toThrow(/symbolic link/);
+    expect(readdirSync(destDir)).toEqual([]);
+  });
+});
 
 // ── #4: two inputs of one run never share a target silently ──────────────
 
