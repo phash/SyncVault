@@ -341,6 +341,9 @@ async function publishArchive(tmpPath: string, archivePath: string): Promise<voi
   await fsp.rename(tmpPath, archivePath);
 }
 
+/** Shared, never-written-to zero block for padding a short entry body. */
+const ZERO_PAD_CHUNK = Buffer.alloc(64 * 1024);
+
 async function writeTarEntries(
   entries: PackEntry[],
   output: PassThrough,
@@ -455,7 +458,18 @@ async function writeTarEntries(
       // nobody told); padding and reporting keeps the rest of the archive
       // and says exactly which file is bad.
       if (written < stat.size) {
-        output.write(Buffer.alloc(stat.size - written));
+        // In bounded chunks with backpressure: a locked multi-GB file fails
+        // at byte 0, and one allocation of its size took the process down.
+        let missing = stat.size - written;
+        while (missing > 0) {
+          if (signal?.aborted) throw new WorkflowAbortedError(done - 1, entries.length);
+          const n = Math.min(missing, ZERO_PAD_CHUNK.length);
+          missing -= n;
+          const chunk =
+            n === ZERO_PAD_CHUNK.length ? ZERO_PAD_CHUNK : ZERO_PAD_CHUNK.subarray(0, n);
+          if (!output.write(chunk)) await drained(output, signal);
+        }
+        if (signal?.aborted) throw new WorkflowAbortedError(done - 1, entries.length);
         const incomplete = new PackEntryIncompleteError(filePath, stat.size, written, readError);
         if (!onSkip) throw incomplete;
         onSkip(filePath, incomplete);

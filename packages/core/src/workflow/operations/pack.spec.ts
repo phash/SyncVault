@@ -718,6 +718,43 @@ describe('packFiles', () => {
       expect(entries[3]?.body.toString()).toBe('drei, das letzte');
     });
 
+    // Review of fix run 4: a byte-range-locked multi-GB .pst fails at byte
+    // 0; the padding then was ONE Buffer.alloc of the whole file size — an
+    // OOM kill (or RangeError) in the middle of a Sicherung. It is written
+    // in bounded chunks with backpressure now.
+    it('pads a read that fails at offset 0 in bounded chunks', async () => {
+      const big = join(dir, 'locked.pst');
+      await writeFile(big, Buffer.alloc(1024 * 1024, 0x46));
+      const original = fs.createReadStream;
+      vi.spyOn(fs, 'createReadStream').mockImplementation((p, opts) => {
+        const stream = original(p, opts);
+        if (String(p) === big) {
+          stream.pause();
+          process.nextTick(() => stream.destroy(new Error('byte-range lock')));
+        }
+        return stream;
+      });
+      const allocSizes: number[] = [];
+      const alloc = Buffer.alloc.bind(Buffer);
+      vi.spyOn(Buffer, 'alloc').mockImplementation(((size: number, ...rest: unknown[]) => {
+        allocSizes.push(size);
+        return (alloc as (...a: unknown[]) => Buffer)(size, ...rest);
+      }) as typeof Buffer.alloc);
+      const skipped: string[] = [];
+      const archive = await packEntries([{ absolutePath: big, entryName: 'locked.pst' }], {
+        format: 'tar.gz',
+        outputName: 'padded',
+        destDir: dest,
+        onSkip: (p) => skipped.push(p),
+      });
+      vi.mocked(Buffer.alloc).mockRestore();
+      expect(skipped).toEqual([big]);
+      expect(Math.max(...allocSizes)).toBeLessThanOrEqual(64 * 1024);
+      const entries = readTarGz(await readFile(archive));
+      expect(entries[0]?.body.length).toBe(1024 * 1024);
+      expect(entries[0]?.body.every((b) => b === 0)).toBe(true);
+    });
+
     it('a read error in the LAST entry still ends the archive properly', async () => {
       const one = join(dir, 'one.txt');
       const big = join(dir, 'big-last.bin');
