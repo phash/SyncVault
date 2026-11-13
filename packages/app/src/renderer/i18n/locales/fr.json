@@ -590,22 +590,41 @@
     "hardenServiceHint": "Le service tourne encore sous le compte système. Rouvre l'avis qui permet de le passer à un compte restreint."
   },
   "compareView": {
-    "title": "Vue de comparaison",
-    "loading": "Chargement de la comparaison…",
+    "title": "Aperçu",
+    "subtitle": "Ce que ferait la prochaine exécution. Rien n'est modifié ici.",
+    "loading": "Création de l'aperçu… Lecture des deux dossiers.",
+    "tableLabel": "Modifications prévues",
+    "colFile": "Fichier",
     "source": "Source",
     "destination": "Destination",
-    "legend": "Légende",
-    "noFiles": "Aucun fichier trouvé.",
+    "colSize": "Taille",
+    "noChange": "reste inchangé",
+    "nothingToDo": "Rien à faire : la source et la destination sont déjà à jour.",
     "showMore": "Afficher plus ({{shown}} sur {{total}})",
-    "includeFile": "Inclure le fichier : {{name}}",
-    "startSync": "Démarrer la synchronisation",
-    "summary": "Copier : {{copy}} | Supprimer : {{delete}} | Ignorer : {{skip}} | Conflits : {{conflicts}} | Exclus : {{excluded}}",
-    "status": {
-      "new": "Nouveau",
-      "modified": "Modifié",
-      "deleted": "Supprimé",
-      "unchanged": "Inchangé",
-      "conflict": "Conflit"
+    "summary": "Nouveaux : {{new}} · À écraser : {{overwrite}} · À supprimer : {{delete}} · À recopier : {{copyBack}} · Conflits : {{conflicts}} · Inchangés : {{unchanged}}",
+    "truncated": "Affichage des {{shown}} premières modifications sur {{total}}. Les chiffres ci-dessus les comptent toutes.",
+    "withheld_one": "Le dossier source est vide, donc {{count}} fichier de la destination ne sera pas supprimé. Vérifiez que le lecteur source est connecté.",
+    "withheld_other": "Le dossier source est vide, donc {{count}} fichiers de la destination ne seront pas supprimés. Vérifiez que le lecteur source est connecté.",
+    "scanErrors_one": "{{count}} dossier ou fichier n'a pas pu être lu. Rien n'y est supprimé ; après l'exécution, le journal indique lequel.",
+    "scanErrors_other": "{{count}} dossiers ou fichiers n'ont pas pu être lus. Rien n'y est supprimé ; après l'exécution, le journal indique lesquels.",
+    "back": "Retour aux tâches",
+    "startSync": "Synchroniser maintenant",
+    "startHint": "Lance l'exécution complète avec toutes les modifications affichées. Ce qui change dans les dossiers d'ici là est pris en compte.",
+    "action": {
+      "new": "Nouveau – sera créé",
+      "overwrite": "Sera écrasé",
+      "delete": "Sera supprimé",
+      "copyBackNew": "Sera recopié (nouveau)",
+      "copyBackOverwrite": "Sera recopié (écrase)",
+      "conflict": "Conflit – reste inchangé"
+    },
+    "error": {
+      "rootUnreachable": "Un lecteur de cette tâche ne répond pas. Vérifiez que le lecteur réseau est connecté et l'appareil allumé, puis réessayez.",
+      "pathNotAllowed": "SyncVault n'a pas le droit d'utiliser un dossier de cette tâche. Vous pouvez l’autoriser dans Paramètres › Dossiers et accès.",
+      "scanFailed": "Un dossier de cette tâche n'a pas pu être lu. Vérifiez que la source existe et que SyncVault peut y accéder.",
+      "timeout": "L'aperçu a pris trop de temps et a été arrêté. Pour de très grands dossiers ou un lecteur réseau lent, vous pouvez aussi lancer la tâche directement.",
+      "jobNotFound": "Cette tâche n'existe plus. Revenez à la liste des tâches.",
+      "generic": "L'aperçu n'a pas pu être créé. Veuillez réessayer."
     }
   },
   "undo": {

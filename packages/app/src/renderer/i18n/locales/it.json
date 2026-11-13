@@ -590,22 +590,41 @@
     "hardenServiceHint": "Il servizio gira ancora con l'account di sistema. Riapre l'avviso con cui passarlo a un account limitato."
   },
   "compareView": {
-    "title": "Vista confronto",
-    "loading": "Caricamento confronto…",
+    "title": "Anteprima",
+    "subtitle": "Cosa farebbe la prossima esecuzione. Qui non viene modificato nulla.",
+    "loading": "Creazione dell'anteprima… Lettura di entrambe le cartelle.",
+    "tableLabel": "Modifiche previste",
+    "colFile": "File",
     "source": "Origine",
     "destination": "Destinazione",
-    "legend": "Legenda",
-    "noFiles": "Nessun file trovato.",
+    "colSize": "Dimensione",
+    "noChange": "resta invariato",
+    "nothingToDo": "Niente da fare: origine e destinazione sono già allineate.",
     "showMore": "Mostra altri ({{shown}} di {{total}})",
-    "includeFile": "Includi file: {{name}}",
-    "startSync": "Avvia sincronizzazione",
-    "summary": "Copia: {{copy}} | Elimina: {{delete}} | Salta: {{skip}} | Conflitti: {{conflicts}} | Esclusi: {{excluded}}",
-    "status": {
-      "new": "Nuovo",
-      "modified": "Modificato",
-      "deleted": "Eliminato",
-      "unchanged": "Invariato",
-      "conflict": "Conflitto"
+    "summary": "Nuovi: {{new}} · Da sovrascrivere: {{overwrite}} · Da eliminare: {{delete}} · Da ricopiare: {{copyBack}} · Conflitti: {{conflicts}} · Invariati: {{unchanged}}",
+    "truncated": "Sono mostrate le prime {{shown}} di {{total}} modifiche. I numeri sopra le contano tutte.",
+    "withheld_one": "La cartella di origine è vuota, quindi {{count}} file nella destinazione non verrà eliminato. Verifica che l'unità di origine sia collegata.",
+    "withheld_other": "La cartella di origine è vuota, quindi {{count}} file nella destinazione non verranno eliminati. Verifica che l'unità di origine sia collegata.",
+    "scanErrors_one": "{{count}} cartella o file non è stato letto. Lì non viene eliminato nulla; dopo l'esecuzione il registro indica di cosa si tratta.",
+    "scanErrors_other": "{{count}} cartelle o file non sono stati letti. Lì non viene eliminato nulla; dopo l'esecuzione il registro indica di cosa si tratta.",
+    "back": "Torna ai job",
+    "startSync": "Sincronizza ora",
+    "startHint": "Avvia l'esecuzione completa con tutte le modifiche mostrate. Ciò che cambia nelle cartelle fino ad allora viene incluso.",
+    "action": {
+      "new": "Nuovo – verrà creato",
+      "overwrite": "Verrà sovrascritto",
+      "delete": "Verrà eliminato",
+      "copyBackNew": "Verrà ricopiato (nuovo)",
+      "copyBackOverwrite": "Verrà ricopiato (sovrascrive)",
+      "conflict": "Conflitto – resta invariato"
+    },
+    "error": {
+      "rootUnreachable": "Un'unità di questo job non risponde. Verifica che l'unità di rete sia collegata e il dispositivo acceso, poi riprova.",
+      "pathNotAllowed": "SyncVault non può usare una cartella di questo job. Puoi autorizzarla in Impostazioni › Cartelle e accessi.",
+      "scanFailed": "Una cartella di questo job non è stata letta. Verifica che l'origine esista e che SyncVault possa accedervi.",
+      "timeout": "L'anteprima ha richiesto troppo tempo ed è stata interrotta. Con cartelle molto grandi o un'unità di rete lenta puoi anche avviare direttamente il job.",
+      "jobNotFound": "Questo job non esiste più. Torna all'elenco dei job.",
+      "generic": "Non è stato possibile creare l'anteprima. Riprova."
     }
   },
   "undo": {

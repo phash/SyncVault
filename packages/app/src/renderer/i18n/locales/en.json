@@ -590,22 +590,41 @@
     "hardenServiceHint": "The service still runs as the system account. Opens the notice again that switches it to a restricted account."
   },
   "compareView": {
-    "title": "Compare View",
-    "loading": "Loading comparison…",
+    "title": "Preview",
+    "subtitle": "What the next run would do. Nothing is changed here.",
+    "loading": "Building the preview… Reading both folders.",
+    "tableLabel": "Planned changes",
+    "colFile": "File",
     "source": "Source",
     "destination": "Destination",
-    "legend": "Legend",
-    "noFiles": "No files found.",
+    "colSize": "Size",
+    "noChange": "stays unchanged",
+    "nothingToDo": "Nothing to do: source and destination are already in step.",
     "showMore": "Show more ({{shown}} of {{total}})",
-    "includeFile": "Include file: {{name}}",
-    "startSync": "Start Sync",
-    "summary": "Copy: {{copy}} | Delete: {{delete}} | Skip: {{skip}} | Conflicts: {{conflicts}} | Excluded: {{excluded}}",
-    "status": {
-      "new": "New",
-      "modified": "Modified",
-      "deleted": "Deleted",
-      "unchanged": "Unchanged",
-      "conflict": "Conflict"
+    "summary": "New: {{new}} · Overwrite: {{overwrite}} · Delete: {{delete}} · Copy back: {{copyBack}} · Conflicts: {{conflicts}} · Unchanged: {{unchanged}}",
+    "truncated": "Showing the first {{shown}} of {{total}} changes. The numbers above count all of them.",
+    "withheld_one": "The source folder is empty, so {{count}} file in the destination will not be deleted. Check that the source drive is connected.",
+    "withheld_other": "The source folder is empty, so {{count}} files in the destination will not be deleted. Check that the source drive is connected.",
+    "scanErrors_one": "{{count}} folder or file could not be read. Nothing is deleted there; after the run, the run log says which one it was.",
+    "scanErrors_other": "{{count}} folders or files could not be read. Nothing is deleted there; after the run, the run log says which ones they were.",
+    "back": "Back to jobs",
+    "startSync": "Sync now",
+    "startHint": "Starts the full run with all the changes shown. Anything that changes in the folders until then is included.",
+    "action": {
+      "new": "New – will be created",
+      "overwrite": "Will be overwritten",
+      "delete": "Will be deleted",
+      "copyBackNew": "Will be copied back (new)",
+      "copyBackOverwrite": "Will be copied back (overwrites)",
+      "conflict": "Conflict – left unchanged"
+    },
+    "error": {
+      "rootUnreachable": "A drive of this job does not answer. Check that the network drive is connected and the device is switched on, then try again.",
+      "pathNotAllowed": "SyncVault may not use a folder of this job. You can allow it under Settings › Folders & access.",
+      "scanFailed": "A folder of this job could not be read. Check that the source exists and that SyncVault may access it.",
+      "timeout": "The preview took too long and was stopped. For very large folders or a slow network drive you can also start the job directly.",
+      "jobNotFound": "This job no longer exists. Go back to the job list.",
+      "generic": "The preview could not be built. Please try again."
     }
   },
   "undo": {

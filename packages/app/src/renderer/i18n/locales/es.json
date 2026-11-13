@@ -590,22 +590,41 @@
     "hardenServiceHint": "El servicio aún se ejecuta con la cuenta del sistema. Vuelve a abrir el aviso para cambiarlo a una cuenta restringida."
   },
   "compareView": {
-    "title": "Vista de comparación",
-    "loading": "Cargando comparación…",
+    "title": "Vista previa",
+    "subtitle": "Lo que haría la próxima ejecución. Aquí no se cambia nada.",
+    "loading": "Creando la vista previa… Leyendo ambas carpetas.",
+    "tableLabel": "Cambios previstos",
+    "colFile": "Archivo",
     "source": "Origen",
     "destination": "Destino",
-    "legend": "Leyenda",
-    "noFiles": "No se encontraron archivos.",
+    "colSize": "Tamaño",
+    "noChange": "queda sin cambios",
+    "nothingToDo": "Nada que hacer: origen y destino ya están al día.",
     "showMore": "Mostrar más ({{shown}} de {{total}})",
-    "includeFile": "Incluir archivo: {{name}}",
-    "startSync": "Iniciar sincronización",
-    "summary": "Copiar: {{copy}} | Eliminar: {{delete}} | Omitir: {{skip}} | Conflictos: {{conflicts}} | Excluidos: {{excluded}}",
-    "status": {
-      "new": "Nuevo",
-      "modified": "Modificado",
-      "deleted": "Eliminado",
-      "unchanged": "Sin cambios",
-      "conflict": "Conflicto"
+    "summary": "Nuevos: {{new}} · Sobrescribir: {{overwrite}} · Eliminar: {{delete}} · Copiar de vuelta: {{copyBack}} · Conflictos: {{conflicts}} · Sin cambios: {{unchanged}}",
+    "truncated": "Se muestran los primeros {{shown}} de {{total}} cambios. Los números de arriba los cuentan todos.",
+    "withheld_one": "La carpeta de origen está vacía, por eso {{count}} archivo del destino no se eliminará. Comprueba que la unidad de origen esté conectada.",
+    "withheld_other": "La carpeta de origen está vacía, por eso {{count}} archivos del destino no se eliminarán. Comprueba que la unidad de origen esté conectada.",
+    "scanErrors_one": "{{count}} carpeta o archivo no se pudo leer. Ahí no se elimina nada; después de la ejecución, el registro indica cuál era.",
+    "scanErrors_other": "{{count}} carpetas o archivos no se pudieron leer. Ahí no se elimina nada; después de la ejecución, el registro indica cuáles eran.",
+    "back": "Volver a los trabajos",
+    "startSync": "Sincronizar ahora",
+    "startHint": "Inicia la ejecución completa con todos los cambios mostrados. Lo que cambie en las carpetas hasta entonces también se incluye.",
+    "action": {
+      "new": "Nuevo – se creará",
+      "overwrite": "Se sobrescribirá",
+      "delete": "Se eliminará",
+      "copyBackNew": "Se copiará de vuelta (nuevo)",
+      "copyBackOverwrite": "Se copiará de vuelta (sobrescribe)",
+      "conflict": "Conflicto – queda sin cambios"
+    },
+    "error": {
+      "rootUnreachable": "Una unidad de este trabajo no responde. Comprueba que la unidad de red esté conectada y el dispositivo encendido, y vuelve a intentarlo.",
+      "pathNotAllowed": "SyncVault no puede usar una carpeta de este trabajo. Puede autorizarla en Configuración › Carpetas y acceso.",
+      "scanFailed": "No se pudo leer una carpeta de este trabajo. Comprueba que el origen exista y que SyncVault pueda acceder a él.",
+      "timeout": "La vista previa tardó demasiado y se detuvo. Con carpetas muy grandes o una unidad de red lenta también puedes iniciar el trabajo directamente.",
+      "jobNotFound": "Este trabajo ya no existe. Vuelve a la lista de trabajos.",
+      "generic": "No se pudo crear la vista previa. Inténtalo de nuevo."
     }
   },
   "undo": {

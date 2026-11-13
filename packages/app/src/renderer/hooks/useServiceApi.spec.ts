@@ -763,7 +763,7 @@ describe('useServiceApi — a request that never answers', () => {
     const fetchMock = hangingFetch();
     const { result } = renderHook(() => useServiceApi());
     const calls = [
-      track(result.current.fetchComparePlan('job-1')),
+      track(result.current.fetchComparePreview('job-1')),
       track(result.current.runJob('job-1')),
       track(result.current.restoreUndoItem('undo-1')),
       track(result.current.updateSettings({ theme: 'dark' })),

@@ -1,411 +1,115 @@
 // ---------------------------------------------------------------------------
-// SyncVault — Compare View Page (Redesigned)
+// SyncVault — Compare View Page (read-only preview)
 // ---------------------------------------------------------------------------
-// Split-panel source/destination file tree with colour-coded diff actions.
-// Users can de-select individual files before starting a sync.
+// Review 2026-11-12 #0 / #65 / #10: shows what the next run of a sync job
+// would do, file by file, built by the service from the same scan and diff a
+// run uses (GET /api/jobs/:id/compare). It changes nothing and offers no
+// per-file choice: the run always executes the whole plan (unticking a file
+// here once looked like it kept the file, and the run deleted it anyway).
+// Each row names the action in the column of the side that changes.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { SyncPlan } from '@syncvault/core';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import type { ComparePreview, ComparePreviewItem } from '@syncvault/core';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
-// UI-03: shared singleton byte formatter.
 import { formatBytes } from '../utils/format.js';
+import { runStartErrorKey } from '../utils/run-start-error.js';
 
-// UI-07: cap the number of tree rows rendered at once. A real backup plan can
-// list tens of thousands of files; rendering them all (plus rebuilding the
-// flattened list on every expand) froze the UI for seconds. We window the
-// flattened list with an incremental "show more" instead of pulling in a
-// virtualization dependency, consistent with the UndoPage pagination approach.
-const TREE_WINDOW_SIZE = 200;
+// UI-07: rows rendered at once; "show more" reveals the next batch. The
+// service caps the list itself (2000 rows), this keeps the first paint cheap.
+const ROW_WINDOW_SIZE = 200;
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
+type Column = 'source' | 'destination';
 
-/** A node in the virtual file tree rendered in each panel. */
-export interface TreeNode {
-  /** Full relative path (e.g. "docs/readme.md"). */
-  path: string;
-  /** Display label (last segment). */
-  name: string;
-  /** Whether this is a directory (has children). */
-  isDirectory: boolean;
-  /** Children for directories. */
-  children: TreeNode[];
-  /** Diff status derived from the SyncPlan. */
-  status: FileStatus;
-  /** Size in bytes (0 for directories). */
-  size: number;
-  /** Last modification timestamp (0 for directories). */
-  mtime: number;
-  /** Whether this node is expanded in the tree. */
-  expanded: boolean;
-  /** Depth level for indentation. */
-  depth: number;
+interface CellAction {
+  /** Locale key of the action text. */
+  key: string;
+  /** Status colour class (always paired with icon + text). */
+  className: string;
+  icon: string;
 }
 
-export type FileStatus = 'new' | 'modified' | 'deleted' | 'unchanged' | 'conflict';
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/** CSS class names for each file status (WCAG: not color alone). */
-const STATUS_CLASSES: Record<FileStatus, string> = {
-  new: 'sv-file-status--new',
-  modified: 'sv-file-status--modified',
-  deleted: 'sv-file-status--deleted',
-  unchanged: 'sv-file-status--unchanged',
-  conflict: 'sv-file-status--conflict',
-};
-
-/** Short label characters shown alongside status color. */
-const STATUS_ICONS: Record<FileStatus, string> = {
-  new: '+',
-  modified: '~',
-  deleted: '-',
-  unchanged: ' ',
-  conflict: '!',
-};
-
-/** Build a tree from a flat list of actions with their statuses. */
-export function buildTree(
-  entries: Array<{ path: string; status: FileStatus; size: number; mtime: number }>,
-): TreeNode[] {
-  const root: TreeNode[] = [];
-  const dirMap = new Map<string, TreeNode>();
-
-  const sorted = [...entries].sort((a, b) => a.path.localeCompare(b.path));
-
-  for (const entry of sorted) {
-    const segments = entry.path.split('/');
-    let parentChildren = root;
-    let currentPath = '';
-
-    for (let i = 0; i < segments.length; i++) {
-      const segment = segments[i]!;
-      currentPath = currentPath ? `${currentPath}/${segment}` : segment;
-      const isLast = i === segments.length - 1;
-
-      if (isLast) {
-        parentChildren.push({
-          path: entry.path,
-          name: segment,
-          isDirectory: false,
-          children: [],
-          status: entry.status,
-          size: entry.size,
-          mtime: entry.mtime,
-          expanded: false,
-          depth: i,
-        });
-      } else {
-        let dirNode = dirMap.get(currentPath);
-        if (!dirNode) {
-          dirNode = {
-            path: currentPath,
-            name: segment,
-            isDirectory: true,
-            children: [],
-            status: 'unchanged',
-            size: 0,
-            mtime: 0,
-            expanded: true,
-            depth: i,
-          };
-          dirMap.set(currentPath, dirNode);
-          parentChildren.push(dirNode);
+/**
+ * What a row shows in `column`, or `null` when that side does not change.
+ * Exported for the spec.
+ */
+export function cellAction(item: ComparePreviewItem, column: Column): CellAction | null {
+  if (item.side === 'both') {
+    return { key: 'compareView.action.conflict', className: 'sv-file-status--conflict', icon: '!' };
+  }
+  if (item.side !== column) return null;
+  if (column === 'source') {
+    return item.kind === 'overwrite'
+      ? {
+          key: 'compareView.action.copyBackOverwrite',
+          className: 'sv-file-status--modified',
+          icon: '←',
         }
-        parentChildren = dirNode.children;
-      }
-    }
+      : { key: 'compareView.action.copyBackNew', className: 'sv-file-status--new', icon: '←' };
   }
-
-  return root;
+  switch (item.kind) {
+    case 'delete':
+      return { key: 'compareView.action.delete', className: 'sv-file-status--deleted', icon: '−' };
+    case 'overwrite':
+      return {
+        key: 'compareView.action.overwrite',
+        className: 'sv-file-status--modified',
+        icon: '~',
+      };
+    default:
+      return { key: 'compareView.action.new', className: 'sv-file-status--new', icon: '+' };
+  }
 }
 
-/** Flatten a tree into a list of visible nodes (respecting expanded state). */
-export function flattenTree(nodes: TreeNode[]): TreeNode[] {
-  const result: TreeNode[] = [];
-  function walk(items: TreeNode[]): void {
-    for (const node of items) {
-      result.push(node);
-      if (node.isDirectory && node.expanded) {
-        walk(node.children);
-      }
-    }
+/** Locale key for a failed preview; `null` = the service is not reachable. */
+export function compareErrorKey(err: unknown): string | null {
+  if (!(err instanceof ServiceApiError) || err.status === 0) return null;
+  switch (err.code) {
+    case 'root-unreachable':
+      return 'compareView.error.rootUnreachable';
+    case 'RUN_DESTINATION_UNREACHABLE':
+      return 'runReason.destinationUnreachable';
+    case 'PATH_NOT_ALLOWED':
+    case 'PATH_TRAVERSAL':
+      return 'compareView.error.pathNotAllowed';
+    case 'nested-sync-roots':
+      return 'runReason.nestedRoots';
+    case 'scan-failed':
+      return 'compareView.error.scanFailed';
+    case 'compare-timeout':
+      return 'compareView.error.timeout';
+    case 'job-not-found':
+      return 'compareView.error.jobNotFound';
+    default:
+      return err.status === 404 ? 'compareView.error.jobNotFound' : 'compareView.error.generic';
   }
-  walk(nodes);
-  return result;
 }
 
-/** Derive source and destination entries from a SyncPlan. */
-export function planToEntries(plan: SyncPlan): {
-  sourceEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }>;
-  destEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }>;
-} {
-  const sourceEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }> =
-    [];
-  const destEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }> = [];
-
-  for (const action of plan.toCopy) {
-    const path = action.sourcePath ?? action.destPath ?? action.fileInfo.relativePath;
-    sourceEntries.push({
-      path,
-      status: 'new',
-      size: action.fileInfo.size,
-      mtime: action.fileInfo.mtime,
-    });
-    destEntries.push({
-      path,
-      status: 'modified',
-      size: action.fileInfo.size,
-      mtime: action.fileInfo.mtime,
-    });
-  }
-
-  for (const action of plan.toDelete) {
-    const path = action.destPath ?? action.fileInfo.relativePath;
-    destEntries.push({
-      path,
-      status: 'deleted',
-      size: action.fileInfo.size,
-      mtime: action.fileInfo.mtime,
-    });
-  }
-
-  for (const action of plan.toSkip) {
-    const path = action.sourcePath ?? action.fileInfo.relativePath;
-    sourceEntries.push({
-      path,
-      status: 'unchanged',
-      size: action.fileInfo.size,
-      mtime: action.fileInfo.mtime,
-    });
-    destEntries.push({
-      path,
-      status: 'unchanged',
-      size: action.fileInfo.size,
-      mtime: action.fileInfo.mtime,
-    });
-  }
-
-  for (const action of plan.conflicts) {
-    const path = action.sourcePath ?? action.fileInfo.relativePath;
-    sourceEntries.push({
-      path,
-      status: 'conflict',
-      size: action.fileInfo.size,
-      mtime: action.fileInfo.mtime,
-    });
-    destEntries.push({
-      path,
-      status: 'conflict',
-      size: action.conflictInfo?.destInfo.size ?? action.fileInfo.size,
-      mtime: action.conflictInfo?.destInfo.mtime ?? action.fileInfo.mtime,
-    });
-  }
-
-  return { sourceEntries, destEntries };
-}
-
-// ---------------------------------------------------------------------------
-// FileTreePanel sub-component
-// ---------------------------------------------------------------------------
-
-interface FileTreePanelProps {
-  label: string;
-  tree: TreeNode[];
-  excluded: Set<string>;
-  onToggleExclude: (path: string) => void;
-  onToggleExpand: (path: string) => void;
-}
-
-function FileTreePanel({
-  label,
-  tree,
-  excluded,
-  onToggleExclude,
-  onToggleExpand,
-}: FileTreePanelProps): React.JSX.Element {
+function ActionCell({ action }: { action: CellAction | null }): React.JSX.Element {
   const { t } = useTranslation();
-  const flatNodes = useMemo(() => flattenTree(tree), [tree]);
-  const [focusedIndex, setFocusedIndex] = useState(-1);
-  // UI-07: window the flattened list — render at most `visibleCount` rows.
-  const [visibleCount, setVisibleCount] = useState(TREE_WINDOW_SIZE);
-  const treeRef = useRef<HTMLUListElement>(null);
-
-  const visibleNodes = useMemo(() => flatNodes.slice(0, visibleCount), [flatNodes, visibleCount]);
-  const hasMore = flatNodes.length > visibleNodes.length;
-
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      let nextIndex = focusedIndex;
-
-      switch (e.key) {
-        case 'ArrowDown':
-          e.preventDefault();
-          nextIndex = Math.min(focusedIndex + 1, visibleNodes.length - 1);
-          break;
-        case 'ArrowUp':
-          e.preventDefault();
-          nextIndex = Math.max(focusedIndex - 1, 0);
-          break;
-        case 'ArrowRight': {
-          e.preventDefault();
-          const currentNode = visibleNodes[focusedIndex];
-          if (currentNode?.isDirectory && !currentNode.expanded) {
-            onToggleExpand(currentNode.path);
-          }
-          break;
-        }
-        case 'ArrowLeft': {
-          e.preventDefault();
-          const currentNode = visibleNodes[focusedIndex];
-          if (currentNode?.isDirectory && currentNode.expanded) {
-            onToggleExpand(currentNode.path);
-          }
-          break;
-        }
-        case ' ': {
-          e.preventDefault();
-          const currentNodeSpace = visibleNodes[focusedIndex];
-          if (currentNodeSpace && !currentNodeSpace.isDirectory) {
-            onToggleExclude(currentNodeSpace.path);
-          }
-          break;
-        }
-        case 'Home':
-          e.preventDefault();
-          nextIndex = 0;
-          break;
-        case 'End':
-          e.preventDefault();
-          nextIndex = visibleNodes.length - 1;
-          break;
-        default:
-          return;
-      }
-
-      setFocusedIndex(nextIndex);
-    },
-    [visibleNodes, focusedIndex, onToggleExclude, onToggleExpand],
-  );
-
+  if (action === null) {
+    return (
+      <td className="sv-table__td sv-compare-table__cell sv-compare-table__cell--none">
+        <span aria-hidden="true">{'—'}</span>
+        <span className="sv-sr-only">{t('compareView.noChange')}</span>
+      </td>
+    );
+  }
   return (
-    <div className="sv-file-panel">
-      <div className="sv-file-panel__header">{label}</div>
-      <div className="sv-file-panel__body">
-        <ul
-          ref={treeRef}
-          role="tree"
-          aria-label={label}
-          tabIndex={0}
-          onKeyDown={handleKeyDown}
-          onFocus={() => {
-            if (focusedIndex < 0 && flatNodes.length > 0) setFocusedIndex(0);
-          }}
-          style={{ listStyle: 'none', margin: 0, padding: 0 }}
-        >
-          {visibleNodes.map((node, index) => {
-            const isExcluded = excluded.has(node.path);
-            const isFocused = index === focusedIndex;
-            const statusClass = STATUS_CLASSES[node.status];
-            const statusIcon = STATUS_ICONS[node.status];
-
-            return (
-              <li
-                key={node.path}
-                role="treeitem"
-                aria-expanded={node.isDirectory ? node.expanded : undefined}
-                aria-selected={!node.isDirectory ? !isExcluded : true}
-                aria-level={node.depth + 1}
-                aria-label={`${node.name} ${t(`compareView.status.${node.status}`)}`}
-                className={`sv-file-panel__item${isFocused ? ' sv-file-panel__item--focused' : ''}`}
-                style={{ paddingLeft: `${12 + node.depth * 20}px` }}
-                onClick={() => {
-                  setFocusedIndex(index);
-                  if (node.isDirectory) {
-                    onToggleExpand(node.path);
-                  } else {
-                    onToggleExclude(node.path);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    if (node.isDirectory) {
-                      onToggleExpand(node.path);
-                    } else {
-                      onToggleExclude(node.path);
-                    }
-                  }
-                }}
-                data-testid={`tree-item-${node.path}`}
-              >
-                {node.isDirectory ? (
-                  <span className="sv-file-panel__expand-icon" aria-hidden="true">
-                    {node.expanded ? '\u25BE' : '\u25B8'}
-                  </span>
-                ) : (
-                  <input
-                    type="checkbox"
-                    checked={!isExcluded}
-                    onChange={() => onToggleExclude(node.path)}
-                    aria-label={t('compareView.includeFile', { name: node.name })}
-                    tabIndex={-1}
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                )}
-                <span className={`sv-file-panel__status-badge ${statusClass}`} aria-hidden="true">
-                  {statusIcon}
-                </span>
-                <span
-                  className={`sv-file-panel__name ${statusClass}${isExcluded ? ' sv-file-panel__name--excluded' : ''}`}
-                >
-                  {node.name}
-                </span>
-                {!node.isDirectory && (
-                  <span className="sv-file-panel__size">{formatBytes(node.size)}</span>
-                )}
-              </li>
-            );
-          })}
-          {flatNodes.length === 0 && (
-            <li role="treeitem" aria-selected={false} className="sv-file-panel__empty">
-              {t('compareView.noFiles')}
-            </li>
-          )}
-          {/* UI-07: incremental reveal so a 10k-file plan doesn't render all
-              rows up-front (which froze the UI). */}
-          {hasMore && (
-            <li role="treeitem" aria-selected={false} className="sv-file-panel__more">
-              <button
-                type="button"
-                className="sv-btn sv-btn--ghost sv-btn--sm"
-                onClick={() => setVisibleCount((c) => c + TREE_WINDOW_SIZE)}
-                data-testid="tree-show-more"
-              >
-                {t('compareView.showMore', {
-                  shown: visibleNodes.length,
-                  total: flatNodes.length,
-                })}
-              </button>
-            </li>
-          )}
-        </ul>
-      </div>
-    </div>
+    <td className="sv-table__td sv-compare-table__cell">
+      <span className={`sv-compare-table__action ${action.className}`}>
+        <span className="sv-compare-table__icon" aria-hidden="true">
+          {action.icon}
+        </span>
+        {t(action.key)}
+      </span>
+    </td>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Main Component
-// ---------------------------------------------------------------------------
 
 export function CompareViewPage(): React.JSX.Element {
   const { t } = useTranslation();
@@ -413,94 +117,71 @@ export function CompareViewPage(): React.JSX.Element {
   const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
   const { params, navigate } = useNavigation();
+  const jobId = params['jobId'] ?? '';
+  const hintId = useId();
 
-  // -- State ----------------------------------------------------------------
-
-  const [plan, setPlan] = useState<SyncPlan | null>(null);
+  const [preview, setPreview] = useState<ComparePreview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [excluded, setExcluded] = useState<Set<string>>(new Set());
-  const [sourceTree, setSourceTree] = useState<TreeNode[]>([]);
-  const [destTree, setDestTree] = useState<TreeNode[]>([]);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(ROW_WINDOW_SIZE);
+  const loadAbort = useRef<AbortController | null>(null);
 
-  // -- Data fetching --------------------------------------------------------
-
-  const loadPlan = useCallback(async () => {
+  const loadPreview = useCallback(async () => {
+    loadAbort.current?.abort();
+    const controller = new AbortController();
+    loadAbort.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const jobId = params['jobId'] ?? '';
-      const data = await api.fetchComparePlan(jobId);
-      setPlan(data);
-
-      const { sourceEntries, destEntries } = planToEntries(data);
-      setSourceTree(buildTree(sourceEntries));
-      setDestTree(buildTree(destEntries));
-    } catch {
-      setError(t('common.serviceUnavailable'));
+      const data = await api.fetchComparePreview(jobId, controller.signal);
+      if (controller.signal.aborted) return;
+      setPreview(data);
+      setVisibleCount(ROW_WINDOW_SIZE);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const key = compareErrorKey(err);
+      setError(t(key ?? 'common.serviceUnavailable'));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [api, params, t]);
+  }, [api, jobId, t]);
 
   useEffect(() => {
-    void loadPlan();
-  }, [loadPlan]);
+    void loadPreview();
+  }, [loadPreview]);
 
-  // -- Handlers -------------------------------------------------------------
-
-  const handleToggleExclude = useCallback((path: string) => {
-    setExcluded((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
-        next.add(path);
-      }
-      return next;
-    });
-  }, []);
-
-  const handleToggleExpand = useCallback((path: string) => {
-    const toggleInTree = (nodes: TreeNode[]): TreeNode[] =>
-      nodes.map((node) => {
-        if (node.path === path) {
-          return { ...node, expanded: !node.expanded };
-        }
-        if (node.children.length > 0) {
-          return { ...node, children: toggleInTree(node.children) };
-        }
-        return node;
-      });
-
-    setSourceTree((prev) => toggleInTree(prev));
-    setDestTree((prev) => toggleInTree(prev));
-  }, []);
+  // Leaving the page stops the comparison on the service too.
+  useEffect(
+    () => (): void => {
+      loadAbort.current?.abort();
+    },
+    [],
+  );
 
   const handleStartSync = useCallback(async () => {
+    setStartError(null);
+    setStarting(true);
     try {
-      const jobId = params['jobId'] ?? '';
       await api.runJob(jobId);
       navigate('jobs');
-    } catch {
-      setError(t('common.serviceUnavailable'));
+    } catch (err) {
+      setStartError(t(runStartErrorKey(err)));
+    } finally {
+      setStarting(false);
     }
-  }, [api, params, navigate, t]);
+  }, [api, jobId, navigate, t]);
 
-  // -- Summary stats --------------------------------------------------------
-
-  const stats = useMemo(() => {
-    if (!plan) return { toCopy: 0, toDelete: 0, toSkip: 0, conflicts: 0, excluded: 0 };
-    return {
-      toCopy: plan.toCopy.length,
-      toDelete: plan.toDelete.length,
-      toSkip: plan.toSkip.length,
-      conflicts: plan.conflicts.length,
-      excluded: excluded.size,
-    };
-  }, [plan, excluded]);
-
-  // -- Render ---------------------------------------------------------------
+  const totals = preview?.totals;
+  const changeCount = totals
+    ? totals.new + totals.overwrite + totals.delete + totals.copyBack + totals.conflict
+    : 0;
+  const workCount = totals ? totals.new + totals.overwrite + totals.delete + totals.copyBack : 0;
+  const rows = useMemo(
+    () => (preview ? preview.items.slice(0, visibleCount) : []),
+    [preview, visibleCount],
+  );
 
   if (loading) {
     return (
@@ -515,12 +196,12 @@ export function CompareViewPage(): React.JSX.Element {
     );
   }
 
-  if (error) {
+  if (error || !preview || !totals) {
     return (
       <section className="sv-page sv-page--compare" data-testid="page-compare">
         <ErrorState
-          message={unavailableMessage(error)}
-          onRetry={() => void loadPlan()}
+          message={unavailableMessage(error ?? t('compareView.error.generic'))}
+          onRetry={() => void loadPreview()}
           retryLabel={t('common.retry')}
         />
       </section>
@@ -533,76 +214,113 @@ export function CompareViewPage(): React.JSX.Element {
       aria-labelledby="compare-title"
       data-testid="page-compare"
     >
-      {/* Page header */}
       <div className="sv-page-header">
         <div>
           <h2 className="sv-page__title" id="compare-title">
             {t('compareView.title')}
           </h2>
+          <p className="sv-page__subtitle">{t('compareView.subtitle')}</p>
         </div>
         <div className="sv-btn-group">
           <button
             type="button"
             className="sv-btn sv-btn--secondary"
             onClick={() => navigate('jobs')}
-            aria-label={t('common.cancel')}
           >
-            {t('common.cancel')}
+            {t('compareView.back')}
           </button>
         </div>
       </div>
 
-      {/* Legend */}
-      <div className="sv-compare-legend" aria-label={t('compareView.legend')}>
-        {(['new', 'modified', 'deleted', 'unchanged', 'conflict'] as FileStatus[]).map((s) => (
-          <span key={s} className="sv-compare-legend__item">
-            <span className={`sv-compare-legend__badge ${STATUS_CLASSES[s]}`} aria-hidden="true">
-              {STATUS_ICONS[s]}
-            </span>
-            <span>{t(`compareView.status.${s}`)}</span>
-          </span>
-        ))}
-      </div>
+      <p className="sv-compare-summary" data-testid="compare-summary">
+        {t('compareView.summary', {
+          new: totals.new,
+          overwrite: totals.overwrite,
+          delete: totals.delete,
+          copyBack: totals.copyBack,
+          conflicts: totals.conflict,
+          unchanged: totals.unchanged,
+        })}
+      </p>
 
-      {/* Split panels */}
-      <div className="sv-compare-panels">
-        <FileTreePanel
-          label={t('compareView.source')}
-          tree={sourceTree}
-          excluded={excluded}
-          onToggleExclude={handleToggleExclude}
-          onToggleExpand={handleToggleExpand}
-        />
-        <FileTreePanel
-          label={t('compareView.destination')}
-          tree={destTree}
-          excluded={excluded}
-          onToggleExclude={handleToggleExclude}
-          onToggleExpand={handleToggleExpand}
-        />
-      </div>
+      {totals.withheldDeletes > 0 && (
+        <p className="sv-compare-note" role="note">
+          {t('compareView.withheld', { count: totals.withheldDeletes })}
+        </p>
+      )}
+      {totals.scanErrors > 0 && (
+        <p className="sv-compare-note" role="note">
+          {t('compareView.scanErrors', { count: totals.scanErrors })}
+        </p>
+      )}
+      {preview.truncated && (
+        <p className="sv-compare-note" role="note">
+          {t('compareView.truncated', { shown: preview.items.length, total: changeCount })}
+        </p>
+      )}
 
-      {/* Summary + action bar */}
+      {preview.items.length === 0 ? (
+        <p className="sv-compare-empty">{t('compareView.nothingToDo')}</p>
+      ) : (
+        <div className="sv-table-wrapper sv-compare-table-wrapper">
+          <table className="sv-table sv-compare-table" aria-label={t('compareView.tableLabel')}>
+            <thead>
+              <tr>
+                <th scope="col" className="sv-table__th">
+                  {t('compareView.colFile')}
+                </th>
+                <th scope="col" className="sv-table__th">
+                  {t('compareView.source')}
+                </th>
+                <th scope="col" className="sv-table__th">
+                  {t('compareView.destination')}
+                </th>
+                <th scope="col" className="sv-table__th sv-compare-table__size">
+                  {t('compareView.colSize')}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((item) => (
+                <tr key={`${item.side}:${item.path}`} data-testid={`compare-row-${item.path}`}>
+                  <th scope="row" className="sv-table__td sv-compare-table__path">
+                    {item.path}
+                  </th>
+                  <ActionCell action={cellAction(item, 'source')} />
+                  <ActionCell action={cellAction(item, 'destination')} />
+                  <td className="sv-table__td sv-compare-table__size">{formatBytes(item.size)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {preview.items.length > rows.length && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={() => setVisibleCount((c) => c + ROW_WINDOW_SIZE)}
+              data-testid="compare-show-more"
+            >
+              {t('compareView.showMore', { shown: rows.length, total: preview.items.length })}
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="sv-compare-action-bar">
-        <span
-          className="sv-compare-action-bar__summary"
-          aria-live="polite"
-          data-testid="compare-summary"
-        >
-          {t('compareView.summary', {
-            copy: stats.toCopy,
-            delete: stats.toDelete,
-            skip: stats.toSkip,
-            conflicts: stats.conflicts,
-            excluded: stats.excluded,
-          })}
-        </span>
+        <p className="sv-compare-action-bar__summary" id={hintId}>
+          {t('compareView.startHint')}
+        </p>
+        {startError && (
+          <p className="sv-compare-start-error" role="alert">
+            {startError}
+          </p>
+        )}
         <button
           type="button"
           className="sv-btn sv-btn--primary"
           onClick={() => void handleStartSync()}
-          disabled={stats.toCopy === 0 && stats.toDelete === 0}
-          aria-label={t('compareView.startSync')}
+          disabled={workCount === 0 || starting}
+          aria-describedby={hintId}
         >
           {t('compareView.startSync')}
         </button>

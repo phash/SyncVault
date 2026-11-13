@@ -13,7 +13,7 @@ import type {
   LogEntry,
   UndoItem,
   UndoListItem,
-  SyncPlan,
+  ComparePreview,
   OrganizePlan,
   Workflow,
   BackupArtifact,
@@ -278,6 +278,8 @@ const READ_TIMEOUT_MS = 30_000;
 interface RequestOptions {
   /** Overrides the default: a number of ms, or `null` for no limit. */
   timeoutMs?: number | null;
+  /** The caller's own cancel (e.g. the page was left). */
+  signal?: AbortSignal;
 }
 
 async function getAuthToken(): Promise<string | null> {
@@ -339,7 +341,10 @@ async function requestRaw(
     const response = await fetch(url, {
       ...init,
       headers,
-      signal: controller.signal,
+      signal:
+        options?.signal === undefined
+          ? controller.signal
+          : AbortSignal.any([controller.signal, options.signal]),
     });
 
     if (!response.ok) {
@@ -466,8 +471,11 @@ export interface ServiceApi {
    * and throws `ServiceApiError` with a `code` on refusal.
    */
   saveBackupStaging: (path: string | null) => Promise<void>;
-  /** Fetch the compare/diff plan for a job. */
-  fetchComparePlan: (jobId: string) => Promise<SyncPlan>;
+  /**
+   * Review 2026-11-12 #10: what the next run of a sync job would do, read-only
+   * (bounded list + totals). `signal` stops the comparison on the service.
+   */
+  fetchComparePreview: (jobId: string, signal?: AbortSignal) => Promise<ComparePreview>;
   /** Fetch undo/restore items, optionally paginated (UI-01). */
   fetchUndoItems: (options?: { limit?: number; offset?: number }) => Promise<UndoItem[]>;
   /**
@@ -835,12 +843,17 @@ export function useServiceApi(): ServiceApi {
 
   // -- Compare / Diff -------------------------------------------------------
 
-  const fetchComparePlan = useCallback((jobId: string): Promise<SyncPlan> => {
-    // Walks both folders: as long as it takes, no read timeout.
-    return request<SyncPlan>(`/api/jobs/${encodeURIComponent(jobId)}/compare`, undefined, {
-      timeoutMs: null,
-    });
-  }, []);
+  const fetchComparePreview = useCallback(
+    (jobId: string, signal?: AbortSignal): Promise<ComparePreview> =>
+      // Walks both folders: no read timeout here, the service has its own
+      // limit. Leaving the page aborts the request, and the service stops
+      // its scan when the connection closes.
+      request<ComparePreview>(`/api/jobs/${encodeURIComponent(jobId)}/compare`, undefined, {
+        timeoutMs: null,
+        ...(signal === undefined ? {} : { signal }),
+      }),
+    [],
+  );
 
   // -- Undo / Restore -------------------------------------------------------
 
@@ -1202,7 +1215,7 @@ export function useServiceApi(): ServiceApi {
       fetchAllowedRootsUsage,
       fetchBackupStaging,
       saveBackupStaging,
-      fetchComparePlan,
+      fetchComparePreview,
       fetchUndoItems,
       fetchUndoPage,
       restoreUndoItem,
@@ -1258,7 +1271,7 @@ export function useServiceApi(): ServiceApi {
       fetchAllowedRootsUsage,
       fetchBackupStaging,
       saveBackupStaging,
-      fetchComparePlan,
+      fetchComparePreview,
       fetchUndoItems,
       fetchUndoPage,
       restoreUndoItem,

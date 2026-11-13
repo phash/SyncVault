@@ -590,22 +590,41 @@
     "hardenServiceHint": "Der Dienst läuft noch mit dem Systemkonto. Öffnet wieder den Hinweis, mit dem Sie ihn auf ein eingeschränktes Konto umstellen."
   },
   "compareView": {
-    "title": "Vergleichsansicht",
-    "loading": "Lade Vergleich…",
+    "title": "Vorschau",
+    "subtitle": "So würde der nächste Lauf vorgehen. Hier wird nichts verändert.",
+    "loading": "Vorschau wird erstellt… Beide Ordner werden gelesen.",
+    "tableLabel": "Geplante Änderungen",
+    "colFile": "Datei",
     "source": "Quelle",
     "destination": "Ziel",
-    "legend": "Legende",
-    "noFiles": "Keine Dateien vorhanden.",
+    "colSize": "Größe",
+    "noChange": "bleibt unverändert",
+    "nothingToDo": "Nichts zu tun: Quelle und Ziel sind auf dem gleichen Stand.",
     "showMore": "Mehr anzeigen ({{shown}} von {{total}})",
-    "includeFile": "Datei einschließen: {{name}}",
-    "startSync": "Synchronisation starten",
-    "summary": "Kopieren: {{copy}} | Löschen: {{delete}} | Überspringen: {{skip}} | Konflikte: {{conflicts}} | Ausgeschlossen: {{excluded}}",
-    "status": {
-      "new": "Neu",
-      "modified": "Geändert",
-      "deleted": "Gelöscht",
-      "unchanged": "Unverändert",
-      "conflict": "Konflikt"
+    "summary": "Neu: {{new}} · Überschreiben: {{overwrite}} · Löschen: {{delete}} · Zurückkopieren: {{copyBack}} · Konflikte: {{conflicts}} · Unverändert: {{unchanged}}",
+    "truncated": "Gezeigt werden die ersten {{shown}} von {{total}} Änderungen. Die Zahlen oben zählen alle.",
+    "withheld_one": "Der Quellordner ist leer, deshalb wird {{count}} Datei im Ziel nicht gelöscht. Prüfen Sie, ob das Laufwerk der Quelle verbunden ist.",
+    "withheld_other": "Der Quellordner ist leer, deshalb werden {{count}} Dateien im Ziel nicht gelöscht. Prüfen Sie, ob das Laufwerk der Quelle verbunden ist.",
+    "scanErrors_one": "{{count}} Ordner oder Datei konnte nicht gelesen werden. Dort wird nichts gelöscht; nach dem Lauf steht im Ausführungslog, was es war.",
+    "scanErrors_other": "{{count}} Ordner oder Dateien konnten nicht gelesen werden. Dort wird nichts gelöscht; nach dem Lauf steht im Ausführungslog, was es war.",
+    "back": "Zurück zu den Jobs",
+    "startSync": "Jetzt synchronisieren",
+    "startHint": "Startet den ganzen Lauf mit allen gezeigten Änderungen. Was sich bis dahin in den Ordnern ändert, wird mit erfasst.",
+    "action": {
+      "new": "Neu – wird angelegt",
+      "overwrite": "Wird überschrieben",
+      "delete": "Wird gelöscht",
+      "copyBackNew": "Wird zurückkopiert (neu)",
+      "copyBackOverwrite": "Wird zurückkopiert (überschreibt)",
+      "conflict": "Konflikt – bleibt unverändert"
+    },
+    "error": {
+      "rootUnreachable": "Ein Laufwerk dieses Jobs antwortet nicht. Prüfen Sie, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und versuchen Sie es dann erneut.",
+      "pathNotAllowed": "SyncVault darf einen Ordner dieses Jobs nicht verwenden. Erlauben können Sie ihn unter Einstellungen › Ordner & Zugriff.",
+      "scanFailed": "Ein Ordner dieses Jobs konnte nicht gelesen werden. Prüfen Sie, ob die Quelle vorhanden ist und SyncVault darauf zugreifen darf.",
+      "timeout": "Die Vorschau hat zu lange gedauert und wurde abgebrochen. Bei sehr großen Ordnern oder einem langsamen Netzlaufwerk können Sie den Job auch direkt starten.",
+      "jobNotFound": "Diesen Job gibt es nicht mehr. Gehen Sie zurück zur Jobliste.",
+      "generic": "Die Vorschau konnte nicht erstellt werden. Bitte versuchen Sie es erneut."
     }
   },
   "undo": {
