@@ -23,6 +23,7 @@
 // the answer moved.
 // ---------------------------------------------------------------------------
 
+import fs from 'node:fs/promises';
 import { SyncVaultError } from '../../models/errors.js';
 
 /**
@@ -95,4 +96,54 @@ export async function mkdirAndReverify(dir: string, deps: SafeMkdirDeps): Promis
 export function assertPathUnchanged(canonical: string, resolve: (p: string) => string): void {
   const again = resolve(canonical);
   if (again !== canonical) throw new PathChangedError(canonical, canonical, again);
+}
+
+/**
+ * Give the finished file `staged` the name `target` — only if nothing is
+ * there yet. A taken name rejects with the filesystem's own EEXIST (an
+ * ErrnoException with `code: 'EEXIST'`) and leaves both files as they were.
+ *
+ * A hard link claims the name atomically; `staged` is removed afterwards
+ * (best-effort — a leftover temp is collected later, a lost original is not
+ * possible here). Some destinations have no hard links at all (exFAT / FAT32,
+ * many SMB shares): there the name is RESERVED first with `open(…, 'wx')`,
+ * which fails with EEXIST if anything is there, and the rename then replaces
+ * a zero-byte file this function created (L6). The window does not vanish —
+ * nothing renames atomically-if-absent on either platform — but taking the
+ * name now requires deleting our reservation rather than merely creating a
+ * file, and the ordinary collision is a clean EEXIST instead of silent loss.
+ *
+ * Shared by the backup artifact (`moveIntoPlace`) and the workflow copy
+ * (review 2026-11-12 #105), so there is one copy of this rule.
+ */
+export async function claimNameExclusive(staged: string, target: string): Promise<void> {
+  try {
+    await fs.link(staged, target);
+  } catch (err) {
+    if (errnoOf(err) === 'EEXIST') throw err;
+    // Closed before the rename: Windows refuses to replace a file that still
+    // has an open handle.
+    const reservation = await fs.open(target, 'wx');
+    await reservation.close();
+    try {
+      await fs.rename(staged, target);
+    } catch (renameErr) {
+      // Our own zero-byte reservation must not stay behind as "the file" —
+      // every later run would refuse the name. Removed only while it still
+      // IS an empty regular file; anything else there is not ours.
+      const left = await fs.lstat(target).catch(() => null);
+      if (left !== null && left.isFile() && left.size === 0) {
+        await fs.unlink(target).catch(() => undefined);
+      }
+      throw renameErr;
+    }
+    return;
+  }
+  await fs.unlink(staged).catch(() => undefined);
+}
+
+function errnoOf(err: unknown): string | undefined {
+  return err instanceof Error && 'code' in err && typeof err.code === 'string'
+    ? err.code
+    : undefined;
 }

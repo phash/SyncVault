@@ -397,7 +397,7 @@ class CopyStepProgress {
   }
 
   /** The hooks `copyFiles` / `moveFiles` call. */
-  hooks(): Pick<CopyOptions, 'onFileStart' | 'onFileCopied'> {
+  hooks(): Pick<CopyOptions, 'onFileStart' | 'onFileCopied' | 'onFileSkipped'> {
     return {
       onFileStart: (src) => {
         this.started++;
@@ -407,6 +407,14 @@ class CopyStepProgress {
       onFileCopied: (_src, sizeBytes) => {
         const now = Date.now();
         this.bytes += sizeBytes;
+        this.sample.filesCopied = Math.max(this.sample.filesCopied, this.started);
+        this.emit(now, this.sample.filesCopied >= this.sample.filesTotal);
+      },
+      // Review 2026-11-12 #36: a file the copy left alone (identical, or kept
+      // by "skip") is done too. Without this an unchanged rerun showed 0 of N
+      // for minutes, then jumped to done. No bytes: nothing was written.
+      onFileSkipped: () => {
+        const now = Date.now();
         this.sample.filesCopied = Math.max(this.sample.filesCopied, this.started);
         this.emit(now, this.sample.filesCopied >= this.sample.filesTotal);
       },

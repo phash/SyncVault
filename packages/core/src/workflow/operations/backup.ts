@@ -60,6 +60,7 @@ import {
   sweepOrphanPrivateStagingDirs,
 } from './backup-staging.js';
 import type { PrivateStagingDir } from './backup-staging.js';
+import { claimNameExclusive } from './safe-fs.js';
 
 // CORE-20: the save-time half of the destination-inside-source guard. Lives
 // in a node-free module so the renderer can run the same check.
@@ -1546,44 +1547,15 @@ async function moveIntoPlace(staged: string, target: string): Promise<void> {
     await handle.close();
   }
   try {
-    await fsp.link(staged, target);
+    // L6 / #105: link, or reserve-then-rename where there are no hard links;
+    // a taken name is an EEXIST and nothing is replaced.
+    await claimNameExclusive(staged, target);
   } catch (err) {
     if (err instanceof Error && 'code' in err && err.code === 'EEXIST') {
       throw new BackupTargetExistsError(target);
     }
-    // Not a collision: some destination filesystems (exFAT / FAT32 on an
-    // external drive — an entirely ordinary backup target) have no hard links
-    // at all. `rename` is the only way to finish a backup to such a drive,
-    // and `rename` REPLACES its destination silently.
-    //
-    // L6: the old code checked `fileExists(target)` and then renamed, which
-    // left a window in which anything appearing at the name was destroyed
-    // without a word. Reserve the name EXCLUSIVELY first instead: `open(…,
-    // 'wx')` fails with EEXIST if anything is already there, and the rename
-    // that follows then replaces a zero-byte file THIS function created. The
-    // window does not vanish — nothing renames atomically-if-absent on either
-    // platform — but taking the name now requires deleting our reservation
-    // rather than merely creating a file, and the ordinary collision is a
-    // clean `BackupTargetExistsError` instead of silent data loss.
-    let reservation;
-    try {
-      reservation = await fsp.open(target, 'wx');
-    } catch (openErr) {
-      if (openErr instanceof Error && 'code' in openErr && openErr.code === 'EEXIST') {
-        throw new BackupTargetExistsError(target);
-      }
-      throw openErr;
-    }
-    // Closed before the rename: Windows refuses to replace a file that still
-    // has an open handle.
-    await reservation.close();
-    await fsp.rename(staged, target);
-    return;
+    throw err;
   }
-  // The artifact is in place; the staging copy is now redundant. A failure
-  // here must not turn a finished backup into a reported one — the `finally`
-  // in the caller removes the whole staging directory anyway.
-  await fsp.unlink(staged).catch(() => undefined);
 }
 
 /**

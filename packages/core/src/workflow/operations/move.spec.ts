@@ -194,7 +194,8 @@ describe('moveFiles — cancel during the verify-and-remove phase (#105)', () =>
     const realUnlink = fsp.unlink.bind(fsp);
     vi.spyOn(fsp, 'unlink').mockImplementation(async (target) => {
       await realUnlink(target);
-      controller.abort();
+      // An ORIGINAL was removed (the copy phase unlinks its own staged temps).
+      if (files.includes(String(target))) controller.abort();
     });
 
     const moving = moveFiles(files, destDir, [srcRoot], { signal: controller.signal });

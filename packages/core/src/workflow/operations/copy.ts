@@ -2,12 +2,12 @@
 // SyncVault — Workflow Copy Operation
 // ---------------------------------------------------------------------------
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
-import { PathChangedError } from './safe-fs.js';
+import { PathChangedError, claimNameExclusive } from './safe-fs.js';
 import { executorTempPath } from '../../sync-engine/temp-files.js';
 
 /**
@@ -82,7 +82,8 @@ export interface CopyOptions {
   onFileError?: (file: string, err: unknown) => void;
   /**
    * Reporting only: a file is about to be copied. Not called for a copy onto
-   * itself. May fire for a file `skipIdentical` then leaves alone.
+   * itself. May fire for a file `skipIdentical` then leaves alone (that one
+   * then gets `onFileSkipped`).
    */
   onFileStart?: (src: string) => void;
   /**
@@ -92,6 +93,13 @@ export interface CopyOptions {
    * reporting costs no extra filesystem call.
    */
   onFileCopied?: (src: string, sizeBytes: number) => void;
+  /**
+   * Reporting only (review 2026-11-12 #36): `src` needed no write — the
+   * destination already holds it (`skipIdentical`) or keeps its own file
+   * (`skipExisting`). Lets a progress bar move through an unchanged rerun
+   * instead of standing at 0 until the step ends. No bytes are claimed.
+   */
+  onFileSkipped?: (src: string) => void;
 }
 
 /**
@@ -323,11 +331,13 @@ export async function copyFileTo(
   // Identical stays identical whatever the conflict setting: `overwrite`
   // re-copying every unchanged file on every run is pure cost.
   if (options.skipIdentical === true && (await isSameFile(src, dest))) {
+    options.onFileSkipped?.(src);
     return dest;
   }
 
   if (options.skipExisting === true && (await existsAsAnything(dest))) {
     options.onFileKept?.(src, dest);
+    options.onFileSkipped?.(src);
     return dest;
   }
 
@@ -343,9 +353,8 @@ export async function copyFileTo(
     const replacing = options.onFileReplaced !== undefined && (await existsAsAnything(dest));
     let copiedSize: number | null = null;
     try {
-      await fs.copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
-      copiedSize = await preserveTimes(src, tmp);
-      await fs.rename(tmp, dest);
+      copiedSize = await stageCopy(src, tmp);
+      await replaceWith(tmp, dest);
     } catch (err) {
       await fs.rm(tmp, { force: true }).catch(() => undefined);
       throw err;
@@ -355,39 +364,110 @@ export async function copyFileTo(
     return dest;
   }
 
-  // ENG-8: remember whether the name was free BEFORE the copy. A copy failing
-  // halfway (full disk, dropped share) leaves a partial file at `dest`, and
-  // with COPYFILE_EXCL every later run then failed with EEXIST — forever. Only
-  // a file THIS call created may be removed: if the name was taken, the copy
-  // fails with EEXIST and whatever is there belongs to someone else.
-  const wasFree = await fs.lstat(dest).then(
-    () => false,
-    (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
-  );
-
-  // COPYFILE_EXCL makes copyFile reject with EEXIST when the destination
-  // already exists, surfacing the collision instead of clobbering it.
-  try {
-    await fs.copyFile(src, dest, fsConstants.COPYFILE_EXCL);
-  } catch (err) {
-    if (wasFree && (err as NodeJS.ErrnoException).code !== 'EEXIST') {
-      // The source side failing BEFORE anything was created (ENOENT, EACCES)
-      // leaves the name free; rm with force is then a no-op.
-      await fs.rm(dest, { force: true }).catch(() => undefined);
-    }
-    throw err;
+  // Review 2026-11-12 #104: the name is taken by a file the mtimes do not
+  // call identical and that is not older than the source. Same size and the
+  // same bytes is still the file this copy would write — a FAT32 drive shows
+  // every mtime an hour off after the DST change, a share may have refused
+  // the earlier `utimes`. Only a real content difference stays the loud
+  // EEXIST below.
+  if (options.skipIdentical === true && (await sameSizeAndContent(src, dest))) {
+    // Best-effort: with the source's mtime the next run takes the fast path.
+    await preserveTimes(src, dest);
+    options.onFileSkipped?.(src);
+    return dest;
   }
 
-  const size = await preserveTimes(src, dest);
+  // Review 2026-11-12 #105: a new file is staged under a temp name, flushed,
+  // and only then claimed under its own name — exclusively, so a name taken
+  // in the meantime is still an EEXIST and never overwritten. Written
+  // straight to `dest`, a copy cut short by a crash or a power loss left a
+  // torn file there that every later run refused with EEXIST (or, with
+  // "skip", kept as if it were the user's file).
+  const tmp = executorTempPath(dest, randomUUID());
+  let size: number | null;
+  try {
+    size = await stageCopy(src, tmp);
+    await claimNameExclusive(tmp, dest);
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => undefined);
+    throw err;
+  }
   options.onFileCopied?.(src, size ?? 0);
   return dest;
 }
 
 /**
- * Preserve the source mtime (and atime) on `dest`. Returns the source size
- * from the stat it already makes, or null when that stat failed.
+ * Copy `src` to the fresh temp `tmp`, give it the source's times and flush it
+ * to the device (ENG-6: the bytes are on disk before a name points at them).
+ * Returns the source size, or null when the best-effort stat failed.
+ *
+ * A read-only source gives a read-only temp (copyfile carries the mode /
+ * FILE_ATTRIBUTE_READONLY over), and the write-access open the flush needs
+ * fails on it. The temp is made writable for the flush and read-only again
+ * afterwards, as in the sync engine (review 2026-11-12 #6). A failing chmod
+ * is not swallowed: the file is not committed unflushed.
  */
-async function preserveTimes(src: string, dest: string): Promise<number | null> {
+async function stageCopy(src: string, tmp: string): Promise<number | null> {
+  await fs.copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
+  const srcStat = await preserveTimes(src, tmp);
+  const mode = (srcStat?.mode ?? (await fs.stat(tmp)).mode) & 0o7777;
+  const readOnly = (mode & 0o200) === 0;
+  if (readOnly) await fs.chmod(tmp, mode | 0o200);
+  const handle = await fs.open(tmp, 'r+');
+  try {
+    await handle.datasync();
+  } finally {
+    await handle.close();
+  }
+  if (readOnly) await fs.chmod(tmp, mode);
+  return srcStat?.size ?? null;
+}
+
+/**
+ * Rename `tmp` over `dest`.
+ *
+ * Review 2026-11-12 #106: Windows refuses to replace a read-only file (EPERM),
+ * and the copy of a read-only source is one — so every later update of that
+ * file failed until someone cleared the flag by hand. A read-only regular
+ * file at `dest` is made writable first (`lstat`: a link is never followed,
+ * it is replaced as before). When the rename still fails, the flag is put
+ * back; failing to put it back is said in the error, never swallowed.
+ */
+async function replaceWith(tmp: string, dest: string): Promise<void> {
+  const st = await fs.lstat(dest).catch(() => null);
+  const readOnlyMode =
+    st !== null && st.isFile() && (st.mode & 0o200) === 0 ? st.mode & 0o7777 : null;
+  if (readOnlyMode !== null) await fs.chmod(dest, readOnlyMode | 0o200);
+  try {
+    await fs.rename(tmp, dest);
+  } catch (err) {
+    if (readOnlyMode !== null) {
+      try {
+        await fs.chmod(dest, readOnlyMode);
+      } catch (restoreErr) {
+        throw new SyncVaultError(
+          `Could not replace "${dest}" (${errorText(err)}), and its read-only flag could not be set back (${errorText(restoreErr)})`,
+          'COPY_READONLY_RESTORE_FAILED',
+          { path: dest },
+        );
+      }
+    }
+    throw err;
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Preserve the source mtime (and atime) on `dest`. Returns the size and mode
+ * from the source stat it already makes, or null when that stat failed.
+ */
+async function preserveTimes(
+  src: string,
+  dest: string,
+): Promise<{ size: number; mode: number } | null> {
   let srcStat;
   try {
     srcStat = await fs.stat(src);
@@ -401,7 +481,7 @@ async function preserveTimes(src: string, dest: string): Promise<number | null> 
     // mtime preservation is best-effort (some shares refuse it); the size
     // was still read, so the copy is still counted in full.
   }
-  return srcStat.size;
+  return { size: srcStat.size, mode: srcStat.mode };
 }
 
 /** True when something (file, folder, link) already occupies `p`. */
@@ -428,7 +508,18 @@ async function isOlderFile(dest: string, src: string): Promise<boolean> {
   return srcStat.mtimeMs > destStat.mtimeMs + MTIME_TOLERANCE_MS;
 }
 
-/** True when `dest` already holds a file with `src`'s size and mtime. */
+/**
+ * How far from exactly one hour two mtimes may be and still be read as the
+ * DST shift (review 2026-11-12 #104): FAT32 stores local time, so after the
+ * change every file on it reads an hour off. The FAT granularity applies.
+ */
+const DST_SHIFT_MS = 3_600_000;
+
+/**
+ * True when `dest` already holds a file with `src`'s size and mtime — or, an
+ * hour apart (the DST shift on FAT32), with `src`'s bytes (review 2026-11-12
+ * #104: the content decides, never the hour alone).
+ */
 async function isSameFile(src: string, dest: string): Promise<boolean> {
   let destStat;
   try {
@@ -438,8 +529,36 @@ async function isSameFile(src: string, dest: string): Promise<boolean> {
   }
   if (!destStat.isFile()) return false;
   const srcStat = await fs.stat(src);
-  return (
-    srcStat.size === destStat.size &&
-    Math.abs(srcStat.mtimeMs - destStat.mtimeMs) < MTIME_TOLERANCE_MS
-  );
+  if (srcStat.size !== destStat.size) return false;
+  const delta = Math.abs(srcStat.mtimeMs - destStat.mtimeMs);
+  if (delta < MTIME_TOLERANCE_MS) return true;
+  if (Math.abs(delta - DST_SHIFT_MS) < MTIME_TOLERANCE_MS) return sameContent(src, dest);
+  return false;
+}
+
+/** True when `dest` is a regular file with `src`'s size and bytes. */
+async function sameSizeAndContent(src: string, dest: string): Promise<boolean> {
+  let destStat;
+  try {
+    destStat = await fs.lstat(dest);
+  } catch {
+    return false;
+  }
+  if (!destStat.isFile()) return false;
+  const srcStat = await fs.stat(src);
+  return srcStat.size === destStat.size && sameContent(src, dest);
+}
+
+/** True when `a` and `b` have the same size and the same SHA-256. */
+export async function sameContent(a: string, b: string): Promise<boolean> {
+  const [sa, sb] = await Promise.all([fs.stat(a), fs.stat(b)]);
+  if (sa.size !== sb.size) return false;
+  const [ha, hb] = await Promise.all([sha256File(a), sha256File(b)]);
+  return ha === hb;
+}
+
+async function sha256File(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
 }

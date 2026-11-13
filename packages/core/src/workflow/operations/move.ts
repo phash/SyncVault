@@ -4,9 +4,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { copyFiles } from './copy.js';
+import { copyFiles, sameContent } from './copy.js';
 import type { CopyOptions } from './copy.js';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 
@@ -27,6 +25,15 @@ export class MoveUnlinkError extends SyncVaultError {
   }
 }
 
+async function exists(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Move all files from `sourcePaths` to `destDir`.
  * Copies first, then deletes originals on success.
@@ -37,29 +44,6 @@ export class MoveUnlinkError extends SyncVaultError {
  * `.catch(() => {})` silently hid the "copied but not removed" case, leaving a
  * duplicate while reporting success.
  */
-/** Byte-for-byte equality via streamed SHA-256 (bounded memory). */
-async function sameContent(a: string, b: string): Promise<boolean> {
-  const [sa, sb] = await Promise.all([fs.stat(a), fs.stat(b)]);
-  if (sa.size !== sb.size) return false;
-  const [ha, hb] = await Promise.all([sha256File(a), sha256File(b)]);
-  return ha === hb;
-}
-
-async function exists(p: string): Promise<boolean> {
-  try {
-    await fs.lstat(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function sha256File(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
-
 export async function moveFiles(
   sourcePaths: string[],
   destDir: string,
@@ -75,6 +59,7 @@ export async function moveFiles(
     | 'signal'
     | 'onFileStart'
     | 'onFileCopied'
+    | 'onFileSkipped'
   > = {},
 ): Promise<string[]> {
   // A cancel during the copy phase throws before any original is removed, so

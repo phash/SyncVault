@@ -3334,6 +3334,45 @@ describe('transfer speed (copy steps)', () => {
     });
   }
 
+  // Review 2026-11-12 #36: an unchanged rerun moves the bar through the files
+  // it leaves alone, instead of standing at 0 until the step ends.
+  for (const conflict of ['default', 'skip'] as const) {
+    it(`a rerun that writes nothing still reports progress per file (${conflict})`, async () => {
+      for (let i = 0; i < 10; i++) await writeFile(join(src, `f${i}.bin`), randomBytes(10));
+      const first = await new WorkflowExecutor().execute(pipeline('copy'), 'r-first');
+      expect(first.success).toBe(true);
+      if (conflict === 'skip') {
+        // Every destination file differs: only "skip" leaves them alone.
+        for (const name of readdirSync(dest)) await writeFile(join(dest, name), 'other');
+      }
+      const workflow = pipeline('copy');
+      const copyStep = workflow.steps[1];
+      if (conflict === 'skip' && copyStep !== undefined) {
+        copyStep.config = { ...copyStep.config, conflictResolution: 'skip' };
+      }
+      let clock = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => (clock += 150));
+      const executor = new WorkflowExecutor();
+      const progress: StepProgressEvent[] = [];
+      executor.on('step:progress', (e: StepProgressEvent) => progress.push(e));
+
+      try {
+        const result = await executor.execute(workflow, 'r-rerun');
+        expect(result.success).toBe(true);
+      } finally {
+        vi.restoreAllMocks();
+      }
+
+      const mine = progress.filter((e) => e.stepId === 'step-1');
+      const before = mine.slice(0, -1);
+      expect(before.some((e) => (e.filesCopied ?? 0) > 0 && (e.filesCopied ?? 0) < 13)).toBe(true);
+      for (let i = 1; i < mine.length; i++) {
+        expect(mine[i]!.filesCopied ?? 0).toBeGreaterThanOrEqual(mine[i - 1]!.filesCopied ?? 0);
+      }
+      expect(mine[mine.length - 1]).toMatchObject({ filesCopied: 13, bytesDone: 0 });
+    });
+  }
+
   it('a throwing step:progress listener does not fail a copy step (display only)', async () => {
     const executor = new WorkflowExecutor();
     executor.on('step:progress', () => {
