@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { LogLevel } from '@syncvault/core';
@@ -103,7 +103,38 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
     [onClose],
   );
 
-  const formatTime = (ts: number): string => LOG_TIME_FORMAT.format(new Date(ts));
+  // Review 2026-11-12 #127: the rows are built only when the logs or the
+  // language change. Every WebSocket event re-renders the host page, and with
+  // it this modal — thousands of rows after a few "load more".
+  const rows = useMemo(
+    () =>
+      logs.map((entry) => {
+        const explainKey = stepLogCodeKey(entry.code);
+        return (
+          <li
+            key={entry.id}
+            className={`sv-run-log__entry${entry.level === LogLevel.Warn ? ' sv-run-log__entry--warn' : ''}${entry.level === LogLevel.Error ? ' sv-run-log__entry--error' : ''}`}
+          >
+            <span className="sv-run-log__time">
+              {LOG_TIME_FORMAT.format(new Date(entry.timestamp))}
+            </span>
+            <span className="sv-run-log__message">
+              {entry.message}
+              {/* #53: the sentence the live log shows, now also here. */}
+              {explainKey !== null && (
+                <span
+                  className="sv-run-log__explain"
+                  data-testid={`run-log-explain-${entry.code ?? ''}`}
+                >
+                  {t(explainKey)}
+                </span>
+              )}
+            </span>
+          </li>
+        );
+      }),
+    [logs, t],
+  );
 
   const runDate = run?.startedAt ? RUN_DATE_FORMAT.format(new Date(run.startedAt)) : '';
 
@@ -150,26 +181,7 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
           {!loading && !error && run && logs.length > 0 && (
             <>
               <ul className="sv-run-log" aria-label={t('runLog.title')}>
-                {logs.map((entry) => (
-                  <li
-                    key={entry.id}
-                    className={`sv-run-log__entry${entry.level === LogLevel.Warn ? ' sv-run-log__entry--warn' : ''}${entry.level === LogLevel.Error ? ' sv-run-log__entry--error' : ''}`}
-                  >
-                    <span className="sv-run-log__time">{formatTime(entry.timestamp)}</span>
-                    <span className="sv-run-log__message">
-                      {entry.message}
-                      {/* #53: the sentence the live log shows, now also here. */}
-                      {stepLogCodeKey(entry.code) !== null && (
-                        <span
-                          className="sv-run-log__explain"
-                          data-testid={`run-log-explain-${entry.code ?? ''}`}
-                        >
-                          {t(stepLogCodeKey(entry.code) ?? '')}
-                        </span>
-                      )}
-                    </span>
-                  </li>
-                ))}
+                {rows}
               </ul>
               {hasMore && (
                 <button
