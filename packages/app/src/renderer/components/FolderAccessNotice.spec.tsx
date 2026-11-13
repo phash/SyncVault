@@ -429,6 +429,32 @@ describe('FolderAccessNotice — what the service itself can reach', () => {
     expect(await screen.findByTestId('folder-access-error')).toHaveTextContent(/abgebrochen/);
   });
 
+  // Review 2026-11-12 #160: the service grant said "Wird freigegeben …" like
+  // the allowlist button — a different thing under the same word.
+  it('shows its own busy label while the service grant runs', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    let finish: (r: { ok: boolean }) => void = () => undefined;
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: async () => 't',
+        getLink: async () => 'paired',
+        grant: () =>
+          new Promise<{ ok: boolean }>((resolve) => {
+            finish = resolve;
+          }),
+      },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+    const button = await screen.findByTestId('folder-access-service-grant');
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveTextContent('Zugriff wird eingerichtet …'));
+    await act(async () => {
+      finish({ ok: false });
+      await Promise.resolve();
+    });
+  });
+
   // Review 2026-11-12 #77: the elevated grant ran and refused this folder.
   it('says a refused grant was refused, not cancelled', async () => {
     vi.stubGlobal('fetch', accessFetch().fetch);

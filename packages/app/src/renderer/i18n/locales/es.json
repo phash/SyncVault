@@ -146,6 +146,7 @@
       "grantError": "No se pudo autorizar la carpeta.",
       "serviceNoAccess": "El servicio SyncVault no puede acceder a esta carpeta. Sin acceso, tus copias de seguridad fallarán.",
       "serviceGrant": "Dar acceso al servicio",
+      "serviceGranting": "Configurando el acceso …",
       "serviceGrantCancelled": "Se canceló la autorización. El servicio sigue sin poder acceder a esta carpeta.",
       "noPermission": "SyncVault no tiene permiso para esta carpeta. Comprueba los permisos de la carpeta.",
       "networkPath": "SyncVault no puede usar directamente una carpeta de red (\\\\servidor\\recurso). Conecta el recurso como unidad de red (p. ej., M:) y elige la carpeta allí.",

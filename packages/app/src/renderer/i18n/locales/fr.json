@@ -146,6 +146,7 @@
       "grantError": "Le dossier n’a pas pu être autorisé.",
       "serviceNoAccess": "Le service SyncVault ne peut pas accéder à ce dossier. Sans accès, ses sauvegardes échoueront.",
       "serviceGrant": "Donner l'accès au service",
+      "serviceGranting": "Configuration de l’accès …",
       "serviceGrantCancelled": "L'autorisation a été annulée. Le service ne peut toujours pas accéder à ce dossier.",
       "noPermission": "SyncVault n'a pas l'autorisation d'accéder à ce dossier. Vérifiez les autorisations du dossier.",
       "networkPath": "SyncVault ne peut pas utiliser directement un dossier réseau (\\\\serveur\\partage). Connectez le partage comme lecteur réseau (par ex. M:) et choisissez-y le dossier.",

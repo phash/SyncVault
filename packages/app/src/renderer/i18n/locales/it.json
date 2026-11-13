@@ -146,6 +146,7 @@
       "grantError": "Non è stato possibile autorizzare la cartella.",
       "serviceNoAccess": "Il servizio SyncVault non può accedere a questa cartella. Senza accesso, i backup non riusciranno.",
       "serviceGrant": "Concedi l'accesso al servizio",
+      "serviceGranting": "Configurazione dell'accesso …",
       "serviceGrantCancelled": "L'autorizzazione è stata annullata. Il servizio continua a non poter accedere alla cartella.",
       "noPermission": "SyncVault non ha l'autorizzazione per questa cartella. Controlla i permessi della cartella.",
       "networkPath": "SyncVault non può usare direttamente una cartella di rete (\\\\server\\condivisione). Collega la condivisione come unità di rete (ad es. M:) e scegli lì la cartella.",

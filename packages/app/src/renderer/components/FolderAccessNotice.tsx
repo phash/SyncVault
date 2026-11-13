@@ -255,7 +255,7 @@ export function FolderAccessNotice({
             disabled={granting}
             data-testid="folder-access-service-grant"
           >
-            {granting ? t('simpleJob.access.granting') : t('simpleJob.access.serviceGrant')}
+            {granting ? t('simpleJob.access.serviceGranting') : t('simpleJob.access.serviceGrant')}
           </button>
         )}
         {error && (

@@ -146,6 +146,7 @@
       "grantError": "Access could not be granted.",
       "serviceNoAccess": "The SyncVault service cannot access this folder. Without access, backups of it will fail.",
       "serviceGrant": "Give the service access",
+      "serviceGranting": "Setting up access …",
       "serviceGrantCancelled": "The approval was cancelled. The service still cannot access this folder.",
       "noPermission": "SyncVault has no permission for this folder. Check the folder's permissions.",
       "networkPath": "SyncVault cannot use a network folder (\\\\server\\share) directly. Connect the share as a network drive (e.g. M:) and choose the folder there.",

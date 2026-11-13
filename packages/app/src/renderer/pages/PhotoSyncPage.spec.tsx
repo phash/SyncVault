@@ -534,7 +534,7 @@ describe('PhotoSyncPage', () => {
       fillForm('E:\\Fotos');
       fireEvent.click(screen.getByTestId('scan-button'));
       const box = await screen.findByTestId('error-message');
-      expect(box).toHaveTextContent(/nicht freigegeben/i);
+      expect(box).toHaveTextContent(/nicht erlaubt/i);
       expect(box.textContent).not.toContain('PATH_POLICY');
       expect(box.textContent).not.toContain('{');
     });
