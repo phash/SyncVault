@@ -127,7 +127,8 @@ async function waitForServiceWithin(ms: number): Promise<void> {
 export interface IpcHooks {
   /** Where the "start in tray" choice is stored (see startup-mode.ts). */
   startupPrefsFile: string;
-  restoreConfig: (source: string) => Promise<void>;
+  /** `trackingLost`: see `ConfigRestoreOutcome` (archives after the snapshot untracked). */
+  restoreConfig: (source: string) => Promise<{ trackingLost: boolean } | void>;
   /**
    * Review 2026-11-12 #147: the folder config backups are listed from
    * (`<userData>/backups`). A restore source must lie inside it.
@@ -517,7 +518,12 @@ export function registerIpcHandlers(
     const canonical = await backupEntryWithin(source, hooks.backupsRoot);
     if (canonical === null) return invalidRestoreSource();
     try {
-      await hooks.restoreConfig(canonical);
+      const outcome = await hooks.restoreConfig(canonical);
+      // Follow-up of #96: the live ledger could not be read — archives made
+      // after the snapshot are untracked. Said, never only logged.
+      if (outcome?.trackingLost === true) {
+        return { success: true, trackingLost: true, notice: mt('restore.trackingLost') };
+      }
       return { success: true };
     } catch (err) {
       // APP-22: syncs still running at the deadline → stable code so the

@@ -80,8 +80,12 @@ export interface DbRecoveryDeps<W extends { isDestroyed: () => boolean }> {
   /** The newest restorable snapshot in the app's backups folder, or null. */
   findSnapshot: () => Promise<{ backupDir: string; createdAt: string } | null>;
   formatDate: (iso: string) => string;
-  /** The ordinary config restore (it rejects when the service did not start on it). */
-  restore: (backupDir: string) => Promise<void>;
+  /**
+   * The ordinary config restore (it rejects when the service did not start
+   * on it). `trackingLost`: the damaged database's backup ledger could not
+   * be read, so archives made after the snapshot are no longer tracked.
+   */
+  restore: (backupDir: string) => Promise<{ trackingLost: boolean } | void>;
   /** The service runs again: bring the window back to the app. */
   onRestored: () => void;
 }
@@ -123,8 +127,9 @@ export async function offerDatabaseRecovery<W extends { isDestroyed: () => boole
   });
   if (response !== 0) return 'declined';
 
+  let trackingLost = false;
   try {
-    await deps.restore(snapshot.backupDir);
+    trackingLost = (await deps.restore(snapshot.backupDir))?.trackingLost === true;
   } catch (err) {
     deps.logError('Restoring the newest config backup after a damaged database failed', err);
     await deps
@@ -147,6 +152,7 @@ export async function offerDatabaseRecovery<W extends { isDestroyed: () => boole
       type: 'info',
       title: deps.translate('dbRecovery.title'),
       message: deps.translate('dbRecovery.done', { date }),
+      ...(trackingLost ? { detail: deps.translate('dbRecovery.trackingLost', { date }) } : {}),
       buttons: [deps.translate('common.ok')],
       defaultId: 0,
       noLink: true,

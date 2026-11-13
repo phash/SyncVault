@@ -520,6 +520,7 @@
       "restoreBtn": "Ripristina",
       "restoring": "Ripristino in corso …",
       "restored": "Ripristinato. L'app verrà ricaricata. Se le notifiche e-mail sono configurate, reinserire la password SMTP in “Notifiche”.",
+      "reloadNow": "Ricarica ora",
       "restoreError": "Ripristino non riuscito",
       "restoreConfirm": "Sostituire job e impostazioni con questo backup? L'elenco degli archivi di backup e le voci di «Annulla / Ripristina» restano aggiornati come ora. Il database attuale viene rinominato per sicurezza, non eliminato.",
       "keyringNote": "Nota: password e chiavi (password SMTP, chiavi API AI) NON fanno parte di questo backup. Dopo un ripristino devono essere reinserite.",

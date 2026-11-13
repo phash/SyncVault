@@ -29,8 +29,11 @@ export class RestoreStartFailedError extends Error {
 }
 
 export interface ConfigRestoreDeps {
-  /** Swap the database file; resolves with the moved-aside original. */
-  restore: () => Promise<{ preRestoreBackup: string | null }>;
+  /**
+   * Swap the database file; resolves with the moved-aside original and what
+   * happened to the backup ledger (`ConfigBackupService.restoreBackup`).
+   */
+  restore: () => Promise<{ preRestoreBackup: string | null; operationalState?: string }>;
   /** Put the moved-aside original back (ConfigBackupService.undoRestore). */
   undoRestore: (preRestoreBackup: string | null) => Promise<void>;
   /** Start the embedded service (the boot wrapper, so waitReady follows it). */
@@ -41,6 +44,17 @@ export interface ConfigRestoreDeps {
   logError: (message: string, err: unknown) => void;
 }
 
+/** What a restore that took effect reports to its caller. */
+export interface ConfigRestoreOutcome {
+  /**
+   * Follow-up of #96 / #99: the live database could not be read, so the
+   * backup ledger and the undo entries are the snapshot's — archives made
+   * after the snapshot are no longer listed and retention never prunes them.
+   * The user must be told.
+   */
+  trackingLost: boolean;
+}
+
 /**
  * Runs a restore whose service was already stopped. Resolves when the
  * service runs on the restored database; rejects with the restore's own
@@ -48,8 +62,8 @@ export interface ConfigRestoreDeps {
  * back), or with {@link RestoreStartFailedError} once the old database is
  * back in place.
  */
-export async function runConfigRestore(deps: ConfigRestoreDeps): Promise<void> {
-  let restored: { preRestoreBackup: string | null };
+export async function runConfigRestore(deps: ConfigRestoreDeps): Promise<ConfigRestoreOutcome> {
+  let restored: { preRestoreBackup: string | null; operationalState?: string };
   try {
     restored = await deps.restore();
   } catch (err) {
@@ -59,7 +73,9 @@ export async function runConfigRestore(deps: ConfigRestoreDeps): Promise<void> {
   }
 
   const started = await deps.startServer();
-  if (started.success) return;
+  if (started.success) {
+    return { trackingLost: restored.operationalState === 'kept-from-snapshot' };
+  }
 
   deps.logError(
     'Config restore: the service did not start on the restored database',

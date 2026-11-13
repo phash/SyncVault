@@ -966,6 +966,28 @@ describe('registerIpcHandlers', () => {
       expect(result).toEqual({ success: true });
     });
 
+    // Follow-up of #96: archives made after the snapshot are untracked when
+    // the live ledger could not be read — the success says so.
+    it('returns trackingLost with a localized notice when the snapshot ledger was kept', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockResolvedValue({ trackingLost: true });
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      expect(result).toEqual({
+        success: true,
+        trackingLost: true,
+        notice: expect.stringMatching(/\S/),
+      });
+    });
+
+    it('returns a plain success when the ledger was carried over', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockResolvedValue({ trackingLost: false });
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      expect(result).toEqual({ success: true });
+    });
+
     // APP-22: a restore while jobs run is refused with a stable code.
     it('returns { success: false, code: "jobs-running", count } when jobs are still running', async () => {
       const { JobsRunningError } = await import('./shutdown-drain.js');

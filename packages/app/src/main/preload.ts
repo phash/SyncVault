@@ -207,6 +207,8 @@ contextBridge.exposeInMainWorld('syncvault', {
       error?: string;
       code?: 'jobs-running' | 'service-mode';
       count?: number;
+      trackingLost?: boolean;
+      notice?: string;
     }> => ipcRenderer.invoke('backup:restore', source),
   },
 

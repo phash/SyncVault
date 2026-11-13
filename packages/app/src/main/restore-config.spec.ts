@@ -98,4 +98,27 @@ describe('runConfigRestore', () => {
     expect(deps.startServer).toHaveBeenCalledTimes(2);
     expect(deps.logError).toHaveBeenCalledWith(expect.any(String), expect.any(Error));
   });
+
+  // Follow-up of #96/#99: when the live database could not be read, the
+  // ledger comes from the snapshot — archives made since are untracked. The
+  // caller has to be told so it can say so.
+  it('reports tracking lost when the snapshot ledger was kept', async () => {
+    const deps = fakeDeps([{ success: true }]);
+    deps.restore = vi.fn(async () => ({
+      preRestoreBackup: 'pre',
+      operationalState: 'kept-from-snapshot' as const,
+    }));
+
+    await expect(runConfigRestore(deps)).resolves.toEqual({ trackingLost: true });
+  });
+
+  it('reports no tracking loss when the live ledger was carried over', async () => {
+    const deps = fakeDeps([{ success: true }]);
+    deps.restore = vi.fn(async () => ({
+      preRestoreBackup: 'pre',
+      operationalState: 'carried-over' as const,
+    }));
+
+    await expect(runConfigRestore(deps)).resolves.toEqual({ trackingLost: false });
+  });
 });

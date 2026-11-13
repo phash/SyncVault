@@ -520,6 +520,7 @@
       "restoreBtn": "Restaurer",
       "restoring": "Restauration …",
       "restored": "Restauré. L'application va se recharger. Si les notifications par e-mail sont configurées, saisissez à nouveau le mot de passe SMTP sous « Notifications ».",
+      "reloadNow": "Recharger maintenant",
       "restoreError": "Échec de la restauration",
       "restoreConfirm": "Remplacer les tâches et les paramètres par cette sauvegarde ? La liste de vos archives de sauvegarde et les entrées de « Annuler / Restaurer » restent telles qu'elles sont maintenant. La base actuelle est renommée par sécurité, pas supprimée.",
       "keyringNote": "Remarque : les mots de passe et clés (mot de passe SMTP, clés API IA) ne font PAS partie de cette sauvegarde. Après une restauration, il faut les saisir à nouveau.",

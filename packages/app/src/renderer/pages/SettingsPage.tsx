@@ -275,6 +275,8 @@ export function SettingsPage(): React.JSX.Element {
   const [backups, setBackups] = useState<BackupListItem[]>([]);
   const [backupMsg, setBackupMsg] = useState<string>('');
   const [backupBusy, setBackupBusy] = useState(false);
+  /** A restore needs the user to read a notice before the app reloads. */
+  const [reloadPending, setReloadPending] = useState(false);
   const [restoreConfirm, setRestoreConfirm] = useState<{
     source: string;
   } | null>(null);
@@ -755,13 +757,27 @@ export function SettingsPage(): React.JSX.Element {
       setBackupMsg(t('settings.backup.restoring'));
       // Review 2026-11-12 #73: a rejected call left the section locked on
       // "Wird wiederhergestellt…" until the page was remounted.
-      let res: { success: boolean; error?: string; code?: string } | undefined;
+      let res:
+        | {
+            success: boolean;
+            error?: string;
+            code?: string;
+            trackingLost?: boolean;
+            notice?: string;
+          }
+        | undefined;
       try {
         res = await window.syncvault?.backup?.restore(source);
       } catch {
         res = undefined;
       }
-      if (res?.success) {
+      if (res?.success && res.trackingLost === true && res.notice) {
+        // Follow-up of #96: archives made after the snapshot are untracked.
+        // A notice that matters is not flashed for 1.5 s: the app reloads
+        // when the user says so.
+        setBackupMsg(res.notice);
+        setReloadPending(true);
+      } else if (res?.success) {
         setBackupMsg(t('settings.backup.restored'));
         setTimeout(() => window.location.reload(), 1500);
       } else {
@@ -2086,9 +2102,23 @@ export function SettingsPage(): React.JSX.Element {
             )}
 
             {backupMsg && (
-              <p className="sv-help-text" data-testid="backup-msg">
+              <p
+                className="sv-help-text"
+                data-testid="backup-msg"
+                {...(reloadPending ? { role: 'alert' } : {})}
+              >
                 {backupMsg}
               </p>
+            )}
+            {reloadPending && (
+              <button
+                type="button"
+                className="sv-btn sv-btn--primary"
+                data-testid="backup-reload-btn"
+                onClick={() => window.location.reload()}
+              >
+                {t('settings.backup.reloadNow')}
+              </button>
             )}
             <p className="sv-help-text" data-testid="backup-keyring-note">
               ⚠ {t('settings.backup.keyringNote')}

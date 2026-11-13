@@ -68,6 +68,7 @@ import {
   waitForIdle,
 } from './shutdown-drain.js';
 import { runConfigRestore } from './restore-config.js';
+import type { ConfigRestoreOutcome } from './restore-config.js';
 import { lazyLogger, lineLogger } from './lazy-logger.js';
 import type { StructuredLogger } from '@syncvault/core';
 import { confirmWhileJobsRunning } from './confirm-running.js';
@@ -515,7 +516,7 @@ function startEmbeddedServiceAsync(): Promise<StartResult> {
  * Config restore in embedded mode: from Settings (IPC) and from the offer
  * after a start that failed on a damaged database (#99).
  */
-async function restoreConfigFrom(source: string): Promise<void> {
+async function restoreConfigFrom(source: string): Promise<ConfigRestoreOutcome> {
   const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
   const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
   // APP-22: never swap the DB under a running sync. Wait (bounded) for
@@ -560,7 +561,7 @@ async function restoreConfigFrom(source: string): Promise<void> {
   // setServiceReadyPromise() so a post-restore service:waitReady (Task
   // 14's reload) awaits the NEW startup, not a stale promise.
   try {
-    await runConfigRestore({
+    return await runConfigRestore({
       restore: () => ConfigBackupService.restoreBackup({ source, dbPath, logger }),
       undoRestore: (preRestoreBackup) =>
         ConfigBackupService.undoRestore({ dbPath, preRestoreBackup, logger }),

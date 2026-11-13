@@ -44,6 +44,8 @@ const DE = {
   'confirm.installAction': 'Trotzdem installieren',
   'restore.jobsRunning':
     'Die Wiederherstellung wurde nicht gestartet, weil noch {count} Synchronisierung(en) laufen. Warten Sie, bis sie fertig sind, oder brechen Sie sie ab.',
+  'restore.trackingLost':
+    'Wiederhergestellt. Die bisherige Datenbank war nicht lesbar, deshalb stammt die Liste Ihrer Sicherungsarchive aus der zurückgespielten Sicherung: Archive, die danach entstanden sind, fehlen darin und werden nicht mehr automatisch aufgeräumt. Prüfen Sie den Zielordner Ihrer Sicherungen und löschen Sie nicht mehr benötigte Archive dort selbst.',
   'restore.startFailed':
     'Die Sicherung wurde zurückgespielt, aber SyncVault konnte damit nicht starten. Die bisherigen Einstellungen sind wieder in Kraft. Bitte eine andere Sicherung wählen.',
   'restore.serviceMode':
@@ -73,6 +75,8 @@ const DE = {
     'SyncVault kann die letzte Konfigurationssicherung vom {date} zurückspielen – mit den Jobs und Einstellungen von damals. Die beschädigte Datei wird nicht gelöscht, sondern daneben aufbewahrt.',
   'dbRecovery.restore': 'Sicherung zurückspielen',
   'dbRecovery.later': 'Nicht jetzt',
+  'dbRecovery.trackingLost':
+    'Die bisherige Datenbank war nicht lesbar: Sicherungsarchive, die nach dem {date} entstanden sind, fehlen in der Liste und werden nicht mehr automatisch aufgeräumt. Prüfen Sie den Zielordner Ihrer Sicherungen.',
   'dbRecovery.done':
     'Die Sicherung vom {date} wurde zurückgespielt. SyncVault läuft wieder – prüfen Sie kurz Ihre Jobs.',
   'dbRecovery.failed':
@@ -125,6 +129,8 @@ const EN: StringTable = {
   'confirm.installAction': 'Install anyway',
   'restore.jobsRunning':
     'The restore was not started because {count} sync(s) are still running. Please wait for them to finish or cancel them.',
+  'restore.trackingLost':
+    'Restored. The previous database could not be read, so the list of your backup archives comes from the restored backup: archives made after it are missing from it and are no longer cleaned up automatically. Check the destination folder of your backups and delete archives you no longer need there yourself.',
   'restore.startFailed':
     'The backup was restored, but SyncVault could not start with it. Your previous settings are back in place. Please choose another backup.',
   'restore.serviceMode':
@@ -153,6 +159,8 @@ const EN: StringTable = {
     'SyncVault can restore the latest configuration backup from {date} – with the jobs and settings of that time. The damaged file is not deleted; it is kept next to it.',
   'dbRecovery.restore': 'Restore backup',
   'dbRecovery.later': 'Not now',
+  'dbRecovery.trackingLost':
+    'The previous database could not be read: backup archives made after {date} are missing from the list and are no longer cleaned up automatically. Check the destination folder of your backups.',
   'dbRecovery.done':
     'The backup from {date} was restored. SyncVault is running again – please take a quick look at your jobs.',
   'dbRecovery.failed':
@@ -202,6 +210,8 @@ const IT: StringTable = {
   'confirm.installAction': 'Installa comunque',
   'restore.jobsRunning':
     'Il ripristino non è stato avviato perché {count} sincronizzazione/i sono ancora in corso. Attendi che terminino o annullale.',
+  'restore.trackingLost':
+    'Ripristinato. Il database precedente non era leggibile, quindi l’elenco degli archivi di backup proviene dal backup ripristinato: gli archivi creati dopo mancano e non vengono più eliminati automaticamente. Controlla la cartella di destinazione dei backup ed elimina tu stesso gli archivi non più necessari.',
   'restore.startFailed':
     'Il backup è stato ripristinato, ma SyncVault non è riuscito ad avviarsi con esso. Le impostazioni precedenti sono di nuovo attive. Scegliere un altro backup.',
   'restore.serviceMode':
@@ -231,6 +241,8 @@ const IT: StringTable = {
     "SyncVault può ripristinare l'ultimo backup della configurazione del {date}, con i job e le impostazioni di allora. Il file danneggiato non viene eliminato, ma conservato accanto.",
   'dbRecovery.restore': 'Ripristina backup',
   'dbRecovery.later': 'Non ora',
+  'dbRecovery.trackingLost':
+    'Il database precedente non era leggibile: gli archivi di backup creati dopo il {date} mancano dall’elenco e non vengono più eliminati automaticamente. Controlla la cartella di destinazione dei backup.',
   'dbRecovery.done':
     'Il backup del {date} è stato ripristinato. SyncVault è di nuovo in funzione: controlla brevemente i tuoi job.',
   'dbRecovery.failed':
@@ -279,6 +291,8 @@ const FR: StringTable = {
   'confirm.installAction': 'Installer quand même',
   'restore.jobsRunning':
     "La restauration n'a pas été lancée car {count} synchronisation(s) sont encore en cours. Attendez qu'elles se terminent ou annulez-les.",
+  'restore.trackingLost':
+    'Restauré. L’ancienne base de données était illisible, la liste de vos archives de sauvegarde provient donc de la sauvegarde restaurée : les archives créées ensuite n’y figurent pas et ne sont plus nettoyées automatiquement. Vérifiez le dossier de destination de vos sauvegardes et supprimez-y vous-même les archives devenues inutiles.',
   'restore.startFailed':
     'La sauvegarde a été restaurée, mais SyncVault n’a pas pu démarrer avec elle. Les paramètres précédents sont de nouveau en place. Veuillez choisir une autre sauvegarde.',
   'restore.serviceMode':
@@ -308,6 +322,8 @@ const FR: StringTable = {
     "SyncVault peut restaurer la dernière sauvegarde de la configuration du {date}, avec les tâches et les paramètres de l'époque. Le fichier endommagé n'est pas supprimé : il est conservé à côté.",
   'dbRecovery.restore': 'Restaurer la sauvegarde',
   'dbRecovery.later': 'Pas maintenant',
+  'dbRecovery.trackingLost':
+    'L’ancienne base de données était illisible : les archives de sauvegarde créées après le {date} ne figurent pas dans la liste et ne sont plus nettoyées automatiquement. Vérifiez le dossier de destination de vos sauvegardes.',
   'dbRecovery.done':
     'La sauvegarde du {date} a été restaurée. SyncVault fonctionne de nouveau – vérifiez rapidement vos tâches.',
   'dbRecovery.failed':
@@ -357,6 +373,8 @@ const ES: StringTable = {
   'confirm.installAction': 'Instalar de todos modos',
   'restore.jobsRunning':
     'La restauración no se inició porque todavía hay {count} sincronización(es) en curso. Espera a que terminen o cancélalas.',
+  'restore.trackingLost':
+    'Restaurado. La base de datos anterior no se podía leer, por eso la lista de sus archivos de copia procede de la copia restaurada: los archivos creados después no aparecen y ya no se limpian automáticamente. Revise la carpeta de destino de sus copias y elimine usted mismo los archivos que ya no necesite.',
   'restore.startFailed':
     'Se restauró la copia, pero SyncVault no pudo iniciarse con ella. La configuración anterior vuelve a estar activa. Elija otra copia.',
   'restore.serviceMode':
@@ -386,6 +404,8 @@ const ES: StringTable = {
     'SyncVault puede restaurar la última copia de la configuración del {date}, con los trabajos y ajustes de entonces. El archivo dañado no se elimina: se guarda al lado.',
   'dbRecovery.restore': 'Restaurar copia',
   'dbRecovery.later': 'Ahora no',
+  'dbRecovery.trackingLost':
+    'La base de datos anterior no se podía leer: los archivos de copia creados después del {date} no aparecen en la lista y ya no se limpian automáticamente. Revise la carpeta de destino de sus copias.',
   'dbRecovery.done':
     'Se ha restaurado la copia del {date}. SyncVault vuelve a funcionar: revisa brevemente tus trabajos.',
   'dbRecovery.failed':

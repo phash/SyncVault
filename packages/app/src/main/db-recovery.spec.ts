@@ -113,6 +113,27 @@ describe('offerDatabaseRecovery', () => {
     );
   });
 
+  // Follow-up of #96: the damaged live ledger could not be carried over, so
+  // archives made after the snapshot are untracked. The done box says so.
+  it('the done box says when archives made after the snapshot are no longer tracked', async () => {
+    const { deps } = makeDeps({
+      restore: vi.fn(() => Promise.resolve({ trackingLost: true })),
+    });
+    expect(await offerDatabaseRecovery(corrupt, deps)).toBe('restored');
+    const [, done] = vi.mocked(deps.showMessageBox).mock.calls[1]!;
+    expect(done.detail).toContain('dbRecovery.trackingLost');
+    expect(done.detail).toContain('date(2026-11-01T12:00:00.000Z)');
+  });
+
+  it('the done box has no such sentence when the ledger was carried over', async () => {
+    const { deps } = makeDeps({
+      restore: vi.fn(() => Promise.resolve({ trackingLost: false })),
+    });
+    await offerDatabaseRecovery(corrupt, deps);
+    const [, done] = vi.mocked(deps.showMessageBox).mock.calls[1]!;
+    expect(done.detail ?? '').not.toContain('dbRecovery.trackingLost');
+  });
+
   it('restores nothing when the user declines', async () => {
     const { deps } = makeDeps({
       showMessageBox: vi.fn(() => Promise.resolve({ response: 1 })),

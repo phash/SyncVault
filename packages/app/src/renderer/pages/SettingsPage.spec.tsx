@@ -1697,6 +1697,22 @@ describe('SettingsPage', () => {
       expect(screen.getAllByTestId('backup-restore-btn')[0]).toBeEnabled();
     });
 
+    // Follow-up of #96: archives made after the snapshot are untracked.
+    // The notice stays on screen until the user reloads — no 1.5 s flash.
+    it('shows the tracking notice and waits for the user before reloading', async () => {
+      await restoreWith(
+        vi.fn().mockResolvedValue({
+          success: true,
+          trackingLost: true,
+          notice: 'Archive nach dieser Sicherung werden nicht mehr verwaltet.',
+        }),
+      );
+      expect(await screen.findByTestId('backup-msg')).toHaveTextContent(
+        'Archive nach dieser Sicherung werden nicht mehr verwaltet.',
+      );
+      expect(screen.getByTestId('backup-reload-btn')).toBeInTheDocument();
+    });
+
     it('disables restore while a sync is running', async () => {
       socket = createFakeWebSocket({
         jobProgress: new Map([

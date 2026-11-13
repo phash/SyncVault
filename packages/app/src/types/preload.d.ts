@@ -123,6 +123,12 @@ export interface SyncVaultAPI {
        */
       code?: 'jobs-running' | 'service-mode' | 'restore-start-failed';
       count?: number;
+      /**
+       * Success, but the live backup ledger could not be read: archives made
+       * after the snapshot are untracked. `notice` says so, localized.
+       */
+      trackingLost?: boolean;
+      notice?: string;
     }>;
   };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
