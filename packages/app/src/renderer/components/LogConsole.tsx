@@ -92,6 +92,22 @@ function appendLines(prev: LogEntry[], added: LogEntry[], maxLines: number): Log
   return excess > 0 ? kept.slice(excess) : kept;
 }
 
+/**
+ * Review 2026-11-12 #130 follow-up: the lines that arrive while the window is
+ * hidden (in the tray, for hours of a large sync). Only `maxLines` of them can
+ * ever be shown, so the buffer is trimmed the way the console trims itself —
+ * amortised, once it holds twice that — instead of keeping one entry, file
+ * path included, per file.
+ */
+export function bufferHiddenLine(
+  pending: LogEntry[],
+  entry: LogEntry,
+  maxLines: number,
+): LogEntry[] {
+  pending.push(entry);
+  return pending.length > 2 * maxLines ? appendLines([], pending, maxLines) : pending;
+}
+
 export function LogConsole({
   names,
   maxLines = DEFAULT_MAX_LINES,
@@ -224,7 +240,7 @@ export function LogConsole({
       };
       if (ANNOUNCED_TYPES.has(withId.type)) setAnnouncement(withId.message);
       if (document.visibilityState === 'hidden') {
-        pendingRef.current.push(withId);
+        pendingRef.current = bufferHiddenLine(pendingRef.current, withId, maxLines);
         return;
       }
       setEntries((prev) => appendLines(prev, [withId], maxLines));

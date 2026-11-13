@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import type { RunSummaryEvent } from '@syncvault/core';
-import { LogConsole } from './LogConsole.js';
+import { bufferHiddenLine, LogConsole, type LogEntry } from './LogConsole.js';
 import {
   createFakeWebSocket,
   FakeWebSocketProvider,
@@ -269,6 +269,28 @@ describe('LogConsole — hidden window', () => {
     expect(lines()).toHaveLength(2);
     expect(lines()[0]).toContain('Test Backup');
     expect(scrolls).toBeGreaterThan(0);
+  });
+});
+
+// #130 follow-up: a large sync while the window sits in the tray kept one
+// entry per file for as long as it stayed hidden.
+describe('bufferHiddenLine', () => {
+  const line = (id: number, type: LogEntry['type'] = 'job:progress'): LogEntry => ({
+    id,
+    type,
+    message: `line ${id}`,
+    level: 'info',
+    timestamp: id,
+  });
+
+  it('never holds more than twice maxLines, and keeps the newest and the start lines', () => {
+    let pending: LogEntry[] = [line(0, 'job:started')];
+    for (let i = 1; i <= 10_000; i++) {
+      pending = bufferHiddenLine(pending, line(i), 100);
+      expect(pending.length).toBeLessThanOrEqual(200);
+    }
+    expect(pending.at(-1)?.id).toBe(10_000);
+    expect(pending[0]?.type).toBe('job:started');
   });
 });
 
