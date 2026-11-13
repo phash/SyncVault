@@ -43,17 +43,6 @@ export class OllamaModelMissingError extends SyncVaultError {
 }
 
 /**
- * Thrown when a license key payload fails structural validation before any
- * checksum derivation (e.g. wrong length / charset).
- */
-export class InvalidLicenseError extends SyncVaultError {
-  constructor(message: string) {
-    super(message, 'INVALID_LICENSE');
-    this.name = 'InvalidLicenseError';
-  }
-}
-
-/**
  * The OS keyring module (keytar) could not be loaded — e.g. a Linux system
  * without libsecret. Only the optional AI key storage needs it; everything
  * else keeps working. The message is safe for clients: the loader's own
