@@ -249,7 +249,7 @@ function listBackupsIn(dir: string): BackupEntry[] {
     const dbFile = path.join(backupDir, DB_FILE_NAME);
     if (!fssync.existsSync(dbFile)) continue;
 
-    let manifest: BackupManifest | null = null;
+    let manifest: BackupManifest | null;
     try {
       manifest = JSON.parse(
         fssync.readFileSync(path.join(backupDir, 'manifest.json'), 'utf-8'),
@@ -550,9 +550,16 @@ export class ConfigBackupService {
    * Keep the newest `keep` backups under `dir`; delete the rest. Returns
    * removed dirs. Only folders `isOwnBackup` recognises are counted or
    * deleted (SEC-13) — anything else in the folder is a stranger's.
+   *
+   * With `opts.reason`, only snapshots of that kind are counted and deleted
+   * (review 2026-11-12 #122): the pre-update prune must never take the
+   * user's manual snapshots in the same folder.
    */
-  pruneBackups(dir: string, keep: number): string[] {
-    const all = this.listBackups(dir).filter(isOwnUnlinkedBackup);
+  pruneBackups(dir: string, keep: number, opts: { reason?: string } = {}): string[] {
+    const all = this.listBackups(dir).filter(
+      (e) =>
+        isOwnUnlinkedBackup(e) && (opts.reason === undefined || e.manifest?.reason === opts.reason),
+    );
     const toRemove = all.slice(Math.max(0, keep));
     for (const e of toRemove) {
       try {

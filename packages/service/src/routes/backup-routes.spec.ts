@@ -122,6 +122,25 @@ describe('Backup Routes', () => {
     }
   });
 
+  // Review 2026-11-12 #122: a manual snapshot never prunes anything — before,
+  // the eleventh one deleted the oldest, pre-update rollback snapshots included.
+  it('POST /api/backup never prunes manual or pre-update snapshots in the folder', async () => {
+    const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
+    const svc = new ConfigBackupService(app.db, createConsoleLogger('spec'));
+    const backups = join(tempDir, 'backups');
+    for (let i = 0; i < 11; i++) {
+      await svc.createBackup({ destDir: backups, reason: 'manual', appVersion: `0.9.${i}` });
+    }
+    for (let i = 0; i < 3; i++) {
+      await svc.createBackup({ destDir: backups, reason: 'pre-update', appVersion: `0.10.${i}` });
+    }
+    const res = await app.inject({ method: 'POST', url: '/api/backup', payload: {} });
+    expect(res.statusCode).toBe(200);
+    const left = svc.listBackups(backups);
+    expect(left.filter((e) => e.manifest?.reason === 'manual')).toHaveLength(12);
+    expect(left.filter((e) => e.manifest?.reason === 'pre-update')).toHaveLength(3);
+  });
+
   it('POST /api/backup rejects a destDir outside the allowed roots', async () => {
     // Platform-aware denied path. The test allowlist permits '/' on POSIX, so a
     // Windows literal like `C:\…` resolves cwd-relative under '/' and would pass;

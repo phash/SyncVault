@@ -174,16 +174,17 @@ const PRE_UPDATE_SNAPSHOT_FRESH_MS = 60_000;
 async function takePreUpdateSnapshot(targetVersion: string | undefined): Promise<void> {
   const server = embeddedServer;
   if (!server) return;
-  const { ConfigBackupService } = await import('@syncvault/core');
-  const svc = new ConfigBackupService(server.db, updaterLogger);
-  const dir = path.join(app.getPath('userData'), 'backups');
-  await svc.createBackup({
-    destDir: dir,
-    reason: 'pre-update',
+  // Review 2026-11-12 #122: without credentials, like a manual snapshot,
+  // and only pre-update snapshots are pruned (newest 3 kept).
+  const { createPreUpdateBackup } = await import('@syncvault/service');
+  await createPreUpdateBackup({
+    db: server.db,
+    dataDir: app.getPath('userData'),
+    destDir: path.join(app.getPath('userData'), 'backups'),
     appVersion: app.getVersion(),
     ...(targetVersion === undefined ? {} : { targetVersion }),
+    logger: updaterLogger,
   });
-  svc.pruneBackups(dir, 5);
   preUpdateSnapshotAt = Date.now();
 }
 

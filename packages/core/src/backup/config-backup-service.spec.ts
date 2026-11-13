@@ -248,6 +248,31 @@ describe('ConfigBackupService.listBackups + pruneBackups', () => {
     expect(existsSync(join(lookalike, 'syncvault.db'))).toBe(true);
   });
 
+  // Review 2026-11-12 #122: pruning is per kind. An update's prune (keep 3)
+  // deleted the user's manual snapshots in the same folder, and a run of
+  // manual ones pushed out every rollback snapshot.
+  it('pruneBackups with a reason counts and deletes only snapshots of that kind', async () => {
+    const destDir = join(tempDir, 'backups');
+    const manual: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const r = await svc.createBackup({ destDir, reason: 'manual', appVersion: `0.9.${i}` });
+      manual.push(r.backupDir);
+    }
+    for (let i = 0; i < 3; i++) {
+      await svc.createBackup({ destDir, reason: 'pre-update', appVersion: `0.10.${i}` });
+    }
+    const removed = svc.pruneBackups(destDir, 2, { reason: 'pre-update' });
+    expect(removed).toHaveLength(1);
+    const left = svc.listBackups(destDir);
+    expect(left.filter((e) => e.manifest?.reason === 'pre-update')).toHaveLength(2);
+    expect(
+      left
+        .filter((e) => e.manifest?.reason === 'manual')
+        .map((e) => e.backupDir)
+        .sort(),
+    ).toEqual(manual.sort());
+  });
+
   it('pruneBackups with keep=0 removes all backups', async () => {
     const destDir = join(tempDir, 'backups');
     const a = await svc.createBackup({ destDir, reason: 'a', appVersion: '0.6.0' });

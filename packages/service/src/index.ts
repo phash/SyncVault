@@ -6,6 +6,11 @@ export { SyncEngineService } from './services/sync-engine-service.js';
 export type { SyncEngineEvents } from './services/sync-engine-service.js';
 export { initFileLogger, getFileLogger } from './logger.js';
 export {
+  createScrubbedBackup,
+  createPreUpdateBackup,
+  PRE_UPDATE_BACKUP_KEEP,
+} from './scrubbed-backup.js';
+export {
   isUserSid,
   pairingFilePath,
   parsePairingRecord,
