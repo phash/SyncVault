@@ -814,6 +814,13 @@ describe('auto-updater', () => {
         'update:error',
         expect.anything(),
       );
+      // Review of fix run 4: a page that mounted during that check read
+      // 'checking' — the kept status is sent again so it settles.
+      const availableSends = mockWindow.webContents.send.mock.calls.filter(
+        ([channel]: unknown[]) => channel === 'update:available',
+      );
+      expect(availableSends).toHaveLength(2);
+      expect(availableSends[1]?.[1]).toMatchObject({ version: '2.0.0' });
     });
 
     it('a failed manual check still reports its error', async () => {

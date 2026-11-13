@@ -201,10 +201,29 @@ export function getUpdateStatus(): UpdateStatus {
   return _status;
 }
 
+/**
+ * #153: put a kept status back AND tell the window again — a page that
+ * mounted during the background check read 'checking' and would otherwise
+ * show "Suche…" with no end.
+ */
+function restoreKeptStatus(keep: UpdateStatus): void {
+  _status = keep;
+  if (!_window || _window.isDestroyed()) return;
+  if (keep.kind === 'available') {
+    _window.webContents.send('update:available', {
+      version: keep.version,
+      releaseDate: keep.releaseDate,
+      ...(keep.manual === true ? { manual: true as const } : {}),
+    });
+  } else if (keep.kind === 'not-available') {
+    _window.webContents.send('update:not-available');
+  }
+}
+
 function reportError(message: string, category: UpdateErrorCategory): void {
   const keep = statusToKeep();
   if (keep !== null) {
-    _status = keep;
+    restoreKeptStatus(keep);
     return;
   }
   _status = { kind: 'error', message, category };
@@ -587,7 +606,7 @@ export function setupAutoUpdater(
     if (!quietNetworkFailure) logger.error('Update failed', { category, message });
     const keep = statusToKeep();
     if (keep !== null) {
-      _status = keep;
+      restoreKeptStatus(keep);
       return;
     }
     _status = { kind: 'error', message, category };
