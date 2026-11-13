@@ -618,9 +618,6 @@
       "title": "Conserva cronologia",
       "days": "Elimina le esecuzioni concluse dopo (giorni)",
       "hint": "Le esecuzioni concluse e i loro log dei file vengono eliminati dopo questo numero di giorni, così il database non cresce all'infinito. 0 = non eliminare mai. Le esecuzioni in corso e in pausa, quelle con voci in «Annulla / Ripristina» e l'ultima esecuzione di ogni job restano sempre.",
-      "save": "Salva conservazione",
-      "saved": "Salvato. Le esecuzioni più vecchie vengono ripulite ora.",
-      "saveError": "Non è stato possibile salvare l'impostazione. Riprova.",
       "invalid": "Inserisci un numero intero da 0 a 3650."
     },
     "restartAndInstallUpdate": "Installa l'aggiornamento e riavvia",

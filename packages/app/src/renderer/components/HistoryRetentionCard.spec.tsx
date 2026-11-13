@@ -1,90 +1,84 @@
 // ---------------------------------------------------------------------------
 // Review 2026-11-12 #37: Settings › Allgemein › "Verlauf aufbewahren"
 // ---------------------------------------------------------------------------
+// Review 2026-11-12 #49: the card is a field of the General tab — the
+// settings save bar stores it. Its own button had let the bar report
+// "gespeichert" while the edited value was not.
+// ---------------------------------------------------------------------------
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { axe } from 'jest-axe';
 import i18n from '../i18n/index.js';
-import { HistoryRetentionCard } from './HistoryRetentionCard.js';
+import { HistoryRetentionCard, isHistoryRetentionDays } from './HistoryRetentionCard.js';
 
-function renderCard(
-  load: () => Promise<Record<string, string>>,
-  save: (entries: Record<string, string>) => Promise<unknown>,
-) {
-  return render(
+function renderCard(props: Partial<React.ComponentProps<typeof HistoryRetentionCard>> = {}) {
+  const onChange = props.onChange ?? vi.fn();
+  const utils = render(
     <I18nextProvider i18n={i18n}>
-      <HistoryRetentionCard load={load} save={save} />
+      <HistoryRetentionCard
+        value={props.value ?? '90'}
+        onChange={onChange}
+        disabled={props.disabled ?? false}
+        invalid={props.invalid ?? false}
+        inputRef={props.inputRef}
+      />
     </I18nextProvider>,
   );
+  return { ...utils, onChange };
 }
 
-describe('HistoryRetentionCard (#37)', () => {
-  it('shows the stored number of days, 90 when none is stored', async () => {
-    renderCard(() => Promise.resolve({ historyRetentionDays: '30' }), vi.fn());
-    const input = await screen.findByTestId('history-retention-days');
-    await waitFor(() => expect(input).toHaveValue(30));
-
-    renderCard(() => Promise.resolve({}), vi.fn());
-    expect(screen.getAllByTestId('history-retention-days')[1]).toHaveValue(90);
-  });
-
-  it('saves a whole number of days, 0 included, and says so', async () => {
-    const save = vi.fn(() => Promise.resolve({}));
-    renderCard(() => Promise.resolve({}), save);
+describe('HistoryRetentionCard (#37, #49)', () => {
+  it('shows the value it is given and reports edits', () => {
+    const { onChange } = renderCard({ value: '30' });
     const input = screen.getByTestId('history-retention-days');
+    expect(input).toHaveValue(30);
     fireEvent.change(input, { target: { value: '0' } });
-    fireEvent.click(screen.getByTestId('history-retention-save'));
-
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ historyRetentionDays: '0' }));
-    expect(await screen.findByRole('status')).toHaveTextContent(i18n.t('settings.history.saved'));
+    expect(onChange).toHaveBeenCalledWith('0');
   });
 
-  it('refuses a value the service would refuse, without saving', async () => {
-    const save = vi.fn(() => Promise.resolve({}));
-    renderCard(() => Promise.resolve({}), save);
-    fireEvent.change(screen.getByTestId('history-retention-days'), { target: { value: '5000' } });
-    fireEvent.click(screen.getByTestId('history-retention-save'));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('settings.history.invalid'));
-    expect(save).not.toHaveBeenCalled();
+  it('has no save button of its own', () => {
+    renderCard();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('a failed save is shown as an error', async () => {
-    renderCard(
-      () => Promise.resolve({}),
-      () => Promise.reject(new Error('500')),
-    );
-    fireEvent.click(screen.getByTestId('history-retention-save'));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      i18n.t('settings.history.saveError'),
-    );
-    // A failed save is not a field error: the input stays valid.
-    expect(screen.getByTestId('history-retention-days')).not.toHaveAttribute('aria-invalid');
+  it('is disabled until the stored value is known', () => {
+    renderCard({ disabled: true });
+    expect(screen.getByTestId('history-retention-days')).toBeDisabled();
   });
 
-  it('marks an invalid value on the field and links the error to it (review 2026-11-12 #144)', async () => {
-    const save = vi.fn(() => Promise.resolve({}));
-    renderCard(() => Promise.resolve({}), save);
+  it('marks an invalid value on the field and links the error to it (review 2026-11-12 #144)', () => {
+    renderCard({ value: '4000', invalid: true });
     const input = screen.getByTestId('history-retention-days');
-    fireEvent.change(input, { target: { value: '4000' } });
-    fireEvent.click(screen.getByTestId('history-retention-save'));
-
-    await screen.findByRole('alert');
+    expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('settings.history.invalid'));
     expect(input).toHaveAttribute('aria-invalid', 'true');
     expect(input).toHaveAccessibleDescription(
       expect.stringContaining(i18n.t('settings.history.invalid')),
     );
-    expect(input).toHaveFocus();
+  });
 
-    fireEvent.change(input, { target: { value: '30' } });
+  it('describes a valid field by its hint only', () => {
+    renderCard({ value: '30' });
+    const input = screen.getByTestId('history-retention-days');
     expect(input).not.toHaveAttribute('aria-invalid');
     expect(input).toHaveAccessibleDescription(i18n.t('settings.history.hint'));
   });
 
+  it.each([
+    ['0', true],
+    ['90', true],
+    ['3650', true],
+    ['3651', false],
+    ['-1', false],
+    ['1.5', false],
+    ['abc', false],
+    ['', false],
+  ])('accepts %j as a number of days: %s', (value, ok) => {
+    expect(isHistoryRetentionDays(value)).toBe(ok);
+  });
+
   it('has no accessibility violations', async () => {
-    const { container } = renderCard(() => Promise.resolve({}), vi.fn());
-    await screen.findByTestId('history-retention-days');
+    const { container } = renderCard();
     expect(await axe(container)).toHaveNoViolations();
   });
 });

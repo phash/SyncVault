@@ -996,6 +996,74 @@ describe('SettingsPage', () => {
     });
   });
 
+  // Review 2026-11-12 #49: the bar said "gespeichert" while the edited
+  // retention was not, and leaving the page dropped it without a question.
+  describe('history retention is saved by the save bar (#49)', () => {
+    function puts(fetchMock: ReturnType<typeof vi.fn>): Array<Record<string, string>> {
+      return callsTo(fetchMock, '/api/settings', 'PUT').map(
+        ([, init]) => JSON.parse(bodyText((init as RequestInit).body)) as Record<string, string>,
+      );
+    }
+
+    async function renderGeneral(stored: Record<string, string>) {
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings') ? { data: stored } : {},
+      );
+      const unsaved = vi.fn();
+      function Probe(): null {
+        const { unsavedWork } = useUnsavedWork();
+        unsaved(unsavedWork);
+        return null;
+      }
+      render(
+        <I18nextProvider i18n={i18n}>
+          <FakeWebSocketProvider socket={socket}>
+            <NavigationProvider>
+              <Probe />
+              <SettingsPage />
+            </NavigationProvider>
+          </FakeWebSocketProvider>
+        </I18nextProvider>,
+      );
+      const input = await screen.findByTestId('history-retention-days');
+      await waitFor(() => expect(input).toBeEnabled());
+      return { fetchMock, input, unsaved };
+    }
+
+    it('shows the stored value, 0 included', async () => {
+      const { input } = await renderGeneral({ historyRetentionDays: '0' });
+      expect(input).toHaveValue(0);
+    });
+
+    it('writes an edited retention with the other general settings', async () => {
+      const { fetchMock, input } = await renderGeneral({ historyRetentionDays: '90' });
+      fireEvent.change(input, { target: { value: '365' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await waitFor(() => expect(puts(fetchMock)).toHaveLength(1));
+      expect(puts(fetchMock)[0]).toMatchObject({ historyRetentionDays: '365' });
+      expect(await screen.findByText('Einstellungen gespeichert.')).toBeInTheDocument();
+    });
+
+    it('counts an edited retention as unsaved work', async () => {
+      const { input, unsaved } = await renderGeneral({ historyRetentionDays: '90' });
+      expect(unsaved).toHaveBeenLastCalledWith(false);
+      fireEvent.change(input, { target: { value: '365' } });
+      await waitFor(() => expect(unsaved).toHaveBeenLastCalledWith(true));
+    });
+
+    it('refuses an invalid value without writing anything', async () => {
+      const { fetchMock, input } = await renderGeneral({ historyRetentionDays: '90' });
+      fireEvent.change(input, { target: { value: 'abc' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        i18n.t('settings.history.invalid'),
+      );
+      expect(input).toHaveFocus();
+      expect(puts(fetchMock)).toHaveLength(0);
+      expect(screen.queryByText('Einstellungen gespeichert.')).toBeNull();
+    });
+  });
+
   describe('e-mail notifications use the dedicated routes (APP-9)', () => {
     const stored = {
       data: {

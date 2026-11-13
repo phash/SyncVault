@@ -26,7 +26,11 @@ import { PROJECT_REPO_URL, PROJECT_WEBSITE_URL } from '../../shared/project-link
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
-import { HistoryRetentionCard } from '../components/HistoryRetentionCard.js';
+import {
+  HistoryRetentionCard,
+  isHistoryRetentionDays,
+} from '../components/HistoryRetentionCard.js';
+import { DEFAULT_HISTORY_RETENTION_DAYS, HISTORY_RETENTION_DAYS_KEY } from '@syncvault/core';
 import { AllowedRootsSettings } from '../components/AllowedRootsSettings.js';
 import { BackupStagingSettings } from '../components/BackupStagingSettings.js';
 
@@ -157,6 +161,10 @@ export function SettingsPage(): React.JSX.Element {
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus>('unknown');
   const [autostart, setAutostart] = useState(false);
   const [startInTray, setStartInTray] = useState(true);
+  // Review 2026-11-12 #49: "Verlauf aufbewahren" is saved by the bar.
+  const [historyDays, setHistoryDays] = useState(String(DEFAULT_HISTORY_RETENTION_DAYS));
+  const [historyInvalid, setHistoryInvalid] = useState(false);
+  const historyInputRef = useRef<HTMLInputElement>(null);
   // APP-9: e-mail notifications go through `GET/PUT /api/settings/email`.
   // The password field is write-only: the stored secret is never sent to the
   // renderer, the field only says whether one is stored.
@@ -273,7 +281,7 @@ export function SettingsPage(): React.JSX.Element {
   // #184: what the page shows against what is stored. The bar's general
   // values and the AI card each compare against the last loaded or saved
   // state; the mail form has its own dirty flag.
-  const generalValues = JSON.stringify([language, theme, autostart, startInTray]);
+  const generalValues = JSON.stringify([language, theme, autostart, startInTray, historyDays]);
   const aiValues = JSON.stringify([
     aiBackend,
     ollamaModel,
@@ -336,6 +344,13 @@ export function SettingsPage(): React.JSX.Element {
       if (window.syncvault?.app?.getStartInTray) {
         setStartInTray(await window.syncvault.app.getStartInTray());
       }
+      const storedHistory = settings[HISTORY_RETENTION_DAYS_KEY]?.trim();
+      setHistoryDays(
+        storedHistory !== undefined && isHistoryRetentionDays(storedHistory)
+          ? storedHistory
+          : String(DEFAULT_HISTORY_RETENTION_DAYS),
+      );
+      setHistoryInvalid(false);
       // APP-9: dedicated route; a failure here must not block the rest of
       // the page — the e-mail form is simply locked.
       try {
@@ -615,6 +630,15 @@ export function SettingsPage(): React.JSX.Element {
           return;
         }
       }
+      // #49: an invalid retention stops the whole save — nothing is written.
+      const history = historyDays.trim();
+      if (!isHistoryRetentionDays(history)) {
+        setHistoryInvalid(true);
+        setSaveMessage(null);
+        historyInputRef.current?.focus();
+        return;
+      }
+      setHistoryInvalid(false);
       setSaving(true);
       setSaveMessage(null);
       setSaveError(false);
@@ -624,6 +648,7 @@ export function SettingsPage(): React.JSX.Element {
           language,
           theme,
           autostart: String(autostart),
+          [HISTORY_RETENTION_DAYS_KEY]: history,
         });
         // Set the OS login item so the app starts when the user signs in.
         if (window.syncvault?.app?.setAutostart) {
@@ -640,7 +665,7 @@ export function SettingsPage(): React.JSX.Element {
         applyTheme(theme);
         // The next start shows both before the service answers.
         rememberUiSettings(window.localStorage, { language, theme });
-        const savedGeneral = JSON.stringify([language, theme, autostart, startInTray]);
+        const savedGeneral = JSON.stringify([language, theme, autostart, startInTray, historyDays]);
         setBaseline((prev) => (prev === null ? prev : { ...prev, general: savedGeneral }));
         const emailError = await saveEmail();
         if (emailError) {
@@ -664,6 +689,7 @@ export function SettingsPage(): React.JSX.Element {
       theme,
       autostart,
       startInTray,
+      historyDays,
       saveEmail,
       i18n,
       t,
@@ -1097,8 +1123,17 @@ export function SettingsPage(): React.JSX.Element {
                 </div>
               </div>
             </div>
-            {/* #37: how long finished runs are kept; saves on its own. */}
-            <HistoryRetentionCard load={api.fetchSettings} save={api.updateSettings} />
+            {/* #37: how long finished runs are kept; #49: saved by the bar. */}
+            <HistoryRetentionCard
+              value={historyDays}
+              onChange={(v) => {
+                setHistoryDays(v);
+                setHistoryInvalid(false);
+              }}
+              disabled={!loaded}
+              invalid={historyInvalid}
+              inputRef={historyInputRef}
+            />
           </>
         )}
 

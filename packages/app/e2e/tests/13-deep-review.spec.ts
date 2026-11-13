@@ -186,10 +186,10 @@ test.describe('Deep review exploration', () => {
 
       // Save bar shows up for non-About tabs. Click Save to commit the
       // language change (SettingsPage handleSave calls i18n.changeLanguage).
-      // The page-wide save button; the history-retention card has its own.
-      const saveBtn = page
-        .getByRole('button', { name: /Speichern|Save|Salva|Enregistrer|Guardar/ })
-        .and(page.locator(':not([data-testid="history-retention-save"])'));
+      // The page-wide save button (the only one on the General tab, #49).
+      const saveBtn = page.getByRole('button', {
+        name: /Speichern|Save|Salva|Enregistrer|Guardar/,
+      });
       await saveBtn.click();
       // Brief debounce to let the Winston logger persist + react re-render
       await page.waitForTimeout(500);

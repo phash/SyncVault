@@ -618,9 +618,6 @@
       "title": "Conservar historial",
       "days": "Eliminar ejecuciones terminadas después de (días)",
       "hint": "Las ejecuciones terminadas y sus registros de archivos se eliminan tras este número de días, para que la base de datos no crezca sin fin. 0 = no eliminar nunca. Las ejecuciones en curso y en pausa, las que tienen entradas en «Deshacer / Restaurar» y la última ejecución de cada trabajo se conservan siempre.",
-      "save": "Guardar conservación",
-      "saved": "Guardado. Las ejecuciones más antiguas se están limpiando ahora.",
-      "saveError": "No se pudo guardar el ajuste. Inténtalo de nuevo.",
       "invalid": "Introduce un número entero de 0 a 3650."
     },
     "restartAndInstallUpdate": "Instalar la actualización y reiniciar",
