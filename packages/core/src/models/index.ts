@@ -88,6 +88,8 @@ export {
   ConfigBackupError,
   ConfigRestoreRefusedError,
   DamagedRecordError,
+  DatabaseCorruptError,
+  DatabaseTooNewError,
   WorkflowAbortedError,
 } from './errors.js';
 export type { ConfigRestoreRefusal } from './errors.js';

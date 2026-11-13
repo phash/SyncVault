@@ -774,15 +774,33 @@ export async function main(): Promise<void> {
     });
   }
 
-  const app = await createServer({
-    dbPath,
-    mode: 'service',
-    ...(isWindows ? { serviceAccount: runsAsSystem ? 'localsystem' : 'virtual' } : {}),
-    logger: { level: 'info' },
-    logDir,
-    undoDir,
-    enableDocs: false,
-  });
+  let app: Awaited<ReturnType<typeof createServer>>;
+  try {
+    app = await createServer({
+      dbPath,
+      mode: 'service',
+      ...(isWindows ? { serviceAccount: runsAsSystem ? 'localsystem' : 'virtual' } : {}),
+      logger: { level: 'info' },
+      logDir,
+      undoDir,
+      enableDocs: false,
+    });
+  } catch (err) {
+    // Review 2026-11-12 #99 / #194: the database file is left as it was; say
+    // what is wrong with it and what to do, instead of a bare SqliteError.
+    if (err instanceof SyncVaultError && err.code === 'DB_CORRUPT') {
+      log.error(
+        'The SyncVault database is damaged; no sync runs. Restore a config backup as administrator with "syncvault restore <backup> --service" while the service is stopped.',
+        { dbPath },
+      );
+    } else if (err instanceof SyncVaultError && err.code === 'DB_SCHEMA_TOO_NEW') {
+      log.error(
+        'The SyncVault database was written by a newer SyncVault; nothing was changed. Install the newer SyncVault again.',
+        { dbPath, ...err.context },
+      );
+    }
+    throw err;
+  }
 
   // Bind to localhost only — the service exposes REST on SERVICE_PORT the same
   // way the embedded Electron server does. Which is exactly why the port can

@@ -258,6 +258,56 @@ describe('ConfigBackupService.listBackups + pruneBackups', () => {
   });
 });
 
+// Review 2026-11-12 #99: with the live database damaged there is no service
+// to list backups, so the app asks core directly — without a DB handle.
+describe('ConfigBackupService.newestRestorableBackup', () => {
+  let tempDir: string;
+  let db: Database.Database;
+  let svc: ConfigBackupService;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'svault-backup-newest-'));
+    db = createDatabase(join(tempDir, 'syncvault.db'));
+    svc = new ConfigBackupService(db, createConsoleLogger('test-backup'));
+  });
+  afterEach(() => {
+    db.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  function rewriteManifest(dir: string, patch: Record<string, unknown>): void {
+    const file = join(dir, 'manifest.json');
+    const m = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify({ ...m, ...patch }));
+  }
+
+  it('returns null for a missing or empty folder', () => {
+    expect(ConfigBackupService.newestRestorableBackup(join(tempDir, 'none'))).toBeNull();
+    mkdirSync(join(tempDir, 'empty'));
+    expect(ConfigBackupService.newestRestorableBackup(join(tempDir, 'empty'))).toBeNull();
+  });
+
+  it('picks the newest own snapshot of either kind, skipping ones from a newer schema and strangers', async () => {
+    const destDir = join(tempDir, 'backups');
+    const older = await svc.createBackup({ destDir, reason: 'pre-update', appVersion: '0.10.7' });
+    const manual = await svc.createBackup({ destDir, reason: 'manual', appVersion: '0.10.8' });
+    const tooNew = await svc.createBackup({ destDir, reason: 'pre-update', appVersion: '0.11.0' });
+    rewriteManifest(older.backupDir, { createdAt: '2026-01-01T00:00:00.000Z' });
+    rewriteManifest(manual.backupDir, { createdAt: '2026-02-01T00:00:00.000Z' });
+    rewriteManifest(tooNew.backupDir, {
+      createdAt: '2026-03-01T00:00:00.000Z',
+      schemaVersion: LATEST_SCHEMA_VERSION + 1,
+    });
+    const stranger = join(destDir, 'zz-stranger');
+    mkdirSync(stranger);
+    writeFileSync(join(stranger, 'syncvault.db'), 'theirs');
+
+    const found = ConfigBackupService.newestRestorableBackup(destDir);
+    expect(found?.backupDir).toBe(manual.backupDir);
+    expect(found?.createdAt).toBe('2026-02-01T00:00:00.000Z');
+  });
+});
+
 describe('ConfigBackupService.restoreBackup', () => {
   let tempDir: string;
 

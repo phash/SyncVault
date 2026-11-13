@@ -66,7 +66,7 @@ describe('embedded auth token', () => {
 
   it('electron-main clears it when the server is released and when a start fails', () => {
     const main = readFileSync(path.join(__dirname, 'electron-main.ts'), 'utf8');
-    const release = /const releaseServer = async[\s\S]*?\n {6}\};/.exec(main)?.[0] ?? '';
+    const release = /const releaseServer = async[\s\S]*?\n {2}\};/.exec(main)?.[0] ?? '';
     expect(release).toMatch(/clearEmbeddedAuthToken\(\)/);
     const failedStart =
       /\} catch \(err\) \{\n {4}stopStallWatch\(\);[\s\S]*?\n {2}\}\n\}/.exec(main)?.[0] ?? '';

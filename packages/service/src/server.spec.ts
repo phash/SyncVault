@@ -484,3 +484,23 @@ describe('/health reports the service account', () => {
     expect(body.serviceAccount).toBe('localsystem');
   });
 });
+
+// Review 2026-11-12 #99 / #194: a database the service must not run on stops
+// the start with a stable code the app can tell apart from other failures.
+describe('createServer on an unusable database', () => {
+  it('rejects with DB_CORRUPT on a file that is not a database', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'svault-srv-corrupt-'));
+    try {
+      const dbPath = join(dir, 'syncvault.db');
+      writeFileSync(dbPath, Buffer.alloc(8192, 0x5a));
+      await expect(createServer({ dbPath, logger: false })).rejects.toMatchObject({
+        code: 'DB_CORRUPT',
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

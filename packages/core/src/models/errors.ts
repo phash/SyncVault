@@ -243,6 +243,45 @@ export class DamagedRecordError extends SyncVaultError {
   }
 }
 
+/**
+ * Review 2026-11-12 #99: the configuration database is damaged or cannot be
+ * opened at all. Thrown by `createDatabase` before anything is written; the
+ * file is left exactly as it was (never moved, never deleted), so a restore
+ * from a snapshot can still take it aside.
+ */
+export class DatabaseCorruptError extends SyncVaultError {
+  constructor(
+    public readonly dbPath: string,
+    detail: string,
+    options?: { cause?: unknown },
+  ) {
+    super(`The SyncVault database is damaged or cannot be opened: ${detail}`, 'DB_CORRUPT', {
+      dbPath,
+    });
+    this.name = 'DatabaseCorruptError';
+    if (options?.cause !== undefined) this.cause = options.cause;
+  }
+}
+
+/**
+ * Review 2026-11-12 #194: the database was written by a newer SyncVault (a
+ * downgrade by hand, or a newer snapshot). Thrown before any migration or
+ * write — the older code must not run on a schema it does not know.
+ */
+export class DatabaseTooNewError extends SyncVaultError {
+  constructor(
+    public readonly found: number,
+    public readonly supported: number,
+  ) {
+    super(
+      `The SyncVault database has schema version ${found}; this SyncVault knows up to ${supported}. Install the newer SyncVault again.`,
+      'DB_SCHEMA_TOO_NEW',
+      { found, supported },
+    );
+    this.name = 'DatabaseTooNewError';
+  }
+}
+
 /** Why a config restore refused its source before touching the live DB. */
 export type ConfigRestoreRefusal = 'not-a-syncvault-db' | 'schema-too-new' | 'manifest-mismatch';
 

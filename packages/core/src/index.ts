@@ -5,7 +5,7 @@ export * from './models/index.js';
 export { createConsoleLogger } from './logging/structured-logger.js';
 export type { StructuredLogger } from './logging/structured-logger.js';
 
-export { createDatabase, durableWrite } from './db/index.js';
+export { createDatabase, durableWrite, LATEST_SCHEMA_VERSION } from './db/index.js';
 export type { Database } from './db/index.js';
 export {
   JobRepository,

@@ -233,6 +233,52 @@ function stamp(d: Date = new Date()): string {
   );
 }
 
+/** List backup folders under `dir`, newest first (by manifest.createdAt, mtime fallback). */
+function listBackupsIn(dir: string): BackupEntry[] {
+  if (!fssync.existsSync(dir)) return [];
+  const entries: BackupEntry[] = [];
+  for (const name of fssync.readdirSync(dir)) {
+    const backupDir = path.join(dir, name);
+    let st: fssync.Stats;
+    try {
+      st = fssync.statSync(backupDir);
+    } catch {
+      continue;
+    }
+    if (!st.isDirectory()) continue;
+    const dbFile = path.join(backupDir, DB_FILE_NAME);
+    if (!fssync.existsSync(dbFile)) continue;
+
+    let manifest: BackupManifest | null = null;
+    try {
+      manifest = JSON.parse(
+        fssync.readFileSync(path.join(backupDir, 'manifest.json'), 'utf-8'),
+      ) as BackupManifest;
+    } catch {
+      manifest = null;
+    }
+    const sizeBytes = fssync.statSync(dbFile).size;
+    entries.push({
+      backupDir,
+      manifest,
+      createdAt:
+        typeof manifest?.createdAt === 'string' ? manifest.createdAt : st.mtime.toISOString(),
+      sizeBytes,
+    });
+  }
+  return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** An own backup folder (SEC-13) that is not a symlink to somewhere else. */
+function isOwnUnlinkedBackup(e: BackupEntry): boolean {
+  // A symlinked "backup" folder points somewhere we never wrote.
+  try {
+    return !fssync.lstatSync(e.backupDir).isSymbolicLink() && isOwnBackup(e);
+  } catch {
+    return false;
+  }
+}
+
 export class ConfigBackupService {
   constructor(
     private readonly db: Database.Database,
@@ -315,38 +361,23 @@ export class ConfigBackupService {
 
   /** List backup folders under `dir`, newest first (by manifest.createdAt, mtime fallback). */
   listBackups(dir: string): BackupEntry[] {
-    if (!fssync.existsSync(dir)) return [];
-    const entries: BackupEntry[] = [];
-    for (const name of fssync.readdirSync(dir)) {
-      const backupDir = path.join(dir, name);
-      let st: fssync.Stats;
-      try {
-        st = fssync.statSync(backupDir);
-      } catch {
-        continue;
-      }
-      if (!st.isDirectory()) continue;
-      const dbFile = path.join(backupDir, DB_FILE_NAME);
-      if (!fssync.existsSync(dbFile)) continue;
+    return listBackupsIn(dir);
+  }
 
-      let manifest: BackupManifest | null = null;
-      try {
-        manifest = JSON.parse(
-          fssync.readFileSync(path.join(backupDir, 'manifest.json'), 'utf-8'),
-        ) as BackupManifest;
-      } catch {
-        manifest = null;
-      }
-      const sizeBytes = fssync.statSync(dbFile).size;
-      entries.push({
-        backupDir,
-        manifest,
-        createdAt:
-          typeof manifest?.createdAt === 'string' ? manifest.createdAt : st.mtime.toISOString(),
-        sizeBytes,
-      });
+  /**
+   * Review 2026-11-12 #99: the newest snapshot (pre-update or manual) under
+   * `dir` that this build can restore — one of our own folders, not a link,
+   * not from a newer schema. Needs no database handle: it is asked exactly
+   * when the live database cannot be opened. `null` when there is none.
+   */
+  static newestRestorableBackup(dir: string): BackupEntry | null {
+    for (const entry of listBackupsIn(dir)) {
+      if (!isOwnUnlinkedBackup(entry)) continue;
+      const version = entry.manifest?.schemaVersion;
+      if (typeof version === 'number' && version > LATEST_SCHEMA_VERSION) continue;
+      return entry;
     }
-    return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return null;
   }
 
   /**
@@ -521,14 +552,7 @@ export class ConfigBackupService {
    * deleted (SEC-13) — anything else in the folder is a stranger's.
    */
   pruneBackups(dir: string, keep: number): string[] {
-    const all = this.listBackups(dir).filter((e) => {
-      // A symlinked "backup" folder points somewhere we never wrote.
-      try {
-        return !fssync.lstatSync(e.backupDir).isSymbolicLink() && isOwnBackup(e);
-      } catch {
-        return false;
-      }
-    });
+    const all = this.listBackups(dir).filter(isOwnUnlinkedBackup);
     const toRemove = all.slice(Math.max(0, keep));
     for (const e of toRemove) {
       try {

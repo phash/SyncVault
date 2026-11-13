@@ -23,6 +23,7 @@ import { setupDeepLinks, setPendingDeepLink, toDeepLinkPayload } from './deep-li
 import { startEmbedded } from './embedded-start.js';
 import { startFailureKeyFor, startupResultFor } from './startup-adoption.js';
 import { reportServiceStartFailure } from './service-start-failure.js';
+import { offerDatabaseRecovery, startFailureFromError, type StartResult } from './db-recovery.js';
 import { createUnreachableGrace, trayStatusFor } from './tray-status.js';
 import type { TrayStatus } from './tray-manager.js';
 import {
@@ -235,8 +236,6 @@ function logServiceError(message: string, err: unknown): void {
   }
 }
 
-type StartResult = { success: boolean; error?: string };
-
 /** The embedded server's file logger (app-*.log), once it exists. */
 let fileLogger: StructuredLogger | null = null;
 /** Review 2026-11-12 #19: what the auto-updater logs through, always current. */
@@ -361,7 +360,6 @@ async function startEmbeddedServiceWith(crumbs: StartupBreadcrumbs): Promise<Sta
 
     if (isAddrInUse) return adoptRunningService(false, crumbs);
 
-    const errorMsg = err instanceof Error ? err.message : String(err);
     logServiceError('Failed to start embedded service', err);
     // A failed start keeps its timings too.
     logServiceError(
@@ -369,7 +367,9 @@ async function startEmbeddedServiceWith(crumbs: StartupBreadcrumbs): Promise<Sta
       JSON.stringify({ phases: timer.summary(), stalls: earlyStalls }),
     );
     console.error('Failed to start embedded service:', err);
-    return { success: false, error: errorMsg };
+    // #99 / #194: a damaged or too-new database gets a text that names the
+    // cause and the next step, and a code the recovery offer reacts to.
+    return startFailureFromError(err, mt);
   }
 }
 
@@ -505,6 +505,68 @@ function startEmbeddedServiceAsync(): Promise<StartResult> {
   setServiceReadyPromise(p);
   void p.then(onServiceStartSettled, () => onServiceStartSettled({ success: false }));
   return p;
+}
+
+/**
+ * Config restore in embedded mode: from Settings (IPC) and from the offer
+ * after a start that failed on a damaged database (#99).
+ */
+async function restoreConfigFrom(source: string): Promise<void> {
+  const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
+  const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
+  // APP-22: never swap the DB under a running sync. Wait (bounded) for
+  // the engine to go idle; still busy → refuse with a stable code and
+  // leave the service untouched.
+  if (embeddedServer) {
+    const server = embeddedServer;
+    const idle = await waitForIdle(
+      () => server.syncEngine.getRunningIds(),
+      RESTORE_IDLE_DEADLINE_MS,
+    );
+    if (!idle) throw new JobsRunningError(server.syncEngine.getRunningIds().length);
+  }
+  // Release the live DB handle before swapping the file.
+  const releaseServer = async (): Promise<void> => {
+    // Review 2026-11-12 #41: while the port is free, nothing may send the
+    // master token to whatever binds it next.
+    clearEmbeddedAuthToken();
+    if (!embeddedServer) return;
+    try {
+      embeddedServer.syncEngine.stop();
+    } catch {
+      /* best-effort */
+    }
+    try {
+      await embeddedServer.close();
+    } catch {
+      /* best-effort */
+    }
+    embeddedServer = null;
+  };
+  // No WebSocket reconnect while the server is down (#41); connected
+  // again once the restore settled, with the new server's token.
+  serviceManager.disconnect();
+  await releaseServer();
+  const logger = createConsoleLogger('restore');
+  // Review 2026-11-12 #73: the service is brought back up in every case —
+  // on a failed restore with the rolled-back data — and a start that
+  // fails on the restored database puts the previous one back.
+  //
+  // Use the boot wrapper, not bare startEmbeddedService(): it also calls
+  // setServiceReadyPromise() so a post-restore service:waitReady (Task
+  // 14's reload) awaits the NEW startup, not a stale promise.
+  try {
+    await runConfigRestore({
+      restore: () => ConfigBackupService.restoreBackup({ source, dbPath, logger }),
+      undoRestore: (preRestoreBackup) =>
+        ConfigBackupService.undoRestore({ dbPath, preRestoreBackup, logger }),
+      startServer: () => startEmbeddedServiceAsync(),
+      stopServer: releaseServer,
+      logError: logServiceError,
+    });
+  } finally {
+    serviceManager.connectWebSocket();
+  }
 }
 
 function startupPrefsFile(): string {
@@ -650,63 +712,7 @@ function createWindow(startHidden = false): void {
     trust: rendererTrust,
     runMode,
     confirmInstall: () => confirmRunning('install'),
-    restoreConfig: async (source: string) => {
-      const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
-      const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
-      // APP-22: never swap the DB under a running sync. Wait (bounded) for
-      // the engine to go idle; still busy → refuse with a stable code and
-      // leave the service untouched.
-      if (embeddedServer) {
-        const server = embeddedServer;
-        const idle = await waitForIdle(
-          () => server.syncEngine.getRunningIds(),
-          RESTORE_IDLE_DEADLINE_MS,
-        );
-        if (!idle) throw new JobsRunningError(server.syncEngine.getRunningIds().length);
-      }
-      // Release the live DB handle before swapping the file.
-      const releaseServer = async (): Promise<void> => {
-        // Review 2026-11-12 #41: while the port is free, nothing may send the
-        // master token to whatever binds it next.
-        clearEmbeddedAuthToken();
-        if (!embeddedServer) return;
-        try {
-          embeddedServer.syncEngine.stop();
-        } catch {
-          /* best-effort */
-        }
-        try {
-          await embeddedServer.close();
-        } catch {
-          /* best-effort */
-        }
-        embeddedServer = null;
-      };
-      // No WebSocket reconnect while the server is down (#41); connected
-      // again once the restore settled, with the new server's token.
-      serviceManager.disconnect();
-      await releaseServer();
-      const logger = createConsoleLogger('restore');
-      // Review 2026-11-12 #73: the service is brought back up in every case —
-      // on a failed restore with the rolled-back data — and a start that
-      // fails on the restored database puts the previous one back.
-      //
-      // Use the boot wrapper, not bare startEmbeddedService(): it also calls
-      // setServiceReadyPromise() so a post-restore service:waitReady (Task
-      // 14's reload) awaits the NEW startup, not a stale promise.
-      try {
-        await runConfigRestore({
-          restore: () => ConfigBackupService.restoreBackup({ source, dbPath, logger }),
-          undoRestore: (preRestoreBackup) =>
-            ConfigBackupService.undoRestore({ dbPath, preRestoreBackup, logger }),
-          startServer: () => startEmbeddedServiceAsync(),
-          stopServer: releaseServer,
-          logError: logServiceError,
-        });
-      } finally {
-        serviceManager.connectWebSocket();
-      }
-    },
+    restoreConfig: restoreConfigFrom,
   });
 
   // Connect service manager to window for WebSocket notifications
@@ -845,7 +851,30 @@ if (!gotLock) {
 
     // Start the service — not awaited, so the window stays responsive.
     void startEmbeddedServiceAsync()
-      .then((result) => {
+      .then(async (result) => {
+        // #99: a damaged database with a snapshot beside it gets the offer to
+        // restore that snapshot instead of the plain error box.
+        const recovery = await offerDatabaseRecovery(result, {
+          getWindow: () => mainWindow,
+          revealWindow,
+          showMessageBox: (parent, options) =>
+            parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options),
+          translate: mt,
+          logPath: path.join(app.getPath('userData'), 'service-error.log'),
+          logError: logServiceError,
+          findSnapshot: async () => {
+            const { ConfigBackupService } = await import('@syncvault/core');
+            return ConfigBackupService.newestRestorableBackup(
+              path.join(app.getPath('userData'), 'backups'),
+            );
+          },
+          formatDate: (iso) => new Date(iso).toLocaleString(app.getLocale()),
+          restore: restoreConfigFrom,
+          onRestored: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.reload();
+          },
+        });
+        if (recovery !== 'not-applicable') return;
         // APP-29: localized. Not awaited and not blocking: the main process
         // keeps answering IPC (service:waitReady → the renderer's own failure
         // screen) while the box is open, and a window hidden in the tray is

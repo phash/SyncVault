@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { DatabaseCorruptError, DatabaseTooNewError } from '../models/errors.js';
 
 export type { Database };
 
@@ -324,6 +325,12 @@ function migrateInTransaction(db: Database.Database): void {
       | { ver: number | null }
       | undefined;
     const currentVersion = row?.ver ?? 0;
+    // Review 2026-11-12 #194: a schema from a newer SyncVault is never run on
+    // or migrated. Thrown before any write, so the transaction leaves the
+    // file as it was (the CREATE above is a no-op on such a database).
+    if (currentVersion > LATEST_SCHEMA_VERSION) {
+      throw new DatabaseTooNewError(currentVersion, LATEST_SCHEMA_VERSION);
+    }
     // foreign_key_check scans every table — with millions of per-file log
     // rows that is seconds on the startup path (1.5 s budget). Only when a
     // migration actually runs (regression review 2026-10-03).
@@ -516,9 +523,72 @@ export function durableWrite<T>(db: Database.Database, fn: () => T): T {
   }
 }
 
-export function createDatabase(dbPath: string): Database.Database {
-  const db = new Database(dbPath);
+/**
+ * SQLite result codes that mean the file is damaged, is no database, or
+ * cannot be opened at all (#99). Extended codes (`SQLITE_CORRUPT_INDEX` …)
+ * are matched by prefix.
+ */
+const UNUSABLE_DB_CODES = ['SQLITE_CORRUPT', 'SQLITE_NOTADB', 'SQLITE_CANTOPEN'] as const;
 
+function isUnusableDbError(err: unknown): err is Error & { code: string } {
+  return (
+    err instanceof Error &&
+    'code' in err &&
+    typeof err.code === 'string' &&
+    UNUSABLE_DB_CODES.some((c) => (err.code as string).startsWith(c))
+  );
+}
+
+/** A file database, as opposed to `:memory:` or an anonymous temp one. */
+function isFileDb(dbPath: string): boolean {
+  return dbPath !== ':memory:' && dbPath !== '';
+}
+
+/**
+ * Review 2026-11-12 #99: SQLite finds damage lazily — a broken data page
+ * (logs, runs) lets the open succeed and fails a run's write hours later.
+ * `quick_check` reads every page once at start. It skips the index-versus-
+ * table comparison of `integrity_check`, which made it about 30 % faster
+ * (measured: 211 MB / 1 M log rows, warm cache — 0.65 s against 0.93 s);
+ * the run and log pruning (#37) keeps the file far below that size.
+ */
+function assertHealthy(db: Database.Database, dbPath: string): void {
+  const result = db.pragma('quick_check', { simple: true });
+  if (result !== 'ok') {
+    throw new DatabaseCorruptError(dbPath, `quick_check: ${String(result)}`);
+  }
+}
+
+/**
+ * Open (and migrate) the configuration database.
+ *
+ * Throws {@link DatabaseCorruptError} when the file is damaged or cannot be
+ * opened (#99) and {@link DatabaseTooNewError} when a newer SyncVault wrote
+ * it (#194). Either way the file is left as it was: the start check runs
+ * before any migration, and the handle is closed again.
+ */
+export function createDatabase(dbPath: string): Database.Database {
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(dbPath);
+    configure(db);
+    if (isFileDb(dbPath)) assertHealthy(db, dbPath);
+    runMigrations(db);
+    return db;
+  } catch (err) {
+    try {
+      db?.close();
+    } catch {
+      /* best-effort: the open error is the one that matters */
+    }
+    if (isUnusableDbError(err)) {
+      throw new DatabaseCorruptError(dbPath, `${err.code}: ${err.message}`, { cause: err });
+    }
+    throw err;
+  }
+}
+
+function configure(db: Database.Database): void {
   // Performance and safety pragmas
   db.pragma('journal_mode = WAL');
   // synchronous=NORMAL with WAL cannot corrupt the database, and a process
@@ -538,8 +608,4 @@ export function createDatabase(dbPath: string): Database.Database {
   // resident for the scan/sort-heavy Logs page.
   db.pragma('cache_size = -16000');
   db.pragma('foreign_keys = ON');
-
-  runMigrations(db);
-
-  return db;
 }

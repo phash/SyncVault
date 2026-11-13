@@ -59,6 +59,21 @@ const DE = {
     'SyncVault läuft auf diesem PC bereits in der Sitzung eines anderen Benutzers. Es kann immer nur ein angemeldeter Benutzer SyncVault verwenden. Melden Sie den anderen Benutzer ab – oder richten Sie den Windows-Dienst ein, dann laufen die Sicherungen unabhängig von der Anmeldung.',
   'serviceError.serviceCheckTimeout':
     'Windows hat nicht geantwortet, ob der SyncVault-Dienst eingerichtet ist. Zur Sicherheit wurde kein eigener Hintergrunddienst gestartet. Starten Sie SyncVault neu – bleibt die Meldung, starten Sie den PC neu.',
+  'serviceError.dbCorrupt':
+    'Die SyncVault-Datenbank ist beschädigt oder lässt sich nicht öffnen. Bis sie ersetzt ist, laufen keine Synchronisierungen. Die Datei bleibt unverändert erhalten. Spielen Sie eine Konfigurationssicherung zurück.',
+  'serviceError.dbTooNew':
+    'Die SyncVault-Datenbank stammt von einer neueren SyncVault-Version (Datenbankversion {found}, diese Version kennt bis {supported}). Es wurde nichts geändert. Bitte installieren Sie die neuere SyncVault-Version wieder.',
+  'dbRecovery.title': 'SyncVault – Datenbank beschädigt',
+  'dbRecovery.message':
+    'Die SyncVault-Datenbank ist beschädigt. Bis sie ersetzt ist, laufen keine Synchronisierungen.',
+  'dbRecovery.detail':
+    'SyncVault kann die letzte Konfigurationssicherung vom {date} zurückspielen – mit den Jobs und Einstellungen von damals. Die beschädigte Datei wird nicht gelöscht, sondern daneben aufbewahrt.',
+  'dbRecovery.restore': 'Sicherung zurückspielen',
+  'dbRecovery.later': 'Nicht jetzt',
+  'dbRecovery.done':
+    'Die Sicherung vom {date} wurde zurückgespielt. SyncVault läuft wieder – prüfen Sie kurz Ihre Jobs.',
+  'dbRecovery.failed':
+    'Die Sicherung konnte nicht zurückgespielt werden. Es wurde nichts gelöscht.\n\n{error}\n\nDetails: {logPath}',
   'common.ok': 'OK',
   'tray.statusServiceUnreachable': 'Dienst nicht erreichbar – es laufen keine Sicherungen',
   'tray.statusNeedsPairing': 'Nicht mit dem Dienst gekoppelt – SyncVault öffnen',
@@ -122,6 +137,20 @@ const EN: StringTable = {
     "SyncVault is already running on this PC in another user's session. Only one signed-in user can use SyncVault at a time. Sign the other user out – or set up the Windows service, then backups run no matter who is signed in.",
   'serviceError.serviceCheckTimeout':
     'Windows did not answer whether the SyncVault service is set up. To be safe, no service of its own was started. Start SyncVault again – if the message stays, restart the PC.',
+  'serviceError.dbCorrupt':
+    'The SyncVault database is damaged or cannot be opened. No syncs run until it is replaced. The file is kept unchanged. Restore a configuration backup.',
+  'serviceError.dbTooNew':
+    'The SyncVault database comes from a newer SyncVault version (database version {found}, this version knows up to {supported}). Nothing was changed. Please install the newer SyncVault version again.',
+  'dbRecovery.title': 'SyncVault – Database damaged',
+  'dbRecovery.message': 'The SyncVault database is damaged. No syncs run until it is replaced.',
+  'dbRecovery.detail':
+    'SyncVault can restore the latest configuration backup from {date} – with the jobs and settings of that time. The damaged file is not deleted; it is kept next to it.',
+  'dbRecovery.restore': 'Restore backup',
+  'dbRecovery.later': 'Not now',
+  'dbRecovery.done':
+    'The backup from {date} was restored. SyncVault is running again – please take a quick look at your jobs.',
+  'dbRecovery.failed':
+    'The backup could not be restored. Nothing was deleted.\n\n{error}\n\nDetails: {logPath}',
   'common.ok': 'OK',
   'tray.statusServiceUnreachable': 'Service not reachable – no backups are running',
   'tray.statusNeedsPairing': 'Not paired with the service – open SyncVault',
@@ -182,6 +211,21 @@ const IT: StringTable = {
     "SyncVault è già in esecuzione su questo PC nella sessione di un altro utente. Solo un utente connesso alla volta può usare SyncVault. Disconnetti l'altro utente – oppure configura il servizio Windows: così i backup funzionano indipendentemente da chi è connesso.",
   'serviceError.serviceCheckTimeout':
     'Windows non ha risposto se il servizio SyncVault è configurato. Per sicurezza non è stato avviato un servizio proprio. Riavvia SyncVault – se il messaggio rimane, riavvia il PC.',
+  'serviceError.dbCorrupt':
+    'Il database di SyncVault è danneggiato o non può essere aperto. Finché non viene sostituito, nessuna sincronizzazione viene eseguita. Il file resta invariato. Ripristina un backup della configurazione.',
+  'serviceError.dbTooNew':
+    'Il database di SyncVault proviene da una versione più recente di SyncVault (versione del database {found}, questa versione arriva fino a {supported}). Non è stato modificato nulla. Reinstalla la versione più recente di SyncVault.',
+  'dbRecovery.title': 'SyncVault – Database danneggiato',
+  'dbRecovery.message':
+    'Il database di SyncVault è danneggiato. Finché non viene sostituito, nessuna sincronizzazione viene eseguita.',
+  'dbRecovery.detail':
+    "SyncVault può ripristinare l'ultimo backup della configurazione del {date}, con i job e le impostazioni di allora. Il file danneggiato non viene eliminato, ma conservato accanto.",
+  'dbRecovery.restore': 'Ripristina backup',
+  'dbRecovery.later': 'Non ora',
+  'dbRecovery.done':
+    'Il backup del {date} è stato ripristinato. SyncVault è di nuovo in funzione: controlla brevemente i tuoi job.',
+  'dbRecovery.failed':
+    'Non è stato possibile ripristinare il backup. Non è stato eliminato nulla.\n\n{error}\n\nDettagli: {logPath}',
   'common.ok': 'OK',
   'tray.statusServiceUnreachable': 'Servizio non raggiungibile – nessun backup in esecuzione',
   'tray.statusNeedsPairing': 'Non associato al servizio – apri SyncVault',
@@ -241,6 +285,21 @@ const FR: StringTable = {
     "SyncVault est déjà en cours d'exécution sur ce PC dans la session d'un autre utilisateur. Un seul utilisateur connecté à la fois peut utiliser SyncVault. Déconnectez l'autre utilisateur – ou configurez le service Windows : les sauvegardes fonctionnent alors quelle que soit la session ouverte.",
   'serviceError.serviceCheckTimeout':
     "Windows n'a pas indiqué si le service SyncVault est configuré. Par sécurité, aucun service propre n'a été démarré. Redémarrez SyncVault – si le message persiste, redémarrez le PC.",
+  'serviceError.dbCorrupt':
+    "La base de données de SyncVault est endommagée ou ne peut pas être ouverte. Aucune synchronisation n'a lieu tant qu'elle n'est pas remplacée. Le fichier est conservé tel quel. Restaurez une sauvegarde de la configuration.",
+  'serviceError.dbTooNew':
+    "La base de données de SyncVault provient d'une version plus récente de SyncVault (version de base {found}, cette version connaît jusqu'à {supported}). Rien n'a été modifié. Veuillez réinstaller la version plus récente de SyncVault.",
+  'dbRecovery.title': 'SyncVault – Base de données endommagée',
+  'dbRecovery.message':
+    "La base de données de SyncVault est endommagée. Aucune synchronisation n'a lieu tant qu'elle n'est pas remplacée.",
+  'dbRecovery.detail':
+    "SyncVault peut restaurer la dernière sauvegarde de la configuration du {date}, avec les tâches et les paramètres de l'époque. Le fichier endommagé n'est pas supprimé : il est conservé à côté.",
+  'dbRecovery.restore': 'Restaurer la sauvegarde',
+  'dbRecovery.later': 'Pas maintenant',
+  'dbRecovery.done':
+    'La sauvegarde du {date} a été restaurée. SyncVault fonctionne de nouveau – vérifiez rapidement vos tâches.',
+  'dbRecovery.failed':
+    "La sauvegarde n'a pas pu être restaurée. Rien n'a été supprimé.\n\n{error}\n\nDétails : {logPath}",
   'common.ok': 'OK',
   'tray.statusServiceUnreachable': 'Service injoignable – aucune sauvegarde en cours',
   'tray.statusNeedsPairing': 'Non associé au service – ouvrez SyncVault',
@@ -301,6 +360,21 @@ const ES: StringTable = {
     'SyncVault ya se está ejecutando en este PC en la sesión de otro usuario. Solo un usuario con sesión iniciada puede usar SyncVault a la vez. Cierra la sesión del otro usuario – o configura el servicio de Windows: así las copias funcionan sin importar quién haya iniciado sesión.',
   'serviceError.serviceCheckTimeout':
     'Windows no respondió si el servicio de SyncVault está configurado. Por seguridad no se inició un servicio propio. Vuelve a iniciar SyncVault – si el mensaje sigue, reinicia el PC.',
+  'serviceError.dbCorrupt':
+    'La base de datos de SyncVault está dañada o no se puede abrir. No se ejecuta ninguna sincronización hasta que se sustituya. El archivo se conserva sin cambios. Restaura una copia de la configuración.',
+  'serviceError.dbTooNew':
+    'La base de datos de SyncVault procede de una versión más reciente de SyncVault (versión de base de datos {found}, esta versión conoce hasta la {supported}). No se ha cambiado nada. Vuelve a instalar la versión más reciente de SyncVault.',
+  'dbRecovery.title': 'SyncVault – Base de datos dañada',
+  'dbRecovery.message':
+    'La base de datos de SyncVault está dañada. No se ejecuta ninguna sincronización hasta que se sustituya.',
+  'dbRecovery.detail':
+    'SyncVault puede restaurar la última copia de la configuración del {date}, con los trabajos y ajustes de entonces. El archivo dañado no se elimina: se guarda al lado.',
+  'dbRecovery.restore': 'Restaurar copia',
+  'dbRecovery.later': 'Ahora no',
+  'dbRecovery.done':
+    'Se ha restaurado la copia del {date}. SyncVault vuelve a funcionar: revisa brevemente tus trabajos.',
+  'dbRecovery.failed':
+    'No se pudo restaurar la copia. No se ha eliminado nada.\n\n{error}\n\nDetalles: {logPath}',
   'common.ok': 'Aceptar',
   'tray.statusServiceUnreachable': 'Servicio no accesible – no se ejecutan copias',
   'tray.statusNeedsPairing': 'Sin vincular con el servicio – abre SyncVault',
