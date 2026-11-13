@@ -39,11 +39,13 @@ vi.mock('electron-updater', () => ({
 // is written and read for real.
 const userData = vi.hoisted(() => ({ dir: '' }));
 
+const openExternal = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock('electron', () => ({
   app: {
     getPath: (): string => userData.dir,
     getVersion: (): string => '0.10.8',
   },
+  shell: { openExternal },
 }));
 
 // ---------------------------------------------------------------------------
@@ -72,9 +74,14 @@ function readStamp(): string | undefined {
   }
 }
 
+const hostPlatform = process.platform;
+
 describe('auto-updater', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The in-app install exists on Windows only (owner decision R3 #27);
+    // the Linux behaviour has its own describe block below.
+    Object.defineProperty(process, 'platform', { value: 'win32' });
     userData.dir = mkdtempSync(path.join(os.tmpdir(), 'sv-updater-'));
     vi.resetModules();
     mockAutoUpdater.checkForUpdates.mockResolvedValue(undefined);
@@ -87,7 +94,69 @@ describe('auto-updater', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    Object.defineProperty(process, 'platform', { value: hostPlatform });
     rmSync(userData.dir, { recursive: true, force: true });
+  });
+
+  // Review 2026-11-12 #27 (owner decision R3 #27): a .deb / AppImage update
+  // was installed (dpkg -i as root) on the strength of a sha512 from the
+  // same server. No in-app install on Linux: report it, open the website.
+  describe('Linux: no unsigned in-app install (#27)', () => {
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+    });
+
+    it('never installs on quit', async () => {
+      const updater = await import('./auto-updater.js');
+      updater.setupAutoUpdater(mockWindow as never, quietLogger());
+      expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(false);
+      const state = await import('./update-state.js');
+      state.markUpdateDownloaded();
+      expect(updater.isUpdateInstallInProgress()).toBe(false);
+    });
+
+    it('still reports the new version, marked for the download page', async () => {
+      const updater = await import('./auto-updater.js');
+      updater.setupAutoUpdater(mockWindow as never, quietLogger());
+      mockAutoUpdater.emit('update-available', { version: '2.0.0', releaseDate: '2026-01-01' });
+      expect(updater.getUpdateStatus()).toEqual({
+        kind: 'available',
+        version: '2.0.0',
+        releaseDate: '2026-01-01',
+        manual: true,
+      });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:available', {
+        version: '2.0.0',
+        releaseDate: '2026-01-01',
+        manual: true,
+      });
+    });
+
+    it('Download opens the download page instead of downloading', async () => {
+      const updater = await import('./auto-updater.js');
+      updater.setupAutoUpdater(mockWindow as never, quietLogger());
+      await updater.triggerUpdateDownload();
+      expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+      expect(openExternal).toHaveBeenCalledWith(
+        'https://syncvault.mr-development.de/download.html',
+      );
+    });
+
+    it('Install never runs the package installer', async () => {
+      const updater = await import('./auto-updater.js');
+      updater.triggerInstall();
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      expect(updater.isUpdateInstallInProgress()).toBe(false);
+    });
+  });
+
+  it('Windows keeps the in-app download and the install on quit (#27 guard)', async () => {
+    const updater = await import('./auto-updater.js');
+    updater.setupAutoUpdater(mockWindow as never, quietLogger());
+    expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(true);
+    await updater.triggerUpdateDownload();
+    expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalled();
+    expect(openExternal).not.toHaveBeenCalled();
   });
 
   // ── Exported helpers ───────────────────────────────────────────────────────

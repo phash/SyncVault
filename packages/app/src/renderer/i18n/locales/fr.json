@@ -820,7 +820,9 @@
       "title": "Mise à jour disponible",
       "version": "Version {{version}}",
       "releaseNotes": "Notes de version",
-      "downloadButton": "Télécharger"
+      "downloadButton": "Télécharger",
+      "manualButton": "Ouvrir la page de téléchargement",
+      "manualHint": "Sous Linux, SyncVault n'installe pas lui-même les mises à jour. Téléchargez le nouveau paquet sur la page de téléchargement et installez-le comme d'habitude."
     },
     "downloadingDesc": "Téléchargement de la mise à jour…",
     "downloading": "Téléchargement de la mise à jour…",

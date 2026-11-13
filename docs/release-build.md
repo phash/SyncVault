@@ -36,6 +36,11 @@ cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 - `SyncVault-<version>.AppImage` (~128 MB)
 - `SyncVault_<version>_amd64.deb` (~100 MB)
 
+The app never downloads or installs a Linux package itself (review
+2026-11-12 #27): nothing verifies a .deb / AppImage beyond the feed's own
+sha512, and the .deb would run as root. It reads `latest-linux.yml` only to
+say that a new version exists and opens `download.html`.
+
 `<version>` matches the root `package.json`. Full signing runbook at
 `planung/audit-v0.1.9/CODE-SIGNING.md`.
 

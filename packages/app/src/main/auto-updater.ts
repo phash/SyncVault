@@ -2,10 +2,11 @@ import { autoUpdater } from 'electron-updater';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { app } from 'electron';
+import { app, shell } from 'electron';
 import type { BrowserWindow } from 'electron';
 import type { UpdateInfo, ProgressInfo } from 'electron-updater';
 import type { StructuredLogger } from '@syncvault/core';
+import { PROJECT_DOWNLOAD_URL } from '../shared/project-links.js';
 import {
   isUpdateInstallInProgress,
   markUpdateDownloaded,
@@ -72,7 +73,13 @@ export type UpdateStatus =
   | { kind: 'idle' }
   | { kind: 'checking' }
   | { kind: 'not-available' }
-  | { kind: 'available'; version: string; releaseDate: string }
+  | {
+      kind: 'available';
+      version: string;
+      releaseDate: string;
+      /** #27: no in-app install here — the user downloads from the website. */
+      manual?: true;
+    }
   | {
       kind: 'downloading';
       percent: number;
@@ -335,7 +342,19 @@ export function awaitPreUpdateBackup(): Promise<void> {
   return pendingPreUpdateBackup;
 }
 
+/**
+ * Review 2026-11-12 #27 (owner decision R3 #27): only the Windows installer
+ * is checked (Authenticode, CN, #150 version). A Linux .deb / AppImage would
+ * be installed on the strength of a sha512 from the same server — as root,
+ * for the .deb. There the app reports the update and opens the download
+ * page; it never downloads or installs a package itself.
+ */
+function isManualInstallPlatform(): boolean {
+  return process.platform !== 'win32';
+}
+
 export function triggerInstall(): void {
+  if (isManualInstallPlatform()) return;
   // Set first: the quit that follows must not relaunch the app (a second
   // launch during the drain asks for that) under the running installer.
   markUpdateInstallStarted();
@@ -343,6 +362,10 @@ export function triggerInstall(): void {
 }
 
 export async function triggerUpdateDownload(): Promise<void> {
+  if (isManualInstallPlatform()) {
+    await shell.openExternal(PROJECT_DOWNLOAD_URL);
+    return;
+  }
   await autoUpdater.downloadUpdate();
 }
 
@@ -357,8 +380,11 @@ export function setupAutoUpdater(
   // ensures electron-updater rejects unsigned installers — but does not replace
   // the user-consent layer.
   autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true; // OK — user already consented when they clicked Download
-  setAutoInstallOnAppQuit(true);
+  // OK on Windows — the user consented when they clicked Download. Never on
+  // Linux (#27): nothing is installed in-app there.
+  const installOnQuit = !isManualInstallPlatform();
+  autoUpdater.autoInstallOnAppQuit = installOnQuit;
+  setAutoInstallOnAppQuit(installOnQuit);
 
   installVersionCheck(logger);
 
@@ -375,11 +401,18 @@ export function setupAutoUpdater(
 
   autoUpdater.on('update-available', (info: UpdateInfo) => {
     offeredVersion = info.version;
-    _status = { kind: 'available', version: info.version, releaseDate: info.releaseDate };
+    const manual = isManualInstallPlatform() ? { manual: true as const } : {};
+    _status = {
+      kind: 'available',
+      version: info.version,
+      releaseDate: info.releaseDate,
+      ...manual,
+    };
     if (!mainWindow.isDestroyed()) {
       mainWindow.webContents.send('update:available', {
         version: info.version,
         releaseDate: info.releaseDate,
+        ...manual,
       });
     }
   });

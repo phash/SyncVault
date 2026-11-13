@@ -441,6 +441,34 @@ describe('UpdatePage', () => {
 
   // ── Manual download link (website) ─────────────────────────────────────────
 
+  // Review 2026-11-12 #27 (owner decision R3 #27): no in-app install on Linux.
+  it('a manual update (Linux) offers the download page instead of Download', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    const syncvaultMock = makeSyncvaultMock(
+      { kind: 'available', version: '3.1.0', releaseDate: '2026-01-01', manual: true },
+      { shell: { openExternal } },
+    );
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    const button = await screen.findByRole('button', { name: /Download-Seite öffnen/i });
+    expect(screen.queryByRole('button', { name: /^Herunterladen$/i })).not.toBeInTheDocument();
+    fireEvent.click(button);
+    expect(openExternal).toHaveBeenCalledWith(WEBSITE_DOWNLOAD_URL);
+    expect(syncvaultMock.update.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it('the pushed update:available keeps the manual mark', async () => {
+    const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Jetzt prüfen/i });
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:available')?.[1];
+    act(() => callback?.({ version: '3.0.0', releaseDate: '2026-01-01', manual: true }));
+    expect(
+      await screen.findByRole('button', { name: /Download-Seite öffnen/i }),
+    ).toBeInTheDocument();
+  });
+
   it('offers a manual download link to the website on the update page', async () => {
     const openExternal = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('syncvault', makeSyncvaultMock({ kind: 'idle' }, { shell: { openExternal } }));

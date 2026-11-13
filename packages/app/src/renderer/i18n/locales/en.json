@@ -820,7 +820,9 @@
       "title": "Update available",
       "version": "Version {{version}}",
       "releaseNotes": "Release Notes",
-      "downloadButton": "Download"
+      "downloadButton": "Download",
+      "manualButton": "Open download page",
+      "manualHint": "On Linux, SyncVault does not install updates itself. Download the new package from the download page and install it as usual."
     },
     "downloadingDesc": "Downloading update…",
     "downloading": "Downloading update…",

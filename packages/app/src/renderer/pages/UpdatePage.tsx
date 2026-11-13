@@ -17,7 +17,8 @@ type UpdateStatus =
   | { kind: 'idle' }
   | { kind: 'checking' }
   | { kind: 'not-available' }
-  | { kind: 'available'; version: string; releaseDate: string }
+  // #27: `manual` — Linux; the update comes from the download page.
+  | { kind: 'available'; version: string; releaseDate: string; manual?: boolean }
   | {
       kind: 'downloading';
       percent: number;
@@ -208,8 +209,17 @@ export function UpdatePage(): React.JSX.Element {
       setStatus({ kind: 'not-available' });
     };
 
-    const onAvailable = (info: { version: string; releaseDate?: string }): void => {
-      setStatus({ kind: 'available', version: info.version, releaseDate: info.releaseDate ?? '' });
+    const onAvailable = (info: {
+      version: string;
+      releaseDate?: string;
+      manual?: boolean;
+    }): void => {
+      setStatus({
+        kind: 'available',
+        version: info.version,
+        releaseDate: info.releaseDate ?? '',
+        ...(info.manual === true ? { manual: true } : {}),
+      });
     };
 
     const onProgress = (...args: unknown[]): void => {
@@ -431,6 +441,9 @@ export function UpdatePage(): React.JSX.Element {
                   })}
                 </p>
               )}
+              {status.manual === true && (
+                <p className="sv-update-status-meta">{t('update.available.manualHint')}</p>
+              )}
             </div>
             <div className="sv-btn-group">
               <button
@@ -442,13 +455,23 @@ export function UpdatePage(): React.JSX.Element {
               >
                 {t('update.available.releaseNotes')}
               </button>
-              <button
-                type="button"
-                className="sv-btn sv-btn--primary"
-                onClick={() => void handleDownload()}
-              >
-                {t('update.available.downloadButton')}
-              </button>
+              {status.manual === true ? (
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--primary"
+                  onClick={handleManualDownload}
+                >
+                  {t('update.available.manualButton')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--primary"
+                  onClick={() => void handleDownload()}
+                >
+                  {t('update.available.downloadButton')}
+                </button>
+              )}
             </div>
           </div>
         )}
