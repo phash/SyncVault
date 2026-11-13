@@ -1348,7 +1348,7 @@
     "sources": "Sources",
     "actions": "Actions",
     "destinations": "Destinations",
-    "dragHint": "Faites glisser un bloc sur le canevas"
+    "dragHint": "Cliquez sur un bloc ou faites-le glisser sur le canevas."
   },
   "backupHistory": {
     "title": "Sauvegardes récentes",

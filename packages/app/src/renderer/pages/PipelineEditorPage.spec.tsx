@@ -441,6 +441,28 @@ describe('PipelineEditorPage — undo / redo history (#38)', () => {
   });
 });
 
+// Review 2026-11-12 (3) #146: a palette entry did nothing on Enter, Space
+// or a click; only a drag added a block.
+describe('PipelineEditorPage — adding a block from the palette (#146)', () => {
+  const realNodeCount = (): number =>
+    document.querySelectorAll('.react-flow__node[data-id^="node-"]').length;
+
+  it('adds the block with its settings open, and undo takes it away', async () => {
+    renderWithProviders();
+    const palette = screen.getByRole('complementary', { name: 'Bausteine' });
+    const first = within(palette).getAllByRole('button')[0];
+    if (first === undefined) throw new Error('empty palette');
+    fireEvent.click(first);
+    await waitFor(() => expect(realNodeCount()).toBe(1));
+    await waitFor(() =>
+      expect(document.querySelector('.sv-pipeline-node__inline-config')).not.toBeNull(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
+    await waitFor(() => expect(realNodeCount()).toBe(0));
+  });
+});
+
 describe('PipelineEditorPage — Run with unsaved changes (#40)', () => {
   it('does not start the stored version while edits are unsaved', async () => {
     renderWithProviders('job-editor', { jobId: 'job-1' });

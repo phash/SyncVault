@@ -1348,7 +1348,7 @@
     "sources": "Origini",
     "actions": "Azioni",
     "destinations": "Destinazioni",
-    "dragHint": "Trascina un blocco sul canvas"
+    "dragHint": "Fai clic su un blocco o trascinalo sul canvas."
   },
   "backupHistory": {
     "title": "Backup recenti",

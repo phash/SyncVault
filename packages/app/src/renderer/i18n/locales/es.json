@@ -1348,7 +1348,7 @@
     "sources": "Orígenes",
     "actions": "Acciones",
     "destinations": "Destinos",
-    "dragHint": "Arrastre un bloque al lienzo"
+    "dragHint": "Haz clic en un bloque o arrástralo al lienzo."
   },
   "backupHistory": {
     "title": "Copias de seguridad recientes",

@@ -2,13 +2,15 @@
 // SyncVault — Node Sidebar (Drag & Drop)
 // ---------------------------------------------------------------------------
 // Lists all node types from NODE_REGISTRY grouped by category.
-// Each item is draggable — drops onto the React Flow canvas.
+// Each item is a button: a click (or Enter / Space) adds the block, and it can
+// still be dragged onto the React Flow canvas (review 2026-11-12 (3) #146).
 // ---------------------------------------------------------------------------
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { getNodesByCategory } from '../node-registry.js';
 import type { NodeCategory } from '../types.js';
+import { NodeIcon } from './PipelineNode.js';
 
 const CATEGORIES: { key: NodeCategory; labelKey: string }[] = [
   { key: 'source', labelKey: 'pipelineSidebar.sources' },
@@ -16,7 +18,12 @@ const CATEGORIES: { key: NodeCategory; labelKey: string }[] = [
   { key: 'destination', labelKey: 'pipelineSidebar.destinations' },
 ];
 
-export function NodeSidebar(): React.JSX.Element {
+export interface NodeSidebarProps {
+  /** Adds a block of this node type to the canvas. */
+  onAddNode: (nodeType: string) => void;
+}
+
+export function NodeSidebar({ onAddNode }: NodeSidebarProps): React.JSX.Element {
   const { t } = useTranslation();
 
   const onDragStart = (event: React.DragEvent, nodeType: string): void => {
@@ -36,20 +43,20 @@ export function NodeSidebar(): React.JSX.Element {
           <div key={key} className="sv-node-sidebar__group">
             <h4 className="sv-node-sidebar__group-title">{t(labelKey)}</h4>
             {nodes.map((node) => (
-              <div
+              <button
+                type="button"
                 key={node.type}
                 className={`sv-node-sidebar__item sv-node-sidebar__item--${key}`}
                 draggable
                 onDragStart={(e) => onDragStart(e, node.type)}
-                role="button"
-                tabIndex={0}
-                aria-label={t(node.labelKey)}
+                onClick={() => onAddNode(node.type)}
               >
+                {/* Review 2026-11-12 (3) #75: the icon, never its name as text. */}
                 <span className="sv-node-sidebar__icon" aria-hidden="true">
-                  {node.icon}
+                  <NodeIcon name={node.icon} />
                 </span>
                 <span className="sv-node-sidebar__label">{t(node.labelKey)}</span>
-              </div>
+              </button>
             ))}
           </div>
         );

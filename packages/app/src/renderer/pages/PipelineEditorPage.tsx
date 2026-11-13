@@ -684,16 +684,16 @@ function PipelineEditorInner(): React.JSX.Element {
     event.dataTransfer.dropEffect = 'move';
   }, []);
 
-  const onDrop = useCallback(
-    (event: React.DragEvent) => {
-      event.preventDefault();
-      const nodeType = event.dataTransfer.getData('application/syncvault-node-type');
-      if (!nodeType) return;
-
+  /**
+   * A block from the palette, as a free-standing node at `position` with its
+   * settings open (dropped, or — review 2026-11-12 (3) #146 — clicked or
+   * pressed with Enter / Space).
+   */
+  const addPaletteNode = useCallback(
+    (nodeType: string, position: { x: number; y: number }) => {
       const definition = getNodeDefinition(nodeType);
       if (!definition) return;
 
-      const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
       const nodeId = `node-${Date.now()}`;
       const newNode: Node = {
         id: nodeId,
@@ -720,7 +720,30 @@ function PipelineEditorInner(): React.JSX.Element {
         setPendingNodeId(nodeId);
       }
     },
-    [screenToFlowPosition, setNodes, scheduleRefit, nodes, edges, history, metadata],
+    [setNodes, scheduleRefit, nodes, edges, history, metadata],
+  );
+
+  const onDrop = useCallback(
+    (event: React.DragEvent) => {
+      event.preventDefault();
+      const nodeType = event.dataTransfer.getData('application/syncvault-node-type');
+      if (!nodeType) return;
+      addPaletteNode(nodeType, screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+    },
+    [screenToFlowPosition, addPaletteNode],
+  );
+
+  // A clicked block goes to the right of the right-most block on the canvas.
+  const handlePaletteAdd = useCallback(
+    (nodeType: string) => {
+      const realNodes = nodes.filter((n) => n.type !== 'addNode');
+      const x =
+        realNodes.length === 0
+          ? NODE_START_X
+          : Math.max(...realNodes.map((n) => n.position.x)) + NODE_SPACING_X;
+      addPaletteNode(nodeType, { x, y: NODE_Y });
+    },
+    [nodes, addPaletteNode],
   );
 
   // Request deletion of a node (shows confirmation)
@@ -1011,7 +1034,7 @@ function PipelineEditorInner(): React.JSX.Element {
       </div>
 
       <div className="sv-pipeline-editor__workspace">
-        <NodeSidebar />
+        <NodeSidebar onAddNode={handlePaletteAdd} />
         {/* Keys bubble here from the focusable node wrappers inside. */}
         {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div

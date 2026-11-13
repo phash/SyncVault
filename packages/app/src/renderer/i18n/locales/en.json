@@ -1348,7 +1348,7 @@
     "sources": "Sources",
     "actions": "Actions",
     "destinations": "Destinations",
-    "dragHint": "Drag a block onto the canvas"
+    "dragHint": "Click a block, or drag it onto the canvas."
   },
   "backupHistory": {
     "title": "Recent backups",

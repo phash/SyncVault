@@ -1348,7 +1348,7 @@
     "sources": "Quellen",
     "actions": "Aktionen",
     "destinations": "Ziele",
-    "dragHint": "Ziehe einen Baustein auf den Canvas"
+    "dragHint": "Klicken Sie auf einen Baustein, oder ziehen Sie ihn auf die Arbeitsfläche."
   },
   "backupHistory": {
     "title": "Letzte Sicherungen",
