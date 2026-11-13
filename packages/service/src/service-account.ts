@@ -53,6 +53,53 @@ export const TREE_HARDENED_MARKER = '.syncvault-acl-v2';
  */
 export const VIRTUAL_TREE_RESET_MARKER = '.syncvault-acl-v3-virtual';
 
+export interface TreeMarkerDeps {
+  lstat: (p: string) => { isFile(): boolean; isSymbolicLink(): boolean; nlink: number } | null;
+  /** Owner SID of `p`, or null when it cannot be read. */
+  ownerSid: (p: string) => string | null;
+  readdir: (dir: string) => string[];
+}
+
+/** Owners a marker may have: SYSTEM, Administrators. */
+const MARKER_OWNERS: ReadonlySet<string> = new Set(['S-1-5-18', 'S-1-5-32-544']);
+
+/**
+ * Whether the tree marker `name` in `dataDir` proves the re-own + reset walk
+ * already ran (fix run 5, R3 #64 follow-up). Ask only AFTER the data dir was
+ * locked down — from then on nobody else can add, link or rename entries.
+ *
+ * - a regular file, never a link, with exactly ONE link: a user who could
+ *   write into the directory before the lock-down can hard-link any admin-
+ *   owned file there under the marker's name, and its owner reads as
+ *   Administrators;
+ * - owned by SYSTEM / Administrators;
+ * - no top-level entry owned by anyone but SYSTEM, Administrators,
+ *   TrustedInstaller or the service account itself (what the service
+ *   creates) — an entry a user planted needs the walk that re-owns it.
+ *
+ * Any doubt — an unreadable owner, a listing that fails — is "not proven",
+ * so the full walk runs.
+ */
+export function treeMarkerTrusted(dataDir: string, name: string, deps: TreeMarkerDeps): boolean {
+  const p = pathFlavor(dataDir);
+  const marker = p.join(dataDir, name);
+  try {
+    const stat = deps.lstat(marker);
+    if (stat === null || stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) return false;
+    const owner = deps.ownerSid(marker);
+    if (owner === null || !MARKER_OWNERS.has(owner)) return false;
+    const service = serviceSid();
+    for (const entry of deps.readdir(dataDir)) {
+      if (entry === name) continue;
+      const sid = deps.ownerSid(p.join(dataDir, entry));
+      if (sid === null || (!PRIVILEGED_OWNERS.has(sid) && sid !== service)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface ReconfigurePlanInput {
   dataDir: string;
   /** Existing job/workflow/allowlist folders the service must keep reaching. */

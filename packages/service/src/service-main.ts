@@ -61,7 +61,12 @@ import {
   SID_LOCAL_SYSTEM,
   type AclReport,
 } from './windows-acl.js';
-import { TREE_HARDENED_MARKER, vetDataDirAncestors, type GrantVetDeps } from './service-account.js';
+import {
+  TREE_HARDENED_MARKER,
+  treeMarkerTrusted,
+  vetDataDirAncestors,
+  type GrantVetDeps,
+} from './service-account.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { consumePlannedStopMarker } from './planned-stop.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
@@ -766,25 +771,33 @@ export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
   }
 
   const { directory, tree } = windowsHardeningCommands(dir);
-  const walkTree = !(deps.treeHardened?.(dir) ?? false) && (deps.hasChildren?.(dir) ?? true);
-  for (const [file, ...args] of walkTree ? [...directory, ...tree] : directory) {
-    try {
-      // The array shape keeps each command and its arguments together for
-      // the test to assert on.
-      deps.run(file as string, args);
-    } catch (err) {
-      const command = [file, ...args].join(' ');
-      const cause = err instanceof Error ? err.message : String(err);
-      if (deps.failOpen !== true) throw new DataDirHardeningError(dir, command, cause);
-      deps.warn(
-        'Could not take ownership of / restrict the data directory. It may be readable or ' +
-          'writable by standard users. Continuing only because SYNCVAULT_TRUST_DATA_DIR=1.',
-        { dir, command, error: cause },
-      );
-      return;
+  /** Runs `commands`; false when one failed under the escape hatch. */
+  const runAll = (commands: string[][]): boolean => {
+    for (const [file, ...args] of commands) {
+      try {
+        // The array shape keeps each command and its arguments together for
+        // the test to assert on.
+        deps.run(file as string, args);
+      } catch (err) {
+        const command = [file, ...args].join(' ');
+        const cause = err instanceof Error ? err.message : String(err);
+        if (deps.failOpen !== true) throw new DataDirHardeningError(dir, command, cause);
+        deps.warn(
+          'Could not take ownership of / restrict the data directory. It may be readable or ' +
+            'writable by standard users. Continuing only because SYNCVAULT_TRUST_DATA_DIR=1.',
+          { dir, command, error: cause },
+        );
+        return false;
+      }
     }
-  }
-  if (walkTree) deps.markTreeHardened?.(dir);
+    return true;
+  };
+  if (!runAll(directory)) return;
+  // Fix run 5: the marker is judged only now — after the lock-down nobody
+  // else can plant, hard-link or rename an entry in the directory.
+  const walkTree = !(deps.treeHardened?.(dir) ?? false) && (deps.hasChildren?.(dir) ?? true);
+  if (!walkTree) return;
+  if (runAll(tree)) deps.markTreeHardened?.(dir);
 }
 
 export { protectedDirectoryAclScript } from './windows-acl.js';
@@ -927,11 +940,20 @@ export async function main(): Promise<void> {
       // Trusted only when the marker is ours: a marker planted while the fresh
       // directory still carried ProgramData's ACL would skip the walk that
       // re-owns and resets whatever was planted alongside it.
-      treeHardened: () => {
-        if (!existsSync(treeMarker)) return false;
-        const sid = trustDeps.ownerSid(treeMarker);
-        return sid !== null && TRUSTED_OWNER_SIDS.has(sid);
-      },
+      // Fix run 5: a regular single-link file (a hard link to an admin-owned
+      // file reads as admin-owned), and no top-level entry a user owns.
+      treeHardened: () =>
+        treeMarkerTrusted(dataDir, TREE_HARDENED_MARKER, {
+          lstat: (p) => {
+            try {
+              return lstatSync(p);
+            } catch {
+              return null;
+            }
+          },
+          ownerSid: trustDeps.ownerSid,
+          readdir: (d) => readdirSync(d),
+        }),
       // Runs right after the walk, so nobody but the service can write here any
       // more — and still never through an existing entry: a link is refused, a
       // stale (untrusted) marker replaced, the new one created exclusively.

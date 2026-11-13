@@ -12,6 +12,8 @@ import {
   rmSync,
   existsSync,
   symlinkSync,
+  linkSync,
+  lstatSync,
   renameSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1001,6 +1003,67 @@ describe('CLI', () => {
           mockExecFileSync.mockClear();
           await runCommand(['service', 'reconfigure']).catch(() => undefined);
           expect(walks()).toBe(2);
+        });
+
+        // Fix run 5: a user who could write into the data dir before the
+        // lock-down hard-links an admin-owned file there as the marker.
+        it('walks when the marker is a hard link (its owner reads as Administrators)', async () => {
+          const dataDir = await emptyServiceDb();
+          packagedLayout(dataDir);
+          const adminFile = join(tmp, 'admin-owned.txt');
+          writeFileSync(adminFile, 'admin');
+          linkSync(adminFile, join(dataDir, '.syncvault-acl-v3-virtual'));
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', { account: 'LocalSystem' }),
+          );
+          mockExecFileSync.mockClear();
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+          expect(walks()).toBe(2);
+          // Replaced by our own single-link marker; the other file untouched.
+          expect(readFileSync(adminFile, 'utf8')).toBe('admin');
+          expect(lstatSync(join(dataDir, '.syncvault-acl-v3-virtual')).nlink).toBe(1);
+        });
+
+        it('walks when a top-level entry of the data dir belongs to a standard user', async () => {
+          const dataDir = await emptyServiceDb();
+          packagedLayout(dataDir);
+          writeFileSync(join(dataDir, '.syncvault-acl-v3-virtual'), 'ours');
+          const planted = join(dataDir, 'planted.txt');
+          writeFileSync(planted, 'x');
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              account: 'LocalSystem',
+              acl: (target) =>
+                target === planted ? 'OWNER S-1-5-21-1-2-3-1001\r\nPROTECTED False\r\n' : undefined,
+            }),
+          );
+          mockExecFileSync.mockClear();
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+          expect(walks()).toBe(2);
+        });
+
+        it('reads the marker only after the data dir was locked down', async () => {
+          const dataDir = await emptyServiceDb();
+          packagedLayout(dataDir);
+          const marker = join(dataDir, '.syncvault-acl-v3-virtual');
+          writeFileSync(marker, 'ours');
+          const order: string[] = [];
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              account: 'LocalSystem',
+              onPowerShell: (args) => {
+                if (args.some((a) => a.includes(`Set-Acl -LiteralPath '${dataDir}'`)))
+                  order.push('lockdown');
+              },
+              acl: (target) => {
+                if (target === marker) order.push('marker');
+                return undefined;
+              },
+            }),
+          );
+          mockExecFileSync.mockClear();
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+          expect(order.slice(0, 2)).toEqual(['lockdown', 'marker']);
         });
 
         it('walks again when the marker is owned by a standard user', async () => {

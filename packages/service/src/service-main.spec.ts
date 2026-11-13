@@ -187,6 +187,20 @@ describe('secureDataDir on Windows', () => {
     expect(marked).toBe(1);
   });
 
+  // Fix run 5: the marker is read AFTER the directory lock-down — before it,
+  // a user could still plant or hard-link one.
+  it('asks whether the tree is hardened only after the directory lock-down ran', () => {
+    const order: string[] = [];
+    runAll({
+      run: (file) => order.push(file.endsWith('powershell.exe') ? 'lockdown' : 'walk'),
+      treeHardened: () => {
+        order.push('marker');
+        return false;
+      },
+    });
+    expect(order).toEqual(['lockdown', 'marker', 'walk', 'walk']);
+  });
+
   it('skips the tree walk in an empty directory, where its glob matches nothing', () => {
     let marked = 0;
     const calls = runAll({ hasChildren: () => false, markTreeHardened: () => (marked += 1) });

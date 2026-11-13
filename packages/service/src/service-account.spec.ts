@@ -17,6 +17,7 @@ import {
   winswLogDir,
   withWinswLogpath,
   assessSubfolders,
+  treeMarkerTrusted,
 } from './service-account.js';
 import {
   parseSubfolderReport,
@@ -826,5 +827,91 @@ describe('unreachable protected subfolders (#93)', () => {
     expect(script).toContain('$env:SV_ACL_TARGET');
     expect(script).toContain('$n -gt 7');
     expect(script).not.toMatch(/icacls|Set-Acl/);
+  });
+});
+
+// Fix run 5 (R3 #64 follow-up): the marker that lets the re-own + reset walk
+// be skipped. A user who could write into the data dir before the lock-down
+// could hard-link an admin-owned file there under the marker's name — its
+// owner reads as Administrators — and keep their own entries in the tree.
+describe('treeMarkerTrusted (fix run 5)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const MARKER = '.syncvault-acl-v3-virtual';
+  const markerPath = `${DIR}\\${MARKER}`;
+  const USER = 'S-1-5-21-1-2-3-1001';
+  function deps(
+    over: {
+      marker?: { isFile: boolean; isSymbolicLink: boolean; nlink: number } | null;
+      owners?: Record<string, string | null>;
+      entries?: string[];
+    } = {},
+  ) {
+    const m =
+      over.marker === undefined ? { isFile: true, isSymbolicLink: false, nlink: 1 } : over.marker;
+    return {
+      lstat: (p: string) =>
+        p === markerPath && m !== null
+          ? { isFile: () => m.isFile, isSymbolicLink: () => m.isSymbolicLink, nlink: m.nlink }
+          : null,
+      ownerSid: (p: string) => {
+        const name = p.slice(DIR.length + 1);
+        return over.owners !== undefined && name in over.owners
+          ? (over.owners[name] ?? null)
+          : 'S-1-5-32-544';
+      },
+      readdir: () => over.entries ?? [MARKER, 'syncvault.db', 'logs'],
+    };
+  }
+
+  it('trusts a single-link, admin-owned regular file in an all-trusted top level', () => {
+    expect(treeMarkerTrusted(DIR, MARKER, deps())).toBe(true);
+  });
+
+  it('distrusts a hard-linked marker (nlink > 1)', () => {
+    expect(
+      treeMarkerTrusted(
+        DIR,
+        MARKER,
+        deps({ marker: { isFile: true, isSymbolicLink: false, nlink: 2 } }),
+      ),
+    ).toBe(false);
+  });
+
+  it('distrusts a link, a folder or a missing marker', () => {
+    for (const marker of [
+      { isFile: false, isSymbolicLink: true, nlink: 1 },
+      { isFile: false, isSymbolicLink: false, nlink: 1 },
+      null,
+    ]) {
+      expect(treeMarkerTrusted(DIR, MARKER, deps({ marker }))).toBe(false);
+    }
+  });
+
+  it('distrusts a marker a standard user owns', () => {
+    expect(treeMarkerTrusted(DIR, MARKER, deps({ owners: { [MARKER]: USER } }))).toBe(false);
+  });
+
+  it('distrusts it when a top-level entry belongs to a standard user, or its owner is unreadable', () => {
+    expect(
+      treeMarkerTrusted(
+        DIR,
+        MARKER,
+        deps({ owners: { 'planted.db': USER }, entries: [MARKER, 'planted.db'] }),
+      ),
+    ).toBe(false);
+    expect(treeMarkerTrusted(DIR, MARKER, deps({ owners: { logs: null } }))).toBe(false);
+  });
+
+  it('accepts entries the service account itself created', () => {
+    expect(
+      treeMarkerTrusted(
+        DIR,
+        MARKER,
+        deps({
+          owners: { 'syncvault.db-wal': serviceSid() },
+          entries: [MARKER, 'syncvault.db-wal'],
+        }),
+      ),
+    ).toBe(true);
   });
 });

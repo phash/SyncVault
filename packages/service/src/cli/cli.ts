@@ -64,6 +64,7 @@ import {
   winswLogDir,
   pointWinswLogs,
   vetFolderForGrant,
+  treeMarkerTrusted,
   vetDataDirAncestors,
   type DataDirVetOptions,
   VIRTUAL_TREE_RESET_MARKER,
@@ -2199,31 +2200,42 @@ async function reconfigureService(
     // TREE_HARDENED_MARKER says the tree was hardened for LocalSystem, not
     // reset to inherit the virtual account's grant.
     const marker = path.join(dataDir, VIRTUAL_TREE_RESET_MARKER);
-    const markerTrusted = ((): boolean => {
-      try {
-        if (lstatSync(marker).isSymbolicLink()) return false;
-      } catch {
-        return false;
-      }
-      const markerOwner = readOwnerSid(marker);
-      return markerOwner === 'S-1-5-18' || markerOwner === 'S-1-5-32-544';
-    })();
-    const dataDirHasChildren = readdirSync(dataDir).length > 0;
-    const lockPlan = planReconfigure({
+    // Lock-down first, walks after: planned without the marker, the plan is
+    // [lock-down, …walks]; the walks run only if the dir has entries then.
+    const [lockDown, ...walks] = planReconfigure({
       dataDir,
       folders: [],
-      dataDirHasChildren,
-      treeHardened: markerTrusted,
+      dataDirHasChildren: true,
+      treeHardened: false,
       sc,
       icacls: system32Binary('icacls.exe'),
       powershell: windowsPowerShell(),
     });
     try {
-      for (const cmd of lockPlan) {
+      if (lockDown !== undefined) {
         assertChainUnchanged();
-        await runPlanned(cmd);
+        await runPlanned(lockDown);
       }
+      // Fix run 5 (R3 #64 follow-up): the marker is judged only AFTER the
+      // lock-down, as a single-link regular file, with no top-level entry a
+      // standard user owns — else the full walk runs.
+      const markerTrusted = treeMarkerTrusted(dataDir, VIRTUAL_TREE_RESET_MARKER, {
+        lstat: (p) => {
+          try {
+            return lstatSync(p);
+          } catch {
+            return null;
+          }
+        },
+        ownerSid: readOwnerSid,
+        readdir: (d) => readdirSync(d),
+      });
+      const dataDirHasChildren = readdirSync(dataDir).length > 0;
       if (dataDirHasChildren && !markerTrusted) {
+        for (const cmd of walks) {
+          assertChainUnchanged();
+          await runPlanned(cmd);
+        }
         assertChainUnchanged();
         // Like service-main: never through an existing entry — a link is
         // refused, a stale (untrusted) marker replaced, ours created exclusively.
