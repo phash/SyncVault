@@ -236,8 +236,15 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
       // does not reply is refused; one already stored passed this check when
       // it was stored and must not block re-saving the list (every grant
       // sends the full list).
+      // Only the NEW roots are required (full timeout); stored ones go through
+      // the short optional probe and its negative cache — one sleeping NAS
+      // root must not make every one-click grant wait the full timeout.
       const previous = new Set(storedRoots());
-      const drives = await probePolicyDrives(app, parsed.data.roots);
+      const drives = await probePolicyDrives(
+        app,
+        parsed.data.roots.filter((root) => !previous.has(root)),
+        parsed.data.roots.filter((root) => previous.has(root)),
+      );
       const silentNew = parsed.data.roots.filter(
         (root) => onSilentDrive(drives, root) && !previous.has(root),
       );

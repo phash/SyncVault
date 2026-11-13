@@ -134,6 +134,27 @@ describe('routes ask the drives before the path policy (#0)', () => {
     });
   });
 
+  // Review of fix run 4: stored roots were probed as REQUIRED — the full
+  // route timeout and no negative cache — so one sleeping NAS root made every
+  // grant wait 5 s. Only the new roots are required; stored ones optional.
+  it('PUT probes only the new roots as required, the stored ones as optional', async () => {
+    storeRoots([silent]);
+    const seen: Array<{ required: string[]; optional: string[] }> = [];
+    const prober = silentBelow(silent);
+    app.syncEngine.usePolicyProber(async (paths, request) => {
+      seen.push({ required: [...paths], optional: [...(request?.optional ?? [])] });
+      return prober(paths, request);
+    });
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/allowed-roots',
+      payload: { roots: [silent, ok] },
+    });
+    expect(res.statusCode).toBe(204);
+    expect(seen.some((c) => c.required.includes(silent))).toBe(false);
+    expect(seen.some((c) => c.required.includes(ok))).toBe(true);
+  });
+
   describe('job saves', () => {
     const jobBody = (dest: string): Record<string, unknown> =>
       makeJobPayload({
