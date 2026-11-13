@@ -2,7 +2,7 @@
 // SyncVault — shared format helpers tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
   formatBytes,
   formatDate,
@@ -13,6 +13,10 @@ import {
 } from './format.js';
 
 describe('formatBytes', () => {
+  afterEach(() => {
+    document.documentElement.lang = '';
+  });
+
   it('returns "0 B" for zero', () => {
     expect(formatBytes(0)).toBe('0 B');
   });
@@ -22,16 +26,36 @@ describe('formatBytes', () => {
   });
 
   it('formats kilobytes with one decimal', () => {
-    expect(formatBytes(204800)).toBe('200.0 KB');
+    expect(formatBytes(204800)).toBe('200,0 KB');
   });
 
   it('formats megabytes with one decimal', () => {
-    expect(formatBytes(3145728)).toBe('3.0 MB');
+    expect(formatBytes(3145728)).toBe('3,0 MB');
   });
 
   it('caps at TB for very large values', () => {
     const result = formatBytes(1024 ** 5); // 1 PB worth of bytes
     expect(result.endsWith(' TB')).toBe(true);
+  });
+
+  // Review 2026-11-12 #121: "1.5 GB" in a German UI reads as grouped digits.
+  it('writes the decimal separator of the UI language', () => {
+    document.documentElement.lang = 'de';
+    expect(formatBytes(1610612736)).toBe('1,5 GB');
+    document.documentElement.lang = 'en';
+    expect(formatBytes(1610612736)).toBe('1.5 GB');
+    document.documentElement.lang = 'fr';
+    expect(formatBytes(1610612736)).toBe('1,5 GB');
+  });
+
+  it('falls back to German before the language is known', () => {
+    document.documentElement.lang = '';
+    expect(formatBytes(1610612736)).toBe('1,5 GB');
+  });
+
+  it('never groups digits', () => {
+    document.documentElement.lang = 'de';
+    expect(formatBytes(1023)).toBe('1023 B');
   });
 });
 
@@ -114,5 +138,22 @@ describe('formatRunDuration', () => {
   it('a negative or unknown span reads as a dash', () => {
     expect(formatRunDuration(-5)).toBe('\u2014');
     expect(formatRunDuration(Number.NaN)).toBe('\u2014');
+  });
+});
+
+// Review 2026-11-12 #121: RunSummary and UpdatePage had their own copies,
+// with "." decimals and no hour unit.
+describe('one formatter for sizes and run durations', () => {
+  it('no renderer file but format.ts defines formatBytes or formatDuration', async () => {
+    const { readdirSync, readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const root = path.resolve(__dirname, '..');
+    const offenders = readdirSync(root, { recursive: true, encoding: 'utf8' })
+      .filter((f) => /\.tsx?$/.test(f) && !/\.spec\.tsx?$/.test(f))
+      .filter((f) => path.resolve(root, f) !== path.resolve(__dirname, 'format.ts'))
+      .filter((f) =>
+        /function (formatBytes|formatDuration)\b/.test(readFileSync(path.join(root, f), 'utf8')),
+      );
+    expect(offenders).toEqual([]);
   });
 });

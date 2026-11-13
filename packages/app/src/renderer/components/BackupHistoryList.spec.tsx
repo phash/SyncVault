@@ -94,7 +94,7 @@ const rowsWithGbSize = [
     id: 'gb1',
     path: 'd:\\s\\sich_20260906.7z',
     kind: 'archive',
-    size: 5368709120, // 5 GiB exactly — formatBytes → "5.0 GB"
+    size: 5368709120, // 5 GiB exactly — formatBytes → "5,0 GB"
     createdAt: 300,
     exists: true,
   },
@@ -124,7 +124,7 @@ describe('BackupHistoryList', () => {
     // formatBytes rounds GB to ONE decimal place. A reintroduced local
     // `.toFixed(2)` formatter renders "5.00 GB" instead — a DIFFERENT
     // string, not a superset/substring of this one.
-    expect(row).toHaveTextContent('5.0 GB');
+    expect(row).toHaveTextContent('5,0 GB');
     expect(row).not.toHaveTextContent('5.00 GB');
     // Pinned against the shared helper's own output, not a hard-coded
     // locale-dependent literal — still fails if the component stops

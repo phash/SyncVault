@@ -56,12 +56,18 @@ describe('RunSummary', () => {
 
   it('formats bytes correctly', () => {
     render(<RunSummary summary={baseSummary} />);
-    expect(screen.getByText('50.0 MB')).toBeInTheDocument();
+    expect(screen.getByText('50,0 MB')).toBeInTheDocument();
   });
 
   it('formats duration correctly', () => {
     render(<RunSummary summary={baseSummary} />);
-    expect(screen.getByText('1m 0s')).toBeInTheDocument();
+    expect(screen.getByText('1 min')).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #121: a two-hour run read "125m 3s" — no hour unit.
+  it('gives a long run its hours', () => {
+    render(<RunSummary summary={{ ...baseSummary, durationMs: 7_503_000 }} />);
+    expect(screen.getByText('2 h 5 min')).toBeInTheDocument();
   });
 
   it('renders all summary labels', () => {

@@ -342,7 +342,7 @@ describe('WorkflowLiveStatus — transfer speed (card B)', () => {
         })}
       />,
     );
-    expect(container.textContent).toContain('liveCard.bytesOf(1.0 KB|4.0 KB)');
+    expect(container.textContent).toContain('liveCard.bytesOf(1,0 KB|4,0 KB)');
     expect(container.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
   });
 });

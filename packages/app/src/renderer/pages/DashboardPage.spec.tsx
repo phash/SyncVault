@@ -1113,7 +1113,7 @@ describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', ()
     // 610 MiB over the run's ~10 minutes: 1.0 MB/s. Timed from first-heard it
     // would read hundreds of MB/s — or nothing.
     await waitFor(() =>
-      expect(screen.getByTestId('running-job-avg-wf-1')).toHaveTextContent('1.0 MB/s'),
+      expect(screen.getByTestId('running-job-avg-wf-1')).toHaveTextContent('1,0 MB/s'),
     );
   });
 

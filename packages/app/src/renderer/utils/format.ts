@@ -98,13 +98,51 @@ export function formatTimeWithSeconds(ts: number | Date): string {
   return TIME_WITH_SECONDS_FORMAT.format(ts);
 }
 
+/** One size formatter per UI language and fraction width (construction is the cost). */
+const SIZE_FORMATS = new Map<string, Intl.NumberFormat>();
+
 /**
- * Human-readable byte count (e.g. `1.5 MB`). Whole numbers for bytes,
- * one decimal place for KB and up. Caps at TB.
+ * The UI language: bootstrap.tsx keeps `<html lang>` in step with i18next.
+ * Read from the document so this module needs no i18n import (many specs
+ * mock react-i18next). German — the default UI language — until it is set.
+ */
+function uiLanguage(): string {
+  const lang = typeof document === 'undefined' ? '' : document.documentElement.lang;
+  return lang === '' ? 'de' : lang;
+}
+
+function sizeFormat(language: string, digits: 0 | 1): Intl.NumberFormat {
+  const key = `${language}|${digits}`;
+  let format = SIZE_FORMATS.get(key);
+  if (!format) {
+    try {
+      format = new Intl.NumberFormat(language, {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+        useGrouping: false,
+      });
+    } catch {
+      format = new Intl.NumberFormat('de', {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+        useGrouping: false,
+      });
+    }
+    SIZE_FORMATS.set(key, format);
+  }
+  return format;
+}
+
+/**
+ * Human-readable byte count (e.g. `1,5 MB` in German, `1.5 MB` in English).
+ * Whole numbers for bytes, one decimal place for KB and up. Caps at TB.
+ * Review 2026-11-12 #121: the decimal separator follows the UI language —
+ * `toFixed` wrote "1.5 GB" in a German UI, which reads as grouped digits.
  */
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), BYTE_UNITS.length - 1);
   const unit = BYTE_UNITS[i] ?? 'B';
-  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${unit}`;
+  const digits = i === 0 ? 0 : 1;
+  return `${sizeFormat(uiLanguage(), digits).format(bytes / Math.pow(1024, i))} ${unit}`;
 }

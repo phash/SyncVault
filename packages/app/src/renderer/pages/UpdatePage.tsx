@@ -5,6 +5,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PROJECT_DOWNLOAD_URL, projectReleaseUrl } from '../../shared/project-links.js';
+import { formatBytes } from '../utils/format.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -63,12 +64,6 @@ function describeError(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function statusCardClass(status: UpdateStatus): string {
   switch (status.kind) {

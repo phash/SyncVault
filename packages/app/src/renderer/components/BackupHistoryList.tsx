@@ -16,7 +16,7 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 // UI-03: shared singleton formatters — previously duplicated locally in this
 // component (fix round 1, IMPORTANT 2). `formatBytes` is also the single
-// source of truth for the GB-rounding precision (.toFixed(1) at KB/MB/GB),
+// source of truth for the GB-rounding precision (one decimal at KB/MB/GB),
 // so this list and every other size display in the app (JobCard, LogsPage,
 // ...) never disagree about the same byte count.
 import { formatBytes, formatDate } from '../utils/format.js';

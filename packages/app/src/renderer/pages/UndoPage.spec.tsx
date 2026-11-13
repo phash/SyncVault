@@ -344,8 +344,8 @@ describe('UndoPage', () => {
 
     const totalSize = screen.getByTestId('undo-total-size');
     expect(totalSize).toBeInTheDocument();
-    // Total of 204800 + 3145728 + 512 = ~3.2 MB
-    expect(totalSize.textContent).toContain('3.');
+    // Total of 204800 + 3145728 + 512 = ~3,2 MB
+    expect(totalSize.textContent).toContain('3,');
   });
 
   it('should render auto-cleanup settings section', async () => {
@@ -455,9 +455,9 @@ describe('UndoPage', () => {
     await screen.findByRole('heading', { name: 'Wiederherstellen' });
 
     // 204800 bytes = 200.0 KB
-    expect(screen.getByText('200.0 KB')).toBeInTheDocument();
+    expect(screen.getByText('200,0 KB')).toBeInTheDocument();
     // 3145728 bytes = 3.0 MB
-    expect(screen.getByText('3.0 MB')).toBeInTheDocument();
+    expect(screen.getByText('3,0 MB')).toBeInTheDocument();
     // 512 bytes = 512 B
     expect(screen.getByText('512 B')).toBeInTheDocument();
   });
@@ -530,7 +530,7 @@ describe('UndoPage', () => {
     render(<UndoPage />, { wrapper: Wrapper });
     await screen.findByRole('heading', { name: 'Wiederherstellen' });
 
-    expect(screen.getByTestId('undo-total-size')).toHaveTextContent('5.0 GB');
+    expect(screen.getByTestId('undo-total-size')).toHaveTextContent('5,0 GB');
     expect(screen.getByTestId('undo-total-size')).toHaveTextContent('450');
     expect(screen.getByText('Seite 1 von 23')).toBeInTheDocument();
     expect(urls.at(-1)).toContain('limit=20');
