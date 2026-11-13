@@ -459,7 +459,10 @@ export function createPathPolicy(
     } catch {
       share = null;
     }
-    if (cache) driveShares.set(drive, share);
+    // Only a successful lookup is remembered: one failure (a NAS still
+    // waking up) would otherwise refuse every later path on the drive for
+    // the rest of the run.
+    if (cache && share !== null) driveShares.set(drive, share);
     return share;
   };
 

@@ -586,6 +586,31 @@ describe('createRunPathPolicy — one run, roots resolved once (#28)', () => {
     ).toThrow();
   });
 
+  // A drive lookup that fails once (a NAS still waking up) must not turn
+  // every later file of the run into "resolves to a network share".
+  it('asks a drive again after a failed lookup instead of remembering the failure', () => {
+    const run = counting({ 'M:': NAS });
+    let failDrive = true;
+    const host: PathPolicyHost = {
+      ...run.host,
+      realpath: (p): string => {
+        if (failDrive && /^M:\\?$/i.test(p)) {
+          failDrive = false;
+          throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        }
+        return run.host.realpath(p);
+      },
+    };
+    const policy = createRunPathPolicy(host);
+    const opts = { allowedRoots: ROOTS, root: 'M:\\dst' };
+    try {
+      policy.resolveSafeWritePath(target(1), opts);
+    } catch {
+      // The hiccup itself may fail this one file.
+    }
+    expect(policy.resolveSafeWritePath(target(2), opts)).toBe(target(2));
+  });
+
   it('still refuses a link at the leaf and a parent link onto a share', () => {
     const run = counting({ 'M:\\dst\\sub\\f1.txt': 'C:\\Windows\\x', 'M:': NAS });
     const policy = createRunPathPolicy(run.host);
