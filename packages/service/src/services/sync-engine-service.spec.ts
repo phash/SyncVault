@@ -1227,6 +1227,17 @@ describe('SyncEngineService', () => {
       expect(messages).toContain('Step 2/2 started: backup (zip)');
       expect(messages.some((m) => m.startsWith('Step 2/2 finished: backup (zip)'))).toBe(true);
       expect(messages.some((m) => m.startsWith('Created backup:'))).toBe(true);
+
+      // #58: the step and end lines are stored with a code and their values,
+      // so the run log can tell them in the user's language.
+      const coded = repos.logs
+        .findByRunId(runId, { limit: 200, offset: 0 })
+        .filter((l) => l.code === 'WF_STEP_STARTED' || l.code === 'WF_RUN_FINISHED');
+      expect(coded.map((l) => l.params)).toEqual([
+        { position: 1, total: 2, type: 'source' },
+        { position: 2, total: 2, type: 'backup', packed: true, format: 'zip' },
+        { status: 'success', filesScanned: 2, filesCopied: 2, bytes: size },
+      ]);
     });
 
     it('stores the source bytes the Sicherung packed as throughputBytes', async () => {

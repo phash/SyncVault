@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import type { LogEntry, LogLevel } from '../../models/types.js';
+import type { LogEntry, LogLevel, LogParams } from '../../models/types.js';
 
 interface LogRow {
   id: number;
@@ -10,6 +10,30 @@ interface LogRow {
   timestamp: number;
   /** V13 (#53). */
   code: string | null;
+  /** V17 (#58): JSON object of flat values. */
+  params: string | null;
+}
+
+/** #58: a stored params value, or null when it is missing or not flat. */
+function parseParams(raw: string | null): LogParams | null {
+  if (raw === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, v] of Object.entries(value)) {
+    if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') return null;
+    out[key] = v;
+  }
+  return out;
+}
+
+function serializeParams(params: LogParams | null | undefined): string | null {
+  return params === undefined || params === null ? null : JSON.stringify(params);
 }
 
 /**
@@ -29,6 +53,7 @@ function rowToLogEntry(row: LogRow): LogEntry {
     filePath: row.file_path,
     timestamp: row.timestamp,
     code: row.code ?? null,
+    params: parseParams(row.params ?? null),
   };
 }
 
@@ -96,24 +121,33 @@ export class LogRepository {
     const result = this.db
       .prepare(
         `
-      INSERT INTO logs (run_id, level, message, file_path, timestamp, code)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO logs (run_id, level, message, file_path, timestamp, code, params)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
       )
-      .run(data.runId, data.level, data.message, data.filePath, data.timestamp, data.code ?? null);
+      .run(
+        data.runId,
+        data.level,
+        data.message,
+        data.filePath,
+        data.timestamp,
+        data.code ?? null,
+        serializeParams(data.params),
+      );
 
     const id = Number(result.lastInsertRowid);
     return {
       id,
       ...data,
       code: data.code ?? null,
+      params: data.params ?? null,
     };
   }
 
   createMany(entries: Omit<LogEntry, 'id'>[]): void {
     const insert = this.db.prepare(`
-      INSERT INTO logs (run_id, level, message, file_path, timestamp, code)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO logs (run_id, level, message, file_path, timestamp, code, params)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
 
     this.db.transaction(() => {
@@ -125,6 +159,7 @@ export class LogRepository {
           entry.filePath,
           entry.timestamp,
           entry.code ?? null,
+          serializeParams(entry.params),
         );
       }
     })();

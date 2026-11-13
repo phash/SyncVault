@@ -297,7 +297,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-export const LATEST_SCHEMA_VERSION = 16;
+export const LATEST_SCHEMA_VERSION = 17;
 
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
@@ -507,6 +507,16 @@ function migrateInTransaction(db: Database.Database): void {
         ).run(Date.now());
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(16);
+    }
+
+    // Version 17 (review 2026-11-12 #58): the values of a coded log line
+    // (JSON object), so the run log can tell "Schritt 2/3 fertig" in the
+    // user's language. The English message stays as it was.
+    if (currentVersion < 17) {
+      if (hasTable(db, 'logs') && !hasColumn(db, 'logs', 'params')) {
+        db.exec('ALTER TABLE logs ADD COLUMN params TEXT');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(17);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a

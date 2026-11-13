@@ -95,6 +95,9 @@ describe('WorkflowRunLog', () => {
         message: 'Step 2/3 started: backup (7z)',
         filePath: null,
         timestamp: 1000,
+        // #58: told in the user's language from these.
+        code: 'WF_STEP_STARTED',
+        params: { position: 2, total: 3, type: 'backup', packed: true, format: '7z' },
       },
       {
         runId: 'run-1',
@@ -102,6 +105,15 @@ describe('WorkflowRunLog', () => {
         message: 'Step 2/3 finished: backup (7z) (1.5 s)',
         filePath: null,
         timestamp: 1000,
+        code: 'WF_STEP_FINISHED',
+        params: {
+          position: 2,
+          total: 3,
+          type: 'backup',
+          packed: true,
+          format: '7z',
+          durationMs: 1500,
+        },
       },
     ]);
   });
@@ -205,6 +217,21 @@ describe('WorkflowRunLog', () => {
     });
     log.flush();
     expect(rows()[0]?.message).toBe('Step ?/3 started: ghost');
+    expect(rows()[0]?.params).toEqual({ position: '?', total: 3, type: 'copy' });
+  });
+
+  // #58: the run's own lines carry a code and values too.
+  it('writes a coded line of the run itself with its values', () => {
+    const { log, rows } = makeLog();
+    log.info('Workflow finished: success', 'WF_RUN_FINISHED', { status: 'success', bytes: 42 });
+    log.info('plain line');
+    log.flush();
+    expect(rows()[0]).toMatchObject({
+      code: 'WF_RUN_FINISHED',
+      params: { status: 'success', bytes: 42 },
+    });
+    expect(rows()[1]).not.toHaveProperty('code');
+    expect(rows()[1]).not.toHaveProperty('params');
   });
 });
 

@@ -17,6 +17,7 @@
 import { LogLevel } from '@syncvault/core';
 import type {
   LogEntry,
+  LogParams,
   StepCompletedEvent,
   StepLogEvent,
   StepStartedEvent,
@@ -52,6 +53,17 @@ export function describeStep(step: Pick<WorkflowStep, 'type' | 'config'>): strin
   const format = step.config['format'];
   return `backup (${typeof format === 'string' ? format : '7z'})`;
 }
+
+/**
+ * Review 2026-11-12 #58: codes of the run log's own info lines. The English
+ * message stays (file log, CSV, specs); the renderer tells the line in the
+ * user's language from the code and its params.
+ */
+export const RUN_LOG_LINE_CODES = {
+  stepStarted: 'WF_STEP_STARTED',
+  stepFinished: 'WF_STEP_FINISHED',
+  runFinished: 'WF_RUN_FINISHED',
+} as const;
 
 function formatDuration(ms: number): string {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
@@ -108,8 +120,8 @@ export class WorkflowRunLog {
   }
 
   /** A line of the run itself (start, end), not of a step. */
-  info(message: string): void {
-    this.push(LogLevel.Info, message, this.now());
+  info(message: string, code?: string, params?: LogParams): void {
+    this.push(LogLevel.Info, message, this.now(), code, params);
   }
 
   stepStarted(event: StepStartedEvent): void {
@@ -117,6 +129,8 @@ export class WorkflowRunLog {
       LogLevel.Info,
       `Step ${this.position(event.stepId)} started: ${this.label(event.stepId)}`,
       this.now(),
+      RUN_LOG_LINE_CODES.stepStarted,
+      this.stepParams(event.stepId, event.stepType),
     );
   }
 
@@ -151,6 +165,8 @@ export class WorkflowRunLog {
         LogLevel.Info,
         `${where} finished: ${what} (${formatDuration(event.durationMs)})`,
         this.now(),
+        RUN_LOG_LINE_CODES.stepFinished,
+        { ...this.stepParams(event.stepId, event.stepId), durationMs: event.durationMs },
       );
     } else {
       const error = event.error ?? 'unknown error';
@@ -185,7 +201,13 @@ export class WorkflowRunLog {
     }
   }
 
-  private push(level: LogLevel, message: string, timestamp: number, code?: string): void {
+  private push(
+    level: LogLevel,
+    message: string,
+    timestamp: number,
+    code?: string,
+    params?: LogParams,
+  ): void {
     this.buffer.push({
       runId: this.options.runId,
       level,
@@ -194,6 +216,7 @@ export class WorkflowRunLog {
       timestamp,
       // Only when there is one: a row without a code is stored as NULL.
       ...(code === undefined ? {} : { code }),
+      ...(params === undefined ? {} : { params }),
     });
     if (this.buffer.length >= this.batchSize) this.flush();
   }
@@ -202,6 +225,31 @@ export class WorkflowRunLog {
     const steps = this.options.workflow.steps;
     const index = steps.findIndex((s) => s.id === stepId);
     return `${index < 0 ? '?' : String(index + 1)}/${steps.length}`;
+  }
+
+  /**
+   * #58: what the renderer needs to name the step in words — its position
+   * ('?' when unknown), the step count, its type and, for a backup, packed
+   * and format as the executor reads them.
+   */
+  private stepParams(
+    stepId: string,
+    fallbackType: string,
+  ): Record<string, string | number | boolean> {
+    const steps = this.options.workflow.steps;
+    const index = steps.findIndex((s) => s.id === stepId);
+    const step = steps[index];
+    const params: Record<string, string | number | boolean> = {
+      position: index < 0 ? '?' : index + 1,
+      total: steps.length,
+      type: step?.type ?? fallbackType,
+    };
+    if (step?.type === 'backup') {
+      params['packed'] = step.config['packed'] !== false;
+      const format = step.config['format'];
+      if (params['packed'] === true) params['format'] = typeof format === 'string' ? format : '7z';
+    }
+    return params;
   }
 
   private label(stepId: string): string {

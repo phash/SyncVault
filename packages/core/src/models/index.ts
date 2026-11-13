@@ -24,6 +24,7 @@ export type {
   RunKind,
   RunOwner,
   LogEntry,
+  LogParams,
   UndoItem,
   UndoListItem,
   UndoFilter,

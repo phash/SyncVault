@@ -81,7 +81,7 @@ import {
 } from '../backup-staging-root.js';
 import { ProgressThrottle, bigFileUrgency } from '../progress-throttle.js';
 import { JobStateError, JobStateErrorCode } from './job-state-error.js';
-import { WorkflowRunLog } from './workflow-run-log.js';
+import { RUN_LOG_LINE_CODES, WorkflowRunLog } from './workflow-run-log.js';
 import { LiveLogLimiter } from './live-log-limiter.js';
 import { classifyDestinationRoot } from './destination-root.js';
 import { RUN_ID_PATTERN, isStrictlyInside, locateUndoBackup } from './undo-trash-path.js';
@@ -2017,9 +2017,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     summary: RunSummaryEvent | undefined,
     executionError: string | undefined,
   ): void {
+    const filesScanned = summary?.filesScanned ?? 0;
+    const filesCopied = summary?.filesCopied ?? 0;
+    const bytes = summary?.bytesTransferred ?? 0;
+    // #58: the values beside the English line, for the user's language.
     runLog.info(
-      `Workflow finished: ${status} — ${summary?.filesScanned ?? 0} file(s) found, ` +
-        `${summary?.filesCopied ?? 0} written, ${summary?.bytesTransferred ?? 0} byte(s)`,
+      `Workflow finished: ${status} — ${filesScanned} file(s) found, ` +
+        `${filesCopied} written, ${bytes} byte(s)`,
+      RUN_LOG_LINE_CODES.runFinished,
+      { status, filesScanned, filesCopied, bytes },
     );
     runLog.flush();
     try {

@@ -232,7 +232,15 @@ export interface LogEntry {
    * (`StepLogEvent.code`), null when it has none. Optional on input.
    */
   code?: string | null;
+  /**
+   * Review 2026-11-12 #58: the values the coded line is told with in the
+   * user's language (step position, step type, counts). Null when none.
+   */
+  params?: LogParams | null;
 }
+
+/** #58: flat values only — what a translation interpolates. */
+export type LogParams = Readonly<Record<string, string | number | boolean>>;
 
 // ── Undo Item ──────────────────────────────────────────────────────────────
 
