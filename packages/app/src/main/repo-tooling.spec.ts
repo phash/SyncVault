@@ -2013,3 +2013,185 @@ describe('scripts/ci/lib.sh run_step_fatal', () => {
     expect(String(passed.stdout)).toContain('reached');
   });
 });
+
+// ---------------------------------------------------------------------------
+// scripts/ci/check-npm-audit.mjs — the shipped tree blocks from MODERATE up
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #40: a moderate minimatch DoS and a basic-ftp process
+// crash sat in the shipped tree while the gate printed green, because it only
+// ever blocked HIGH/CRITICAL.
+describe('scripts/ci/check-npm-audit.mjs', () => {
+  const load = () => import('../../../../scripts/ci/check-npm-audit.mjs');
+  const moderate = {
+    vulnerabilities: {
+      minimatch: {
+        severity: 'moderate',
+        via: [
+          {
+            severity: 'moderate',
+            title: 'globparts amplification',
+            url: 'https://github.com/advisories/GHSA-g3hv-75wg-m249',
+          },
+        ],
+      },
+    },
+  };
+
+  it('blocks a moderate advisory in the shipped tree', async () => {
+    const { evaluateAudit, BLOCKING_SHIPPED, SHIPPED_ALLOWLIST } = await load();
+    const result = evaluateAudit(moderate, {
+      blocking: BLOCKING_SHIPPED,
+      allowlist: SHIPPED_ALLOWLIST,
+    });
+    expect(result.offending.map((o) => o.id)).toEqual(['GHSA-g3hv-75wg-m249']);
+  });
+
+  it('accepts it once allowlisted, and the full-tree audit still ignores moderates', async () => {
+    const { evaluateAudit, BLOCKING_SHIPPED, BLOCKING_ALL } = await load();
+    const listed = evaluateAudit(moderate, {
+      blocking: BLOCKING_SHIPPED,
+      allowlist: new Map([['GHSA-g3hv-75wg-m249', 'unreachable']]),
+    });
+    expect(listed.offending).toEqual([]);
+    expect([...listed.accepted]).toEqual(['GHSA-g3hv-75wg-m249']);
+    const full = evaluateAudit(moderate, { blocking: BLOCKING_ALL, allowlist: new Map() });
+    expect(full.offending).toEqual([]);
+  });
+
+  it('runs the shipped audit with --omit=dev', () => {
+    const src = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'check-npm-audit.mjs'), 'utf8');
+    expect(src).toContain("runAudit(['--omit=dev'])");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// copy-workspace-deps.mjs — the packaged minimatch is the one core resolves
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #141: the override copy was taken from glob/ or
+// app-builder-lib/ by major version, so a core bump (e.g. minimatch ^11 for an
+// advisory) was tested in dev but the installer shipped whatever glob carried
+// — and a missing copy was only a warning.
+describe('workspace-overrides.mjs', () => {
+  const load = () => import('../../scripts/workspace-overrides.mjs');
+
+  function pkg(dir: string, body: Record<string, unknown>): void {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify(body));
+  }
+
+  function fixture(coreRange: string, coreNested: string | undefined): string {
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-overrides-'));
+    pkg(path.join(root, 'node_modules', 'minimatch'), {
+      name: 'minimatch',
+      version: '3.1.5',
+      dependencies: { 'brace-expansion': '^1.1.7' },
+    });
+    pkg(path.join(root, 'node_modules', 'brace-expansion'), {
+      name: 'brace-expansion',
+      version: '1.1.12',
+    });
+    pkg(path.join(root, 'node_modules', 'glob', 'node_modules', 'minimatch'), {
+      name: 'minimatch',
+      version: '10.2.5',
+    });
+    pkg(path.join(root, 'node_modules', 'balanced-match'), {
+      name: 'balanced-match',
+      version: '4.0.4',
+    });
+    pkg(path.join(root, 'packages', 'core'), {
+      name: '@syncvault/core',
+      dependencies: { minimatch: coreRange },
+    });
+    if (coreNested) {
+      pkg(path.join(root, 'packages', 'core', 'node_modules', 'minimatch'), {
+        name: 'minimatch',
+        version: coreNested,
+        dependencies: { 'brace-expansion': '^5.0.0' },
+      });
+      pkg(path.join(root, 'packages', 'core', 'node_modules', 'brace-expansion'), {
+        name: 'brace-expansion',
+        version: '5.0.12',
+        dependencies: { 'balanced-match': '^4.0.2' },
+      });
+    }
+    return root;
+  }
+
+  it('copies core’s own minimatch and its nested dependencies, not glob’s', async () => {
+    const { resolveWorkspaceOverrides } = await load();
+    const root = fixture('^11.0.0', '11.0.8');
+    try {
+      const plan = resolveWorkspaceOverrides({
+        rootDir: root,
+        workspaceDir: path.join(root, 'packages', 'core'),
+        names: ['minimatch'],
+      });
+      expect(plan.map((p) => `${p.name}@${p.version}`)).toEqual([
+        'minimatch@11.0.8',
+        'brace-expansion@5.0.12',
+      ]);
+      expect(plan[0]?.dir).toBe(path.join(root, 'packages', 'core', 'node_modules', 'minimatch'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a resolved copy outside core’s declared range instead of warning', async () => {
+    const { resolveWorkspaceOverrides } = await load();
+    const root = fixture('^10.3.0', undefined);
+    try {
+      expect(() =>
+        resolveWorkspaceOverrides({
+          rootDir: root,
+          workspaceDir: path.join(root, 'packages', 'core'),
+          names: ['minimatch'],
+        }),
+      ).toThrow(/minimatch@3\.1\.5.*\^10\.3\.0/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses when the dependency cannot be found at all', async () => {
+    const { resolveWorkspaceOverrides } = await load();
+    const root = fixture('^11.0.0', undefined);
+    rmSync(path.join(root, 'node_modules', 'minimatch'), { recursive: true });
+    try {
+      expect(() =>
+        resolveWorkspaceOverrides({
+          rootDir: root,
+          workspaceDir: path.join(root, 'packages', 'core'),
+          names: ['minimatch'],
+        }),
+      ).toThrow(/minimatch.*not found/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the real tree to the minimatch core itself uses', async () => {
+    const { resolveWorkspaceOverrides } = await load();
+    const coreDir = path.join(REPO_ROOT, 'packages', 'core');
+    const plan = resolveWorkspaceOverrides({
+      rootDir: REPO_ROOT,
+      workspaceDir: coreDir,
+      names: ['minimatch'],
+    });
+    const requireFromCore = createRequire(path.join(coreDir, 'package.json'));
+    // Test-only cast: minimatch's own package.json.
+    const used = (
+      JSON.parse(readFileSync(requireFromCore.resolve('minimatch/package.json'), 'utf8')) as {
+        version: string;
+      }
+    ).version;
+    const minimatch = plan.find((p) => p.name === 'minimatch');
+    expect(minimatch?.version ?? 'hoisted').toBe(minimatch ? used : 'hoisted');
+  });
+
+  it('is what copy-workspace-deps.mjs uses, with no glob/app-builder-lib search left', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toContain("from './workspace-overrides.mjs'");
+    expect(src).not.toContain("'app-builder-lib', 'node_modules'");
+    expect(src).not.toContain('console.warn(`  ⚠ Could not find');
+  });
+});

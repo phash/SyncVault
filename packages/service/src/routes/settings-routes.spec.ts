@@ -261,6 +261,31 @@ describe('Settings Routes', () => {
       expect(res.statusCode).toBe(400);
     });
 
+    // Review 2026-11-12 #40: basic-ftp below 6.2.4 throws an UNCAUGHT
+    // exception for a CR/LF in the password, which ends the whole process.
+    // Refused before any connection is opened, and the server stays up.
+    it.each([
+      ['password', { password: 'a\r\nb' }],
+      ['username', { username: 'u\nUSER root' }],
+      ['host', { host: 'h\r.example' }],
+    ])('refuses a CR/LF in the %s with 400 and stays alive', async (_field, override) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/test-ftp',
+        payload: {
+          host: '127.0.0.1',
+          port: 19999,
+          username: 'test',
+          password: 'test',
+          secure: false,
+          ...override,
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      const health = await app.inject({ method: 'GET', url: '/health' });
+      expect(health.statusCode).toBe(200);
+    });
+
     it('should report connection failure for unreachable host', async () => {
       const res = await app.inject({
         method: 'POST',

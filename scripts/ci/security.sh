@@ -3,8 +3,9 @@
 # SyncVault — local security scanners (mirrors .github/workflows/security.yml)
 # ---------------------------------------------------------------------------
 # Three layers, matching the remote Security workflow:
-#   1. npm audit (HIGH+) via check-npm-audit.mjs (BLOCKING on HIGH/CRITICAL,
-#      minus a documented dev-only advisory allowlist — see that script)
+#   1. npm audit via check-npm-audit.mjs: BLOCKING on HIGH/CRITICAL in the
+#      full tree (minus a documented dev-only allowlist) and on MODERATE+ in
+#      the shipped tree (--omit=dev) — see that script
 #   2. Semgrep auto ruleset            (optional — skipped if not installed)
 #   3. eslint-plugin-security          (runs via `npx eslint .`, non-blocking)
 #
@@ -33,9 +34,9 @@ info "npm $(npm --version)"
 # 1. npm audit — blocking on HIGH/CRITICAL
 # ─────────────────────────────────────────────────────────────────────────
 # Full dev+prod audit, blocking on HIGH/CRITICAL, minus an explicit, justified
-# allowlist of dev-only / upstream-unfixable advisories. New or non-allowlisted
-# HIGH/CRITICAL still fail the gate. See scripts/ci/check-npm-audit.mjs.
-run_step "npm audit (HIGH+, allowlisted)" node scripts/ci/check-npm-audit.mjs
+# allowlist of dev-only / upstream-unfixable advisories; plus the shipped tree
+# (--omit=dev), blocking from MODERATE up. See scripts/ci/check-npm-audit.mjs.
+run_step "npm audit (HIGH+ all, MODERATE+ shipped)" node scripts/ci/check-npm-audit.mjs
 
 # ─────────────────────────────────────────────────────────────────────────
 # 2. Semgrep — optional, non-blocking unless SECURITY_STRICT=1

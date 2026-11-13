@@ -22,11 +22,16 @@ import { isForbiddenForGenericPut, redactSettings } from '../settings-keys.js';
 
 const UpdateSettingsBodySchema = z.record(z.string(), z.string());
 
+// Review 2026-11-12 #40: a CR/LF would end the FTP command and start a new
+// one, and basic-ftp before 6.2.4 threw an uncaught exception on it.
+const noLineBreak = (s: string): boolean => !/[\r\n]/.test(s);
+const LINE_BREAK = { error: 'Line breaks are not allowed' };
+
 const TestFtpBodySchema = z.object({
-  host: z.string().min(1),
+  host: z.string().min(1).refine(noLineBreak, LINE_BREAK),
   port: z.number().int().positive(),
-  username: z.string().min(1),
-  password: z.string(),
+  username: z.string().min(1).refine(noLineBreak, LINE_BREAK),
+  password: z.string().refine(noLineBreak, LINE_BREAK),
   secure: z.boolean().default(false),
 });
 

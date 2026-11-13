@@ -18,11 +18,11 @@
     "dev": "tsc -p tsconfig.build.json --watch"
   },
   "dependencies": {
-    "basic-ftp": "^6.2.1",
+    "basic-ftp": "^6.2.6",
     "better-sqlite3": "^12.6.2",
     "chokidar": "^5.0.0",
     "exifreader": "^4.46.0",
-    "minimatch": "^10.2.4",
+    "minimatch": "^11.0.8",
     "node-cron": "^4.5.0",
     "safe-regex2": "^5.1.0",
     "ws": "^8.19.0",

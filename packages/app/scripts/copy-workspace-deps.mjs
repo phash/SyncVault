@@ -7,13 +7,14 @@
 // physical copies of dist/ + package.json so electron-builder packs them.
 //
 // It also copies dependencies that have version conflicts with the hoisted
-// versions (e.g. minimatch v10 vs hoisted v3).
+// versions (e.g. core's minimatch vs the hoisted v3).
 // ---------------------------------------------------------------------------
 
 import { cpSync, mkdirSync, rmSync, lstatSync, existsSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { rebuildAll } from './native-modules.mjs';
+import { resolveWorkspaceOverrides } from './workspace-overrides.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = join(__dirname, '..');
@@ -25,13 +26,11 @@ const WORKSPACE_PACKAGES = [
   { name: 'service', src: join(APP_DIR, '..', 'service') },
 ];
 
-// Dependencies where the hoisted version is incompatible with what our
-// workspace packages need. Copy the correct version from wherever it exists.
-const OVERRIDE_DEPS = [
-  { name: 'minimatch', requiredMajor: 10 },
-  { name: 'brace-expansion', requiredMajor: 2 },
-  { name: 'balanced-match', requiredMajor: 4 },
-];
+// Dependencies of @syncvault/core whose hoisted root copy is the wrong
+// version (minimatch 3 at the root, core needs a newer major). The copy is
+// the one Node resolves from packages/core, checked against core's range, plus
+// its own nested dependencies (workspace-overrides.mjs, review #141).
+const OVERRIDE_DEPS = ['minimatch'];
 
 const scopeDir = join(LOCAL_NM, '@syncvault');
 mkdirSync(scopeDir, { recursive: true });
@@ -57,48 +56,30 @@ for (const pkg of WORKSPACE_PACKAGES) {
 }
 
 // --- Fix version-conflicting dependencies ---
-for (const dep of OVERRIDE_DEPS) {
+// A missing or out-of-range copy throws: the installer must never carry a
+// version core was not tested with (review #141).
+let overrides;
+try {
+  overrides = resolveWorkspaceOverrides({
+    rootDir: ROOT_DIR,
+    workspaceDir: join(APP_DIR, '..', 'core'),
+    names: OVERRIDE_DEPS,
+    onHoisted: (name, version) => {
+      // A local copy from an earlier build would shadow the right hoisted one.
+      rmSync(join(LOCAL_NM, name), { recursive: true, force: true });
+      console.log(`  ✓ ${name}@${version} already correct (hoisted)`);
+    },
+  });
+} catch (err) {
+  console.error(`  ✗ ${err.message} — stopping the build.`);
+  process.exit(1);
+}
+for (const dep of overrides) {
   const localDest = join(LOCAL_NM, dep.name);
-
-  // Check if hoisted version is correct
-  const hoistedPkg = join(ROOT_DIR, 'node_modules', dep.name, 'package.json');
-  if (existsSync(hoistedPkg)) {
-    const hoistedVersion = JSON.parse(readFileSync(hoistedPkg, 'utf8')).version;
-    const major = parseInt(hoistedVersion.split('.')[0], 10);
-    if (major >= dep.requiredMajor) {
-      console.log(`  ✓ ${dep.name}@${hoistedVersion} already correct (hoisted)`);
-      continue;
-    }
-  }
-
-  // Find the correct version somewhere in node_modules
-  const searchDirs = [
-    join(ROOT_DIR, 'node_modules', 'glob', 'node_modules', dep.name),
-    join(ROOT_DIR, 'node_modules', 'app-builder-lib', 'node_modules', dep.name),
-  ];
-
-  let found = false;
-  for (const src of searchDirs) {
-    if (!existsSync(src)) continue;
-    const srcPkg = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8'));
-    const major = parseInt(srcPkg.version.split('.')[0], 10);
-    if (major >= dep.requiredMajor) {
-      // Remove old and copy correct version
-      if (existsSync(localDest)) {
-        rmSync(localDest, { recursive: true, force: true });
-      }
-      cpSync(src, localDest, { recursive: true });
-      console.log(
-        `  ✓ ${dep.name}@${srcPkg.version} → app/node_modules/${dep.name}/ (override v${major})`,
-      );
-      found = true;
-      break;
-    }
-  }
-
-  if (!found) {
-    console.warn(`  ⚠ Could not find ${dep.name} >= v${dep.requiredMajor}`);
-  }
+  rmSync(localDest, { recursive: true, force: true });
+  mkdirSync(dirname(localDest), { recursive: true });
+  cpSync(dep.dir, localDest, { recursive: true });
+  console.log(`  ✓ ${dep.name}@${dep.version} → app/node_modules/${dep.name}/ (as core resolves it)`);
 }
 
 // --- Copy native modules that need @electron/rebuild ---
