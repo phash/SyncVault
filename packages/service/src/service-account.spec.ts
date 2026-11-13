@@ -574,6 +574,29 @@ describe('unreachable protected subfolders (#93)', () => {
     expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([]);
   });
 
+  // Follow-up of #93: icacls (R) is FileSystemRights.Read = 0x120089 — no
+  // Traverse/Execute (0x20). The service lists and reads such a folder
+  // (bypass-traverse privilege), so it must not block the switch.
+  it('an icacls (R) entry without Traverse counts as read access', () => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\Lohn')}`,
+      `ACE S-1-5-32-545 Allow ${0x120089} 0 3`,
+      'DONE',
+    ].join('\n');
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([]);
+  });
+
+  it('read attributes alone (no ReadData/ListDirectory) is not read access', () => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\Lohn')}`,
+      `ACE S-1-5-32-545 Allow ${0x100080} 0 3`,
+      'DONE',
+    ].join('\n');
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([
+      'C:\\data\\Lohn',
+    ]);
+  });
+
   it('an inherit-only or a deny entry does not count as access', () => {
     const out = [
       `PROTECTED ${b64('C:\\data\\A')}`,

@@ -2189,7 +2189,8 @@ async function reconfigureService(
       console.error(
         chalk.gray(
           '    Give the service account read access there if it should be backed up ' +
-            `(icacls "<folder>" /grant "*${serviceSid()}:(OI)(CI)M" /L), or exclude it from the job.`,
+            `(icacls "<folder>" /grant "*${serviceSid()}:(OI)(CI)RX" /L; Modify (M) only for ` +
+            "a folder inside a job's destination), or exclude it from the job.",
         ),
       );
     }

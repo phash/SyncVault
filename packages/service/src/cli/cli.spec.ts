@@ -738,6 +738,10 @@ describe('CLI', () => {
           await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
           expect(mockExit).toHaveBeenCalledWith(3);
           expect(consoleErrors.join('\n')).toContain('D:\\praxisdaten\\Lohn');
+          // Follow-up of #93: "read access" is granted as RX — a Modify grant
+          // would widen a deliberately restricted folder to write access.
+          expect(consoleErrors.join('\n')).toContain(`*${SID}:(OI)(CI)RX" /L`);
+          expect(consoleErrors.join('\n')).not.toContain(`*${SID}:(OI)(CI)M" /L`);
           const switched = mockExecFileSync.mock.calls.some(
             ([, args]) => Array.isArray(args) && args.includes('obj='),
           );

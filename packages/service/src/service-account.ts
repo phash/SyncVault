@@ -219,12 +219,15 @@ const VIRTUAL_ACCOUNT_GROUP_SIDS: readonly string[] = [
 
 /** ReadData/ListDirectory — the least a scan of the folder needs. */
 const LIST_DIRECTORY = 0x1;
+/** ReadAttributes — the scan stats every entry. */
+const READ_ATTRIBUTES = 0x80;
 /**
- * The data bits of FileSystemRights.ReadAndExecute (list, read extended
- * attributes, traverse, read attributes) — without SYNCHRONIZE / READ_CONTROL,
- * which a reported mask may or may not carry.
+ * What a scan needs: list the folder and read attributes. Traverse/Execute
+ * (0x20) is NOT required — the service account holds the bypass-traverse
+ * privilege, and icacls (R) (FileSystemRights.Read, 0x120089) has no 0x20
+ * (follow-up of #93: such a folder was reported unreachable).
  */
-const READ_EXECUTE = 0xa9;
+const READ_FOR_SCAN = LIST_DIRECTORY | READ_ATTRIBUTES;
 const GENERIC_READ = 0x80000000;
 const GENERIC_ALL_RIGHTS = 0x10000000;
 
@@ -234,7 +237,7 @@ function grantsRead(ace: AclReport['aces'][number]): boolean {
   return (
     (rights & GENERIC_ALL_RIGHTS) !== 0 ||
     (rights & GENERIC_READ) !== 0 ||
-    (rights & READ_EXECUTE) === READ_EXECUTE
+    (rights & READ_FOR_SCAN) === READ_FOR_SCAN
   );
 }
 
