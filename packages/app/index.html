@@ -4,18 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!--
-      SEC-M2: The PROD effective CSP enforced by the Electron main
-      process header at electron-main.ts is:
-          style-src 'self'; style-src-attr 'unsafe-inline'
-      which blocks <style> element injection after SEC-M2. This meta
-      tag is a defence-in-depth layer AND has to stay loose enough to
-      let Vite's DEV HMR client work, because in dev the same
-      index.html is served with a looser Electron header and Vite's
-      HMR creates <style> elements dynamically at runtime (see
-      vite/dist/client/client.mjs around line 1064). Browser enforces
-      the intersection of meta + header, so the production-effective
-      policy stays strict.
-      Splash screen styles live in public/splash.css (a real <link>).
+      Review 2026-11-12 #42: a file:// document gets no CSP header from
+      Electron — this meta IS the packaged renderer's policy. The text
+      below is the DEV policy (Vite's HMR client creates <style> elements
+      and needs inline script); `vite build` replaces it with the strict
+      PROD_CSP from src/shared/csp.ts (prodCspPlugin) and fails when this
+      tag is missing. Splash screen styles live in public/splash.css.
     -->
     <meta
       http-equiv="Content-Security-Policy"

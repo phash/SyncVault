@@ -51,6 +51,7 @@ import { setServiceReadyPromise, setStartupPhaseProvider } from './service-state
 import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
 import { resolveRunMode } from './run-mode.js';
+import { DEV_CSP, PROD_CSP } from '../shared/csp.js';
 import {
   createRendererRecovery,
   recoveryChoiceFor,
@@ -465,41 +466,24 @@ function createWindow(startHidden = false): void {
     icon: nativeImage.createFromPath(path.join(__dirname, '../assets/icon.png')),
   });
 
-  // CSP headers.
+  // CSP.
   //
-  // SEC-M2 + SEC-M2-dev-fix: style-src in PRODUCTION is locked down to
-  // 'self' so a future XSS cannot inject <style> blocks. DEV mode needs
-  // 'unsafe-inline' on style-src because Vite's HMR client
-  // (node_modules/vite/dist/client/client.mjs around line 1064)
-  // dynamically creates <style> elements via document.createElement
-  // + style.textContent = ... to patch CSS during hot reload. Element-
-  // level inline styles are governed by style-src, not style-src-attr,
-  // so removing 'unsafe-inline' broke HMR. The prod effective policy
-  // remains strict because the browser applies header + meta CSP
-  // with AND semantics — even when the meta CSP in index.html allows
-  // 'unsafe-inline' for the Vite-dev compatibility, the prod header
-  // below intersects down to 'self' only.
-  //
-  // React runtime `style={{...}}` attribute styling is still allowed
-  // via the narrower style-src-attr directive — CSP3 splits inline-
-  // element styles from inline-attribute styles. The splash screen
-  // lives in public/splash.css as a real stylesheet file.
+  // Review 2026-11-12 #42: the packaged renderer is a file:// document, and
+  // Electron adds no response header to it — its policy is the <meta> in the
+  // BUILT index.html, which the Vite build sets to PROD_CSP (shared/csp.ts,
+  // prodCspPlugin). This header is the second layer for http loads, i.e. the
+  // dev server, whose HMR client needs DEV_CSP: Vite creates <style>
+  // elements at runtime (style-src 'unsafe-inline') and evaluates modules.
   //
   // H-1: connect-src names 127.0.0.1:7432 — the address the service binds —
   // never `localhost`, which Windows resolves to ::1 first, a port any local
   // process can take. Kept equal to shared/service-endpoint.ts by its spec.
-  const isDev = isDevMode;
+  const csp = isDevMode ? DEV_CSP : PROD_CSP;
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
-        'Content-Security-Policy': isDev
-          ? [
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:7432 http://127.0.0.1:7432 ws://localhost:5173 http://localhost:5173",
-            ]
-          : [
-              "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:7432 http://127.0.0.1:7432",
-            ],
+        'Content-Security-Policy': [csp],
       },
     });
   });

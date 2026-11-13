@@ -16,6 +16,7 @@ import {
   SERVICE_CLIENT_PORT,
   SERVICE_WS_BASE_URL,
 } from './service-endpoint.js';
+import { DEV_CSP, PROD_CSP } from './csp.js';
 const APP_DIR = path.resolve(__dirname, '..', '..');
 const REPO_DIR = path.resolve(APP_DIR, '..', '..');
 
@@ -87,13 +88,13 @@ describe('service endpoint (H-1)', () => {
   });
 
   it('every CSP connect-src allows exactly the bind host for port 7432', () => {
-    const main = readFileSync(path.join(APP_DIR, 'src/main/electron-main.ts'), 'utf8');
     const html = readFileSync(path.join(APP_DIR, 'index.html'), 'utf8');
     const policies = [
-      ...[...main.matchAll(/"(default-src[^"]+)"/g)].map((m) => m[1]!),
+      PROD_CSP,
+      DEV_CSP,
       ...[...html.matchAll(/content="(default-src[^"]+)"/g)].map((m) => m[1]!),
     ];
-    // prod header, dev header, meta tag
+    // prod (built meta + header), dev header, dev meta tag
     expect(policies).toHaveLength(3);
     for (const csp of policies) {
       const sources = connectSrc(csp).filter((s) => s.endsWith(':7432'));

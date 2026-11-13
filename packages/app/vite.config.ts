@@ -1,11 +1,13 @@
 import { defineConfig } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 import path from 'node:path';
+// Review 2026-11-12 #42: the meta tag is the only CSP a file:// renderer gets.
+import { prodCspPlugin } from './src/shared/csp';
 
 export default defineConfig({
   root: __dirname,
   base: './',
-  plugins: [tailwindcss()],
+  plugins: [tailwindcss(), prodCspPlugin()],
   server: {
     port: 5173,
     strictPort: true,

@@ -699,20 +699,23 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   headers, `index.html` meta) and the CORS allowlist list only 127.0.0.1.
   `src/shared/service-endpoint.spec.ts` fails on any `localhost:7432`.
   `file://` is not in the CORS allowlist.
-- **CSP prohibits inline styles at the element level — in PRODUCTION.**
-  The prod header CSP in `packages/app/src/main/electron-main.ts` is
-  `style-src 'self'; style-src-attr 'unsafe-inline'`. React runtime
-  `style={{…}}` attribute styling works via the narrower
-  `style-src-attr`. **Dev mode needs `'unsafe-inline'` on `style-src`**
-  because Vite's HMR client dynamically creates `<style>` elements via
-  `document.createElement('style') + style.textContent = ...` to patch
-  CSS during hot reload — element-level inline styles are governed by
-  `style-src`, so without the dev allowance HMR silently fails. The
-  dev header, the meta CSP in `packages/app/index.html`, and the prod
-  header are intentionally different: prod is the intersection of
-  (loose meta) AND (strict header) = strict. Do NOT remove
-  `'unsafe-inline'` from the dev header or the meta tag without a
-  verified HMR replacement such as CSP nonces.
+- **CSP prohibits inline script and `<style>` elements — in PRODUCTION.**
+  The packaged renderer is a `file://` document and Electron adds NO
+  response header to it: its only policy is the meta tag of the BUILT
+  `index.html`. `vite build` rewrites that meta to `PROD_CSP`
+  (`packages/app/src/shared/csp.ts`, `prodCspPlugin`; the build fails
+  when the tag is missing). Until review 2026-11-12 #42 the loose dev meta
+  shipped and the "strict header" never applied. `PROD_CSP` is
+  `script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'`;
+  React `style={{…}}` attributes work via `style-src-attr`. **Dev mode
+  needs `'unsafe-inline'` on `style-src`** (and inline/eval script)
+  because Vite's HMR client creates `<style>` elements at runtime —
+  `DEV_CSP` in the same module is the electron-main header for the dev
+  server, and the SOURCE `index.html` meta keeps the dev policy for
+  `vite serve`. Do NOT remove `'unsafe-inline'` from `DEV_CSP` or the
+  source meta without a verified HMR replacement such as CSP nonces.
+  Regression guards: `src/shared/csp.spec.ts`,
+  `e2e/tests/30-renderer-lockdown.spec.ts`.
 - **Workflow step configs** are validated via a discriminated Zod union
   in `packages/core/src/models/workflow-schemas.ts`. `nameRegex` max 100
   chars + `safe-regex2` runtime check (ReDoS prevention).
