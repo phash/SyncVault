@@ -630,7 +630,17 @@ export function resolveBundledResourcesDir(
  */
 function explicitResourcesDirIsTrusted(dir: string): boolean {
   if (process.platform !== 'win32') return true;
-  return vetFolderForGrant(dir, grantVetDepsNow()) === null;
+  return vetFolderForGrant(dir, resourcesDirVetDeps()) === null;
+}
+
+/**
+ * {@link grantVetDepsNow} without the path policy: the question for a
+ * resources folder is who can CHANGE it, not whether a job may sync it. The
+ * OS denylist refuses `C:\Program Files` — exactly the admin-only place such
+ * a folder belongs.
+ */
+export function resourcesDirVetDeps(): GrantVetDeps {
+  return { ...grantVetDepsNow(), policyAllows: () => true };
 }
 
 /**
@@ -1499,7 +1509,9 @@ async function uninstallWindowsService(): Promise<void> {
     );
   }
   const scmName = WINDOWS_SERVICE_KEY;
+  let deleted = false;
   if ((await readScmState(scmName)) !== 'not-installed') {
+    deleted = true;
     // Still registered (or unreadable): remove it by its key. Judged by the
     // SCM afterwards, never by sc.exe's localized output.
     for (const args of [
@@ -1513,7 +1525,17 @@ async function uninstallWindowsService(): Promise<void> {
       }
     }
   }
-  const after = await readScmState(scmName);
+  let after = await readScmState(scmName);
+  // `sc stop` returns while the service is still STOP_PENDING, and `sc
+  // delete` only marks a service that has not stopped yet: the SCM removes it
+  // once it stops. Give that the stop timeout before calling it a failure.
+  if (deleted) {
+    const deadline = Date.now() + serviceTiming.stopTimeoutMs;
+    while (after !== 'not-installed' && Date.now() < deadline) {
+      await new Promise<void>((r) => setTimeout(r, serviceTiming.intervalMs));
+      after = await readScmState(scmName);
+    }
+  }
   if (after === 'not-installed') {
     console.log(chalk.green('Service uninstalled.'));
     return;
@@ -1670,9 +1692,8 @@ function ensureWinswLogDirAt(dataDir: string): void {
 }
 
 /** Folders existing jobs, workflows and the allowlist use — read from the service DB. */
-async function readConfiguredFolders(): Promise<string[]> {
+async function readConfiguredFolders(dbPath: string = getDbPath()): Promise<string[]> {
   const { existsSync } = await import('node:fs');
-  const dbPath = getDbPath();
   if (!existsSync(dbPath)) return [];
   const { default: Database } = await import('better-sqlite3');
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
@@ -1714,9 +1735,8 @@ function readStoredStagingDir(db: import('better-sqlite3').Database): string | n
   return value === '' ? null : value;
 }
 
-/** {@link readStoredStagingDir} from the service DB at `getDbPath()`. */
-async function storedStagingDir(): Promise<string | null> {
-  const dbPath = getDbPath();
+/** {@link readStoredStagingDir} from the service DB (default `getDbPath()`). */
+async function storedStagingDir(dbPath: string = getDbPath()): Promise<string | null> {
   if (!existsSyncImmediate(dbPath)) return null;
   const { default: Database } = await import('better-sqlite3');
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
@@ -1761,6 +1781,21 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
     );
     return lock;
   }
+  // The owner check sees only the last component. A user who owns the work
+  // folder can swap it for a junction to an admin-owned folder (the install
+  // dir, say), whose `SyncVault` then passes it — and this elevated grant
+  // would hand the service account write access there. The whole chain is
+  // vetted like any other elevated grant.
+  const refusal = vetFolderForGrant(lock, grantVetDepsNow());
+  if (refusal !== null) {
+    console.error(
+      chalk.yellow(
+        `  ! the work folder for archives cannot be prepared by an administrator (${refusal}): ` +
+          `${lock} — choose a work folder only administrators can change, or clear it in the app`,
+      ),
+    );
+    return lock;
+  }
   try {
     await runPlanned({
       label: `access to ${lock} (work folder for archives)`,
@@ -1784,6 +1819,16 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
     console.error(
       chalk.yellow(`  ! the work folder for archives is not private to the service: ${lock}`),
     );
+    // The switch is blocked; the grant just added must not outlive it.
+    try {
+      await runPlanned({
+        label: `remove the access to ${lock} again`,
+        file: system32Binary('icacls.exe'),
+        args: revokeServiceAccessArgs(lock, sid),
+      });
+    } catch (err) {
+      console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
+    }
     return lock;
   }
   return null;
@@ -1953,7 +1998,11 @@ async function reconfigureService(
     }
     // #92: SyncVault's own locked folder below a custom work folder.
     const staging = await storedStagingDir();
-    if (staging !== null) {
+    const stagingBlocked =
+      staging !== null &&
+      [...result.needsUserGrant, ...result.network, ...result.missing].includes(staging);
+    // A work folder that already blocks the switch is not prepared further.
+    if (staging !== null && !stagingBlocked) {
       const blocking = await regrantStagingLockFolder(staging);
       if (blocking !== null) result.needsUserGrant.push(blocking);
     }
@@ -2492,7 +2541,15 @@ async function revokeServiceGrants(): Promise<void> {
   }
   let folders: string[];
   try {
-    folders = await readConfiguredFolders();
+    // The INSTALLED service's database (its winsw XML names the data dir):
+    // the elevated uninstaller inherits the user's environment, which may
+    // name another folder, or none where the service was relocated.
+    const dbPath = path.join(installedServiceDataDir(), 'syncvault.db');
+    folders = await readConfiguredFolders(dbPath);
+    // #92 grants `<work>\SyncVault` explicitly (its inheritance is removed),
+    // so revoking the work folder alone would leave that ACE behind.
+    const staging = await storedStagingDir(dbPath);
+    if (staging !== null) folders.push(path.join(staging, 'SyncVault'));
   } catch (err) {
     console.error(
       chalk.yellow(

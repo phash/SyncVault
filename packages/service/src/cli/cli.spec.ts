@@ -14,7 +14,13 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProgram, revokeGrantsFs, serviceTiming, windowsServiceOptions } from './cli.js';
+import {
+  createProgram,
+  resourcesDirVetDeps,
+  revokeGrantsFs,
+  serviceTiming,
+  windowsServiceOptions,
+} from './cli.js';
 import { challengeMac } from '../auth.js';
 import { serviceSid } from '../windows-acl.js';
 
@@ -69,6 +75,24 @@ const nodeWindowsLifecycle = vi.hoisted(() => [] as string[]);
 // What each successive `uninstall()` emits ('none': nothing, the winsw-stderr
 // path in node-windows' daemon.js).
 const nodeWindowsUninstallEvents = vi.hoisted(() => [] as string[]);
+// Review 2026-11-12 #92 follow-up: the Linux specs' temp paths are not
+// Windows paths, so the real grant vet refuses all of them as `not-absolute`.
+// A test that needs a verdict for a cli.ts-level vet sets `vetHook.verdict`;
+// otherwise the real function runs.
+const vetHook = vi.hoisted(() => ({
+  verdict: null as null | ((folder: string) => string | null),
+}));
+vi.mock('../service-account.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../service-account.js')>();
+  return {
+    ...actual,
+    vetFolderForGrant: (folder: string, deps: Parameters<typeof actual.vetFolderForGrant>[1]) =>
+      vetHook.verdict === null
+        ? actual.vetFolderForGrant(folder, deps)
+        : (vetHook.verdict(folder) as ReturnType<typeof actual.vetFolderForGrant>),
+  };
+});
+
 vi.mock('node-windows', () => {
   class FakeService {
     private handlers = new Map<string, Array<(err?: unknown) => void>>();
@@ -1250,6 +1274,32 @@ describe('CLI', () => {
           expect(consoleLogs.join('\n')).toMatch(/Service uninstalled/);
         });
 
+        it('waits for a service sc delete only marked for deletion while it stopped', async () => {
+          let reads = 0;
+          let deleted = false;
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools(
+              () => {
+                if (!deleted) return 'Running';
+                reads += 1;
+                return reads < 3 ? 'Stop Pending' : '';
+              },
+              {
+                onSc: (args) => {
+                  if (args[0] === 'delete') deleted = true;
+                },
+              },
+            ),
+          );
+          nodeWindowsUninstallEvents.push('alreadyuninstalled');
+          serviceTiming.stopTimeoutMs = 5_000;
+
+          await runCommand(['service', 'uninstall']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(consoleLogs.join('\n')).toMatch(/Service uninstalled/);
+        });
+
         it('exits non-zero when the service is still registered afterwards', async () => {
           registeredService({ deleteWorks: false });
           nodeWindowsUninstallEvents.push('alreadyuninstalled');
@@ -1423,9 +1473,12 @@ describe('CLI', () => {
       // Review 2026-11-12 #190: a real uninstall left the service SID's
       // inheritable Modify ACE on every granted job folder.
       describe('service revoke-grants (#190)', () => {
-        async function dbWithFolders(folders: string[]): Promise<void> {
+        async function dbWithFolders(
+          folders: string[],
+          dataDir = join(tmp, 'data'),
+          staging?: string,
+        ): Promise<void> {
           const { default: Database } = await import('better-sqlite3');
-          const dataDir = join(tmp, 'data');
           mkdirSync(dataDir, { recursive: true });
           const db = new Database(join(dataDir, 'syncvault.db'));
           db.exec(
@@ -1438,6 +1491,9 @@ describe('CLI', () => {
             JSON.stringify({ type: 'local', path: a }),
             JSON.stringify({ type: 'local', path: b }),
           );
+          if (staging !== undefined) {
+            db.prepare('INSERT INTO settings VALUES (?, ?)').run('backup_staging_dir', staging);
+          }
           db.close();
         }
         function removals(): string[][] {
@@ -1495,6 +1551,37 @@ describe('CLI', () => {
           expect(consoleErrors.join('\n')).toContain('denied');
         });
 
+        // The elevated uninstaller inherits the user's environment; the
+        // INSTALLED service's data dir is the one in its winsw XML.
+        it('reads the database of the installed service, not the prompt environment', async () => {
+          const there = 'D:\\Praxisdaten';
+          folders.add(there);
+          const relocated = join(tmp, 'relocated');
+          await dbWithFolders([there, 'E:\\gone'], relocated);
+          packagedLayout(relocated);
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped'));
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'revoke-grants']);
+
+          expect(removals().map((a) => a[0])).toEqual([there]);
+        });
+
+        // #92 grants the locked `<work>\\SyncVault` folder explicitly, and
+        // its inheritance is removed: revoking `<work>` alone left that ACE.
+        it("also removes the grant from the work folder's locked SyncVault folder", async () => {
+          const work = 'D:\\work';
+          const lock = join(work, 'SyncVault');
+          folders.add(work).add(lock);
+          await dbWithFolders(['E:\\a', 'E:\\b'], join(tmp, 'data'), work);
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped'));
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'revoke-grants']);
+
+          expect(removals().map((a) => a[0])).toEqual([work, lock]);
+        });
+
         it('does nothing, successfully, without a service database', async () => {
           mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped'));
           mockExecFileSync.mockClear();
@@ -1549,11 +1636,16 @@ describe('CLI', () => {
           expect(mockExit).not.toHaveBeenCalled();
         });
 
+        afterEach(() => {
+          vetHook.verdict = null;
+        });
+
         it('grants the service account the existing locked SyncVault folder, /L and never /T', async () => {
           const work = join(tmp, 'work');
           const lock = join(work, 'SyncVault');
           mkdirSync(lock, { recursive: true });
           await dbWithStaging(work);
+          vetHook.verdict = () => null;
           let granted = false;
           const sid = serviceSid();
           mockExecFileSync.mockImplementation(
@@ -1586,6 +1678,69 @@ describe('CLI', () => {
           expect(consoleErrors.join('\n')).not.toContain(
             `needs a grant by its owner (SyncVault app): ${lock}`,
           );
+        });
+
+        // A user who owns the work folder swaps it for a junction to an
+        // admin-owned folder (e.g. C:\\Program Files): the lock folder then
+        // passes the owner check. The whole chain must be vetted first.
+        it('never grants a locked folder whose path fails the grant vet', async () => {
+          const work = join(tmp, 'work');
+          const lock = join(work, 'SyncVault');
+          mkdirSync(lock, { recursive: true });
+          await dbWithStaging(work);
+          vetHook.verdict = (folder) => (folder === lock ? 'user-owned' : null);
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              acl: (target) =>
+                target === lock
+                  ? 'OWNER S-1-5-32-544\r\nPROTECTED True\r\nACE S-1-5-32-544 Allow 2032127 0 3\r\n'
+                  : undefined,
+            }),
+          );
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toContain(lock);
+          expect(execCalls().some((c) => /icacls\.exe$/i.test(c.file) && c.args[0] === lock)).toBe(
+            false,
+          );
+        });
+
+        it('takes the grant back when the ACL is not private to the service afterwards', async () => {
+          const work = join(tmp, 'work');
+          const lock = join(work, 'SyncVault');
+          mkdirSync(lock, { recursive: true });
+          await dbWithStaging(work);
+          vetHook.verdict = () => null;
+          let granted = false;
+          const sid = serviceSid();
+          mockExecFileSync.mockImplementation(
+            (file: string, args?: readonly string[], o?: { env?: Record<string, string> }) => {
+              const list = (args ?? []).map(String);
+              if (/icacls\.exe$/i.test(file) && list[0] === lock && list[1] === '/grant')
+                granted = true;
+              return fakeWindowsTools('Running', {
+                acl: (target) =>
+                  target === lock
+                    ? 'OWNER S-1-5-18\r\nPROTECTED True\r\nACE S-1-5-18 Allow 2032127 0 3\r\n' +
+                      'ACE S-1-5-32-545 Allow 1179817 0 3\r\n' +
+                      (granted ? 'ACE ' + sid + ' Allow 1245631 0 3\r\n' : '')
+                    : undefined,
+              })(file, args, o);
+            },
+          );
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(3);
+          const revoke = execCalls().find(
+            (c) => /icacls\.exe$/i.test(c.file) && c.args[0] === lock && c.args[1] === '/remove:g',
+          );
+          expect(revoke, 'the grant was not taken back').toBeDefined();
+          expect(revoke?.args).toContain('/L');
         });
 
         it("blocks the switch when the locked folder is not SyncVault's own", async () => {
@@ -2716,5 +2871,14 @@ describe('service pair', () => {
     const body = post?.[1]?.body;
     expect(typeof body).toBe('string');
     expect(JSON.parse(typeof body === 'string' ? body : '{}')).toMatchObject({ userSid: sid });
+  });
+});
+
+// Review 2026-11-12 #111 follow-up: the vet of an explicit
+// SYNCVAULT_RESOURCES_DIR asks who can change the folder. The path policy's
+// OS denylist refused C:\Program Files — the natural admin-only place.
+describe('resourcesDirVetDeps', () => {
+  it('does not apply the path policy denylist', () => {
+    expect(resourcesDirVetDeps().policyAllows('C:\\Program Files\\7-Zip')).toBe(true);
   });
 });
