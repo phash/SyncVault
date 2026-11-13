@@ -722,29 +722,6 @@
     "noLogsFilteredDescription": "La cronologia c’è, ma nessuna esecuzione corrisponde ai filtri. Modificare i filtri o reimpostarli.",
     "noLogsFilteredAction": "Reimposta filtri"
   },
-  "verification": {
-    "title": "Verifica backup",
-    "verify": "Verifica",
-    "verifyJob": "Verifica backup",
-    "running": "Verifica in corso…",
-    "complete": "Verifica completata",
-    "totalFiles": "Totale file",
-    "verified": "Verificati",
-    "mismatched": "Non corrispondenti",
-    "missing": "Mancanti",
-    "errors": "Errori",
-    "duration": "Durata",
-    "status": "Stato",
-    "match": "Corrispondenza",
-    "mismatch": "Non corrispondenza",
-    "fileMissing": "Mancante",
-    "fileError": "Errore",
-    "sourceHash": "Hash origine",
-    "destHash": "Hash destinazione",
-    "noReport": "Nessun report di verifica disponibile.",
-    "noSuccessfulRun": "Nessuna esecuzione riuscita trovata per questo job.",
-    "localOnly": "La verifica è disponibile solo per job locali."
-  },
   "contextMenu": {
     "title": "Menu contestuale di Explorer",
     "description": "Aggiunge una voce \"Sincronizza con SyncVault\" al menu di scelta rapida di Esplora risorse per le cartelle.",
@@ -1439,7 +1416,15 @@
     "sizeMismatchHint": "Il file è più piccolo o più grande di quando è stato creato il backup. Probabilmente è stato danneggiato o sostituito. Esegui di nuovo il backup per averne uno integro.",
     "willPruneEntry": "La voce verrà rimossa alla prossima esecuzione",
     "willPruneFile": "Il file verrà eliminato alla prossima esecuzione",
-    "loadFailed": "Non è stato possibile caricare l'elenco dei backup. Questo NON significa che non esistano backup: verifica che il servizio SyncVault sia in esecuzione e riprova."
+    "loadFailed": "Non è stato possibile caricare l'elenco dei backup. Questo NON significa che non esistano backup: verifica che il servizio SyncVault sia in esecuzione e riprova.",
+    "colCheck": "Verifica",
+    "verify": "Verifica",
+    "verifying": "Verifica in corso …",
+    "verifyNoHash": "Per questo backup non è stato salvato alcun checksum (creato prima della versione 0.10.4). Non può essere verificato.",
+    "verifyMatch": "Invariato – il checksum corrisponde",
+    "verifyMismatch": "Differenza – archivio danneggiato",
+    "verifyMismatchHint": "Il contenuto del file non corrisponde più a quanto scritto dal backup. Esegui di nuovo il backup, così ne avrai uno integro.",
+    "verifyFailed": "Verifica non possibile – la posizione è raggiungibile e autorizzata?"
   },
   "servicePairing": {
     "title": "SyncVault è in esecuzione come servizio Windows",

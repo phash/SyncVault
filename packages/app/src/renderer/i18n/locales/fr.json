@@ -722,29 +722,6 @@
     "noLogsFilteredDescription": "L’historique est bien là, mais aucune exécution ne correspond aux filtres. Modifiez les filtres ou réinitialisez-les.",
     "noLogsFilteredAction": "Réinitialiser les filtres"
   },
-  "verification": {
-    "title": "Vérification de la sauvegarde",
-    "verify": "Vérifier",
-    "verifyJob": "Vérifier la sauvegarde",
-    "running": "Vérification en cours…",
-    "complete": "Vérification terminée",
-    "totalFiles": "Total des fichiers",
-    "verified": "Vérifiés",
-    "mismatched": "Non concordants",
-    "missing": "Manquants",
-    "errors": "Erreurs",
-    "duration": "Durée",
-    "status": "Statut",
-    "match": "Concordance",
-    "mismatch": "Non-concordance",
-    "fileMissing": "Manquant",
-    "fileError": "Erreur",
-    "sourceHash": "Hachage source",
-    "destHash": "Hachage destination",
-    "noReport": "Aucun rapport de vérification disponible.",
-    "noSuccessfulRun": "Aucune exécution réussie trouvée pour cette tâche.",
-    "localOnly": "La vérification n’est disponible que pour les tâches locales vers locales."
-  },
   "contextMenu": {
     "title": "Menu contextuel de l’Explorateur",
     "description": "Ajoute une entrée « Synchroniser avec SyncVault » au menu clic-droit de l’Explorateur Windows pour les dossiers.",
@@ -1439,7 +1416,15 @@
     "sizeMismatchHint": "Le fichier est plus petit ou plus grand qu'à la création de la sauvegarde. Il a probablement été endommagé ou remplacé. Relancez la sauvegarde pour en avoir une intacte.",
     "willPruneEntry": "L’entrée sera nettoyée à la prochaine exécution",
     "willPruneFile": "Le fichier sera supprimé à la prochaine exécution",
-    "loadFailed": "La liste des sauvegardes n'a pas pu être chargée. Cela ne signifie PAS qu'il n'existe aucune sauvegarde — vérifiez que le service SyncVault est démarré, puis réessayez."
+    "loadFailed": "La liste des sauvegardes n'a pas pu être chargée. Cela ne signifie PAS qu'il n'existe aucune sauvegarde — vérifiez que le service SyncVault est démarré, puis réessayez.",
+    "colCheck": "Vérification",
+    "verify": "Vérifier",
+    "verifying": "Vérification …",
+    "verifyNoHash": "Aucune somme de contrôle n’a été enregistrée pour cette sauvegarde (créée avant la version 0.10.4). Elle ne peut pas être vérifiée.",
+    "verifyMatch": "Inchangé – la somme de contrôle correspond",
+    "verifyMismatch": "Écart – archive endommagée",
+    "verifyMismatchHint": "Le contenu du fichier ne correspond plus à ce que la sauvegarde a écrit. Relancez la sauvegarde pour en avoir une intacte.",
+    "verifyFailed": "Vérification impossible – l’emplacement est-il accessible et autorisé ?"
   },
   "servicePairing": {
     "title": "SyncVault s'exécute en tant que service Windows",

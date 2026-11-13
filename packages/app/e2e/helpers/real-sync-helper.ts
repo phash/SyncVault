@@ -752,6 +752,7 @@ export async function runBackupWorkflowInUi(
 }
 
 export interface BackupHistoryEntry {
+  id: string;
   path: string;
   kind: 'archive' | 'directory';
   /** 0.10.4 §C: SHA-256 of the archive as read back from the destination; null for older rows. */
@@ -759,6 +760,8 @@ export interface BackupHistoryEntry {
   size: number;
   createdAt: number;
   exists: boolean;
+  /** #98: an archive whose size differs from the ledger. */
+  sizeMismatch?: boolean;
 }
 
 /** `GET /api/workflows/:id/backups` — the ledger-backed backup history. */

@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next';
 // ...) never disagree about the same byte count.
 import { formatBytes, formatDate } from '../utils/format.js';
 import { ErrorState } from './ui/ErrorState.js';
+import type { BackupVerifyResult } from '../hooks/useServiceApi.js';
 
 export interface BackupHistoryEntry {
   id: string;
@@ -44,10 +45,50 @@ export interface BackupHistoryEntry {
    * that could not be checked.
    */
   sizeMismatch?: boolean;
+  /**
+   * #98 layer 2: the SHA-256 the run recorded for an archive. Only its
+   * presence matters here — without one there is nothing to compare with.
+   */
+  sha256?: string | null;
 }
+
+export type { BackupVerifyResult };
 
 export interface BackupHistoryApi {
   listBackups: (workflowId: string) => Promise<BackupHistoryEntry[]>;
+  /** #98: re-hash one archive. Without it the list offers no check. */
+  verifyBackup?: (workflowId: string, artifactId: string) => Promise<BackupVerifyResult>;
+}
+
+type VerifyState = BackupVerifyResult | 'running' | 'failed';
+
+/** Icon, text and hint of one check result — status is never colour alone. */
+function verifyView(
+  state: VerifyState,
+  t: (key: string) => string,
+): { icon: string; text: string; hint?: string } {
+  switch (state) {
+    case 'running':
+      return { icon: '⏳', text: t('backupHistory.verifying') };
+    case 'match':
+      return { icon: '✔', text: t('backupHistory.verifyMatch') };
+    case 'mismatch':
+      return {
+        icon: '⚠',
+        text: t('backupHistory.verifyMismatch'),
+        hint: t('backupHistory.verifyMismatchHint'),
+      };
+    case 'size-mismatch':
+      return {
+        icon: '⚠',
+        text: t('backupHistory.sizeMismatch'),
+        hint: t('backupHistory.sizeMismatchHint'),
+      };
+    case 'missing':
+      return { icon: '⚠', text: t('backupHistory.missing') };
+    case 'failed':
+      return { icon: '⚠', text: t('backupHistory.verifyFailed') };
+  }
 }
 
 export interface BackupHistoryListProps {
@@ -106,6 +147,49 @@ function retentionPreview(
   return marks;
 }
 
+/**
+ * #98: the "Prüfen" cell. Only an archive can be re-hashed; one without a
+ * recorded hash (written before 0.10.4) or no longer on disk shows the
+ * button disabled with the reason, a folder backup shows nothing.
+ */
+function renderVerifyCell(
+  entry: BackupHistoryEntry,
+  state: VerifyState | undefined,
+  onVerify: (artifactId: string) => void,
+  t: (key: string) => string,
+): React.JSX.Element | null {
+  if (entry.kind !== 'archive') return null;
+  const hasHash = typeof entry.sha256 === 'string' && entry.sha256 !== '';
+  const view = state === undefined ? undefined : verifyView(state, t);
+  return (
+    <>
+      <button
+        type="button"
+        className="sv-btn sv-btn--secondary sv-btn--sm"
+        data-testid={`verify-${entry.id}`}
+        aria-label={`${t('backupHistory.verify')}: ${basename(entry.path)}`}
+        disabled={!hasHash || entry.exists === false || state === 'running'}
+        title={hasHash ? undefined : t('backupHistory.verifyNoHash')}
+        onClick={() => onVerify(entry.id)}
+      >
+        {t('backupHistory.verify')}
+      </button>{' '}
+      <span
+        data-testid={`verify-result-${entry.id}`}
+        role="status"
+        aria-live="polite"
+        title={view?.hint}
+      >
+        {view && (
+          <>
+            <span aria-hidden="true">{view.icon}</span> {view.text}
+          </>
+        )}
+      </span>
+    </>
+  );
+}
+
 export function BackupHistoryList({
   workflowId,
   keepCount,
@@ -120,11 +204,26 @@ export function BackupHistoryList({
   // is now its own state, and it offers the retry the empty state cannot.
   const [loadFailed, setLoadFailed] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
+  // #98: per-row result of the last "Prüfen" click. Cleared on reload.
+  const [verify, setVerify] = useState<Record<string, VerifyState>>({});
+  const verifyBackup = api.verifyBackup;
+
+  const runVerify = (artifactId: string): void => {
+    if (!verifyBackup) return;
+    setVerify((prev) => ({ ...prev, [artifactId]: 'running' }));
+    void Promise.resolve()
+      .then(() => verifyBackup(workflowId, artifactId))
+      .then(
+        (result) => setVerify((prev) => ({ ...prev, [artifactId]: result })),
+        () => setVerify((prev) => ({ ...prev, [artifactId]: 'failed' })),
+      );
+  };
 
   useEffect(() => {
     let cancelled = false;
     setEntries(null);
     setLoadFailed(false);
+    setVerify({});
     // `Promise.resolve().then(...)` rather than calling `api.listBackups`
     // directly: a caller-supplied `api` that throws SYNCHRONOUSLY (a stub
     // missing the method, a bug in the caller's adapter) must still land in
@@ -194,6 +293,7 @@ export function BackupHistoryList({
             <th scope="col">{t('backupHistory.colName')}</th>
             <th scope="col">{t('backupHistory.colSize')}</th>
             <th scope="col">{t('backupHistory.colState')}</th>
+            {verifyBackup && <th scope="col">{t('backupHistory.colCheck')}</th>}
           </tr>
         </thead>
         <tbody>
@@ -268,6 +368,7 @@ export function BackupHistoryList({
                     </span>
                   )}
                 </td>
+                {verifyBackup && <td>{renderVerifyCell(entry, verify[entry.id], runVerify, t)}</td>}
               </tr>
             );
           })}

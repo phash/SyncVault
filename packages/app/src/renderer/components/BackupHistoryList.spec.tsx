@@ -360,4 +360,127 @@ describe('BackupHistoryList — where each Sicherung is', () => {
     expect(within(oldRow).getByTitle('D:\\Backup\\Praxis_1.7z')).toHaveTextContent('Praxis_1.7z');
     expect(screen.getByTestId('row-n')).toHaveTextContent('M:\\');
   });
+
+  // Review 2026-11-12 #98 layer 2: re-hash one archive on request.
+  describe('Prüfen (#98)', () => {
+    const hashed = (id: string, over: Record<string, unknown> = {}) => ({
+      id,
+      path: `d:\\s\\sich_${id}.7z`,
+      kind: 'archive',
+      size: 1000,
+      createdAt: 300,
+      exists: true,
+      sha256: 'ab'.repeat(32),
+      ...over,
+    });
+
+    function renderWith(data: unknown[], verifyBackup = vi.fn()) {
+      const api = { ...mockApi(data), verifyBackup };
+      render(<BackupHistoryList workflowId="wf1" keepCount={0} api={api} />);
+      return verifyBackup;
+    }
+
+    it('checks the archive and says when it is intact', async () => {
+      const verify = renderWith([hashed('x')], vi.fn().mockResolvedValue('match'));
+      const button = await screen.findByRole('button', { name: /Prüfen/ });
+      fireEvent.click(button);
+      const result = await screen.findByTestId('verify-result-x');
+      await waitFor(() => expect(result).toHaveTextContent(de.backupHistory.verifyMatch));
+      expect(verify).toHaveBeenCalledWith('wf1', 'x');
+      expect(result.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    });
+
+    it('says "Abweichung" when the hash differs', async () => {
+      renderWith([hashed('x')], vi.fn().mockResolvedValue('mismatch'));
+      fireEvent.click(await screen.findByRole('button', { name: /Prüfen/ }));
+      const result = await screen.findByTestId('verify-result-x');
+      await waitFor(() => expect(result).toHaveTextContent(/Abweichung/));
+      expect(result).toHaveAttribute('title', de.backupHistory.verifyMismatchHint);
+    });
+
+    it('reports a size mismatch and a vanished archive in their own words', async () => {
+      const verify = vi
+        .fn()
+        .mockResolvedValueOnce('size-mismatch')
+        .mockResolvedValueOnce('missing');
+      renderWith([hashed('x'), hashed('y', { createdAt: 200 })], verify);
+      const [first, second] = await screen.findAllByRole('button', { name: /Prüfen/ });
+      fireEvent.click(first!);
+      await waitFor(() =>
+        expect(screen.getByTestId('verify-result-x')).toHaveTextContent(
+          de.backupHistory.sizeMismatch,
+        ),
+      );
+      fireEvent.click(second!);
+      await waitFor(() =>
+        expect(screen.getByTestId('verify-result-y')).toHaveTextContent(de.backupHistory.missing),
+      );
+    });
+
+    it('a failed check says so, never "intact"', async () => {
+      renderWith([hashed('x')], vi.fn().mockRejectedValue(new Error('403')));
+      fireEvent.click(await screen.findByRole('button', { name: /Prüfen/ }));
+      const result = await screen.findByTestId('verify-result-x');
+      await waitFor(() => expect(result).toHaveTextContent(de.backupHistory.verifyFailed));
+      expect(result).not.toHaveTextContent(de.backupHistory.verifyMatch);
+    });
+
+    it('is busy while the check runs', async () => {
+      let finish: (v: string) => void = () => undefined;
+      renderWith(
+        [hashed('x')],
+        vi.fn().mockReturnValue(
+          new Promise<string>((resolve) => {
+            finish = resolve;
+          }),
+        ),
+      );
+      const button = await screen.findByRole('button', { name: /Prüfen/ });
+      fireEvent.click(button);
+      expect(button).toBeDisabled();
+      expect(screen.getByTestId('verify-result-x')).toHaveTextContent(de.backupHistory.verifying);
+      finish('match');
+      await waitFor(() => expect(button).not.toBeDisabled());
+    });
+
+    it('cannot check a backup without a recorded hash, a folder or a missing file', async () => {
+      renderWith([
+        hashed('nohash', { sha256: null }),
+        hashed('dir', { kind: 'directory', createdAt: 200 }),
+        hashed('gone', { exists: false, createdAt: 100 }),
+      ]);
+      await screen.findByTestId('row-nohash');
+      const noHash = within(screen.getByTestId('row-nohash')).getByRole('button', {
+        name: /Prüfen/,
+      });
+      expect(noHash).toBeDisabled();
+      expect(noHash).toHaveAttribute('title', de.backupHistory.verifyNoHash);
+      expect(within(screen.getByTestId('row-dir')).queryByRole('button')).toBeNull();
+      expect(
+        within(screen.getByTestId('row-gone')).getByRole('button', { name: /Prüfen/ }),
+      ).toBeDisabled();
+    });
+
+    it('shows no check column when the caller offers no verify', async () => {
+      render(<BackupHistoryList workflowId="wf1" keepCount={0} api={mockApi([hashed('x')])} />);
+      await screen.findByTestId('row-x');
+      expect(screen.queryByRole('button', { name: /Prüfen/ })).toBeNull();
+    });
+
+    it('has the new texts in all five locales', () => {
+      const keys = [
+        'colCheck',
+        'verify',
+        'verifying',
+        'verifyNoHash',
+        'verifyMatch',
+        'verifyMismatch',
+        'verifyMismatchHint',
+        'verifyFailed',
+      ] as const;
+      for (const locale of [de, en, es, fr, itLocale]) {
+        for (const key of keys) expect(locale.backupHistory[key]).toMatch(/\S/);
+      }
+    });
+  });
 });

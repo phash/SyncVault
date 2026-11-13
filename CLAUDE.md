@@ -38,14 +38,14 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1351 keys per locale).
+i18n: German (default), English, Italian, French, Spanish (1339 keys per locale).
 
 ## Monorepo Structure
 
 ```
 packages/
-  core/      — Sync engine, database, models, photo-sync, backup
-               verification, structured-logger
+  core/      — Sync engine, database, models, photo-sync,
+               structured-logger
   service/   — Fastify REST/WS API, CLI, email service,
                Windows Service host + pairing, shared Pino redact config
                (`logger-config.ts`)

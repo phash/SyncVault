@@ -169,6 +169,26 @@ describe('useServiceApi', () => {
     });
   });
 
+  // -- verifyWorkflowBackup (#98) -------------------------------------------
+
+  describe('verifyWorkflowBackup', () => {
+    it('POSTs to the backup verify route and returns the result', async () => {
+      const fetchMock = mockFetch({
+        json: () => Promise.resolve({ data: { result: 'mismatch' } }),
+      });
+      const { result } = renderHook(() => useServiceApi());
+      let answer: string | undefined;
+      await act(async () => {
+        answer = await result.current.verifyWorkflowBackup('wf 1', 'a/1');
+      });
+      expect(answer).toBe('mismatch');
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:7432/api/workflows/wf%201/backups/a%2F1/verify',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+  });
+
   // -- runJob ---------------------------------------------------------------
 
   describe('runJob', () => {

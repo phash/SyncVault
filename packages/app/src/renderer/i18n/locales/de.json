@@ -722,29 +722,6 @@
     "noLogsFilteredDescription": "Der Verlauf ist da, nur passt kein Lauf zu den Filtern. Passen Sie die Filter an oder setzen Sie sie zurück.",
     "noLogsFilteredAction": "Filter zurücksetzen"
   },
-  "verification": {
-    "title": "Backup-Verifizierung",
-    "verify": "Verifizieren",
-    "verifyJob": "Backup verifizieren",
-    "running": "Verifizierung läuft…",
-    "complete": "Verifizierung abgeschlossen",
-    "totalFiles": "Dateien gesamt",
-    "verified": "Verifiziert",
-    "mismatched": "Abweichend",
-    "missing": "Fehlend",
-    "errors": "Fehler",
-    "duration": "Dauer",
-    "status": "Status",
-    "match": "Übereinstimmung",
-    "mismatch": "Abweichung",
-    "fileMissing": "Fehlend",
-    "fileError": "Fehler",
-    "sourceHash": "Quell-Hash",
-    "destHash": "Ziel-Hash",
-    "noReport": "Kein Verifizierungsbericht vorhanden.",
-    "noSuccessfulRun": "Kein erfolgreicher Lauf für diesen Job gefunden.",
-    "localOnly": "Verifizierung ist nur für lokale Jobs verfügbar."
-  },
   "contextMenu": {
     "title": "Explorer-Kontextmenü",
     "description": "Fügt einen Eintrag „Mit SyncVault synchronisieren“ zum Windows-Explorer-Kontextmenü für Ordner hinzu.",
@@ -1439,7 +1416,15 @@
     "sizeMismatchHint": "Die Datei ist kleiner oder größer als beim Erstellen der Sicherung. Sie wurde vermutlich beschädigt oder ersetzt. Starten Sie die Sicherung neu, damit wieder eine intakte vorhanden ist.",
     "willPruneEntry": "Eintrag wird beim nächsten Lauf entfernt",
     "willPruneFile": "Datei wird beim nächsten Lauf gelöscht",
-    "loadFailed": "Die Liste der Sicherungen konnte nicht geladen werden. Das heißt NICHT, dass keine Sicherungen vorhanden sind — bitte prüfen, ob der SyncVault-Dienst läuft, und es erneut versuchen."
+    "loadFailed": "Die Liste der Sicherungen konnte nicht geladen werden. Das heißt NICHT, dass keine Sicherungen vorhanden sind — bitte prüfen, ob der SyncVault-Dienst läuft, und es erneut versuchen.",
+    "colCheck": "Prüfung",
+    "verify": "Prüfen",
+    "verifying": "Wird geprüft …",
+    "verifyNoHash": "Für diese Sicherung wurde keine Prüfsumme gespeichert (erstellt vor Version 0.10.4). Sie kann nicht geprüft werden.",
+    "verifyMatch": "Unverändert – Prüfsumme stimmt",
+    "verifyMismatch": "Abweichung – Archiv beschädigt",
+    "verifyMismatchHint": "Der Inhalt der Datei stimmt nicht mehr mit dem überein, was die Sicherung geschrieben hat. Starten Sie die Sicherung neu, damit wieder eine intakte vorhanden ist.",
+    "verifyFailed": "Prüfung nicht möglich – ist der Speicherort erreichbar und freigegeben?"
   },
   "servicePairing": {
     "title": "SyncVault läuft als Windows-Dienst",

@@ -175,6 +175,9 @@ export interface BackupListItem {
  */
 export type WorkflowBackupEntry = BackupArtifact & { exists: boolean | null };
 
+/** #98: what `POST /api/workflows/:id/backups/:artifactId/verify` answers. */
+export type BackupVerifyResult = 'match' | 'mismatch' | 'size-mismatch' | 'missing';
+
 /**
  * E-mail notification config as returned by `GET /api/settings/email`
  * (redacted: `smtp_pass` is `'***'` when one is stored, never the secret).
@@ -542,6 +545,11 @@ export interface ServiceApi {
    * every Sicherung run has a row since 0.10.4 (`fetchRuns`).
    */
   fetchWorkflowBackups: (workflowId: string) => Promise<WorkflowBackupEntry[]>;
+  /**
+   * Review 2026-11-12 #98: re-hash one recorded archive and compare it with
+   * the SHA-256 the Sicherung stored when it wrote it.
+   */
+  verifyWorkflowBackup: (workflowId: string, artifactId: string) => Promise<BackupVerifyResult>;
   /**
    * Review 2026-11-12 (2) #164: whether this machine can write a 7z
    * Sicherung (the service looks for 7-Zip as a run does).
@@ -1037,6 +1045,15 @@ export function useServiceApi(): ServiceApi {
     );
   }, []);
 
+  const verifyWorkflowBackup = useCallback(
+    (workflowId: string, artifactId: string): Promise<BackupVerifyResult> =>
+      request<{ result: BackupVerifyResult }>(
+        `/api/workflows/${encodeURIComponent(workflowId)}/backups/${encodeURIComponent(artifactId)}/verify`,
+        { method: 'POST' },
+      ).then((res) => res.result),
+    [],
+  );
+
   // -- AI Bot ---------------------------------------------------------------
 
   const fetchAiStatus = useCallback((): Promise<{
@@ -1264,6 +1281,7 @@ export function useServiceApi(): ServiceApi {
       deleteWorkflow,
       runWorkflow,
       fetchWorkflowBackups,
+      verifyWorkflowBackup,
       fetchBackupCapabilities,
       fetchAiStatus,
       activateAiLicense,
@@ -1321,6 +1339,7 @@ export function useServiceApi(): ServiceApi {
       deleteWorkflow,
       runWorkflow,
       fetchWorkflowBackups,
+      verifyWorkflowBackup,
       fetchBackupCapabilities,
       fetchAiStatus,
       activateAiLicense,

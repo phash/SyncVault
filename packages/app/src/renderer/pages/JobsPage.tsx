@@ -143,7 +143,10 @@ export function JobsPage(): React.JSX.Element {
   const api = useServiceApi();
   // Review 2026-11-12 (2) #168: one stable object, so the cards stay memoized.
   const backupHistoryApi = useMemo<BackupHistoryApi>(
-    () => ({ listBackups: (id: string) => api.fetchWorkflowBackups(id) }),
+    () => ({
+      listBackups: (id: string) => api.fetchWorkflowBackups(id),
+      verifyBackup: (id: string, artifactId: string) => api.verifyWorkflowBackup(id, artifactId),
+    }),
     [api],
   );
   const { navigate, params } = useNavigation();

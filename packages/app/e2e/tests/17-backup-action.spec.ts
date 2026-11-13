@@ -439,4 +439,47 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     expect(afterManualDelete.filter((a) => a.exists)).toHaveLength(2);
     expect(afterManualDelete.filter((a) => !a.exists)).toHaveLength(1);
   });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Review 2026-11-12 #98: an archive damaged on the destination after the
+  // run must not keep looking intact. Truncation shows in the list on its
+  // own; a changed byte at the same size only the "Prüfen" re-hash finds.
+  test('Letzte Sicherungen flags a damaged archive, and Prüfen finds a changed byte (#98)', async () => {
+    writeFileRel(srcA, 'f.txt', randomBytes(4096).toString('hex'));
+    const id = await createBackupWorkflowViaApi(page, {
+      name: 'pruefsicherung',
+      sources: [srcA],
+      destDir: dirs.destDir,
+      format: 'zip',
+      nameTemplate: 'pruefsicherung_%YYYY%MM%DD_%HH%mm%ss',
+      keepCount: 3,
+    });
+    const run = await runBackupWorkflowInUi(page, id);
+    expect(run.success).toBe(true);
+    const [artifact] = await getBackupHistoryViaApi(page, id);
+    if (artifact === undefined) throw new Error('no ledger row after a green run');
+    expect(artifact.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    // Flip one byte in the middle: same size, different content.
+    const bytes = fs.readFileSync(artifact.path);
+    const middle = Math.floor(bytes.length / 2);
+    bytes[middle] = (bytes[middle] ?? 0) ^ 0xff;
+    fs.writeFileSync(artifact.path, bytes);
+
+    const card = page.getByRole('listitem', { name: 'pruefsicherung' });
+    await card.locator('button[aria-expanded]').first().click();
+    const verify = page.getByTestId(`verify-${artifact.id}`);
+    await verify.waitFor({ timeout: 15_000 });
+    await verify.click();
+    await expect(page.getByTestId(`verify-result-${artifact.id}`)).toContainText(/Abweichung/, {
+      timeout: 30_000,
+    });
+    // The file the user sees on disk is untouched by the check.
+    expect(fs.readFileSync(artifact.path).equals(bytes)).toBe(true);
+
+    // Truncated: the list itself says so, before anyone clicks.
+    fs.truncateSync(artifact.path, Math.floor(bytes.length / 2));
+    const [after] = await getBackupHistoryViaApi(page, id);
+    expect(after).toMatchObject({ exists: true, sizeMismatch: true });
+  });
 });

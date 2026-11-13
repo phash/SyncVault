@@ -722,29 +722,6 @@
     "noLogsFilteredDescription": "The history is there, but no run matches the filters. Change the filters or reset them.",
     "noLogsFilteredAction": "Reset filters"
   },
-  "verification": {
-    "title": "Backup Verification",
-    "verify": "Verify",
-    "verifyJob": "Verify Backup",
-    "running": "Verification in progress…",
-    "complete": "Verification complete",
-    "totalFiles": "Total Files",
-    "verified": "Verified",
-    "mismatched": "Mismatched",
-    "missing": "Missing",
-    "errors": "Errors",
-    "duration": "Duration",
-    "status": "Status",
-    "match": "Match",
-    "mismatch": "Mismatch",
-    "fileMissing": "Missing",
-    "fileError": "Error",
-    "sourceHash": "Source Hash",
-    "destHash": "Destination Hash",
-    "noReport": "No verification report available.",
-    "noSuccessfulRun": "No successful run found for this job.",
-    "localOnly": "Verification is only available for local-to-local jobs."
-  },
   "contextMenu": {
     "title": "Explorer Context Menu",
     "description": "Add a \"Sync with SyncVault\" entry to the Windows Explorer right-click menu for folders.",
@@ -1439,7 +1416,15 @@
     "sizeMismatchHint": "The file is smaller or larger than when the backup was made. It was probably damaged or replaced. Run the backup again so an intact one exists.",
     "willPruneEntry": "Entry will be removed on the next run",
     "willPruneFile": "File will be deleted on the next run",
-    "loadFailed": "The list of backups could not be loaded. This does NOT mean there are no backups — please check that the SyncVault service is running and try again."
+    "loadFailed": "The list of backups could not be loaded. This does NOT mean there are no backups — please check that the SyncVault service is running and try again.",
+    "colCheck": "Check",
+    "verify": "Check",
+    "verifying": "Checking …",
+    "verifyNoHash": "No checksum was recorded for this backup (created before version 0.10.4). It cannot be checked.",
+    "verifyMatch": "Unchanged – checksum matches",
+    "verifyMismatch": "Mismatch – archive damaged",
+    "verifyMismatchHint": "The file's content no longer matches what the backup wrote. Run the backup again so an intact one exists.",
+    "verifyFailed": "Could not check – is the location reachable and allowed?"
   },
   "servicePairing": {
     "title": "SyncVault runs as a Windows service",

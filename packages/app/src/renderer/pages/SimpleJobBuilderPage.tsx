@@ -781,6 +781,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     () => ({
       listBackups: (id: string): ReturnType<typeof api.fetchWorkflowBackups> =>
         api.fetchWorkflowBackups(id),
+      verifyBackup: (id: string, artifactId: string) => api.verifyWorkflowBackup(id, artifactId),
     }),
     [api],
   );

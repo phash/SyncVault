@@ -722,29 +722,6 @@
     "noLogsFilteredDescription": "El historial está ahí, pero ninguna ejecución coincide con los filtros. Cambie los filtros o restablézcalos.",
     "noLogsFilteredAction": "Restablecer filtros"
   },
-  "verification": {
-    "title": "Verificación de la copia de seguridad",
-    "verify": "Verificar",
-    "verifyJob": "Verificar copia de seguridad",
-    "running": "Verificación en curso…",
-    "complete": "Verificación completada",
-    "totalFiles": "Total de archivos",
-    "verified": "Verificados",
-    "mismatched": "No coinciden",
-    "missing": "Faltan",
-    "errors": "Errores",
-    "duration": "Duración",
-    "status": "Estado",
-    "match": "Coincide",
-    "mismatch": "No coincide",
-    "fileMissing": "Falta",
-    "fileError": "Error",
-    "sourceHash": "Hash del origen",
-    "destHash": "Hash del destino",
-    "noReport": "No hay informe de verificación disponible.",
-    "noSuccessfulRun": "No se encontró ninguna ejecución correcta para este trabajo.",
-    "localOnly": "La verificación solo está disponible para trabajos de local a local."
-  },
   "contextMenu": {
     "title": "Menú contextual del Explorador",
     "description": "Añadir una entrada «Sincronizar con SyncVault» al menú contextual del Explorador de Windows para carpetas.",
@@ -1439,7 +1416,15 @@
     "sizeMismatchHint": "El archivo es más pequeño o más grande que cuando se creó la copia. Probablemente se dañó o se reemplazó. Vuelve a ejecutar la copia para tener una intacta.",
     "willPruneEntry": "La entrada se depurará en la próxima ejecución",
     "willPruneFile": "El archivo se eliminará en la próxima ejecución",
-    "loadFailed": "No se pudo cargar la lista de copias de seguridad. Esto NO significa que no haya copias — comprueba que el servicio SyncVault esté en ejecución e inténtalo de nuevo."
+    "loadFailed": "No se pudo cargar la lista de copias de seguridad. Esto NO significa que no haya copias — comprueba que el servicio SyncVault esté en ejecución e inténtalo de nuevo.",
+    "colCheck": "Comprobación",
+    "verify": "Comprobar",
+    "verifying": "Comprobando …",
+    "verifyNoHash": "No se guardó ninguna suma de comprobación para esta copia (creada antes de la versión 0.10.4). No se puede comprobar.",
+    "verifyMatch": "Sin cambios – la suma de comprobación coincide",
+    "verifyMismatch": "Diferencia – archivo dañado",
+    "verifyMismatchHint": "El contenido del archivo ya no coincide con lo que escribió la copia. Vuelve a ejecutar la copia para tener una intacta.",
+    "verifyFailed": "No se pudo comprobar – ¿la ubicación está accesible y permitida?"
   },
   "servicePairing": {
     "title": "SyncVault se ejecuta como servicio de Windows",
