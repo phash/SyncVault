@@ -161,15 +161,25 @@ export function protectedSubfolderScript(limit: number = SUBFOLDER_WALK_LIMIT): 
 /** What {@link protectedSubfolderScript} found below one folder. */
 export interface SubfolderReport {
   protectedDirs: Array<{ path: string; aces: AclReport['aces'] }>;
-  /** Folders whose ACL could not be read, or whose subfolders could not be listed. */
+  /** Folders whose ACL could not be read. */
   unchecked: string[];
+  /**
+   * Folders whose subfolders could not be listed (a path too long for
+   * PowerShell 5.1, a listing error) — reported apart: they only warn.
+   */
+  unlisted: string[];
   /** The walk stopped at its limit, or did not finish. */
   incomplete: boolean;
 }
 
 /** Parse {@link protectedSubfolderScript}'s output. */
 export function parseSubfolderReport(out: string): SubfolderReport {
-  const report: SubfolderReport = { protectedDirs: [], unchecked: [], incomplete: true };
+  const report: SubfolderReport = {
+    protectedDirs: [],
+    unchecked: [],
+    unlisted: [],
+    incomplete: true,
+  };
   const decode = (v: string): string => Buffer.from(v, 'base64').toString('utf8');
   let current: { path: string; aces: AclReport['aces'] } | undefined;
   for (const raw of out.split(/\r?\n/)) {
@@ -186,9 +196,12 @@ export function parseSubfolderReport(out: string): SubfolderReport {
         ...(inheritOnly === undefined ? {} : { inheritOnly: inheritOnly === '1' }),
         ...(inheritance === undefined ? {} : { inheritance: Number(inheritance) }),
       });
-    } else if (line.startsWith('UNREADABLE ') || line.startsWith('UNLISTED ')) {
+    } else if (line.startsWith('UNREADABLE ')) {
       current = undefined;
       report.unchecked.push(decode(line.slice(line.indexOf(' ') + 1)));
+    } else if (line.startsWith('UNLISTED ')) {
+      current = undefined;
+      report.unlisted.push(decode(line.slice(line.indexOf(' ') + 1)));
     } else if (line === 'DONE') {
       report.incomplete = false;
     } else if (line === 'INCOMPLETE') {

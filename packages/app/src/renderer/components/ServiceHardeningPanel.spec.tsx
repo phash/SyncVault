@@ -90,6 +90,15 @@ describe('ServiceHardeningPanel', () => {
     await userEvent.click(await screen.findByRole('button', { name: /jetzt härten/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/noch nicht/i);
   });
+
+  // Follow-up of #93: only a subfolder with its own permissions blocks; the
+  // folder list cannot show it, so the text says what and where to look.
+  it('says that a subfolder blocks when only subfolders do', async () => {
+    stub([], { harden: vi.fn().mockResolvedValue({ result: 'subfolders-not-ready' }) });
+    render(<ServiceHardeningPanel />);
+    await userEvent.click(await screen.findByRole('button', { name: /jetzt härten/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Unterordner/);
+  });
 });
 
 describe('ServiceHardeningPanel — review 2026-10-04', () => {

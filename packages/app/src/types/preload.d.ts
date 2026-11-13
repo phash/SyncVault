@@ -45,7 +45,7 @@ export interface SyncVaultAPI {
     }>;
     /** Switch the service to its virtual account (UAC). */
     harden: () => Promise<{
-      result: 'done' | 'not-ready' | 'cancelled' | 'failed';
+      result: 'done' | 'not-ready' | 'subfolders-not-ready' | 'cancelled' | 'failed';
     }>;
     /**
      * Resolves when the service start finished. `getAuthToken()` waits for the

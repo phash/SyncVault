@@ -722,7 +722,7 @@ describe('CLI', () => {
           });
         }
 
-        it('refuses with exit 3, names the subfolder and switches nothing', async () => {
+        it('refuses with exit 4, names the subfolder and switches nothing', async () => {
           await jobOn('D:\\praxisdaten');
           mockExecFileSync.mockImplementation(
             tools(
@@ -736,7 +736,7 @@ describe('CLI', () => {
             ),
           );
           await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
-          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(mockExit).toHaveBeenCalledWith(4);
           expect(consoleErrors.join('\n')).toContain('D:\\praxisdaten\\Lohn');
           // Follow-up of #93: "read access" is granted as RX — a Modify grant
           // would widen a deliberately restricted folder to write access.
@@ -748,12 +748,22 @@ describe('CLI', () => {
           expect(switched).toBe(false);
         });
 
-        it('a walk that could not finish blocks too', async () => {
+        // Follow-up of #93: a walk that stopped at its limit or timed out
+        // made a large practice tree (D:\\praxisdaten) impossible to harden —
+        // only --force got past it, skipping every other check too. It warns
+        // with the path now; a protected subfolder FOUND still blocks.
+        it('a walk that could not finish warns with the path and still switches', async () => {
           await jobOn('D:\\praxisdaten');
           mockExecFileSync.mockImplementation(tools('INCOMPLETE\r\n'));
-          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
-          expect(mockExit).toHaveBeenCalledWith(3);
-          expect(consoleErrors.join('\n')).toMatch(/could not all be checked.*praxisdaten/);
+          await runCommand(['service', 'reconfigure']);
+          expect(mockExit).not.toHaveBeenCalledWith(3);
+          expect([...consoleLogs, ...consoleErrors].join('\n')).toMatch(
+            /not all .*checked.*praxisdaten/,
+          );
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(true);
         });
 
         it('switches when every protected subfolder is readable for the account', async () => {

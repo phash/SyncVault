@@ -1456,6 +1456,7 @@
     "later": "Más tarde",
     "problem": {
       "not-ready": "Aún no es posible: al menos una carpeta no está autorizada, no existe o está en una unidad de red. La lista muestra lo que falta.",
+      "subfolders-not-ready": "Aún no es posible: el servicio no puede leer una subcarpeta con permisos propios (p. ej. Nóminas). Dale acceso de lectura allí o quita la carpeta del trabajo. «syncvault service reconfigure» en un símbolo del sistema de administrador muestra qué carpetas son.",
       "cancelled": "Se canceló la confirmación del administrador. El servicio sigue igual.",
       "failed": "El cambio falló. El servicio sigue igual con la cuenta del sistema.",
       "grant-failed": "No se pudo autorizar al menos una carpeta.",

@@ -1456,6 +1456,7 @@
     "later": "Più tardi",
     "problem": {
       "not-ready": "Non ancora possibile: almeno una cartella non è autorizzata, non esiste o si trova su un'unità di rete. L'elenco mostra cosa manca.",
+      "subfolders-not-ready": "Non ancora possibile: una sottocartella con autorizzazioni proprie (ad es. Paghe) non è leggibile dal servizio. Concedi al servizio l'accesso in lettura oppure escludi la cartella dal job. Quali cartelle siano lo mostra «syncvault service reconfigure» in un prompt da amministratore.",
       "cancelled": "La conferma dell'amministratore è stata annullata. Il servizio continua invariato.",
       "failed": "Il passaggio non è riuscito. Il servizio continua invariato con l'account di sistema.",
       "grant-failed": "Non è stato possibile autorizzare almeno una cartella.",

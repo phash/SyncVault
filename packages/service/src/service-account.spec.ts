@@ -443,6 +443,7 @@ describe('classifyFolders', () => {
       // #93: filled in by reconfigure's subfolder walk, not by this pass.
       protectedChildren: [],
       unchecked: [],
+      notFullyChecked: [],
     });
   });
 
@@ -556,7 +557,12 @@ describe('unreachable protected subfolders (#93)', () => {
     ].join('\r\n');
     const found = assessSubfolders(parseSubfolderReport(out), serviceSid());
     // The nested one is below a folder already reported: listed once.
-    expect(found).toEqual({ unreachable: ['C:\\data\\Lohn'], unchecked: [], incomplete: false });
+    expect(found).toEqual({
+      unreachable: ['C:\\data\\Lohn'],
+      unchecked: [],
+      unlisted: [],
+      incomplete: false,
+    });
   });
 
   it.each([
@@ -619,13 +625,18 @@ describe('unreachable protected subfolders (#93)', () => {
     expect(assessSubfolders(parseSubfolderReport(''), serviceSid()).incomplete).toBe(true);
   });
 
-  it('a folder whose ACL or listing could not be read is unchecked', () => {
+  // Follow-up of #93: an unreadable ACL is a protected folder the account
+  // most likely cannot read either (it blocks); a folder whose subfolders
+  // could not be LISTED (a path too long for PowerShell 5.1) is reported
+  // apart — it only warns, or a large tree could never be hardened.
+  it('an unreadable ACL is unchecked; an unlisted folder is reported apart', () => {
     const out = [`UNREADABLE ${b64('C:\\data\\X')}`, `UNLISTED ${b64('C:\\data\\Y')}`, 'DONE'].join(
       '\n',
     );
     expect(assessSubfolders(parseSubfolderReport(out), serviceSid())).toEqual({
       unreachable: [],
-      unchecked: ['C:\\data\\X', 'C:\\data\\Y'],
+      unchecked: ['C:\\data\\X'],
+      unlisted: ['C:\\data\\Y'],
       incomplete: false,
     });
   });

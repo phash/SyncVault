@@ -1456,6 +1456,7 @@
     "later": "Später",
     "problem": {
       "not-ready": "Noch nicht möglich: Mindestens ein Ordner ist nicht freigegeben, existiert nicht oder liegt auf einem Netzlaufwerk. Die Liste zeigt, was fehlt.",
+      "subfolders-not-ready": "Noch nicht möglich: Ein Unterordner mit eigenen Berechtigungen (z. B. Lohn) ist für den Dienst nicht lesbar. Geben Sie dem Dienst dort Lesezugriff oder nehmen Sie den Ordner aus dem Job heraus. Welche Ordner es sind, zeigt „syncvault service reconfigure“ in einer Administrator-Eingabeaufforderung.",
       "cancelled": "Die Administrator-Bestätigung wurde abgebrochen. Der Dienst läuft unverändert weiter.",
       "failed": "Die Umstellung ist fehlgeschlagen. Der Dienst läuft unverändert mit dem Systemkonto weiter.",
       "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden.",

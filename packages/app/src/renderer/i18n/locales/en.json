@@ -1456,6 +1456,7 @@
     "later": "Later",
     "problem": {
       "not-ready": "Not possible yet: at least one folder is not granted, does not exist or is on a network share. The list shows what is missing.",
+      "subfolders-not-ready": "Not possible yet: a subfolder with its own permissions (e.g. Payroll) cannot be read by the service. Give the service read access there or take the folder out of the job. Which folders these are is shown by “syncvault service reconfigure” in an administrator prompt.",
       "cancelled": "The administrator confirmation was cancelled. The service keeps running unchanged.",
       "failed": "The switch failed. The service keeps running unchanged as the system account.",
       "grant-failed": "At least one folder could not be granted.",

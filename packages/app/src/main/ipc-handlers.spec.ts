@@ -459,6 +459,9 @@ describe('registerIpcHandlers', () => {
     expect(await harden()).toEqual({ result: 'done' });
     vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(3);
     expect(await harden()).toEqual({ result: 'not-ready' });
+    // Only a subfolder with its own permissions blocks: said apart (#93).
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(4);
+    expect(await harden()).toEqual({ result: 'subfolders-not-ready' });
     vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(1223);
     expect(await harden()).toEqual({ result: 'cancelled' });
     expect(deps.runElevatedCli).toHaveBeenCalledWith(['service', 'reconfigure']);

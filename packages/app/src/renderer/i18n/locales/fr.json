@@ -1456,6 +1456,7 @@
     "later": "Plus tard",
     "problem": {
       "not-ready": "Pas encore possible : au moins un dossier n'est pas autorisé, n'existe pas ou se trouve sur un lecteur réseau. La liste indique ce qui manque.",
+      "subfolders-not-ready": "Pas encore possible : un sous-dossier avec ses propres autorisations (p. ex. Paie) n'est pas lisible par le service. Donnez-lui un accès en lecture ou retirez le dossier de la tâche. « syncvault service reconfigure », dans une invite administrateur, indique de quels dossiers il s'agit.",
       "cancelled": "La confirmation de l'administrateur a été annulée. Le service continue sans changement.",
       "failed": "Le changement a échoué. Le service continue sans changement avec le compte système.",
       "grant-failed": "Au moins un dossier n'a pas pu être autorisé.",

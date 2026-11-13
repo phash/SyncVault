@@ -329,6 +329,8 @@ export function registerIpcHandlers(
       const code = await runElevatedCli(['service', 'reconfigure']);
       if (code === 0) return { result: 'done' };
       if (code === 3) return { result: 'not-ready' };
+      // Only a subfolder with its own permissions blocks (#93 follow-up).
+      if (code === 4) return { result: 'subfolders-not-ready' };
       if (code === 1223) return { result: 'cancelled' };
       return { result: 'failed' };
     } catch {

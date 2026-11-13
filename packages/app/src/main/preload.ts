@@ -96,7 +96,7 @@ contextBridge.exposeInMainWorld('syncvault', {
     }> => ipcRenderer.invoke('service:hardening'),
     /** Switch the service to its virtual account (UAC). */
     harden: (): Promise<{
-      result: 'done' | 'not-ready' | 'cancelled' | 'failed';
+      result: 'done' | 'not-ready' | 'subfolders-not-ready' | 'cancelled' | 'failed';
     }> => ipcRenderer.invoke('service:harden'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),

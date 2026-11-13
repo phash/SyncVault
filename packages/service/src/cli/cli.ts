@@ -1705,7 +1705,7 @@ function readSubfolderReport(folder: string): SubfolderReport {
     );
     return parseSubfolderReport(String(out ?? ''));
   } catch {
-    return { protectedDirs: [], unchecked: [], incomplete: true };
+    return { protectedDirs: [], unchecked: [], unlisted: [], incomplete: true };
   }
 }
 
@@ -2137,7 +2137,8 @@ async function reconfigureService(
       const found = assessSubfolders(readSubfolderReport(folder));
       result.protectedChildren.push(...found.unreachable);
       result.unchecked.push(...found.unchecked);
-      if (found.incomplete) result.unchecked.push(folder);
+      result.notFullyChecked.push(...found.unlisted);
+      if (found.incomplete) result.notFullyChecked.push(folder);
     }
     // #92: SyncVault's own locked folder below a custom work folder.
     const staging = await storedStagingDir();
@@ -2172,6 +2173,17 @@ async function reconfigureService(
     readiness.missing.length > 0 ||
     readiness.protectedChildren.length > 0 ||
     readiness.unchecked.length > 0;
+  // Follow-up of #93: a walk cut short (limit, time, a path too long to
+  // list) warns — with the path — instead of blocking for good.
+  for (const folder of readiness.notFullyChecked) {
+    console.error(
+      chalk.yellow(
+        `  ! not all subfolders could be checked (too many, too slow or a path too long): ` +
+          `${folder} — a subfolder there that ${SERVICE_ACCOUNT} cannot read will be named in ` +
+          'the run log as not backed up.',
+      ),
+    );
+  }
   if (blocked) {
     for (const folder of readiness.protectedChildren) {
       console.error(
@@ -2181,9 +2193,7 @@ async function reconfigureService(
       );
     }
     for (const folder of readiness.unchecked) {
-      console.error(
-        chalk.yellow(`  ! subfolders could not all be checked (no access, or too many): ${folder}`),
-      );
+      console.error(chalk.yellow(`  ! subfolder whose permissions could not be read: ${folder}`));
     }
     if (readiness.protectedChildren.length > 0) {
       console.error(
@@ -2222,7 +2232,13 @@ async function reconfigureService(
       // From `service install` the service still has to be installed and
       // started — as LocalSystem, until the folders are ready.
       if (opts.fromInstall === true) return 'not-ready';
-      process.exit(EXIT_NOT_READY);
+      // Follow-up of #93: only subfolders block — a distinct code, so the
+      // app can say why instead of pointing at a folder list that is empty.
+      const onlySubfolders =
+        readiness.needsUserGrant.length === 0 &&
+        readiness.network.length === 0 &&
+        readiness.missing.length === 0;
+      process.exit(onlySubfolders ? EXIT_SUBFOLDERS_NOT_READY : EXIT_NOT_READY);
     }
   }
 
@@ -2813,6 +2829,12 @@ interface PairOptions {
 
 /** `service reconfigure` refused to switch because job folders are not ready. */
 const EXIT_NOT_READY = 3;
+/**
+ * Follow-up of #93: refused only because a subfolder with its own
+ * permissions is unreadable for the account (or its permissions could not
+ * be read). The app's folder list cannot show those, so it says so instead.
+ */
+const EXIT_SUBFOLDERS_NOT_READY = 4;
 
 /**
  * `syncvault service pair --user-sid <SID>` — run elevated, with an

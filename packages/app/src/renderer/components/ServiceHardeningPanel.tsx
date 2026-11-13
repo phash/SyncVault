@@ -26,6 +26,7 @@ interface Status {
 }
 type Problem =
   | 'not-ready'
+  | 'subfolders-not-ready'
   | 'cancelled'
   | 'failed'
   | 'grant-failed'

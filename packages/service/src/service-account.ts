@@ -168,8 +168,15 @@ export interface FolderReadiness {
    * walk, {@link assessSubfolders}).
    */
   protectedChildren: string[];
-  /** Folders whose subfolders could not be fully checked (#93). */
+  /** Subfolders whose permissions could not be read (#93) — they block. */
   unchecked: string[];
+  /**
+   * Follow-up of #93: folders whose walk stopped at its limit or time, or
+   * whose subfolders could not be listed. A warning, not a block: a large
+   * tree could otherwise never be hardened, and an unreadable subfolder
+   * found after the switch still ends its run as a Warning that names it.
+   */
+  notFullyChecked: string[];
 }
 
 export function classifyFolders(
@@ -185,6 +192,7 @@ export function classifyFolders(
     missing: [],
     protectedChildren: [],
     unchecked: [],
+    notFullyChecked: [],
   };
   for (const folder of uniqueFolders(folders.filter(isAbsoluteWindowsPath))) {
     const security = deps.securityOf(folder);
@@ -260,7 +268,7 @@ function isSameOrBelow(p: string, prefix: string): boolean {
 export function assessSubfolders(
   report: SubfolderReport,
   sid: string = serviceSid(),
-): { unreachable: string[]; unchecked: string[]; incomplete: boolean } {
+): { unreachable: string[]; unchecked: string[]; unlisted: string[]; incomplete: boolean } {
   const ours = new Set([sid, ...VIRTUAL_ACCOUNT_GROUP_SIDS]);
   const unreachable: string[] = [];
   const sorted = [...report.protectedDirs].sort((a, b) => a.path.length - b.path.length);
@@ -276,10 +284,10 @@ export function assessSubfolders(
     const allowed = dir.aces.some((ace) => ours.has(ace.sid) && grantsRead(ace));
     if (denied || !allowed) unreachable.push(dir.path);
   }
-  const unchecked = report.unchecked.filter(
-    (p) => !unreachable.some((top) => isSameOrBelow(p, top)),
-  );
-  return { unreachable, unchecked, incomplete: report.incomplete };
+  const outside = (p: string): boolean => !unreachable.some((top) => isSameOrBelow(p, top));
+  const unchecked = report.unchecked.filter(outside);
+  const unlisted = report.unlisted.filter(outside);
+  return { unreachable, unchecked, unlisted, incomplete: report.incomplete };
 }
 
 /** Case-insensitive de-duplication (Windows paths), first spelling kept. */
