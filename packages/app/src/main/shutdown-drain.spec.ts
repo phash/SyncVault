@@ -63,6 +63,45 @@ describe('createShutdownDrain', () => {
     expect(server.close).toHaveBeenCalled();
   });
 
+  // Review 2026-11-12 #192: a quit right after an update download closed the
+  // DB under the still-running pre-update snapshot.
+  it('awaits beforeClose after the engine stopped and before close()', async () => {
+    const { server, calls } = fakeServer();
+    const beforeClose = vi.fn(async () => {
+      calls.push('beforeClose');
+    });
+    const drain = createShutdownDrain({ teardown: vi.fn(), getServer: () => server, beforeClose });
+    await drain();
+    expect(calls.slice(-3)).toEqual(['stop', 'beforeClose', 'close']);
+  });
+
+  it('closes anyway when beforeClose fails or takes too long', async () => {
+    vi.useFakeTimers();
+    try {
+      const { server, calls } = fakeServer();
+      const drain = createShutdownDrain({
+        teardown: vi.fn(),
+        getServer: () => server,
+        beforeClose: () => new Promise<void>(() => undefined),
+        beforeCloseTimeoutMs: 4_000,
+      });
+      const done = drain();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await done;
+      expect(calls.at(-1)).toBe('close');
+
+      const failing = fakeServer();
+      await createShutdownDrain({
+        teardown: vi.fn(),
+        getServer: () => failing.server,
+        beforeClose: () => Promise.reject(new Error('disk full')),
+      })();
+      expect(failing.calls.at(-1)).toBe('close');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('resolves without a server (dev / e2e)', async () => {
     const teardown = vi.fn();
     const drain = createShutdownDrain({ teardown, getServer: () => null });

@@ -29,10 +29,34 @@ export interface ShutdownDrainDeps {
   deadlineMs?: number;
   /** Budget reserved for `close()` at the end. */
   closeTimeoutMs?: number;
+  /**
+   * Review 2026-11-12 #192: work that needs the open database after the
+   * engine stopped — the pre-update snapshot of an update install. Bounded
+   * by `beforeCloseTimeoutMs`; a failure never stops the quit.
+   */
+  beforeClose?: () => Promise<void>;
+  beforeCloseTimeoutMs?: number;
 }
 
 export const DEFAULT_DRAIN_DEADLINE_MS = 15_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
+// Small: the whole drain must stay inside the ~20 s Windows grants at log-off.
+const DEFAULT_BEFORE_CLOSE_TIMEOUT_MS = 3_000;
+
+/** Resolves when `work` settles or after `ms`, whichever is first; never rejects. */
+async function bounded(work: () => Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      work().catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /**
  * Build the drain. The returned function runs the sequence once and hands
@@ -68,6 +92,14 @@ export function createShutdownDrain(deps: ShutdownDrainDeps): () => Promise<void
       server.syncEngine.stop();
     } catch {
       /* best-effort */
+    }
+
+    if (deps.beforeClose) {
+      const beforeClose = deps.beforeClose;
+      await bounded(
+        () => beforeClose(),
+        deps.beforeCloseTimeoutMs ?? DEFAULT_BEFORE_CLOSE_TIMEOUT_MS,
+      );
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined;

@@ -93,6 +93,27 @@ describe('ConfigBackupService.createBackup', () => {
     expect(typeof manifest.createdAt).toBe('string');
   });
 
+  // Review 2026-11-12 #192: a pre-update snapshot was labelled with the NEW
+  // version. It carries the running one, and the target separately.
+  it('records the version an update goes to, and stays a listed, prunable backup', async () => {
+    const destDir = join(tempDir, 'backups');
+    const res = await svc.createBackup({
+      destDir,
+      reason: 'pre-update',
+      appVersion: '0.10.8',
+      targetVersion: '0.10.9',
+    });
+    const manifest = JSON.parse(readFileSync(join(res.backupDir, 'manifest.json'), 'utf-8'));
+    expect(manifest.appVersion).toBe('0.10.8');
+    expect(manifest.targetVersion).toBe('0.10.9');
+    expect(res.backupDir).toMatch(/pre-update-0\.10\.8-/);
+    expect(svc.listBackups(destDir).map((e) => e.backupDir)).toContain(res.backupDir);
+    const plain = await svc.createBackup({ destDir, reason: 'manual', appVersion: '0.10.8' });
+    const plainManifest = JSON.parse(readFileSync(join(plain.backupDir, 'manifest.json'), 'utf-8'));
+    expect('targetVersion' in plainManifest).toBe(false);
+    expect(svc.pruneBackups(destDir, 0)).toHaveLength(2);
+  });
+
   it('hashes the snapshot by streaming it, never reading it whole (#193)', async () => {
     const readSpy = vi.spyOn(fsp, 'readFile');
     try {

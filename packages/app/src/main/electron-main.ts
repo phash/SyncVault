@@ -162,7 +162,50 @@ const quitContinuation = createQuitContinuation({
 
 // APP-4: one idempotent drain shared by before-quit and the Windows
 // session-end handlers (see shutdown-drain.ts for the exact sequence).
+/**
+ * Review 2026-11-12 #192: a config snapshot before an update, labelled with
+ * the RUNNING version and the target. `at` is when the last one finished.
+ */
+let preUpdateSnapshotAt = 0;
+const PRE_UPDATE_SNAPSHOT_FRESH_MS = 60_000;
+
+async function takePreUpdateSnapshot(targetVersion: string | undefined): Promise<void> {
+  const server = embeddedServer;
+  if (!server) return;
+  const { ConfigBackupService } = await import('@syncvault/core');
+  const svc = new ConfigBackupService(server.db, updaterLogger);
+  const dir = path.join(app.getPath('userData'), 'backups');
+  await svc.createBackup({
+    destDir: dir,
+    reason: 'pre-update',
+    appVersion: app.getVersion(),
+    ...(targetVersion === undefined ? {} : { targetVersion }),
+  });
+  svc.pruneBackups(dir, 5);
+  preUpdateSnapshotAt = Date.now();
+}
+
+/**
+ * The quit of an update install: wait for the snapshot the download started
+ * (a quit right after the download closed the DB under it), then take a
+ * fresh one unless that one just finished — the download may be days old.
+ */
+async function snapshotBeforeUpdateInstall(): Promise<void> {
+  if (!isUpdateInstallInProgress()) return;
+  const updater = await import('./auto-updater.js');
+  await updater.awaitPreUpdateBackup();
+  if (Date.now() - preUpdateSnapshotAt < PRE_UPDATE_SNAPSHOT_FRESH_MS) return;
+  const status = updater.getUpdateStatus();
+  try {
+    await takePreUpdateSnapshot(status.kind === 'ready' ? status.version : undefined);
+  } catch (err) {
+    // A failed backup never blocks the update (existing policy) — but logged.
+    logServiceError('Pre-update backup at install failed', err);
+  }
+}
+
 const runShutdownDrain = createShutdownDrain({
+  beforeClose: snapshotBeforeUpdateInstall,
   teardown: () => {
     // Tray + preload connection are sync — kill them immediately so the
     // user sees the window disappear even while we drain below.
@@ -694,15 +737,7 @@ function createWindow(startHidden = false): void {
     const win = mainWindow;
     void import('./auto-updater.js').then(({ setupAutoUpdater }) => {
       if (win.isDestroyed()) return;
-      setupAutoUpdater(win, updaterLogger, async (version: string) => {
-        const server = embeddedServer;
-        if (!server) return;
-        const { ConfigBackupService } = await import('@syncvault/core');
-        const svc = new ConfigBackupService(server.db, updaterLogger);
-        const dir = path.join(app.getPath('userData'), 'backups');
-        await svc.createBackup({ destDir: dir, reason: 'pre-update', appVersion: version });
-        svc.pruneBackups(dir, 5);
-      });
+      setupAutoUpdater(win, updaterLogger, (version: string) => takePreUpdateSnapshot(version));
     });
   }
 

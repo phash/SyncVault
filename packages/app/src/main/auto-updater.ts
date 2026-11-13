@@ -331,6 +331,14 @@ function installVersionCheck(logger: StructuredLogger): void {
   });
 }
 
+/** Review 2026-11-12 #192: the pre-update backup started by the download. */
+let pendingPreUpdateBackup: Promise<void> = Promise.resolve();
+
+/** Resolves once a running pre-update backup finished; never rejects. */
+export function awaitPreUpdateBackup(): Promise<void> {
+  return pendingPreUpdateBackup;
+}
+
 export function triggerInstall(): void {
   if (_status.kind === 'unsupported') return;
   // Set first: the quit that follows must not relaunch the app (a second
@@ -414,7 +422,7 @@ export function setupAutoUpdater(
   autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
     // Set synchronously: from this event on, a quit installs the update.
     markUpdateDownloaded();
-    void (async () => {
+    pendingPreUpdateBackup = (async () => {
       if (onBeforeInstall) {
         try {
           await onBeforeInstall(info.version);
@@ -434,7 +442,7 @@ export function setupAutoUpdater(
       if (!mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:downloaded', { version: info.version });
       }
-    })();
+    })().catch(() => undefined);
   });
 
   autoUpdater.on('error', (error: Error) => {

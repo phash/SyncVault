@@ -248,6 +248,38 @@ describe('auto-updater', () => {
     });
   });
 
+  // Review 2026-11-12 #192: the quit path waits for a snapshot still running.
+  describe('awaitPreUpdateBackup', () => {
+    it('resolves once the pre-update backup of the download finished', async () => {
+      const updater = await import('./auto-updater.js');
+      let finish!: () => void;
+      const backup = vi.fn(
+        () =>
+          new Promise<void>((r) => {
+            finish = r;
+          }),
+      );
+      updater.setupAutoUpdater(mockWindow as never, quietLogger(), backup);
+      mockAutoUpdater.emit('update-downloaded', { version: '2.0.0' });
+      const settled = vi.fn();
+      void updater.awaitPreUpdateBackup().then(settled);
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      finish();
+      await vi.waitFor(() => expect(settled).toHaveBeenCalled());
+    });
+
+    it('never rejects, also when the backup failed or none ran', async () => {
+      const updater = await import('./auto-updater.js');
+      await expect(updater.awaitPreUpdateBackup()).resolves.toBeUndefined();
+      updater.setupAutoUpdater(mockWindow as never, quietLogger(), () =>
+        Promise.reject(new Error('disk full')),
+      );
+      mockAutoUpdater.emit('update-downloaded', { version: '2.0.0' });
+      await expect(updater.awaitPreUpdateBackup()).resolves.toBeUndefined();
+    });
+  });
+
   describe('setupAutoUpdater', () => {
     it('keeps autoDownload = false (user-consent gate, SEC-C7) and sets autoInstallOnAppQuit = true', async () => {
       const { setupAutoUpdater } = await import('./auto-updater.js');

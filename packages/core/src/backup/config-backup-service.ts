@@ -27,7 +27,13 @@ export const KEYRING_NOTE =
   'OS-keyring secrets (e.g. AI API keys via keytar) are NOT part of this backup.';
 
 export interface BackupManifest {
+  /** The version that WROTE the snapshot (the one running at the time). */
   appVersion: string;
+  /**
+   * Review 2026-11-12 #192: for a pre-update snapshot, the version the
+   * update installs. Older backups have none.
+   */
+  targetVersion?: string;
   schemaVersion: number;
   createdAt: string;
   reason: string;
@@ -188,8 +194,9 @@ export class ConfigBackupService {
     destDir: string;
     reason: string;
     appVersion: string;
+    targetVersion?: string;
   }): Promise<BackupResult> {
-    const { destDir, reason, appVersion } = opts;
+    const { destDir, reason, appVersion, targetVersion } = opts;
     const safeReason = reason.replace(/[^\w.-]/g, '_');
     const safeVer = appVersion.replace(/[^\w.-]/g, '_');
     const backupDir = path.join(destDir, `${safeReason}-${safeVer}-${stamp()}`);
@@ -216,6 +223,7 @@ export class ConfigBackupService {
 
       const manifest: BackupManifest = {
         appVersion,
+        ...(targetVersion === undefined ? {} : { targetVersion }),
         schemaVersion,
         createdAt: new Date().toISOString(),
         reason,
