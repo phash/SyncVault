@@ -1223,3 +1223,68 @@ describe('POST /workflows/:id/backups/:artifactId/verify', () => {
     expect(codes[RATE_LIMIT_VERIFY_MAX]).toBe(429);
   });
 });
+
+// Security review 2026-11-13 #5: a pack step's name is joined onto its
+// validated destination — a path in it carried the archive elsewhere.
+describe('pack archive name (security review 2026-11-13 #5)', () => {
+  let app: FastifyInstance;
+  let authHeaders: Record<string, string>;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+    authHeaders = { Authorization: `Bearer ${app.repos.settings.get('auth_token') ?? ''}` };
+  });
+  afterEach(async () => {
+    await app.close();
+  });
+
+  const withPack = (config: Record<string, unknown>) =>
+    makeWorkflowPayload({
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: '/tmp/wf-src' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'pack-1',
+          type: 'pack',
+          config: { destDir: '/tmp/wf-dest', format: 'zip', ...config },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'pack-1', condition: 'always' }],
+    });
+
+  it.each([
+    ['archiveName', '../../Users/x/evil'],
+    ['outputName', '..\\evil'],
+    ['outputName', 'C:evil'],
+    ['archiveName', '  '],
+  ])('answers 400 for %s %j, naming the step config', async (field, name) => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: withPack({ [field]: name }),
+    });
+    expect(res.statusCode).toBe(400);
+    const details = res.json<{ details?: Array<{ path: unknown[] }> }>().details ?? [];
+    expect(
+      details.some((d) => d.path[0] === 'steps' && d.path[2] === 'config' && d.path[3] === field),
+    ).toBe(true);
+  });
+
+  it('accepts a plain name', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: withPack({ outputName: 'Archiv 2026.11' }),
+    });
+    expect(res.statusCode).toBe(201);
+  });
+});

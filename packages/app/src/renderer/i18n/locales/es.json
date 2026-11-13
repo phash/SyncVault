@@ -1034,6 +1034,7 @@
     "errorSave": "Error al guardar. Inténtalo de nuevo.",
     "errorFolderNotGranted": "SyncVault aún no puede usar una carpeta de esta canalización. En el paso abierto, haz clic en «Autorizar carpeta» debajo de la carpeta y vuelve a guardar.",
     "errorInvalidStepValue": "Un valor de uno de los pasos no se acepta. Revisa los ajustes de los pasos: volver a intentarlo no cambia nada.",
+    "errorArchiveName": "El nombre del archivo comprimido no puede contener una carpeta, una unidad ni \"..\". Introduce solo un nombre de archivo, p. ej. \"Copia\".",
     "errorCycle": "Las conexiones forman un bucle: un paso se esperaría a sí mismo. Quita una de las conexiones y vuelve a guardar.",
     "errorAdapterNotWired": "Este tipo de carpeta (FTP / SFTP) ya no es compatible. Elige una carpeta local o una unidad de red (p. ej., M:).",
     "recommended": "Recomendado",

@@ -19,6 +19,7 @@
 import { z } from 'zod';
 import { resolveSafePath } from './file-path-policy.js';
 import { CONFLICT_RESOLUTIONS } from './types.js';
+import { isSafeArchiveName } from './archive-name.js';
 import { assertValidNameTemplate } from '../workflow/operations/backup-name.js';
 
 // ── Safe path validator (structural checks only, no allowlist) ─────────────
@@ -109,16 +110,22 @@ const DeleteConditionConfigSchema = z
   })
   .strict();
 
+// Security review 2026-11-13 #5: the writer joins the name onto destDir —
+// a path in it would carry the archive out of the validated folder.
+const ArchiveNameSchema = z.string().max(255).refine(isSafeArchiveName, {
+  message: 'must be a plain file name: no folder, drive or control character',
+});
+
 const PackConfigSchema = z
   .object({
     /** Destination directory for the archive. */
     destDir: OptionalSafePathSchema,
-    /** Archive file name (without extension). Max 255 chars. */
-    archiveName: z.string().max(255).optional(),
+    /** Archive file name (without extension). Max 255 chars, a plain file name. */
+    archiveName: ArchiveNameSchema.optional(),
     /** Archive format. */
     format: z.enum(['zip', '7z', 'tar.gz', 'tar.bz2']).optional(),
     /** Legacy: output name field used by some older workflows. */
-    outputName: z.string().max(255).optional(),
+    outputName: ArchiveNameSchema.optional(),
   })
   .strict();
 

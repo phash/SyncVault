@@ -1018,6 +1018,7 @@
     "errorSave": "Save failed. Please try again.",
     "errorFolderNotGranted": "SyncVault may not use a folder of this pipeline yet. In the opened step, click “Grant access” under the folder, then save again.",
     "errorInvalidStepValue": "A value in one of the steps is not accepted. Please check the steps' settings – trying again will not change this.",
+    "errorArchiveName": "The archive name must not contain a folder, a drive or \"..\". Please enter just a file name, e.g. \"Backup\".",
     "errorCycle": "The connections form a loop: a step would wait for itself. Please remove one of the connections and save again.",
     "errorAdapterNotWired": "This folder type (FTP / SFTP) is no longer supported. Please choose a local folder or a network drive (e.g. M:).",
     "recommended": "Recommended",

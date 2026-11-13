@@ -213,6 +213,30 @@ describe('copy / move / pack need the destination right after them (review 2026-
     expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
     expect(treeOf(dest)).toEqual(['x.zip']);
   });
+
+  // Security review 2026-11-13 #5: a workflow stored before the schema
+  // refused such names. The step fails with a clear error; nothing is
+  // written outside the validated destination.
+  it.each(['archiveName', 'outputName'] as const)(
+    'fails the step for a %s that leaves the destination, writing nothing outside',
+    async (field) => {
+      await aged('a.txt', 1);
+      await mkdir(dest, { recursive: true });
+      const wf = makeWorkflow({
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('p-1', 'pack', { format: 'zip', destDir: dest, [field]: '../escaped' }),
+        ],
+        edges: chain('source-1', 'p-1'),
+      });
+      const result = await new WorkflowExecutor().execute(wf, 'run-1');
+      expect(result.success).toBe(false);
+      const packResult = result.stepResults.find((r) => r.stepId === 'p-1');
+      expect(JSON.stringify(packResult)).toMatch(/archive name/i);
+      expect(existsSync(join(tempDir, 'escaped.zip'))).toBe(false);
+      expect(treeOf(dest)).toEqual([]);
+    },
+  );
 });
 
 // ── #69: a delete after a step that wrote files ───────────────────────────

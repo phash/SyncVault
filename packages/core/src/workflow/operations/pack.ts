@@ -29,6 +29,7 @@ import { pipeline } from 'node:stream/promises';
 import { PassThrough } from 'node:stream';
 import type { FileHandle } from 'node:fs/promises';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
+import { isSafeArchiveName } from '../../models/archive-name.js';
 import { EXECUTOR_TEMP_INFIX } from '../../sync-engine/temp-files.js';
 
 export type PackFormat = 'zip' | '7z' | 'tar.gz' | 'tar.bz2';
@@ -150,6 +151,29 @@ function errorCodeOf(err: unknown): string | undefined {
     : undefined;
 }
 
+/**
+ * `<destDir>/<outputName><ext>` — only when that is a file DIRECTLY in
+ * `destDir` (security review 2026-11-13 #5). The schema refuses such names;
+ * this guard covers workflows stored before it did. Throws
+ * `PACK_NAME_INVALID` before anything is written.
+ */
+function archivePathIn(destDir: string, outputName: string, ext: string): string {
+  const fileName = `${outputName}${ext}`;
+  const archivePath = path.join(destDir, fileName);
+  if (
+    !isSafeArchiveName(outputName) ||
+    path.basename(archivePath) !== fileName ||
+    path.dirname(archivePath) !== path.join(destDir)
+  ) {
+    throw new SyncVaultError(
+      `Invalid archive name ${JSON.stringify(outputName)}: it must be a plain file name, without a folder or drive`,
+      'PACK_NAME_INVALID',
+      { outputName },
+    );
+  }
+  return archivePath;
+}
+
 export interface PackOptions {
   format: PackFormat;
   /** Output filename without extension. */
@@ -225,6 +249,8 @@ export async function packEntries(entries: PackEntry[], options: PackOptions): P
     );
   }
 
+  // Refused before the destination is even created (#5).
+  archivePathIn(options.destDir, options.outputName, '');
   await fsp.mkdir(options.destDir, { recursive: true });
 
   if (options.format === 'zip') {
@@ -279,7 +305,7 @@ async function createTarFromEntries(
   // FUNC-M-07a: name the Brotli output `.tar.br`, not `.tar.bz2`. The bytes are
   // Brotli; labelling them bzip2 produces an archive no bzip2 tool can open.
   const ext = options.format === 'tar.gz' ? '.tar.gz' : '.tar.br';
-  const archivePath = path.join(options.destDir, `${options.outputName}${ext}`);
+  const archivePath = archivePathIn(options.destDir, options.outputName, ext);
   // Review 2026-11-12 #12: written beside the archive and renamed onto it
   // only when complete — see `archiveTempPath`.
   const tmpPath = archiveTempPath(archivePath);
@@ -707,7 +733,7 @@ async function createZipFromEntries(
   options: PackOptions,
 ): Promise<string> {
   const { outputName, destDir, onSkip } = options;
-  const archivePath = path.join(destDir, `${outputName}.zip`);
+  const archivePath = archivePathIn(destDir, outputName, '.zip');
 
   // PASS 1 — stat only. Every format-limit question is answered BEFORE a
   // single input is opened: discovering 4 GB into a run that the archive

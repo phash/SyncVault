@@ -198,6 +198,44 @@ describe('WorkflowStepSchema', () => {
       expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
     });
 
+    // Security review 2026-11-13 #5: `path.join(destDir, name + ext)` with
+    // `../../Users/x/evil` wrote the archive outside the validated folder.
+    describe('archive name stays a plain file name', () => {
+      const packStep = (config: Record<string, unknown>) => ({
+        id: 's1',
+        type: 'pack',
+        config: { destDir: 'C:\\Backups', ...config },
+        retryCount: 0,
+        retryDelayMs: 0,
+      });
+      const bad = [
+        '../../Users/x/evil',
+        '..\\..\\evil',
+        'sub/name',
+        'sub\\name',
+        '..',
+        '.',
+        'C:evil',
+        'C:\\evil',
+        'evil\u0000',
+        'line\nbreak',
+        '',
+        '   ',
+      ];
+      for (const field of ['archiveName', 'outputName'] as const) {
+        for (const name of bad) {
+          it(`rejects ${field} ${JSON.stringify(name)}`, () => {
+            expect(WorkflowStepSchema.safeParse(packStep({ [field]: name })).success).toBe(false);
+          });
+        }
+        it(`accepts a plain ${field} with dots and spaces`, () => {
+          expect(
+            WorkflowStepSchema.safeParse(packStep({ [field]: 'Sicherung 2026.11 v2' })).success,
+          ).toBe(true);
+        });
+      }
+    });
+
     it('accepts pack step with empty config', () => {
       const step = {
         id: 's1',

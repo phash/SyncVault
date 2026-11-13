@@ -620,6 +620,27 @@ describe('packFiles', () => {
     });
   });
 
+  // ── Security review 2026-11-13 #5: the name never leaves destDir ──────────
+  // A workflow stored before the schema refused such names still reaches
+  // the writer: it must refuse, and write nothing anywhere.
+  describe('archive name escaping the destination', () => {
+    for (const format of ['zip', 'tar.gz', 'tar.bz2'] as const) {
+      it(`refuses ${format} names with a path in them and writes nothing`, async () => {
+        const f = join(dir, 'f.txt');
+        await writeFile(f, 'payload');
+        for (const outputName of ['../escaped', '..\\escaped', 'sub/x', '..', '', ' ']) {
+          await expect(
+            packFiles([f], { format, outputName, destDir: dest }),
+            JSON.stringify(outputName),
+          ).rejects.toMatchObject({ code: 'PACK_NAME_INVALID' });
+        }
+        const above = (await import('node:fs/promises')).readdir(join(dest, '..'));
+        expect((await above).filter((n) => n.startsWith('escaped'))).toEqual([]);
+        expect(existsSync(join(dest, 'sub'))).toBe(false);
+      });
+    }
+  });
+
   // ── No silent format substitution ────────────────────────────────────────
   describe('7z requests (no silent fallback)', () => {
     it('refuses a 7z request instead of silently writing a zip', async () => {

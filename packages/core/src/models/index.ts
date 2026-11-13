@@ -152,6 +152,7 @@ export {
 } from './workflow-schemas.js';
 export { CONFLICT_RESOLUTIONS } from './types.js';
 export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';
+export { isSafeArchiveName } from './archive-name.js';
 export {
   HISTORY_RETENTION_DAYS_KEY,
   DEFAULT_HISTORY_RETENTION_DAYS,

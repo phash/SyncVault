@@ -64,3 +64,15 @@ describe('saveErrorKey — a refused step value (#80)', () => {
     expect(saveErrorKey(err, 'pipeline.errorSave')).toBe('simpleJob.error.pathRejected');
   });
 });
+
+// Security review 2026-11-13 #5: a pack step's archive name with a folder,
+// drive or `..` in it is refused by the schema — say what to change.
+describe('saveErrorKey — a refused archive name (#5)', () => {
+  it.each(['outputName', 'archiveName'])('names the archive name for %s', (field) => {
+    const err = refusal({
+      error: 'x',
+      details: [{ path: ['steps', 1, 'config', field], message: 'must be a plain file name' }],
+    });
+    expect(saveErrorKey(err, 'pipeline.errorSave')).toBe('pipeline.errorArchiveName');
+  });
+});
