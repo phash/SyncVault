@@ -66,6 +66,56 @@ describe('PhotoOrganizer (real filesystem, CORE-23)', () => {
     expect(plan.moves[0]?.to).toBe(path.join(dest, '2024', 'IMG-1.jpg'));
   });
 
+  // Review 2026-11-12 #11: a re-run over the same card used to plan a full
+  // second set of byte-identical copies as IMG-1.jpg, IMG-2.jpg, ...
+  it('a re-run over photos already organised plans no copies', async () => {
+    fs.writeFileSync(path.join(src, 'a', 'IMG.jpg'), 'one');
+    fs.writeFileSync(path.join(src, 'b', 'X.jpg'), 'two');
+    const organizer = new PhotoOrganizer({ exifReader: DATED });
+
+    const first = await organizer.organize(src, '{year}/{filename}', dest);
+    for (const m of first.moves) {
+      fs.mkdirSync(path.dirname(m.to), { recursive: true });
+      fs.copyFileSync(m.from, m.to);
+    }
+    const second = await organizer.organize(src, '{year}/{filename}', dest);
+
+    expect(first.moves).toHaveLength(2);
+    expect(second.moves).toEqual([]);
+    expect(second.duplicates).toEqual([
+      { file: path.join(src, 'a', 'IMG.jpg'), existingFile: path.join(dest, '2024', 'IMG.jpg') },
+      { file: path.join(src, 'b', 'X.jpg'), existingFile: path.join(dest, '2024', 'X.jpg') },
+    ]);
+    expect(fs.readdirSync(path.join(dest, '2024')).sort()).toEqual(['IMG.jpg', 'X.jpg']);
+  });
+
+  it('recognises a copy left at a -N name by an earlier run', async () => {
+    fs.writeFileSync(path.join(src, 'a', 'IMG.jpg'), 'one');
+    fs.mkdirSync(path.join(dest, '2024'));
+    fs.writeFileSync(path.join(dest, '2024', 'IMG.jpg'), 'other');
+    fs.writeFileSync(path.join(dest, '2024', 'IMG-1.jpg'), 'one');
+    const organizer = new PhotoOrganizer({ exifReader: DATED });
+
+    const plan = await organizer.organize(src, '{year}/{filename}', dest);
+
+    expect(plan.moves).toEqual([]);
+    expect(plan.duplicates).toEqual([
+      { file: path.join(src, 'a', 'IMG.jpg'), existingFile: path.join(dest, '2024', 'IMG-1.jpg') },
+    ]);
+  });
+
+  it('treats an existing destination it cannot hash as taken, never as equal', async () => {
+    fs.writeFileSync(path.join(src, 'a', 'IMG.jpg'), 'one');
+    // A folder named like the photo: exists, cannot be hashed.
+    fs.mkdirSync(path.join(dest, '2024', 'IMG.jpg'), { recursive: true });
+    const organizer = new PhotoOrganizer({ exifReader: DATED });
+
+    const plan = await organizer.organize(src, '{year}/{filename}', dest);
+
+    expect(plan.duplicates).toEqual([]);
+    expect(plan.moves.map((m) => m.to)).toEqual([path.join(dest, '2024', 'IMG-1.jpg')]);
+  });
+
   // Review 2026-11-12 #108: one unreadable subfolder (`System Volume
   // Information` on a drive root) used to reject the whole scan.
   const canDenyRead = process.platform !== 'win32' && process.getuid?.() !== 0;

@@ -2,7 +2,7 @@
 // SyncVault — Photo Organizer
 // ---------------------------------------------------------------------------
 
-import { readdir, access } from 'node:fs/promises';
+import { readdir, lstat } from 'node:fs/promises';
 import { createReadStream, type Dirent } from 'node:fs';
 import { join, extname, posix } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -181,8 +181,12 @@ export class PhotoOrganizer {
         filename,
       });
       // FUNC-H-02: ensure no two distinct photos share a destination.
-      const uniqueRel = await this.disambiguateDestination(relPath, assignedDests, destDir);
-      const destination = destDir ? join(destDir, uniqueRel) : uniqueRel;
+      const target = await this.disambiguateDestination(relPath, fileHash, assignedDests, destDir);
+      if (target.kind === 'duplicate') {
+        duplicates.push({ file: filePath, existingFile: target.existing });
+        continue;
+      }
+      const destination = destDir ? join(destDir, target.rel) : target.rel;
 
       moves.push({ from: filePath, to: destination });
     }
@@ -273,39 +277,53 @@ export class PhotoOrganizer {
    */
   private async disambiguateDestination(
     relPath: string,
+    fileHash: string,
     assigned: Set<string>,
     destDir: string | undefined,
-  ): Promise<string> {
+  ): Promise<{ kind: 'move'; rel: string } | { kind: 'duplicate'; existing: string }> {
     const norm = (p: string): string => p.replace(/\\/g, '/');
     const key = (p: string): string => (this.foldCase ? norm(p).toLowerCase() : norm(p));
-    const taken = async (p: string): Promise<boolean> => {
-      if (assigned.has(key(p))) return true;
-      if (destDir === undefined) return false;
+    // Review 2026-11-12 #11: an existing destination file with the SAME
+    // content is this photo, organised by an earlier run — report it as a
+    // duplicate instead of planning another copy at the next `-N` name.
+    // Walking the whole chain also finds the `-1`/`-2` copies earlier runs
+    // left behind. Anything that is not a regular file, or cannot be hashed,
+    // counts as taken: never equal, never overwritten. An lstat that fails
+    // (missing, a parent that is not a folder or cannot be read) answers
+    // "free", as `access` did before — it would fail the same way for every
+    // `-N` name, and the copy's COPYFILE_EXCL is the last guard against
+    // overwriting anyway.
+    const probe = async (p: string): Promise<'free' | 'taken' | 'same'> => {
+      if (assigned.has(key(p))) return 'taken';
+      if (destDir === undefined) return 'free';
+      const target = join(destDir, p);
+      let isFile: boolean;
       try {
-        await access(join(destDir, p));
-        return true;
+        isFile = (await lstat(target)).isFile();
       } catch {
-        return false;
+        return 'free';
+      }
+      if (!isFile) return 'taken';
+      try {
+        return (await this.hashFile(target)) === fileHash ? 'same' : 'taken';
+      } catch {
+        return 'taken';
       }
     };
 
-    if (!(await taken(relPath))) {
-      assigned.add(key(relPath));
-      return relPath;
-    }
-
     const ext = posix.extname(norm(relPath));
     const base = norm(relPath).slice(0, norm(relPath).length - ext.length);
-    let counter = 1;
-    let candidate: string;
-    do {
-      candidate = `${base}-${counter}${ext}`;
-      counter++;
-    } while (await taken(candidate));
-    assigned.add(key(candidate));
-    // Return with the original separator style (relPath used forward slashes
-    // from `applyPattern`, so candidate already matches).
-    return candidate;
+    // The first candidate keeps relPath's own form; `-N` names are built from
+    // the forward-slash form `applyPattern` produced.
+    for (let counter = 0; ; counter++) {
+      const candidate = counter === 0 ? relPath : `${base}-${counter}${ext}`;
+      const state = await probe(candidate);
+      if (state === 'same') return { kind: 'duplicate', existing: join(destDir!, candidate) };
+      if (state === 'free') {
+        assigned.add(key(candidate));
+        return { kind: 'move', rel: candidate };
+      }
+    }
   }
 
   /**

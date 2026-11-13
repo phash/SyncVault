@@ -20,7 +20,7 @@ vi.mock('node:fs/promises', () => ({
   stat: (...args: unknown[]) => mockStat(...args),
   readFile: (...args: unknown[]) => mockReadFile(...args),
   // CORE-23: destination existence probe — nothing exists in these fakes.
-  access: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
+  lstat: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
 }));
 
 // ── Mock fs (createReadStream — PERF-07 streamed hashing) ─────────────────────
