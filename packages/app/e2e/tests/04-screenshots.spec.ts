@@ -193,9 +193,17 @@ async function waitForSettledUi(page: Page): Promise<void> {
   await expect(page.getByText('Dienst nicht erreichbar', { exact: true })).toHaveCount(0);
 }
 
+/**
+ * The pictures THIS run took, by file name. The comparison below reads these,
+ * never the files on disk: run alone (or after a capture failed) it would
+ * otherwise compare pictures left from an earlier run, the committed ones
+ * included, and pass without looking at this run's.
+ */
+const capturedThisRun = new Map<string, Buffer>();
+
 async function capture(page: Page, file: string): Promise<void> {
   await waitForSettledUi(page);
-  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, file) });
+  capturedThisRun.set(file, await page.screenshot({ path: path.join(SCREENSHOTS_DIR, file) }));
 }
 
 async function openJobs(page: Page): Promise<void> {
@@ -278,11 +286,13 @@ test('screen-03/04/05 show three different pictures', () => {
     'screen-03-pipeline-empty.png',
     'screen-04-pipeline-node.png',
     'screen-05-pipeline-save.png',
-  ].map((file) =>
-    createHash('sha256')
-      .update(fs.readFileSync(path.join(SCREENSHOTS_DIR, file)))
-      .digest('hex'),
-  );
+  ].map((file) => {
+    const picture = capturedThisRun.get(file);
+    expect(picture, `${file} was not captured in this run`).toBeDefined();
+    return createHash('sha256')
+      .update(picture ?? Buffer.alloc(0))
+      .digest('hex');
+  });
   expect(new Set(hashes).size, 'the pipeline screenshots are identical').toBe(3);
 });
 
