@@ -2027,6 +2027,28 @@ describe('SettingsPage', () => {
       await waitFor(() => expect(setUiLanguage).toHaveBeenCalledWith('en'));
     });
 
+    // Review of fix run 4: with no mail language stored the mails follow the
+    // UI language. After changing it in embedded mode, the select still
+    // showed the old one although the mails already went out in the new one.
+    it('in embedded mode the shown mail language follows a changed UI language', async () => {
+      stubBridge('embedded');
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings') ? { data: { language: 'de' } } : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Speichern' })).toBeEnabled());
+      fireEvent.change(screen.getByLabelText(/^Sprache$/), { target: { value: 'en' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await waitFor(() => expect(puts(fetchMock)).toHaveLength(1));
+      fireEvent.click(screen.getByRole('tab', { name: /Notifications|Benachrichtigungen/i }));
+      const select = await screen.findByLabelText<HTMLSelectElement>(
+        /Language of the e-mails|Sprache der E-Mails/,
+      );
+      await waitFor(() => expect(select.value).toBe('en'));
+      expect(callsTo(fetchMock, '/api/settings/email/language', 'PUT')).toHaveLength(0);
+    });
+
     it('stores the language of the mails as its own setting', async () => {
       stubBridge('paired');
       const fetchMock = stubRoutes((url) =>

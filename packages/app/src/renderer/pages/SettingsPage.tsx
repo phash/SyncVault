@@ -201,6 +201,8 @@ export function SettingsPage(): React.JSX.Element {
   const [emailLanguage, setEmailLanguage] = useState('de');
   /** The mail language as loaded or last saved — written only when changed. */
   const savedEmailLanguageRef = useRef('de');
+  /** #54: whether a mail language is stored; without one mails follow `language`. */
+  const emailLanguageStoredRef = useRef(false);
   /** The e-mail fields as stored — the switch-off route stores none of them. */
   const storedEmailFieldsRef = useRef('');
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus>('unknown');
@@ -417,6 +419,7 @@ export function SettingsPage(): React.JSX.Element {
         : 'de';
       setEmailLanguage(shownMailLanguage);
       savedEmailLanguageRef.current = shownMailLanguage;
+      emailLanguageStoredRef.current = Boolean(settings['email_language']);
       // Read autostart state from the OS (authoritative) rather than from the
       // DB — the user may have toggled the login item via Windows Task Manager.
       if (window.syncvault?.app?.getAutostart) {
@@ -782,6 +785,16 @@ export function SettingsPage(): React.JSX.Element {
         if (emailLanguage !== savedEmailLanguageRef.current) {
           await api.setEmailLanguage(emailLanguage);
           savedEmailLanguageRef.current = emailLanguage;
+          emailLanguageStoredRef.current = true;
+        } else if (
+          !emailLanguageStoredRef.current &&
+          !perUserRef.current &&
+          (SUPPORTED_LANGUAGES as readonly string[]).includes(language)
+        ) {
+          // Nothing stored: the mails follow the language just saved — show
+          // that, so the select never names a language the mails do not use.
+          setEmailLanguage(language);
+          savedEmailLanguageRef.current = language;
         }
         // Set the OS login item so the app starts when the user signs in.
         if (window.syncvault?.app?.setAutostart) {
