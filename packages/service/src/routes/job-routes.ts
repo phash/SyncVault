@@ -286,7 +286,7 @@ export default function jobRoutes(app: FastifyInstance): void {
   // ── GET /jobs/:id/compare ─────────────────────────────────────────────
   // Review 2026-11-12 #10: the plan the next run would execute — same scan,
   // same diff, same refusals — and nothing executed. Ends when the client
-  // goes away or after COMPARE_PREVIEW_TIMEOUT_MS.
+  // goes away, after COMPARE_PREVIEW_TIMEOUT_MS or when the engine stops.
   app.get<{ Params: IdParams }>(
     '/jobs/:id/compare',
     { config: { rateLimit: { max: RATE_LIMIT_COMPARE_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },

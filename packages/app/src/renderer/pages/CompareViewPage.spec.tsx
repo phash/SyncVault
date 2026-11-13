@@ -236,6 +236,20 @@ describe('CompareViewPage — labels per side (#65)', () => {
     expect(await screen.findByText(/ersten 3 von 5002 Änderungen/)).toBeInTheDocument();
   });
 
+  it('says that an integrity job checks equal-size files by content only during the run', async () => {
+    stubFetch(ok({ items: [], truncated: false, totals: TOTALS, contentCheckedAtRun: true }));
+    render(<CompareViewPage />, { wrapper: Wrapper });
+    const note = await screen.findByText(/erst beim Lauf am Inhalt/);
+    expect(note).toHaveAttribute('role', 'note');
+  });
+
+  it('says nothing about the content check for other jobs', async () => {
+    stubFetch(ok({ items: [], truncated: false, totals: TOTALS }));
+    render(<CompareViewPage />, { wrapper: Wrapper });
+    await screen.findByText(/Nichts zu tun/);
+    expect(screen.queryByText(/erst beim Lauf am Inhalt/)).toBeNull();
+  });
+
   it('says that an empty source holds the deletions back', async () => {
     stubFetch(ok({ items: [], truncated: false, totals: { ...TOTALS, withheldDeletes: 2 } }));
     render(<CompareViewPage />, { wrapper: Wrapper });

@@ -619,6 +619,7 @@
     "showMore": "Mehr anzeigen ({{shown}} von {{total}})",
     "summary": "Neu: {{new}} · Überschreiben: {{overwrite}} · Löschen: {{delete}} · Zurückkopieren: {{copyBack}} · Konflikte: {{conflicts}} · Unverändert: {{unchanged}}",
     "truncated": "Gezeigt werden die ersten {{shown}} von {{total}} Änderungen. Die Zahlen oben zählen alle.",
+    "contentCheckedAtRun": "Dieser Job prüft beim Lauf den Inhalt: Dateien, die auf beiden Seiten gleich groß sind, werden erst beim Lauf am Inhalt verglichen und erscheinen hier als unverändert, wenn Größe und Zeit stimmen.",
     "withheld_one": "Der Quellordner ist leer, deshalb wird {{count}} Datei im Ziel nicht gelöscht. Prüfen Sie, ob das Laufwerk der Quelle verbunden ist.",
     "withheld_other": "Der Quellordner ist leer, deshalb werden {{count}} Dateien im Ziel nicht gelöscht. Prüfen Sie, ob das Laufwerk der Quelle verbunden ist.",
     "scanErrors_one": "{{count}} Ordner oder Datei konnte nicht gelesen werden. Dort wird nichts gelöscht; nach dem Lauf steht im Ausführungslog, was es war.",

@@ -484,6 +484,8 @@ interface RunningEntry {
 
 export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private scheduler: JobScheduler;
+  /** Compare previews in flight; `stop()` aborts them. */
+  private readonly previewAborts = new Set<AbortController>();
   private scanner: FileScanner;
   private diffCalc: DiffCalculator;
   /**
@@ -2184,6 +2186,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.stopped = true;
     getFileLogger().info('Scheduler stopping');
     this.scheduler.stop();
+    // Open compare previews (follow-up of #10): they are not runs, but they
+    // scan both folders and must not outlive the engine.
+    for (const preview of this.previewAborts) preview.abort();
+    this.previewAborts.clear();
 
     // UNDO-RETENTION-1: stop the retention sweep timers.
     clearTimeout(this.undoStartTimer);
@@ -2539,7 +2545,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * preview (review 2026-11-12 #10), so the preview can never show a plan
    * the run would not execute. A scan failure throws.
    */
-  private async planJob(job: Job, signal: AbortSignal): Promise<PlanOutcome> {
+  private async planJob(
+    job: Job,
+    signal: AbortSignal,
+    { preview = false }: { preview?: boolean } = {},
+  ): Promise<PlanOutcome> {
     const sourceRoot = job.source.type === 'local' ? job.source.path : '';
     const destRoot = job.destination.type === 'local' ? job.destination.path : '';
     if (!sourceRoot || !destRoot) {
@@ -2692,9 +2702,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // Without integrity checking only the pairs an hour apart are read:
       // after a DST change on FAT32 their content decides, never the hour
       // alone (review 2026-11-12 #104).
+      // A PREVIEW reads only the DST-shifted pairs even for an integrity
+      // job: there almost every file is an equal-size pair, and hashing them
+      // all read both folders in full — every real preview ran into its time
+      // limit. The preview says the run checks their content.
       await hashEqualSizePairs(sourceRoot, destRoot, sourceTree, destTree, {
         signal,
-        ...(job.options.verifyIntegrity === true ? {} : { only: isDstShiftedPair }),
+        ...(job.options.verifyIntegrity === true && !preview ? {} : { only: isDstShiftedPair }),
       });
       if (signal.aborted) {
         return { kind: 'aborted' };
@@ -2724,15 +2738,33 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const job = this.repos.jobs.findById(jobId);
     if (!job) return { kind: 'not-found' };
     if (this.stopped) return { kind: 'aborted' };
-    const planned = await this.planJob(job, signal);
-    if (planned.kind !== 'planned') return planned;
-    return {
-      kind: 'planned',
-      preview: buildComparePreview(planned.plan, planned.sourceTree, planned.destTree, {
+    // `stop()` ends a preview too: it scans (and reads) both folders, and
+    // must not run on past before-quit against a database being closed.
+    const own = new AbortController();
+    this.previewAborts.add(own);
+    try {
+      const planned = await this.planJob(job, AbortSignal.any([signal, own.signal]), {
+        preview: true,
+      });
+      if (planned.kind !== 'planned') return planned;
+      if (this.stopped) return { kind: 'aborted' };
+      const preview = buildComparePreview(planned.plan, planned.sourceTree, planned.destTree, {
         platform: process.platform,
         maxItems: COMPARE_PREVIEW_MAX_ITEMS,
-      }),
-    };
+      });
+      return {
+        kind: 'planned',
+        preview:
+          job.options.verifyIntegrity === true
+            ? { ...preview, contentCheckedAtRun: true }
+            : preview,
+      };
+    } catch (err) {
+      if (own.signal.aborted) return { kind: 'aborted' };
+      throw err;
+    } finally {
+      this.previewAborts.delete(own);
+    }
   }
 
   /**

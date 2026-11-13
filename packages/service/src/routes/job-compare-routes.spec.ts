@@ -232,4 +232,51 @@ describe('GET /api/jobs/:id/compare (#10)', () => {
 
     await vi.waitFor(() => expect(seen?.aborted).toBe(true));
   });
+
+  // Follow-up: a verifyIntegrity job in its steady state is almost only
+  // equal-size pairs; hashing them all made every real preview read both
+  // folders in full and end as a 504 after two minutes. The preview leaves
+  // the content check to the run and says so.
+  it('does not hash equal-size pairs of a verifyIntegrity job and says the run checks content', async () => {
+    writeFileSync(join(dirs.src, 'gleich.txt'), 'AAAA');
+    writeFileSync(join(dirs.dst, 'gleich.txt'), 'BBBB');
+    utimesSync(join(dirs.src, 'gleich.txt'), 5_000, 5_000);
+    utimesSync(join(dirs.dst, 'gleich.txt'), 5_000, 5_000);
+    const id = await createMirror({
+      options: {
+        conflictStrategy: ConflictStrategy.SourceWins,
+        deleteOrphans: true,
+        verifyIntegrity: true,
+      },
+    });
+
+    const res = await app.inject({ method: 'GET', url: `/api/jobs/${id}/compare` });
+
+    expect(res.statusCode).toBe(200);
+    const preview = res.json<{ data: ComparePreview }>().data;
+    expect(preview.contentCheckedAtRun).toBe(true);
+    expect(preview.totals).toMatchObject({ overwrite: 0, unchanged: 1 });
+  });
+
+  it('carries no content-check note for a job without integrity checking', async () => {
+    writeFileSync(join(dirs.src, 'a.txt'), 'a');
+    const id = await createMirror();
+
+    const res = await app.inject({ method: 'GET', url: `/api/jobs/${id}/compare` });
+
+    expect(res.json<{ data: ComparePreview }>().data.contentCheckedAtRun).toBeUndefined();
+  });
+
+  // Follow-up: stop() aborted runs and workflows, never an open preview —
+  // it kept scanning (and hashing) past before-quit against a closed DB.
+  it('stop() ends a preview in flight', async () => {
+    const id = await createMirror();
+    app.syncEngine.useRootProber(() => new Promise(() => undefined));
+
+    const pending = app.syncEngine.previewJob(id, new AbortController().signal);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    app.syncEngine.stop();
+
+    await expect(pending).resolves.toEqual({ kind: 'aborted' });
+  });
 });

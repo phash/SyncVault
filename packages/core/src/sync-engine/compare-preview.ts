@@ -56,6 +56,14 @@ export interface ComparePreview {
   /** True when the plan held more rows than `items`. */
   truncated: boolean;
   totals: ComparePreviewTotals;
+  /**
+   * The job verifies integrity, and the preview did NOT read the content of
+   * the files present on both sides with the same size — the run does
+   * (hashing them all made every preview of such a job read both folders in
+   * full and run into the time limit). Such a pair shows as unchanged here
+   * unless its size or time differs. Absent for jobs without the check.
+   */
+  contentCheckedAtRun?: true;
 }
 
 export interface ComparePreviewOptions {

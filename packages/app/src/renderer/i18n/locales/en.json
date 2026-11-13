@@ -619,6 +619,7 @@
     "showMore": "Show more ({{shown}} of {{total}})",
     "summary": "New: {{new}} · Overwrite: {{overwrite}} · Delete: {{delete}} · Copy back: {{copyBack}} · Conflicts: {{conflicts}} · Unchanged: {{unchanged}}",
     "truncated": "Showing the first {{shown}} of {{total}} changes. The numbers above count all of them.",
+    "contentCheckedAtRun": "This job checks content during the run: files of the same size on both sides are compared by content only during the run, and show as unchanged here when size and time match.",
     "withheld_one": "The source folder is empty, so {{count}} file in the destination will not be deleted. Check that the source drive is connected.",
     "withheld_other": "The source folder is empty, so {{count}} files in the destination will not be deleted. Check that the source drive is connected.",
     "scanErrors_one": "{{count}} folder or file could not be read. Nothing is deleted there; after the run, the run log says which one it was.",

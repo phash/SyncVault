@@ -619,6 +619,7 @@
     "showMore": "Mostrar más ({{shown}} de {{total}})",
     "summary": "Nuevos: {{new}} · Sobrescribir: {{overwrite}} · Eliminar: {{delete}} · Copiar de vuelta: {{copyBack}} · Conflictos: {{conflicts}} · Sin cambios: {{unchanged}}",
     "truncated": "Se muestran los primeros {{shown}} de {{total}} cambios. Los números de arriba los cuentan todos.",
+    "contentCheckedAtRun": "Este trabajo comprueba el contenido durante la ejecución: los archivos del mismo tamaño en ambos lados solo se comparan por contenido durante la ejecución y aquí aparecen sin cambios si el tamaño y la hora coinciden.",
     "withheld_one": "La carpeta de origen está vacía, por eso {{count}} archivo del destino no se eliminará. Comprueba que la unidad de origen esté conectada.",
     "withheld_other": "La carpeta de origen está vacía, por eso {{count}} archivos del destino no se eliminarán. Comprueba que la unidad de origen esté conectada.",
     "scanErrors_one": "{{count}} carpeta o archivo no se pudo leer. Ahí no se elimina nada; después de la ejecución, el registro indica cuál era.",

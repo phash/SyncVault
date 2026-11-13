@@ -253,6 +253,11 @@ export function CompareViewPage(): React.JSX.Element {
           {t('compareView.scanErrors', { count: totals.scanErrors })}
         </p>
       )}
+      {preview.contentCheckedAtRun === true && (
+        <p className="sv-compare-note" role="note">
+          {t('compareView.contentCheckedAtRun')}
+        </p>
+      )}
       {preview.truncated && (
         <p className="sv-compare-note" role="note">
           {t('compareView.truncated', { shown: preview.items.length, total: changeCount })}

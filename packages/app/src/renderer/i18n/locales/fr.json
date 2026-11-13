@@ -619,6 +619,7 @@
     "showMore": "Afficher plus ({{shown}} sur {{total}})",
     "summary": "Nouveaux : {{new}} · À écraser : {{overwrite}} · À supprimer : {{delete}} · À recopier : {{copyBack}} · Conflits : {{conflicts}} · Inchangés : {{unchanged}}",
     "truncated": "Les {{shown}} premières modifications sur {{total}} sont affichées. Les chiffres ci-dessus les comptent toutes.",
+    "contentCheckedAtRun": "Cette tâche vérifie le contenu pendant l'exécution : les fichiers de même taille des deux côtés ne sont comparés par leur contenu que pendant l'exécution et apparaissent ici inchangés si la taille et l'heure concordent.",
     "withheld_one": "Le dossier source est vide, donc {{count}} fichier de la destination ne sera pas supprimé. Vérifiez que le lecteur source est connecté.",
     "withheld_other": "Le dossier source est vide, donc {{count}} fichiers de la destination ne seront pas supprimés. Vérifiez que le lecteur source est connecté.",
     "scanErrors_one": "{{count}} dossier ou fichier est illisible. Rien n'y est supprimé ; le journal de l'exécution dira lequel.",

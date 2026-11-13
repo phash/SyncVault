@@ -619,6 +619,7 @@
     "showMore": "Mostra altri ({{shown}} di {{total}})",
     "summary": "Nuovi: {{new}} · Da sovrascrivere: {{overwrite}} · Da eliminare: {{delete}} · Da ricopiare: {{copyBack}} · Conflitti: {{conflicts}} · Invariati: {{unchanged}}",
     "truncated": "Sono mostrate le prime {{shown}} di {{total}} modifiche. I numeri sopra le contano tutte.",
+    "contentCheckedAtRun": "Questo processo verifica il contenuto durante l'esecuzione: i file della stessa dimensione su entrambi i lati vengono confrontati per contenuto solo durante l'esecuzione e qui appaiono invariati se dimensione e ora coincidono.",
     "withheld_one": "La cartella di origine è vuota, quindi {{count}} file nella destinazione non verrà eliminato. Verifica che l'unità di origine sia collegata.",
     "withheld_other": "La cartella di origine è vuota, quindi {{count}} file nella destinazione non verranno eliminati. Verifica che l'unità di origine sia collegata.",
     "scanErrors_one": "{{count}} cartella o file non è stato letto. Lì non viene eliminato nulla; dopo l'esecuzione il registro indica di cosa si tratta.",
