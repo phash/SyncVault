@@ -333,3 +333,24 @@ describe('size filter honours Stop (review 2026-11-12 #30)', () => {
     );
   });
 });
+
+// A workflow copy stages every file as `<name>.svtmp-<uuid>`. A crash leaves
+// that temp in the destination; a later Sicherung over that folder must not
+// archive it as a real file (the scanner skips it too).
+describe('source walk skips the engine staging files', () => {
+  it('lists a real file, not the staging temp beside it', async () => {
+    await writeFile(join(src, 'befund.pdf'), 'real');
+    await writeFile(join(src, 'scan.pdf.svtmp-0f8e2c1a-1b2c-4d3e-8f90-123456789abc'), 'torn');
+    const executor = new WorkflowExecutor([tempDir]);
+    const result = await executor.execute(
+      makeWorkflow([step('source-1', 'source', { path: src })]),
+      'run-skip-temp',
+    );
+    expect(result.success).toBe(true);
+    expect(
+      result.stepResults
+        .find((r) => r.stepId === 'source-1')
+        ?.outputPaths.map((p) => relative(src, p)),
+    ).toEqual(['befund.pdf']);
+  });
+});

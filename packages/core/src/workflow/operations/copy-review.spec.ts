@@ -301,6 +301,24 @@ describe('overwrite onto a read-only destination (review 2026-11-12 #106)', () =
     await chmod(outside, 0o644);
   });
 
+  // POSIX renames over a read-only file (only the folder's write bit
+  // counts). There the flag is not touched: a file owned by another user
+  // cannot be chmod'ed, and hard links of it would stay writable.
+  it('does not touch the flag where the rename succeeds anyway', async () => {
+    const f = join(srcRoot, 'a.txt');
+    const d = join(destDir, 'a.txt');
+    await writeFile(d, 'old');
+    await setMtime(d, Date.now() - 60_000);
+    await chmod(d, 0o444);
+    await writeFile(f, 'new');
+    const chmodSpy = vi.spyOn(fsp, 'chmod');
+
+    await copyFileTo(f, d, { overwrite: true });
+
+    expect(await readFile(d, 'utf8')).toBe('new');
+    expect(chmodSpy.mock.calls.filter(([p]) => p === d)).toEqual([]);
+  });
+
   it('puts the read-only flag back when the replace still fails', async () => {
     const f = join(srcRoot, 'a.txt');
     const d = join(destDir, 'a.txt');

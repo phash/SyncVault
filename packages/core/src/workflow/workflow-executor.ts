@@ -49,6 +49,7 @@ import {
 } from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
+import { isExecutorTempName } from '../sync-engine/temp-files.js';
 import {
   probeRoots as defaultProbeRoots,
   probeUnlessAborted,
@@ -3285,6 +3286,11 @@ async function walkDirectory(
     for (const entry of entries) {
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) pending.push(full);
+      // The engine's own staging files (`<name>.svtmp-<uuid>`), as the
+      // scanner skips them: a crash during a workflow copy leaves one in
+      // the destination, and a Sicherung over that folder must not archive
+      // the torn file as a real one.
+      else if (isExecutorTempName(entry.name)) continue;
       else if (entry.isFile()) files.push(full);
       else {
         // ENG-3: never dropped silently. Windows types EVERY reparse point as

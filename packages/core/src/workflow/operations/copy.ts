@@ -436,8 +436,10 @@ async function copyFileToChecked(
     // ENG-8: overwrite through a sibling temp + rename. `copyFile` onto the
     // existing file truncates it first, so a copy failing halfway (full disk,
     // dropped share) destroyed the previous version AND left a torn file.
-    // The temp name has the executor's staging shape, so the scanner never
-    // lists it and the startup sweep collects it after a crash.
+    // The temp name has the executor's staging shape, so neither the scanner
+    // nor the workflow source walk lists it. The startup sweep walks only
+    // job folders: a temp a crash leaves in a workflow destination stays
+    // until removed by hand.
     // #198: shortened when a long name would push it past the name limit.
     const tmp = executorTempPath(dest, randomUUID());
     // Asked only when someone listens: one more stat per file otherwise.
@@ -519,29 +521,38 @@ async function stageCopy(src: string, tmp: string): Promise<number | null> {
  *
  * Review 2026-11-12 #106: Windows refuses to replace a read-only file (EPERM),
  * and the copy of a read-only source is one — so every later update of that
- * file failed until someone cleared the flag by hand. A read-only regular
- * file at `dest` is made writable first (`lstat`: a link is never followed,
- * it is replaced as before). When the rename still fails, the flag is put
- * back; failing to put it back is said in the error, never swallowed.
+ * file failed until someone cleared the flag by hand. The rename is tried
+ * first: POSIX replaces a read-only file anyway, and there a chmod could fail
+ * on another user's file or leave its hard links writable. Only when it is
+ * refused with EPERM / EACCES and `dest` is a read-only regular file (`lstat`:
+ * a link is never followed) is the flag cleared and the rename tried again.
+ * When that still fails, the flag is put back; failing to put it back is
+ * said in the error, never swallowed.
  */
 async function replaceWith(tmp: string, dest: string): Promise<void> {
-  const st = await fs.lstat(dest).catch(() => null);
-  const readOnlyMode =
-    st !== null && st.isFile() && (st.mode & 0o200) === 0 ? st.mode & 0o7777 : null;
-  if (readOnlyMode !== null) await fs.chmod(dest, readOnlyMode | 0o200);
+  let readOnlyMode: number;
+  try {
+    await fs.rename(tmp, dest);
+    return;
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? err.code : undefined;
+    if (code !== 'EPERM' && code !== 'EACCES') throw err;
+    const st = await fs.lstat(dest).catch(() => null);
+    if (st === null || !st.isFile() || (st.mode & 0o200) !== 0) throw err;
+    readOnlyMode = st.mode & 0o7777;
+  }
+  await fs.chmod(dest, readOnlyMode | 0o200);
   try {
     await fs.rename(tmp, dest);
   } catch (err) {
-    if (readOnlyMode !== null) {
-      try {
-        await fs.chmod(dest, readOnlyMode);
-      } catch (restoreErr) {
-        throw new SyncVaultError(
-          `Could not replace "${dest}" (${errorText(err)}), and its read-only flag could not be set back (${errorText(restoreErr)})`,
-          'COPY_READONLY_RESTORE_FAILED',
-          { path: dest },
-        );
-      }
+    try {
+      await fs.chmod(dest, readOnlyMode);
+    } catch (restoreErr) {
+      throw new SyncVaultError(
+        `Could not replace "${dest}" (${errorText(err)}), and its read-only flag could not be set back (${errorText(restoreErr)})`,
+        'COPY_READONLY_RESTORE_FAILED',
+        { path: dest },
+      );
     }
     throw err;
   }
