@@ -819,14 +819,14 @@ export class WorkflowExecutor extends EventEmitter {
     // A cancel stops the wait (a silent drive takes up to the probe timeout).
     // Nothing is reachable then: no step starts after a cancel anyway, and
     // none may reach the synchronous policy call.
+    // Review 2026-11-12 #87: the allowed folders are optional — one on a dead
+    // NAS that no step uses gets a short wait instead of holding the run for
+    // the full timeout. Not answering in time only narrows the allowlist.
     this.rootProbe = (await probeUnlessAborted(
       probe,
-      [
-        ...workflowFolderPaths(workflow),
-        ...this.recordedDestDirs(workflow),
-        ...(this.configuredAllowedRoots ?? []),
-      ],
+      [...workflowFolderPaths(workflow), ...this.recordedDestDirs(workflow)],
       signal,
+      { optional: this.configuredAllowedRoots ?? [] },
     )) ?? { unreachable: [], isReachable: (): boolean => false };
     const reachable = this.rootProbe;
     this.allowedRoots = this.configuredAllowedRoots?.filter((root) => reachable.isReachable(root));

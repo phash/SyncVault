@@ -1129,7 +1129,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // by one until one matches, so an allowed folder on a silent drive froze
       // the sweep of folders that had nothing to do with it. Ask the drives
       // first; a folder or allowed root on a silent one is left out.
-      const drives = await this.rootProber([...candidates, ...configuredRoots]);
+      const drives = await this.rootProber([...candidates], { optional: configuredRoots });
       if (this.stopped) return;
       const allowedRoots = configuredRoots.filter((root) => drives.isReachable(root));
       const safe = new Map<string, Set<string>>();
@@ -1522,7 +1522,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // #186: Stop (and stop()) end the wait at once — a silent drive takes up
       // to the probe timeout, and meanwhile the id stayed registered.
       const signal = entry.abortController.signal;
-      return probeUnlessAborted(this.rootProber, paths, signal).then(
+      // #87: the other jobs' and Sicherungen's folders are optional — one of
+      // them on a dead NAS must not hold every Sicherung up for 30 s.
+      const required = [stored, ...collectWorkflowLocalPaths(workflow)];
+      return probeUnlessAborted(this.rootProber, required, signal, { optional: paths }).then(
         (probe) =>
           probe === undefined || signal.aborted || this.stopped
             ? abandonStart()
@@ -2432,11 +2435,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // the app. The probe decides nothing about what is allowed.
       // Raced against the signal: a cancel must not wait out the probe
       // timeout on a silent drive with the job still registered.
-      const drives = await probeUnlessAborted(
-        this.rootProber,
-        [sourceRoot, destRoot, ...configuredRoots],
-        signal,
-      );
+      // #87: the allowed folders are optional — one on a dead NAS that this
+      // job does not use is given a short wait, not the full 30 s.
+      const drives = await probeUnlessAborted(this.rootProber, [sourceRoot, destRoot], signal, {
+        optional: configuredRoots,
+      });
       if (drives === undefined || signal.aborted || this.stopped) {
         abandon();
         return;

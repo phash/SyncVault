@@ -50,17 +50,20 @@ let dest: string;
 let offline: string;
 
 /** A prober for which everything below `offline` is on a silent volume. */
-function proberWithOfflineVolume(): { probe: RootProber; asked: string[] } {
+function proberWithOfflineVolume(): { probe: RootProber; asked: string[]; optional: string[] } {
   const asked: string[] = [];
+  const optional: string[] = [];
   const isReachable = (p: string): boolean => p !== offline && !p.startsWith(offline + sep);
-  const probe: RootProber = async (paths) => {
-    asked.push(...paths);
+  const probe: RootProber = async (paths, request) => {
+    asked.push(...paths, ...(request?.optional ?? []));
+    optional.push(...(request?.optional ?? []));
+    const all = [...paths, ...(request?.optional ?? [])];
     return {
-      unreachable: paths.some((p) => !isReachable(p)) ? [offline] : [],
+      unreachable: all.some((p) => !isReachable(p)) ? [offline] : [],
       isReachable,
     };
   };
-  return { probe, asked };
+  return { probe, asked, optional };
 }
 
 function realpathCallsBelowOffline(spy: { mock: { calls: unknown[][] } }): string[] {
@@ -253,6 +256,34 @@ describe('WorkflowExecutor — a drive that does not answer (review 2026-11-12 #
     );
 
     expect(asked).toEqual(expect.arrayContaining([tempDir, src, dest, backupDir]));
+  });
+
+  // Review 2026-11-12 #87: an allowed folder on a dead NAS that no step uses
+  // held every Sicherung for the full probe timeout.
+  it('asks about the allowed folders as optional, the workflow folders as required', async () => {
+    const { probe, optional } = proberWithOfflineVolume();
+    const asks: { paths: readonly string[]; optional: readonly string[] }[] = [];
+    const recording: RootProber = (paths, request) => {
+      asks.push({ paths, optional: request?.optional ?? [] });
+      return probe(paths, request);
+    };
+    const executor = new WorkflowExecutor([offline, tempDir], undefined, {
+      probeRoots: recording,
+    });
+
+    const result = await executor.execute(
+      makeWorkflow(
+        [step('source-1', 'source', { path: src }), step('dest-1', 'destination', { path: dest })],
+        [{ id: 'e1', from: 'source-1', to: 'dest-1', condition: 'on-success' }],
+      ),
+      'run-1',
+    );
+
+    expect(result.success).toBe(true);
+    expect(await readdir(dest)).toEqual(['a.txt']);
+    expect(asks[0]?.paths).toEqual(expect.arrayContaining([src, dest]));
+    expect(asks[0]?.paths).not.toContain(offline);
+    expect(optional).toEqual(expect.arrayContaining([offline, tempDir]));
   });
 
   it('stops before the first step when the run is cancelled while a drive is asked', async () => {

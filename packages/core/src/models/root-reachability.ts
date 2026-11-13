@@ -63,13 +63,43 @@ export interface RootProbeResult {
   isReachable(p: string): boolean;
 }
 
-export type RootProber = (paths: readonly string[]) => Promise<RootProbeResult>;
+/**
+ * Review 2026-11-12 #87: what a probe needs besides the run's own folders.
+ * `optional` are paths the run may use but does not depend on — today the
+ * configured allowlist. A volume that appears ONLY there gets the short
+ * `optionalTimeoutMs`; one that does not answer in time only narrows what is
+ * allowed, as before. A volume in both sets is required.
+ */
+export interface RootProbeRequest {
+  optional?: readonly string[];
+}
+
+export type RootProber = (
+  paths: readonly string[],
+  request?: RootProbeRequest,
+) => Promise<RootProbeResult>;
 
 export interface RootProberOptions {
   timeoutMs?: number;
+  /** #87: the wait for a volume only optional paths are on. */
+  optionalTimeoutMs?: number;
+  /**
+   * #86: the pause before asking a volume again whose root failed at once
+   * (ENOENT / UNKNOWN while the network is still coming up after resume).
+   */
+  retryIntervalMs?: number;
+  /** #87: how long a silent optional volume is answered from memory. */
+  optionalNegativeCacheMs?: number;
   stat?: (p: string) => Promise<unknown>;
   pathApi?: PathApi;
 }
+
+/** #87: short — an allowlisted folder no step uses must not hold a run up. */
+export const DEFAULT_OPTIONAL_PROBE_TIMEOUT_MS = 2_000;
+/** #86: between two requests to a volume whose root failed at once. */
+export const DEFAULT_ROOT_PROBE_RETRY_MS = 2_000;
+/** #87: repeated watcher triggers do not wait for the same dead NAS again. */
+export const DEFAULT_OPTIONAL_NEGATIVE_CACHE_MS = 60_000;
 
 /** Codes of a volume that answered — just not with "yes". */
 const ANSWERED_CODES = new Set(['EACCES', 'EPERM']);
@@ -79,43 +109,94 @@ function errorCode(err: unknown): string | undefined {
   return typeof err.code === 'string' ? err.code : undefined;
 }
 
+interface VolumeRequest {
+  answer: Promise<boolean>;
+  /** Asking stops here; a later caller with a longer budget extends it. */
+  deadline: number;
+}
+
 export function createRootProber(options: RootProberOptions = {}): RootProber {
   const timeoutMs = options.timeoutMs ?? DEFAULT_ROOT_PROBE_TIMEOUT_MS;
+  const optionalTimeoutMs = Math.min(
+    options.optionalTimeoutMs ?? DEFAULT_OPTIONAL_PROBE_TIMEOUT_MS,
+    timeoutMs,
+  );
+  const retryIntervalMs = options.retryIntervalMs ?? DEFAULT_ROOT_PROBE_RETRY_MS;
+  const negativeCacheMs = options.optionalNegativeCacheMs ?? DEFAULT_OPTIONAL_NEGATIVE_CACHE_MS;
   const stat = options.stat ?? fsStat;
   const pathApi = options.pathApi ?? nodePath;
 
   // One request per volume at a time. A drive that never answers keeps ONE
   // thread-pool thread busy, however many runs ask about it meanwhile.
-  const inFlight = new Map<string, Promise<boolean>>();
+  const inFlight = new Map<string, VolumeRequest>();
+  // #87: optional volumes that did not answer, until when that is believed.
+  const silentUntil = new Map<string, number>();
 
-  const ask = (root: string): Promise<boolean> => {
-    const running = inFlight.get(root);
-    if (running) return running;
-    const request = stat(root)
-      .then(
-        () => true,
-        (err: unknown) => ANSWERED_CODES.has(errorCode(err) ?? ''),
-      )
-      .finally(() => {
-        inFlight.delete(root);
-      });
-    inFlight.set(root, request);
-    return request;
+  const pause = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    });
+
+  // #86: a root that fails at once is asked again until the deadline — a
+  // drive that is still reconnecting must not end the run as an Error. A
+  // root that hangs is bounded by the caller's own timer (askWithTimeout).
+  const askUntilDeadline = async (root: string, request: VolumeRequest): Promise<boolean> => {
+    for (;;) {
+      try {
+        await stat(root);
+        return true;
+      } catch (err) {
+        if (ANSWERED_CODES.has(errorCode(err) ?? '')) return true;
+      }
+      const left = request.deadline - Date.now();
+      if (left <= 0) return false;
+      await pause(Math.min(retryIntervalMs, left));
+      if (request.deadline - Date.now() <= 0) return false;
+    }
   };
 
-  const askWithTimeout = (root: string): Promise<boolean> =>
+  const ask = (root: string, budgetMs: number): Promise<boolean> => {
+    const deadline = Date.now() + budgetMs;
+    const running = inFlight.get(root);
+    if (running) {
+      running.deadline = Math.max(running.deadline, deadline);
+      return running.answer;
+    }
+    const request: VolumeRequest = { answer: Promise.resolve(false), deadline };
+    request.answer = askUntilDeadline(root, request).finally(() => {
+      inFlight.delete(root);
+    });
+    inFlight.set(root, request);
+    return request.answer;
+  };
+
+  const askWithTimeout = (root: string, budgetMs: number): Promise<boolean> =>
     new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), timeoutMs);
+      const timer = setTimeout(() => resolve(false), budgetMs);
       timer.unref?.();
-      void ask(root).then((answered) => {
+      void ask(root, budgetMs).then((answered) => {
         clearTimeout(timer);
         resolve(answered);
       });
     });
 
-  return async (paths) => {
-    const roots = [...new Set(paths.filter((p) => p !== '').map((p) => volumeRootOf(p, pathApi)))];
-    const answers = await Promise.all(roots.map((root) => askWithTimeout(root)));
+  const askVolume = async (root: string, required: boolean): Promise<boolean> => {
+    if (!required && (silentUntil.get(root) ?? 0) > Date.now()) return false;
+    const answered = await askWithTimeout(root, required ? timeoutMs : optionalTimeoutMs);
+    if (answered) silentUntil.delete(root);
+    else if (!required) silentUntil.set(root, Date.now() + negativeCacheMs);
+    return answered;
+  };
+
+  const rootsOf = (paths: readonly string[]): string[] => [
+    ...new Set(paths.filter((p) => p !== '').map((p) => volumeRootOf(p, pathApi))),
+  ];
+
+  return async (paths, request) => {
+    const required = new Set(rootsOf(paths));
+    const roots = [...new Set([...required, ...rootsOf(request?.optional ?? [])])];
+    const answers = await Promise.all(roots.map((root) => askVolume(root, required.has(root))));
     const unreachable = roots.filter((_, i) => answers[i] !== true);
     const dead = new Set(unreachable);
     return {
@@ -138,13 +219,14 @@ export function probeUnlessAborted(
   prober: RootProber,
   paths: readonly string[],
   signal?: AbortSignal,
+  request?: RootProbeRequest,
 ): Promise<RootProbeResult | undefined> {
-  if (signal === undefined) return prober(paths);
+  if (signal === undefined) return prober(paths, request);
   if (signal.aborted) return Promise.resolve(undefined);
   return new Promise((resolve, reject) => {
     const onAbort = (): void => resolve(undefined);
     signal.addEventListener('abort', onAbort, { once: true });
-    prober(paths).then(
+    prober(paths, request).then(
       (result) => {
         signal.removeEventListener('abort', onAbort);
         resolve(result);

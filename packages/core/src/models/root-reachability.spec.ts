@@ -52,12 +52,16 @@ describe('root reachability (review 2026-11-12 #0)', () => {
   });
 
   it('reports a volume whose root cannot be read as unreachable', async () => {
+    vi.useFakeTimers();
     const stat = vi.fn(async (p: string) => {
       if (p === 'M:\\') throw errno('ENOENT');
     });
     const probe = createRootProber({ stat, pathApi: win });
 
-    const result = await probe(['D:\\data', 'M:\\backup']);
+    const pending = probe(['D:\\data', 'M:\\backup']);
+    // #86: asked again until the timeout before it counts as gone.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const result = await pending;
 
     expect(result.unreachable).toEqual(['M:\\']);
     expect(result.isReachable('M:\\backup')).toBe(false);
@@ -117,6 +121,200 @@ describe('root reachability (review 2026-11-12 #0)', () => {
     expect((await third).unreachable).toEqual([]);
     await probe(['M:\\d']);
     expect(stat).toHaveBeenCalledTimes(2);
+  });
+
+  // Review 2026-11-12 #86: on resume from sleep, a late cron slot fires at
+  // once — while Wi-Fi and the SMB redirector are still coming up, so the
+  // stat of M:\\ fails at once. That fast failure counted as final.
+  describe('a volume that fails fast is asked again until the timeout (#86)', () => {
+    it('answers reachable once the drive comes up within the budget', async () => {
+      vi.useFakeTimers();
+      const stat = vi.fn(async (_p: string): Promise<void> => undefined);
+      stat.mockRejectedValueOnce(errno('ENOENT')).mockRejectedValueOnce(errno('UNKNOWN'));
+      const probe = createRootProber({
+        stat,
+        pathApi: win,
+        timeoutMs: 30_000,
+        retryIntervalMs: 2_000,
+      });
+
+      const pending = probe(['M:\\x']);
+      await vi.advanceTimersByTimeAsync(4_000);
+      const result = await pending;
+
+      expect(result.unreachable).toEqual([]);
+      expect(result.isReachable('M:\\x')).toBe(true);
+      expect(stat).toHaveBeenCalledTimes(3);
+    });
+
+    it('gives up only when the timeout has passed, and asks no more after it', async () => {
+      vi.useFakeTimers();
+      const stat = vi.fn(async (): Promise<void> => {
+        throw errno('ENOENT');
+      });
+      const probe = createRootProber({
+        stat,
+        pathApi: win,
+        timeoutMs: 30_000,
+        retryIntervalMs: 2_000,
+      });
+
+      let settled = false;
+      const pending = probe(['M:\\x']).then((r) => {
+        settled = true;
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect((await pending).unreachable).toEqual(['M:\\']);
+      const calls = stat.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(stat.mock.calls.length).toBe(calls);
+    });
+
+    it('does not ask again after "access denied"', async () => {
+      const stat = vi.fn(async (): Promise<void> => {
+        throw errno('EACCES');
+      });
+      const probe = createRootProber({ stat, pathApi: win });
+
+      expect((await probe(['M:\\x'])).unreachable).toEqual([]);
+      expect(stat).toHaveBeenCalledTimes(1);
+    });
+
+    it('two probes during the retries share one sequence of requests', async () => {
+      vi.useFakeTimers();
+      const stat = vi.fn(async (_p: string): Promise<void> => undefined);
+      stat.mockRejectedValueOnce(errno('ENOENT'));
+      const probe = createRootProber({ stat, pathApi: win, retryIntervalMs: 2_000 });
+
+      const first = probe(['M:\\a']);
+      const second = probe(['M:\\b']);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect((await first).unreachable).toEqual([]);
+      expect((await second).unreachable).toEqual([]);
+      expect(stat).toHaveBeenCalledTimes(2);
+    });
+
+    it('a cancel stops waiting during the retries', async () => {
+      vi.useFakeTimers();
+      const stat = vi.fn(async (): Promise<void> => {
+        throw errno('ENOENT');
+      });
+      const probe = createRootProber({ stat, pathApi: win });
+      const controller = new AbortController();
+
+      const waiting = probeUnlessAborted(probe, ['M:\\x'], controller.signal);
+      await vi.advanceTimersByTimeAsync(3_000);
+      controller.abort();
+      await expect(waiting).resolves.toBeUndefined();
+    });
+  });
+
+  // Review 2026-11-12 #87: an allowlisted folder on a dead NAS that no step
+  // of this run uses held every run for the full 30 s.
+  describe('optional volumes get a short wait (#87)', () => {
+    const silentM = (p: string): Promise<void> =>
+      p === 'M:\\' ? new Promise<void>(() => undefined) : Promise.resolve();
+
+    it('settles after the short timeout when only an optional volume is silent', async () => {
+      vi.useFakeTimers();
+      const probe = createRootProber({
+        stat: vi.fn(silentM),
+        pathApi: win,
+        optionalTimeoutMs: 2_000,
+      });
+
+      let settled = false;
+      const pending = probe(['C:\\a'], { optional: ['M:\\granted'] }).then((r) => {
+        settled = true;
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(settled).toBe(true);
+      const result = await pending;
+      expect(result.unreachable).toEqual(['M:\\']);
+      expect(result.isReachable('C:\\a')).toBe(true);
+      expect(result.isReachable('M:\\granted')).toBe(false);
+    });
+
+    it('a volume that is also required gets the full timeout', async () => {
+      vi.useFakeTimers();
+      const probe = createRootProber({
+        stat: vi.fn(silentM),
+        pathApi: win,
+        timeoutMs: 30_000,
+        optionalTimeoutMs: 2_000,
+      });
+
+      let settled = false;
+      const pending = probe(['M:\\backup'], { optional: ['M:\\granted'] }).then((r) => {
+        settled = true;
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(28_000);
+      expect((await pending).unreachable).toEqual(['M:\\']);
+    });
+
+    it('a required probe joining an optional request still waits the full timeout', async () => {
+      vi.useFakeTimers();
+      let answer: () => void = () => undefined;
+      const stat = vi.fn((p: string): Promise<void> => {
+        if (p !== 'M:\\') return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      });
+      const probe = createRootProber({
+        stat,
+        pathApi: win,
+        timeoutMs: 30_000,
+        optionalTimeoutMs: 2_000,
+      });
+
+      void probe([], { optional: ['M:\\granted'] });
+      const required = probe(['M:\\backup']);
+      await vi.advanceTimersByTimeAsync(10_000);
+      answer();
+      expect((await required).unreachable).toEqual([]);
+    });
+
+    it('remembers a silent optional volume for a while, never for a required one', async () => {
+      vi.useFakeTimers();
+      const stat = vi.fn(silentM);
+      const probe = createRootProber({
+        stat,
+        pathApi: win,
+        timeoutMs: 30_000,
+        optionalTimeoutMs: 2_000,
+      });
+
+      const first = probe(['C:\\a'], { optional: ['M:\\granted'] });
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect((await first).unreachable).toEqual(['M:\\']);
+
+      // Answered at once from memory: nothing to wait for.
+      let settled = false;
+      const again = probe(['C:\\a'], { optional: ['M:\\granted'] }).then((r) => {
+        settled = true;
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(true);
+      expect((await again).unreachable).toEqual(['M:\\']);
+
+      // A run whose own folder is on M:\\ still gets the full wait.
+      let requiredSettled = false;
+      void probe(['M:\\backup']).then(() => {
+        requiredSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(requiredSettled).toBe(false);
+    });
   });
 
   it('carries a stable code in its error', () => {

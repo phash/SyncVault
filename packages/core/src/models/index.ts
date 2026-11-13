@@ -119,8 +119,14 @@ export {
   RootUnreachableError,
   ROOT_UNREACHABLE_CODE,
   DEFAULT_ROOT_PROBE_TIMEOUT_MS,
+  DEFAULT_OPTIONAL_PROBE_TIMEOUT_MS,
 } from './root-reachability.js';
-export type { RootProber, RootProbeResult, RootProberOptions } from './root-reachability.js';
+export type {
+  RootProber,
+  RootProbeRequest,
+  RootProbeResult,
+  RootProberOptions,
+} from './root-reachability.js';
 
 // Workflow step schemas (SEC-C6)
 export {

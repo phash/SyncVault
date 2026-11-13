@@ -337,6 +337,30 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
       });
     });
 
+    // Review 2026-11-12 #87: an allowed folder on a dead NAS that this job
+    // does not use held every run for the full probe timeout.
+    it('asks about the allowed folders as optional, the job folders as required', async () => {
+      const offline = join(base, 'offline-drive');
+      mkdirSync(offline);
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([offline, base]));
+      const asks: { paths: readonly string[]; optional: readonly string[] }[] = [];
+      const silent = proberWithSilent(offline);
+      syncEngine.useRootProber((paths, request) => {
+        asks.push({ paths, optional: request?.optional ?? [] });
+        return silent(paths, request);
+      });
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+
+      syncEngine.runJob(job.id);
+
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+      const ask = asks.find((a) => a.paths.includes(src));
+      expect(ask?.paths).not.toContain(offline);
+      expect(ask?.optional).toEqual(expect.arrayContaining([offline, base]));
+    });
+
     it('the quit drain is bounded although a shutdown job waits for a silent drive', async () => {
       // Before: the synchronous realpath ran inside runJob, BEFORE the
       // deadline loop, so the budget could not bound it.
