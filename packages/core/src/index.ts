@@ -116,14 +116,6 @@ export type {
   PhotoOrganizerOptions,
 } from './photo-sync/index.js';
 
-export { SyncConfigManager, SyncConfigError } from './multi-sync/index.js';
-export type {
-  PortableJobConfig,
-  ExportedConfig,
-  ImportConflict,
-  ImportResult,
-} from './multi-sync/index.js';
-
 export {
   ConfigBackupService,
   KEYRING_NOTE,
