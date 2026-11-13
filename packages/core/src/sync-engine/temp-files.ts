@@ -132,6 +132,13 @@ export interface SweepTempFilesOptions {
 export interface SweepTempFilesResult {
   removed: string[];
   errors: Array<{ path: string; error: string }>;
+  /**
+   * Review 2026-11-12 #29: folders BELOW the root that could not be listed
+   * (`System Volume Information`, a share folder the account was not
+   * granted). Not a failure to come back for — they stay unlistable. A root
+   * that cannot be listed is an `errors` entry (a share still waking up).
+   */
+  unreadableDirs: Array<{ path: string; error: string }>;
   /** True when {@link SweepTempFilesOptions.maxEntries} cut the walk short. */
   truncated: boolean;
   /**
@@ -163,7 +170,13 @@ export async function sweepExecutorTempFiles(
   const minAgeMs = options.minAgeMs ?? DEFAULT_TEMP_SWEEP_MIN_AGE_MS;
   const maxEntries = options.maxEntries ?? DEFAULT_TEMP_SWEEP_MAX_ENTRIES;
   const now = options.now ?? Date.now;
-  const result: SweepTempFilesResult = { removed: [], errors: [], truncated: false, skipped: 0 };
+  const result: SweepTempFilesResult = {
+    removed: [],
+    errors: [],
+    unreadableDirs: [],
+    truncated: false,
+    skipped: 0,
+  };
   let visited = 0;
 
   const walk = async (dir: string): Promise<void> => {
@@ -171,7 +184,8 @@ export async function sweepExecutorTempFiles(
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch (err) {
-      result.errors.push({ path: dir, error: err instanceof Error ? err.message : String(err) });
+      const failure = { path: dir, error: err instanceof Error ? err.message : String(err) };
+      (dir === root ? result.errors : result.unreadableDirs).push(failure);
       return;
     }
     for (const entry of entries) {

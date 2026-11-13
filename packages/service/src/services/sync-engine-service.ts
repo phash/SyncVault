@@ -136,6 +136,15 @@ const TEMP_SWEEP_FULL_DONE_KEY = 'temp_sweep_full_done';
  * list, and once every workflow on the first start that knows about them.
  */
 const TEMP_SWEEP_WORKFLOWS_FULL_DONE_KEY = 'temp_sweep_workflows_full_done';
+/**
+ * Review 2026-11-12 #29: per queued id, how many starts walked its folders
+ * without finishing (JSON map). After {@link TEMP_SWEEP_MAX_ATTEMPTS} the id
+ * leaves the list — a tree too large for the entry limit or a staging file
+ * locked for good must not cost a full walk at every start forever. A start
+ * that could not reach the drive does not count: it walked nothing.
+ */
+const TEMP_SWEEP_ATTEMPTS_KEY = 'temp_sweep_attempts';
+export const TEMP_SWEEP_MAX_ATTEMPTS = 5;
 const WORKFLOW_SWEEP_PREFIX = 'workflow:';
 
 function workflowSweepEntry(workflowId: string): string {
@@ -1368,6 +1377,22 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
   }
 
+  /** #29: queued id → starts that walked its folders without finishing. */
+  private readTempSweepAttempts(): Map<string, number> {
+    const attempts = new Map<string, number>();
+    try {
+      const parsed: unknown = JSON.parse(this.repos.settings.get(TEMP_SWEEP_ATTEMPTS_KEY) ?? '{}');
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        for (const [id, count] of Object.entries(parsed)) {
+          if (typeof count === 'number' && Number.isFinite(count)) attempts.set(id, count);
+        }
+      }
+    } catch {
+      // A damaged value starts the count over; the list itself is intact.
+    }
+    return attempts;
+  }
+
   /**
    * Fix-up of run 3: a run that ENDED (not one cut short) still left a
    * staging file, because removing it failed (a lock). Its folders are queued
@@ -1444,6 +1469,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const rootJobs = new Map<string, Set<string>>();
     /** Jobs that keep a folder for a later start (silent drive). */
     const deferred = new Set<string>();
+    /** #29: jobs whose folders were walked but not finished. */
+    const rewalk = new Set<string>();
     try {
       const configuredRoots = resolveAllowedRootsForSync(
         this.repos.settings.get('file_path_allowed_roots'),
@@ -1535,8 +1562,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // staging file too young to remove (a crash mid-copy, restarted within
         // the hour) or an entry that failed (locked file, unreadable folder)
         // is still there. Either way the job stays queued for the next start.
+        // #29: a folder below the root that cannot be listed is reported on
+        // its own (unreadableDirs) and keeps nothing queued — it will not
+        // become listable by walking it again at the next start.
         if (result.truncated || result.skipped > 0 || result.errors.length > 0) {
-          for (const id of rootJobs.get(root) ?? []) deferred.add(id);
+          for (const id of rootJobs.get(root) ?? []) {
+            deferred.add(id);
+            rewalk.add(id);
+          }
         }
         if (result.removed.length > 0) {
           getFileLogger().info(
@@ -1552,6 +1585,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         }
         for (const e of result.errors.slice(0, 20)) {
           getFileLogger().warn('Temp-file sweep: could not remove a staging file', e);
+        }
+        for (const d of result.unreadableDirs.slice(0, 20)) {
+          getFileLogger().warn('Temp-file sweep: could not list a folder', d);
+        }
+        if (result.unreadableDirs.length > 20) {
+          getFileLogger().warn(
+            `Temp-file sweep: ${result.unreadableDirs.length - 20} more folders could not be listed`,
+            { root },
+          );
         }
         if (result.errors.length > 20) {
           getFileLogger().warn(
@@ -1569,8 +1611,28 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // the list: a start may have queued more meanwhile.
     try {
       const done = new Set(pending.filter((id) => !deferred.has(id)));
+      // #29: an id walked without finishing too often is given up.
+      const attempts = this.readTempSweepAttempts();
+      for (const id of done) attempts.delete(id);
+      for (const id of rewalk) {
+        const count = (attempts.get(id) ?? 0) + 1;
+        if (count < TEMP_SWEEP_MAX_ATTEMPTS) {
+          attempts.set(id, count);
+          continue;
+        }
+        attempts.delete(id);
+        done.add(id);
+        getFileLogger().info(
+          `Temp-file sweep: gave up on the folders of "${id}" after ${count} starts; leftover staging files there stay`,
+          { id },
+        );
+      }
       const left = this.readTempSweepPending().filter((id) => !done.has(id));
       this.repos.settings.set(TEMP_SWEEP_PENDING_KEY, JSON.stringify(left));
+      this.repos.settings.set(
+        TEMP_SWEEP_ATTEMPTS_KEY,
+        JSON.stringify(Object.fromEntries(attempts)),
+      );
     } catch (err) {
       getFileLogger().warn('Temp-file sweep: could not update the jobs to sweep', { err });
     }

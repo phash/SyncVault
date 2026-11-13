@@ -9,13 +9,22 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { RunStatus } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
+import { TEMP_SWEEP_MAX_ATTEMPTS } from './sync-engine-service.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import type { Repositories } from '../server.js';
 
@@ -175,6 +184,53 @@ describe('SyncEngineService — scoped temp-file sweep (#13)', () => {
     await settle();
     expect(existsSync(young)).toBe(true);
     expect(pending()).toEqual([idA]);
+  });
+
+  // Review 2026-11-12 #29: an unlistable folder in the destination (a drive
+  // root's `System Volume Information`) kept the job queued forever — a full
+  // walk of that destination at every start.
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)(
+    'a folder it cannot list does not keep the job queued',
+    async () => {
+      const a = folders('a');
+      const idA = job('A', 'sync-one', a);
+      repos.settings.set('temp_sweep_full_done', '1');
+      interrupted(idA);
+      const left = stale(a.dst);
+      const locked = join(a.dst, 'System Volume Information');
+      mkdirSync(locked);
+      chmodSync(locked, 0o000);
+      try {
+        syncEngine.start();
+        await vi.waitFor(() => expect(existsSync(left)).toBe(false));
+        await vi.waitFor(() => expect(pending()).toEqual([]));
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    },
+  );
+
+  it('drops a job that stays queued start after start, with a note', async () => {
+    const a = folders('a');
+    const idA = job('A', 'sync-one', a);
+    repos.settings.set('temp_sweep_full_done', '1');
+    repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([idA]));
+    // A staging file that is always too young: the job would stay forever.
+    writeFileSync(join(a.dst, `big.iso.svtmp-${DEAD_RUN}`), 'cut off');
+    const attempts = (): unknown =>
+      (JSON.parse(repos.settings.get('temp_sweep_attempts') ?? '{}') as Record<string, unknown>)[
+        idA
+      ];
+    for (let start = 1; start < TEMP_SWEEP_MAX_ATTEMPTS; start++) {
+      syncEngine.start();
+      await vi.waitFor(() => expect(attempts()).toBe(start));
+      expect(pending()).toEqual([idA]);
+      syncEngine.stop();
+    }
+    syncEngine.start();
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    expect(attempts()).toBeUndefined();
+    expect(pending()).toEqual([]);
   });
 
   // ── fix-up of run 3 ──────────────────────────────────────────────────────

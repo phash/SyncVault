@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import {
@@ -73,6 +73,44 @@ describe('sweepExecutorTempFiles reports what it left (review 2026-11-12 #13)', 
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+// Review 2026-11-12 #29: a folder below the root that cannot be listed
+// (`System Volume Information` on a drive root, a share folder the service
+// account was not granted) is not a staging file that failed — it will never
+// be listable, and as an "error" it kept the job queued for a full walk at
+// every start.
+describe('sweepExecutorTempFiles and folders it cannot list (#29)', () => {
+  const posixUser = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+  it.runIf(posixUser)('reports an unlistable subfolder apart from errors', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sv-sweep-locked-'));
+    const locked = join(root, 'System Volume Information');
+    try {
+      const old = join(root, `a.txt.svtmp-${RUN}`);
+      await writeFile(old, 'left by a crash');
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await utimes(old, twoHoursAgo, twoHoursAgo);
+      await mkdir(locked);
+      await chmod(locked, 0o000);
+
+      const result = await sweepExecutorTempFiles(root);
+
+      expect(result.removed).toEqual([old]);
+      expect(result.errors).toEqual([]);
+      expect(result.unreadableDirs.map((d) => d.path)).toEqual([locked]);
+    } finally {
+      await chmod(locked, 0o755).catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a root it cannot list stays an error (a share still waking up)', async () => {
+    const root = join(tmpdir(), `sv-sweep-missing-${RUN}`);
+    const result = await sweepExecutorTempFiles(root);
+    expect(result.errors.map((e) => e.path)).toEqual([root]);
+    expect(result.unreadableDirs).toEqual([]);
   });
 });
 
