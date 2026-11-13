@@ -476,7 +476,9 @@ describe('SyncEngineService — run control', () => {
       syncEngine.on('job:error', (e) => errors.push(e));
 
       const runId = syncEngine.runJob(job.id);
-      await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
+      // #31: the destination is scanned at the same time (a real scan,
+      // aborted by the same Stop), so the stub is not the only call.
+      await vi.waitFor(() => expect(scan).toHaveBeenCalled());
       syncEngine.cancelJob(job.id);
 
       expect(scanSignal?.aborted).toBe(true);

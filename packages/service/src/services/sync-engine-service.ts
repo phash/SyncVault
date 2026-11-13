@@ -2309,23 +2309,44 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         signal,
       };
 
-      const sourceTree = await this.scanner.scan(sourceRoot, scanOptions);
-      if (signal.aborted) {
-        abandon();
-        return;
-      }
-
+      // Review 2026-11-12 #31: the two trees are independent reads, usually
+      // on different devices (local disk → NAS) — scanned at the same time,
+      // the scan phase costs max(source, destination) instead of the sum.
+      // A failure on one side stops the other, and only complete trees ever
+      // reach the diff. The error reported is the FIRST real failure — never
+      // the abort it caused on the other side (which may surface as an
+      // AbortError from a stream rather than the abort reason). A Stop
+      // reaches both scans (#47).
+      const scanAbort = new AbortController();
+      const bothScans = { ...scanOptions, signal: AbortSignal.any([signal, scanAbort.signal]) };
+      let firstFailure: Error | undefined;
+      const stopSiblingOnError = <T>(scan: Promise<T>): Promise<T> =>
+        scan.catch((err: unknown) => {
+          if (!scanAbort.signal.aborted) {
+            firstFailure = err instanceof Error ? err : new Error(String(err));
+            scanAbort.abort(err);
+          }
+          throw err;
+        });
       // A missing DESTINATION is the normal state before the first run: an
-      // empty tree, everything gets copied. A missing SOURCE fails in the
-      // scan above — you cannot back up from nothing. Regression-guarded.
-      const destTree =
+      // empty tree, everything gets copied. A missing SOURCE fails in its
+      // scan — you cannot back up from nothing. Regression-guarded.
+      const [sourceScan, destScan] = await Promise.allSettled([
+        stopSiblingOnError(this.scanner.scan(sourceRoot, bothScans)),
         destination.state === 'present'
-          ? await this.scanner.scan(destRoot, scanOptions)
-          : new Map<string, never>();
+          ? stopSiblingOnError(this.scanner.scan(destRoot, bothScans))
+          : Promise.resolve(new Map<string, never>()),
+      ]);
       if (signal.aborted) {
         abandon();
         return;
       }
+      if (sourceScan.status === 'rejected' || destScan.status === 'rejected') {
+        // Every rejection passed `stopSiblingOnError`, so the first is known.
+        throw firstFailure ?? new Error('The scan of a job folder failed');
+      }
+      const sourceTree = sourceScan.value;
+      const destTree = destScan.value;
 
       // CORE-1: the plan carries every scan error of either tree; paths the
       // scan could not see are never planned as deletions.
