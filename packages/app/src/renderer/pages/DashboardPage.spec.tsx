@@ -132,8 +132,8 @@ describe('DashboardPage', () => {
 
     // Stats cards should show
     expect(screen.getByText('Aktivierte Jobs')).toBeInTheDocument();
-    expect(screen.getByText('Fehler heute')).toBeInTheDocument();
-    expect(screen.getByText('Dateien synchronisiert')).toBeInTheDocument();
+    expect(screen.getByText('Probleme heute')).toBeInTheDocument();
+    expect(screen.getByText('Heute kopiert')).toBeInTheDocument();
 
     // Activity feed should have a run (name appears in feed and quick-run)
     const backupEntries = screen.getAllByText('Test Backup');
@@ -801,8 +801,8 @@ describe('DashboardPage — Sicherung rows use their real last run (0.10.4)', ()
     expect(row.querySelector('.sv-dashboard-job__last-run')?.textContent).not.toBe('—');
     expect(within(row).getByRole('button', { name: 'Ausführungslog' })).toBeInTheDocument();
 
-    // …and the failed Sicherung counts on the "Fehler heute" card.
-    const errorsCard = screen.getByText('Fehler heute').closest('.sv-stats-card');
+    // …and the failed Sicherung counts on the "Probleme heute" card.
+    const errorsCard = screen.getByText('Probleme heute').closest('.sv-stats-card');
     expect(errorsCard?.querySelector('.sv-stats-card__value')?.textContent).toBe('1');
   });
 
@@ -2119,5 +2119,61 @@ describe('DashboardPage — run display (review 2026-11-12)', () => {
         ([u]) => typeof u === 'string' && u.endsWith('/api/jobs/job-1/run'),
       ),
     ).toBe(false);
+  });
+
+  // #62: the summary cards say what happened today, and lead to it.
+  function statsValue(label: RegExp): string {
+    const card = screen.getByText(label).closest('.sv-stats-card');
+    return card?.querySelector('.sv-stats-card__value')?.textContent ?? '';
+  }
+
+  it('counts a warning run of today under "Probleme heute" and opens the filtered Verlauf (#62)', async () => {
+    stubUx({ jobs: [uxJob()], runs: [uxRun({ status: 'warning' })] });
+    render(
+      <>
+        <DashboardPage />
+        <NavParamsProbe />
+      </>,
+      { wrapper: Wrapper },
+    );
+    await screen.findByText('Dashboard');
+    expect(statsValue(/Probleme heute/)).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: /Probleme heute/ }));
+    const nav = screen.getByTestId('nav-params').textContent ?? '';
+    expect(nav).toMatch(/^logs:/);
+    const params = JSON.parse(nav.slice('logs:'.length)) as Record<string, string>;
+    expect(params['status']).toBe('problems');
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    expect(params['from']).toBe(today);
+  });
+
+  it('"Heute kopiert" counts only today\'s runs, grouped in the UI language (#62)', async () => {
+    const yesterday = Date.now() - 2 * 86_400_000;
+    const old = Array.from({ length: 50 }, (_, i) =>
+      uxRun({ id: `old-${i}`, startedAt: yesterday - i, filesCopied: 100 }),
+    );
+    stubUx({ jobs: [uxJob()], runs: [uxRun({ id: 'today', filesCopied: 1234 }), ...old] });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    expect(statsValue(/Heute kopiert/)).toBe('1.234');
+  });
+
+  it('"Letzter Lauf" names the job and its result, skips a skipped row, and opens its log (#62)', async () => {
+    const now = Date.now();
+    stubUx({
+      jobs: [uxJob({ id: 'job-x', name: 'Andere' }), uxJob()],
+      runs: [
+        uxRun({ id: 'run-skip', jobId: 'job-x', status: 'skipped', startedAt: now - 1_000 }),
+        uxRun({ id: 'run-err', status: 'error', startedAt: now - 60_000 }),
+      ],
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const card = screen.getByRole('button', { name: /Letzter Lauf/ });
+    expect(card).toHaveTextContent('Praxisdaten');
+    expect(card).toHaveTextContent('Fehler');
+    fireEvent.click(card);
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Praxisdaten');
   });
 });

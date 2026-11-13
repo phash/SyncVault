@@ -169,8 +169,7 @@
     "enabledJobs": "Aktivierte Jobs",
     "runningNow": "Läuft gerade",
     "lastRun": "Letzter Lauf",
-    "errorsToday": "Fehler heute",
-    "totalFilesSynced": "Dateien synchronisiert",
+    "errorsToday": "Probleme heute",
     "recentActivity": "Letzte Aktivität",
     "noActivity": "Keine aktuelle Aktivität.",
     "jobs": "Jobs",
@@ -200,7 +199,8 @@
     "jobEnded": "\"{{name}}\": {{status}}",
     "colActions": "Aktionen",
     "stopJob": "{{name}} stoppen",
-    "fullHistory": "Ganzer Verlauf"
+    "fullHistory": "Ganzer Verlauf",
+    "copiedToday": "Heute kopiert"
   },
   "jobs": {
     "title": "Jobs",
@@ -394,7 +394,8 @@
     "page": "Seite {{current}} von {{total}}",
     "latestNotice": "Filter werden nur auf die letzten {{count}} Läufe angewendet. Ältere Läufe sind möglicherweise nicht enthalten.",
     "latestNoticeAll": "Hier stehen nur die letzten {{count}} Läufe. Ältere Läufe sind nicht enthalten.",
-    "openRunLog": "Ausführungslog öffnen"
+    "openRunLog": "Ausführungslog öffnen",
+    "problemsFilter": "Warnungen und Fehler"
   },
   "runLog": {
     "title": "Ausführungslog",

@@ -169,8 +169,7 @@
     "enabledJobs": "Tareas activadas",
     "runningNow": "En ejecución",
     "lastRun": "Última ejecución",
-    "errorsToday": "Errores hoy",
-    "totalFilesSynced": "Archivos sincronizados",
+    "errorsToday": "Problemas hoy",
     "recentActivity": "Actividad reciente",
     "noActivity": "Sin actividad reciente.",
     "jobs": "Trabajos",
@@ -200,7 +199,8 @@
     "jobEnded": "\"{{name}}\": {{status}}",
     "colActions": "Acciones",
     "stopJob": "Detener {{name}}",
-    "fullHistory": "Historial completo"
+    "fullHistory": "Historial completo",
+    "copiedToday": "Copiados hoy"
   },
   "jobs": {
     "title": "Trabajos",
@@ -394,7 +394,8 @@
     "page": "Página {{current}} de {{total}}",
     "latestNotice": "Los filtros se aplican solo a las últimas {{count}} ejecuciones. Las ejecuciones más antiguas podrían no incluirse.",
     "latestNoticeAll": "Aquí solo aparecen las últimas {{count}} ejecuciones. Las anteriores no están incluidas.",
-    "openRunLog": "Abrir el registro de la ejecución"
+    "openRunLog": "Abrir el registro de la ejecución",
+    "problemsFilter": "Advertencias y errores"
   },
   "runLog": {
     "title": "Registro de ejecución",

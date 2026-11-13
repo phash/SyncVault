@@ -104,6 +104,12 @@ function statusDotClass(status: RunStatus): string {
  * gone matters no more — `pendingJobRuns` lists only Running rows. Returns
  * `prev` itself when nothing goes (Review 2026-11-12 #118).
  */
+/** The local day as `YYYY-MM-DD`, as the Verlauf's date filter reads it. */
+function localDayString(d: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 function keepStillRunning(prev: ReadonlySet<string>, runs: readonly Run[]): ReadonlySet<string> {
   if (prev.size === 0) return prev;
   const running = new Set(runs.filter((r) => r.status === RunStatus.Running).map((r) => r.id));
@@ -291,18 +297,29 @@ export function DashboardPage(): React.JSX.Element {
   // UI-10: derived stats are memoized so they don't recompute on every
   // WS-triggered re-render, and the today-midnight timestamp is hoisted out
   // of the per-run filter.
-  const { activeJobs, lastRun, errorsToday, totalFilesSynced } = useMemo(() => {
+  //
+  // Review 2026-11-12 #62: a Warning (file errors, withheld deletes) counts
+  // as a problem — "Fehler heute: 0" read as an all-clear on such a night.
+  // The copied files are today's, not a sum over the newest 200 rows that
+  // shrank as heavy runs left the window. "Letzter Lauf" is the newest run
+  // that ended (not a running or skipped row), named with its result.
+  const { activeJobs, lastRun, problemsToday, copiedToday, today } = useMemo(() => {
     const todayMidnight = new Date();
     todayMidnight.setHours(0, 0, 0, 0);
     const todayTs = todayMidnight.getTime();
+    const todayRuns = runs.filter((r) => r.startedAt >= todayTs);
     return {
       activeJobs: jobs.filter((j) => j.enabled).length + workflows.filter((w) => w.enabled).length,
-      lastRun: runs.length > 0 ? runs[0] : null,
-      errorsToday: runs.filter((r) => r.status === RunStatus.Error && r.startedAt >= todayTs)
-        .length,
-      totalFilesSynced: runs.reduce((sum, r) => sum + r.filesCopied, 0),
+      lastRun:
+        runs.find((r) => r.status !== RunStatus.Running && r.status !== RunStatus.Skipped) ?? null,
+      problemsToday: todayRuns.filter(
+        (r) => r.status === RunStatus.Error || r.status === RunStatus.Warning,
+      ).length,
+      copiedToday: todayRuns.reduce((sum, r) => sum + r.filesCopied, 0),
+      today: localDayString(todayMidnight),
     };
   }, [runs, jobs, workflows]);
+  const numberFormat = useMemo(() => new Intl.NumberFormat(i18n.language), [i18n.language]);
 
   /**
    * Review 2026-11-12 #129: what each row of the job list shows that does not
@@ -695,6 +712,15 @@ export function DashboardPage(): React.JSX.Element {
         <StatsCard
           label={t('dashboard.lastRun')}
           value={lastRun ? formatDate(lastRun.startedAt) : t('dashboard.neverRun')}
+          detail={
+            lastRun ? (
+              <>
+                <RowStatus status={lastRun.status} />
+                <span>{nameMap.get(lastRun.jobId) ?? t('common.unknown')}</span>
+              </>
+            ) : undefined
+          }
+          onClick={lastRun ? () => openLogForRun(lastRun.id) : undefined}
           iconColor="green"
           icon={
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -705,8 +731,9 @@ export function DashboardPage(): React.JSX.Element {
         />
         <StatsCard
           label={t('dashboard.errorsToday')}
-          value={String(errorsToday)}
+          value={numberFormat.format(problemsToday)}
           iconColor="amber"
+          onClick={() => navigate('logs', { status: 'problems', from: today })}
           icon={
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
               <path
@@ -729,8 +756,8 @@ export function DashboardPage(): React.JSX.Element {
           }
         />
         <StatsCard
-          label={t('dashboard.totalFilesSynced')}
-          value={String(totalFilesSynced)}
+          label={t('dashboard.copiedToday')}
+          value={numberFormat.format(copiedToday)}
           iconColor="purple"
           icon={
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -1151,9 +1178,18 @@ interface StatsCardProps {
   iconColor: 'blue' | 'green' | 'amber' | 'purple';
   /** 0.10.4: a card that leads somewhere is a real button (keyboard, focus ring). */
   onClick?: () => void;
+  /** A second, smaller line under the label (#62: the last run's job and result). */
+  detail?: React.ReactNode;
 }
 
-function StatsCard({ label, value, icon, iconColor, onClick }: StatsCardProps): React.JSX.Element {
+function StatsCard({
+  label,
+  value,
+  icon,
+  iconColor,
+  onClick,
+  detail,
+}: StatsCardProps): React.JSX.Element {
   const body = (
     <>
       <div
@@ -1165,6 +1201,7 @@ function StatsCard({ label, value, icon, iconColor, onClick }: StatsCardProps): 
       <div className="sv-stats-card__content">
         <span className="sv-stats-card__value">{value}</span>
         <span className="sv-stats-card__label">{label}</span>
+        {detail !== undefined && <span className="sv-stats-card__detail">{detail}</span>}
       </div>
     </>
   );

@@ -169,8 +169,7 @@
     "enabledJobs": "Job abilitati",
     "runningNow": "In esecuzione ora",
     "lastRun": "Ultima esecuzione",
-    "errorsToday": "Errori oggi",
-    "totalFilesSynced": "File sincronizzati",
+    "errorsToday": "Problemi oggi",
     "recentActivity": "Attività recente",
     "noActivity": "Nessuna attività recente.",
     "jobs": "Job",
@@ -200,7 +199,8 @@
     "jobEnded": "\"{{name}}\": {{status}}",
     "colActions": "Azioni",
     "stopJob": "Ferma {{name}}",
-    "fullHistory": "Cronologia completa"
+    "fullHistory": "Cronologia completa",
+    "copiedToday": "Copiati oggi"
   },
   "jobs": {
     "title": "Job",
@@ -394,7 +394,8 @@
     "page": "Pagina {{current}} di {{total}}",
     "latestNotice": "I filtri vengono applicati solo alle ultime {{count}} esecuzioni. Le esecuzioni più vecchie potrebbero non essere incluse.",
     "latestNoticeAll": "Qui sono elencate solo le ultime {{count}} esecuzioni. Quelle precedenti non sono incluse.",
-    "openRunLog": "Apri il registro dell'esecuzione"
+    "openRunLog": "Apri il registro dell'esecuzione",
+    "problemsFilter": "Avvisi ed errori"
   },
   "runLog": {
     "title": "Log esecuzione",

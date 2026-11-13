@@ -169,8 +169,7 @@
     "enabledJobs": "Enabled jobs",
     "runningNow": "Running now",
     "lastRun": "Last Run",
-    "errorsToday": "Errors Today",
-    "totalFilesSynced": "Files Synced",
+    "errorsToday": "Problems today",
     "recentActivity": "Recent Activity",
     "noActivity": "No recent activity.",
     "jobs": "Jobs",
@@ -200,7 +199,8 @@
     "jobEnded": "\"{{name}}\": {{status}}",
     "colActions": "Actions",
     "stopJob": "Stop {{name}}",
-    "fullHistory": "Full history"
+    "fullHistory": "Full history",
+    "copiedToday": "Copied today"
   },
   "jobs": {
     "title": "Jobs",
@@ -394,7 +394,8 @@
     "page": "Page {{current}} of {{total}}",
     "latestNotice": "Filters are applied to the latest {{count}} runs only. Older runs may not be included.",
     "latestNoticeAll": "Only the latest {{count}} runs are listed here. Older runs are not included.",
-    "openRunLog": "Open run log"
+    "openRunLog": "Open run log",
+    "problemsFilter": "Warnings and errors"
   },
   "runLog": {
     "title": "Run Log",

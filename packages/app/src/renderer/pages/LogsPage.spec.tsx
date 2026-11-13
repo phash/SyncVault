@@ -688,3 +688,60 @@ describe('LogsPage — run detail (#53)', () => {
     expect(within(detail).getByText('Cancelled by user')).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12, run display (ux-runs cluster)
+// ---------------------------------------------------------------------------
+
+function uxLogRun(over: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: 'run-x',
+    jobId: 'job-1',
+    status: 'success',
+    startedAt: Date.now() - 60_000,
+    finishedAt: Date.now() - 1_000,
+    filesScanned: 1,
+    filesCopied: 1,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 10,
+    errorMessage: null,
+    ...over,
+  };
+}
+
+/** The page inside its providers, opened with `params` (no wrapper + rerender). */
+function renderLogs(params: Record<string, string> = {}): void {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <NavigationProvider initialPage="logs" initialParams={params}>
+        <LogsPage />
+      </NavigationProvider>
+    </I18nextProvider>,
+  );
+}
+
+function localDay(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+describe('LogsPage — run display (review 2026-11-12)', () => {
+  beforeEach(() => vi.restoreAllMocks());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opened from "Probleme heute": lists only today\'s warnings and errors (#62)', async () => {
+    const now = Date.now();
+    mockFetchWith(sampleJobs, [
+      uxLogRun({ id: 'ok', status: 'success' }),
+      uxLogRun({ id: 'warn', status: 'warning' }),
+      uxLogRun({ id: 'err', status: 'error' }),
+      uxLogRun({ id: 'old-err', status: 'error', startedAt: now - 3 * 86_400_000 }),
+    ]);
+    renderLogs({ status: 'problems', from: localDay(now) });
+    await screen.findByRole('table');
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(2);
+    expect(screen.getByLabelText('Nach Status filtern')).toHaveValue('problems');
+  });
+});

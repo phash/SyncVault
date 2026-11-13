@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import { useNavigation } from '../context/NavigationContext.js';
 import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useRunListRefresh } from '../hooks/useEventRefresh.js';
 import { useNewestLoad } from '../hooks/useNewestLoad.js';
@@ -29,6 +30,24 @@ const PAGE_SIZE = 20;
 // client-side over this window — see FETCH_LIMIT + the "latest N" notice.
 const FETCH_LIMIT = 200;
 
+/**
+ * Review 2026-11-12 #62: the status filter value for "warnings and errors" —
+ * the Dashboard's "Probleme heute" card opens the Verlauf with it.
+ */
+const PROBLEMS_FILTER = 'problems';
+
+/** A status filter from navigation params: a RunStatus, 'problems' or none. */
+function statusFromParam(value: string | undefined): string {
+  if (value === undefined) return '';
+  if (value === PROBLEMS_FILTER) return value;
+  return (Object.values(RunStatus) as string[]).includes(value) ? value : '';
+}
+
+/** A `YYYY-MM-DD` day from navigation params, else none. */
+function dayFromParam(value: string | undefined): string {
+  return value !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
+}
+
 interface RunFilters {
   jobId: string;
   status: string;
@@ -43,7 +62,13 @@ interface RunFilters {
 function filterRuns(runs: Run[], f: RunFilters): Run[] {
   let filtered = runs;
   if (f.jobId) filtered = filtered.filter((r) => r.jobId === f.jobId);
-  if (f.status) filtered = filtered.filter((r) => String(r.status) === f.status);
+  if (f.status === PROBLEMS_FILTER) {
+    filtered = filtered.filter(
+      (r) => r.status === RunStatus.Error || r.status === RunStatus.Warning,
+    );
+  } else if (f.status) {
+    filtered = filtered.filter((r) => String(r.status) === f.status);
+  }
   // #86: the user's local day, not a UTC one (see utils/local-day.ts).
   const fromTs = f.from ? localDayStart(f.from) : Number.NaN;
   if (!Number.isNaN(fromTs)) filtered = filtered.filter((r) => r.startedAt >= fromTs);
@@ -86,6 +111,9 @@ export function LogsPage(): React.JSX.Element {
   // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
   const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
+  // Review 2026-11-12 #62/#166: the Dashboard opens the Verlauf on a filter or
+  // on one run. Read once, when the page opens.
+  const { params } = useNavigation();
 
   /** Review 2026-11-12 #131: the fetched rows; `runs` is them filtered. */
   const [allRuns, setAllRuns] = useState<Run[]>([]);
@@ -99,8 +127,8 @@ export function LogsPage(): React.JSX.Element {
   const [truncated, setTruncated] = useState(false);
 
   const [filterJobId, setFilterJobId] = useState<string>('');
-  const [filterStatus, setFilterStatus] = useState<string>('');
-  const [filterFrom, setFilterFrom] = useState<string>('');
+  const [filterStatus, setFilterStatus] = useState<string>(() => statusFromParam(params['status']));
+  const [filterFrom, setFilterFrom] = useState<string>(() => dayFromParam(params['from']));
   const [filterTo, setFilterTo] = useState<string>('');
 
   const [page, setPage] = useState(0);
@@ -357,6 +385,7 @@ export function LogsPage(): React.JSX.Element {
             }}
           >
             <option value="">{t('logs.allStatuses')}</option>
+            <option value={PROBLEMS_FILTER}>{t('logs.problemsFilter')}</option>
             {Object.values(RunStatus).map((s) => (
               <option key={s} value={s}>
                 {t(`jobs.${statusI18nKey(s)}`)}
