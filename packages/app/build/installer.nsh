@@ -84,6 +84,8 @@ Var SvFindExit
 ; purge asks before it deletes data that has no backup.
 Var SvUninstallBackup
 !endif
+; Review 2026-11-12 #161: the known-folder data root handed to the CLI.
+Var SvMachineDir
 
 ; Defining customCheckAppRunning makes allowOnlyOneInstallerInstance.nsh skip
 ; the declarations its own check needs (getProcessInfo, $pid). The process
@@ -157,11 +159,17 @@ Var pid
     StrCpy $0 "1"
     ${If} ${FileExists} "$INSTDIR\SyncVault.exe"
     ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+      ; #161: the CLI's default data dir from the known folder, never from
+      ; the ProgramData this elevated process inherited from the user.
+      !insertmacro svMachineDataDir $SvMachineDir
+      !insertmacro svRestoreShellContext
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")i'
       System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
       System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
       nsExec::Exec `"$INSTDIR\SyncVault.exe" "$INSTDIR\resources\app.asar\node_modules\@syncvault\service\dist\cli\cli.js" service start`
       Pop $0
       System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)i'
     ${EndIf}
     ${If} $0 != 0
       ; The CLI is missing or failed: at least try the plain start (exit 2 when
@@ -887,11 +895,16 @@ FunctionEnd
   ${IfNot} ${isUpdated}
     ${If} ${FileExists} "$INSTDIR\SyncVault.exe"
     ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+      ; #161: as for `service start` — the known-folder data root.
+      !insertmacro svMachineDataDir $SvMachineDir
+      !insertmacro svRestoreShellContext
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")i'
       System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
       System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
       nsExec::Exec `"$INSTDIR\SyncVault.exe" "$INSTDIR\resources\app.asar\node_modules\@syncvault\service\dist\cli\cli.js" service revoke-grants`
       Pop $0
       System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)i'
     ${EndIf}
   ${EndIf}
   ${IfNot} ${isUpdated}

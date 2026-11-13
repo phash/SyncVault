@@ -2518,9 +2518,24 @@ async function leaveInstallSafe(
 function dataDirOfInstalledService(daemonDir: string): string | null {
   const xml = installedServiceXml(daemonDir);
   if (xml === null) return null;
-  return path.resolve(
-    serviceDataDirFromWinswXml(xml) ?? serviceDataDir({ ProgramData: process.env['ProgramData'] }),
-  );
+  return path.resolve(serviceDataDirFromWinswXml(xml) ?? machineServiceDefaultDataDir(process.env));
+}
+
+/**
+ * The service's default data dir. Review 2026-11-12 #161: the elevated
+ * (un)installer inherits the user's environment, where HKCU\Environment can
+ * set ProgramData to any folder — so it hands over the known-folder value
+ * (CSIDL_COMMON_APPDATA) as SV_MACHINE_DATA_DIR. An administrator running the
+ * CLI by hand falls back to their ProgramData.
+ */
+export function machineServiceDefaultDataDir(env: NodeJS.ProcessEnv): string {
+  const machine = env['SV_MACHINE_DATA_DIR'];
+  if (machine !== undefined && machine !== '') {
+    // POSIX only in the Linux specs; a Windows path in production.
+    if (machine.startsWith('/')) return path.posix.join(machine, 'SyncVault');
+    if (/^[A-Za-z]:\\/.test(machine)) return path.win32.join(machine, 'SyncVault');
+  }
+  return serviceDataDir({ ProgramData: env['ProgramData'] });
 }
 
 /** The installed service's winsw XML, or null without one. */
@@ -2708,7 +2723,9 @@ function installedServiceDataDir(): string {
   const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
   const fromXml =
     daemonRoot === null ? null : dataDirOfInstalledService(path.join(daemonRoot, 'daemon'));
-  return fromXml ?? serviceDataDir(process.env);
+  return (
+    fromXml ?? (process.env['SYNCVAULT_DATA_DIR'] || machineServiceDefaultDataDir(process.env))
+  );
 }
 
 /**

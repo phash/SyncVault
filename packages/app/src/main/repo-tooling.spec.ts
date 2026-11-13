@@ -1806,6 +1806,32 @@ describe('build/installer.nsh service-mode update', () => {
       }
     });
 
+    // Review 2026-11-12 #161: `service start` and `service revoke-grants`
+    // read the default data dir — from the inherited ProgramData, until the
+    // installer handed over the known-folder value.
+    it('hands the known-folder data root to the CLI calls as SV_MACHINE_DATA_DIR', () => {
+      for (const [name, call] of [
+        ['svRestoreDaemonAndService', 'service start`'],
+        ['customUnInstall', 'service revoke-grants`'],
+      ] as const) {
+        const body = macroBody(name);
+        const at = body.indexOf(call);
+        const known = body.lastIndexOf('!insertmacro svMachineDataDir $SvMachineDir', at);
+        const set = body.lastIndexOf(
+          'SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")',
+          at,
+        );
+        const restore = body.indexOf('!insertmacro svRestoreShellContext', known);
+        const clear = body.indexOf('SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)', at);
+        expect(at, name).toBeGreaterThan(-1);
+        expect(known, name).toBeGreaterThan(-1);
+        expect(set, name).toBeGreaterThan(known);
+        expect(restore, name).toBeGreaterThan(known);
+        expect(restore, name).toBeLessThan(at);
+        expect(clear, name).toBeGreaterThan(at);
+      }
+    });
+
     it('is used wherever the service data dir is needed', () => {
       for (const name of [
         'customUnInstall',

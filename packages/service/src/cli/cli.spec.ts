@@ -2002,6 +2002,55 @@ describe('CLI', () => {
           revokeGrantsFs.isFolder = realIsFolder;
         });
 
+        // Review 2026-11-12 #161: the elevated uninstaller inherits the user's
+        // environment; a ProgramData from HKCU\Environment made revoke-grants
+        // read no database and revoke nothing. The installer hands over the
+        // known-folder value as SV_MACHINE_DATA_DIR.
+        describe('the machine data dir from the installer (#161)', () => {
+          afterEach(() => {
+            delete process.env['SV_MACHINE_DATA_DIR'];
+            delete process.env['ProgramData'];
+          });
+
+          function xmlWithoutDataDir(): void {
+            packagedLayout(join(tmp, 'unused'));
+            writeFileSync(
+              join(tmp, 'resources', 'daemon', 'syncvault.xml'),
+              '<service>\n  <id>syncvault.exe</id>\n</service>\n',
+            );
+          }
+
+          it('revoke-grants reads the database below SV_MACHINE_DATA_DIR, not ProgramData', async () => {
+            const there = 'D:\\Praxisdaten';
+            folders.add(there);
+            await dbWithFolders([there, there], join(tmp, 'pd', 'SyncVault'));
+            xmlWithoutDataDir();
+            process.env['ProgramData'] = join(tmp, 'evil');
+            process.env['SV_MACHINE_DATA_DIR'] = join(tmp, 'pd');
+            mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped'));
+            mockExecFileSync.mockClear();
+
+            await runCommand(['service', 'revoke-grants']);
+
+            expect(removals().map((a) => a[0])).toEqual([there]);
+          });
+
+          it('an explicit SYNCVAULT_DATA_DIR in the service XML still wins', async () => {
+            const there = 'D:\\Xml';
+            folders.add(there);
+            const xmlDir = join(tmp, 'xmldata');
+            await dbWithFolders([there, there], xmlDir);
+            packagedLayout(xmlDir);
+            process.env['SV_MACHINE_DATA_DIR'] = join(tmp, 'pd');
+            mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped'));
+            mockExecFileSync.mockClear();
+
+            await runCommand(['service', 'revoke-grants']);
+
+            expect(removals().map((a) => a[0])).toEqual([there]);
+          });
+        });
+
         it('removes the grant from every existing configured folder, skipping missing ones', async () => {
           const there = 'D:\\Praxisdaten';
           folders.add(there);
