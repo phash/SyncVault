@@ -16,11 +16,12 @@
 // wholesale for the service start/stop commands.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  resolveServiceMainPath,
   createDirectElevate,
   moduleUrlToDir,
   resolveBundledResourcesDir,
@@ -467,5 +468,43 @@ describe('parseScmState (sc.exe is localised, WMI is not)', () => {
     // output, it must not silently answer 'stopped' for a running service.
     expect(parseScmState('STATUS             : 4  WIRD AUSGEFÜHRT')).toBe('unknown');
     expect(parseScmState('STATE              : 4  RUNNING')).toBe('unknown');
+  });
+});
+
+// Review 2026-11-12 #61: `service install` registered whatever script
+// SYNCVAULT_SERVICE_MAIN named — taken from the elevating user's environment
+// (HKCU\Environment, writable by any program of that user) — and the SCM ran
+// it with service rights on every start.
+describe('resolveServiceMainPath (#61)', () => {
+  const bundled = path.join(moduleUrlToDir(import.meta.url), '..', 'service-main.js');
+  const electron = { ...process.versions, electron: '42.0.0' };
+  const plainNode = { ...process.versions };
+
+  it('ignores the override in a packaged install', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(
+      resolveServiceMainPath({ SYNCVAULT_SERVICE_MAIN: '/home/u/x.js' }, electron, () => true),
+    ).toBe(bundled);
+    expect(err.mock.calls.flat().join(' ')).toMatch(/Ignoring SYNCVAULT_SERVICE_MAIN/);
+    err.mockRestore();
+  });
+
+  it('ignores an override in a folder a standard user can change', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(
+      resolveServiceMainPath({ SYNCVAULT_SERVICE_MAIN: '/home/u/x.js' }, plainNode, () => false),
+    ).toBe(bundled);
+    expect(err.mock.calls.flat().join(' ')).toMatch(/Ignoring SYNCVAULT_SERVICE_MAIN/);
+    err.mockRestore();
+  });
+
+  it('takes a trusted override outside the packaged app (dev, tests)', () => {
+    expect(
+      resolveServiceMainPath({ SYNCVAULT_SERVICE_MAIN: '/opt/sv/x.js' }, plainNode, () => true),
+    ).toBe(path.resolve('/opt/sv/x.js'));
+  });
+
+  it('uses the bundled entry point without an override', () => {
+    expect(resolveServiceMainPath({}, plainNode, () => false)).toBe(bundled);
   });
 });

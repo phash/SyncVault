@@ -555,14 +555,43 @@ export function moduleUrlToDir(moduleUrl: string, options?: { windows?: boolean 
  * the electron-builder output contains the same file under the unpacked
  * resources, resolved via `SYNCVAULT_SERVICE_MAIN` env var when set.
  */
-function resolveServiceMainPath(): string {
-  const override = process.env['SYNCVAULT_SERVICE_MAIN'];
-  if (override) return override;
+/**
+ * How an explicit SYNCVAULT_SERVICE_MAIN folder is vetted — a seam for the
+ * install specs, which run with `process.platform` stubbed to win32 on a host
+ * without icacls.
+ */
+export const serviceMainOverride: { trust: (dir: string) => boolean } = {
+  trust: (dir) => explicitResourcesDirIsTrusted(dir),
+};
+
+export function resolveServiceMainPath(
+  env: NodeJS.ProcessEnv = process.env,
+  versions: NodeJS.ProcessVersions & { electron?: string } = process.versions,
+  trust: (dir: string) => boolean = serviceMainOverride.trust,
+): string {
   // cli.ts is at packages/service/src/cli/cli.ts → after build it's at
   // packages/service/dist/cli/cli.js. service-main.js is a sibling
   // directory away.
-  const cliDir = moduleUrlToDir(import.meta.url);
-  return path.join(cliDir, '..', 'service-main.js');
+  const bundled = path.join(moduleUrlToDir(import.meta.url), '..', 'service-main.js');
+  const override = env['SYNCVAULT_SERVICE_MAIN'];
+  if (!override) return bundled;
+  // Review 2026-11-12 #61: the elevated install inherits the administrator's
+  // user environment (HKCU\Environment, writable by any program of that
+  // user), and the SCM runs the registered script with service rights on
+  // every start. A packaged install always registers its own; elsewhere only
+  // a script in a folder no standard user can change.
+  const resolved = path.resolve(override);
+  if (versions.electron === undefined && trust(path.dirname(resolved))) return resolved;
+  console.error(
+    chalk.yellow(
+      `  Ignoring SYNCVAULT_SERVICE_MAIN (${resolved}): ` +
+        (versions.electron === undefined
+          ? 'it, or a folder above it, can be changed by a standard user, and the service would ' +
+            'run it with full rights.'
+          : 'a packaged install always registers its own service-main.js.'),
+    ),
+  );
+  return bundled;
 }
 
 /**

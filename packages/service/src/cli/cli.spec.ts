@@ -19,10 +19,16 @@ import {
   EXIT_UNINSTALL_BACKUP_NOTHING,
   resourcesDirVetDeps,
   revokeGrantsFs,
+  serviceMainOverride,
   serviceTiming,
   windowsServiceOptions,
 } from './cli.js';
 import { challengeMac } from '../auth.js';
+
+// Review 2026-11-12 #61: the install specs point SYNCVAULT_SERVICE_MAIN at a
+// tmp script with the platform stubbed to win32 — there is no icacls here to
+// vet its folder, so they trust it. The refusal has its own test below.
+serviceMainOverride.trust = () => true;
 import { serviceSid } from '../windows-acl.js';
 
 // Mock node:child_process for service start/stop tests.
@@ -2306,6 +2312,20 @@ describe('CLI', () => {
         // what `windowsServiceOptions` computes, not a hand-rolled subset
         // that happens to also carry an `env` field.
         expect(nodeWindowsServiceCalls[0]).toEqual(windowsServiceOptions(scriptPath));
+      });
+
+      // Review 2026-11-12 #61: a script in a folder a standard user can change
+      // is not registered — the bundled one is, and the admin is told.
+      it('registers the bundled service-main when the override folder is not trusted', async () => {
+        serviceMainOverride.trust = () => false;
+        try {
+          await runCommand(['service', 'install']).catch(() => undefined);
+        } finally {
+          serviceMainOverride.trust = () => true;
+        }
+        expect(nodeWindowsServiceCalls[0]?.script).not.toBe(scriptPath);
+        expect(nodeWindowsServiceCalls[0]?.script).toMatch(/service-main\.js$/);
+        expect(consoleErrors.join('\n')).toMatch(/Ignoring SYNCVAULT_SERVICE_MAIN/);
       });
 
       // DEFECT 2 — found by running the signed 0.9.0 installer in a Windows 11
