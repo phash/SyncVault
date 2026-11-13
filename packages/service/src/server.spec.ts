@@ -360,8 +360,10 @@ describe('rate-limit keying (SEC-20)', () => {
     });
     const { token: clientToken } = minted.json<{ data: { token: string } }>().data;
     let last = 0;
+    // `/ws` without a token is counted in the IP bucket (#44: `/health` no
+    // longer is).
     for (let i = 0; i < 101; i++) {
-      last = (await server.inject({ method: 'GET', url: '/health' })).statusCode;
+      last = (await server.inject({ method: 'GET', url: '/ws' })).statusCode;
     }
     expect(last).toBe(429);
     const ok = await server.inject({
@@ -376,11 +378,12 @@ describe('rate-limit keying (SEC-20)', () => {
     const { createAuthTestServer } = await import('./test-helpers.js');
     server = await createAuthTestServer();
     let last = 0;
-    // `/health` is outside the auth hook, so every one of these is counted
-    // (an unauthenticated `/api` request is refused by auth before the
-    // route-level limiter runs, and never reaches the bucket at all).
+    // `/ws` is outside the auth hook, so every one of these is counted (an
+    // unauthenticated `/api` request is refused by auth before the
+    // route-level limiter runs, and never reaches the bucket at all; and
+    // `/health` has no limit since #44).
     for (let i = 0; i < 101; i++) {
-      const res = await server.inject({ method: 'GET', url: '/health' });
+      const res = await server.inject({ method: 'GET', url: '/ws' });
       last = res.statusCode;
     }
     expect(last).toBe(429);
@@ -391,6 +394,59 @@ describe('rate-limit keying (SEC-20)', () => {
       headers: { authorization: `Bearer ${server.authToken}` },
     });
     expect(ok.statusCode).toBe(200);
+  });
+});
+
+// Review 2026-11-12 #44: every caller without an Authorization header
+// shared the 127.0.0.1 bucket — any local process could drain it and turn
+// `/health` and the WebSocket upgrade (token in the query) into 429s.
+describe('a drained IP bucket (#44)', () => {
+  async function drained(): Promise<FastifyInstance> {
+    const { createAuthTestServer } = await import('./test-helpers.js');
+    const app = await createAuthTestServer();
+    server = app;
+    let last = 0;
+    for (let i = 0; i < 101; i++) {
+      last = (await app.inject({ method: 'GET', url: '/ws' })).statusCode;
+    }
+    expect(last).toBe(429);
+    return app;
+  }
+
+  it('/health still answers', async () => {
+    const app = await drained();
+    const res = await app.inject({ method: 'GET', url: '/health' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<{ mode: string }>().mode).toBeDefined();
+  });
+
+  it('a WebSocket request with a valid token is not in the IP bucket; a random one is', async () => {
+    const app = await drained();
+    const valid = await app.inject({
+      method: 'GET',
+      url: `/ws?token=${String(app.authToken)}`,
+    });
+    expect(valid.statusCode).not.toBe(429);
+    const random = await app.inject({ method: 'GET', url: `/ws?token=${'z'.repeat(64)}` });
+    expect(random.statusCode).toBe(429);
+  });
+
+  it('rateLimitKey takes the query token only without a header', async () => {
+    const { rateLimitKey } = await import('./server.js');
+    const token = 'a'.repeat(64);
+    const identify = (t: string): TokenIdentity | null =>
+      t === token
+        ? { kind: 'master' }
+        : t === 'c'.repeat(64)
+          ? { kind: 'client', clientId: 'id-1' }
+          : null;
+    expect(rateLimitKey(undefined, '127.0.0.1', identify, token)).toBe('auth:master');
+    expect(rateLimitKey(undefined, '127.0.0.1', identify, 'c'.repeat(64))).toBe('auth:client:id-1');
+    expect(rateLimitKey(undefined, '127.0.0.1', identify, 'random')).toBe('127.0.0.1');
+    // The header wins: a wrong header is not rescued by a valid query token.
+    expect(rateLimitKey(`Bearer ${'b'.repeat(64)}`, '127.0.0.1', identify, token)).toBe(
+      '127.0.0.1',
+    );
   });
 });
 

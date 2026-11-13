@@ -180,8 +180,17 @@ export function rateLimitKey(
   authorization: string | undefined,
   ip: string,
   identify: (token: string) => TokenIdentity | null,
+  queryToken?: string,
 ): string {
-  if (!authorization) return ip;
+  // Review 2026-11-12 #44: the WebSocket upgrade carries its token in the
+  // query (browsers cannot set a header there). Same rule: only a VALID
+  // token names a bucket; the header, when present, wins.
+  if (!authorization) {
+    if (queryToken === undefined || queryToken === '') return ip;
+    const identity = identify(queryToken);
+    if (identity === null) return ip;
+    return identity.kind === 'master' ? 'auth:master' : `auth:client:${identity.clientId}`;
+  }
   const [scheme, provided] = authorization.split(' ');
   if (scheme !== 'Bearer' || provided === undefined || provided === '') return ip;
   // M-1 (review 2026-10-04): the same `authenticateToken` the auth hook uses,
@@ -247,8 +256,14 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // `repos` is decorated further down; by the time a request arrives it is
     // there (and a test server without auth simply has no token row → IP).
     keyGenerator: (request) =>
-      rateLimitKey(request.headers.authorization, request.ip, (token) =>
-        app.hasDecorator('repos') ? authenticateToken(app.repos, token) : null,
+      rateLimitKey(
+        request.headers.authorization,
+        request.ip,
+        (token) => (app.hasDecorator('repos') ? authenticateToken(app.repos, token) : null),
+        // #44: the MATCHED route decides (SEC-1), never the raw URL.
+        request.routeOptions.url === '/ws'
+          ? (new URL(request.url, SERVICE_BASE_URL).searchParams.get('token') ?? undefined)
+          : undefined,
       ),
     errorResponseBuilder: (_req, context) => ({
       statusCode: 429,
@@ -482,8 +497,11 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     });
   });
 
-  // Health check endpoint
-  app.get('/health', () => {
+  // Health check endpoint. Review 2026-11-12 #44: no rate limit — a
+  // constant-cost read with no secrets. In the shared IP bucket any local
+  // process could drain it, and the app then showed the service as
+  // unreachable and `service reconfigure` rolled its hardening back.
+  app.get('/health', { config: { rateLimit: false } }, () => {
     return {
       status: 'ok',
       version: app.appVersion,
