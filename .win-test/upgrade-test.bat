@@ -199,7 +199,7 @@ call :sicherung Virtual
 
 >> "%RES%" echo [6/6] Real uninstall removes the registration ...
 REM A GUI left running would keep a per-user DB alive; BeforeUninstall then
-REM removes that per-user DB so a Desktop copy can only be the SERVICE DB.
+REM checks the service DB holds an auth_token row for the scrub check (#115).
 taskkill /F /IM SyncVault.exe /FI "USERNAME eq %USERNAME%" >nul 2>&1
 %CHECK% BeforeUninstall >> "%RES%" 2>&1 <nul
 %STEP% -Label "real uninstall" -TimeoutSec 180 -File "!UNINST!" -Arguments "/S" >> "%RES%" 2>&1 <nul
@@ -209,7 +209,7 @@ if errorlevel 1 ( >> "%RES%" echo   SERVICE_AFTER_UNINSTALL=GONE ) else ( >> "%R
 sc query "%SVCKEY%" >nul 2>&1
 if errorlevel 1 ( >> "%RES%" echo   PASS UninstallService: registration removed ) else ( >> "%RES%" echo   FAIL UninstallService: service still registered )
 if exist "%APPDIR%" ( >> "%RES%" echo   APPDIR_AFTER_UNINSTALL=PRESENT ) else ( >> "%RES%" echo   APPDIR_AFTER_UNINSTALL=GONE )
-REM The service DB goes to an admin-only ProgramData folder, never the Desktop.
+REM Every DB copy goes, scrubbed, to the admin-only ProgramData\SyncVault-backup (#115).
 %CHECK% UninstallBackup >> "%RES%" 2>&1 <nul
 
 findstr /C:"  FAIL " "%RES%" >nul

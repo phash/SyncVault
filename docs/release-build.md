@@ -87,19 +87,42 @@ commands.
 
 ### Uninstall backup (manual — not covered by CI)
 
+Review 2026-11-12 #115: a real uninstall runs the installed CLI
+(`syncvault service uninstall-backup`). It copies the app's
+(`%APPDATA%\@syncvault\app`), the legacy (`%APPDATA%\SyncVault`) and the
+service's database to
+`%ProgramData%\SyncVault-backup\<YYYY-MM-DD_HH-MM-SS>\<source>\uninstall-<version>-<stamp>\`
+(`<source>` is `app`, `legacy-SyncVault` or `service`) — folders
+owned by Administrators, SYSTEM + Administrators only, inheritance removed —
+and removes every credential row (service token, paired clients, SMTP
+password, licence) with the config snapshot's scrub. The uninstall dialog
+names the folder. Nothing goes to the Desktop any more.
+
 After building the installer and installing:
 
-1. Run the app once so `%APPDATA%\@syncvault\app\syncvault.db` exists.
-2. Uninstall via Apps & Features (or the Setup's uninstaller).
-3. Verify a `SyncVault-Backup-<timestamp>` folder appeared on the Desktop
-   containing `syncvault.db`.
+1. Run the app once so `%APPDATA%\@syncvault\app\syncvault.db` exists, and
+   save an SMTP password in Settings.
+2. Uninstall via Apps & Features (or the Setup's uninstaller). The dialog
+   names `C:\ProgramData\SyncVault-backup\<timestamp>`.
+3. From an elevated prompt verify the folder holds
+   `app\uninstall-*\syncvault.db` + `manifest.json`, that
+   `Select-String -Path <folder>\* -Pattern smtp_pass,auth_token -Recurse`
+   (or `findstr /s`) finds nothing, that `icacls` lists only SYSTEM and
+   Administrators, and that no `SyncVault-Backup-*` folder appeared on the
+   Desktop. `.win-test/upgrade-checks.ps1 -Check UninstallBackup` does this
+   for the service copy in the VM gate.
 4. Re-run the uninstall in a VM with the **"Auch alle Einstellungen und
    Daten entfernen"** component checked; verify `%APPDATA%\@syncvault\app` (and
    `%ProgramData%\SyncVault` if service mode was used) are gone AND the
-   Desktop backup still exists.
+   backup in `%ProgramData%\SyncVault-backup` still exists. When the backup
+   failed, the purge asks first (silent: keeps the data).
 5. Confirm `%APPDATA%\@syncvault\app` survives a normal uninstall (checkbox
    unchecked) — data must NOT be deleted by default.
+6. Restore after a new install, from an elevated prompt:
+   `syncvault restore "C:\ProgramData\SyncVault-backup\<timestamp>\app\uninstall-…"`.
+   The SMTP password has to be entered again.
 
-Caveat: the Desktop snapshot uses `$APPDATA`, which resolves to the elevated
+Caveat: the per-user paths use `$APPDATA`, which resolves to the elevated
 token's profile — correct under UAC consent, wrong under cross-user admin
-elevation. `$PROGRAMDATA` is unaffected.
+elevation. The ProgramData path comes from the known folder and is
+unaffected.

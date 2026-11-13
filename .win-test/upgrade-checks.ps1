@@ -419,6 +419,8 @@ switch ($Check) {
     # count a folder this run never created.
     Get-ChildItem -LiteralPath $env:ProgramData -Directory -Filter 'SyncVault-Uninstall-Backup-*' -ErrorAction SilentlyContinue |
       ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force; "    removed $($_.FullName)" }
+    $root = Join-Path $env:ProgramData 'SyncVault-backup'
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force; "    removed $root" }
     foreach ($d in $desktops) {
       Get-ChildItem -LiteralPath $d -Directory -Filter 'SyncVault-Backup-*' -ErrorAction SilentlyContinue |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force; "    removed $($_.FullName)" }
@@ -568,40 +570,66 @@ switch ($Check) {
   }
 
   'BeforeUninstall' {
-    # The uninstaller copies a PER-USER app DB (%APPDATA%\SyncVault) to the
-    # Desktop by design. The GUI the installer auto-launched may have created
-    # one; remove it so a Desktop copy below can only be the SERVICE DB - the
-    # SEC-22 leak this test guards against.
+    # Review 2026-11-12 #115: every database the uninstaller copies goes to
+    # %ProgramData%\SyncVault-backup, scrubbed. The legacy per-user folder is
+    # removed so the service copy is the one the checks below judge; the
+    # copy must hold the service's auth_token row before the uninstall, or
+    # "the backup holds no auth_token" proves nothing.
     $userDir = Join-Path $env:APPDATA 'SyncVault'
     if (Test-Path -LiteralPath $userDir) { Remove-Item -LiteralPath $userDir -Recurse -Force; "    removed $userDir" }
-    if (Test-Path -LiteralPath (Join-Path $DataDir 'syncvault.db')) { Pass 'service DB present, per-user DB absent' }
-    else { Fail "no service DB at $DataDir - the uninstall backup cannot be tested" }
+    $db = Join-Path $DataDir 'syncvault.db'
+    if (-not (Test-Path -LiteralPath $db)) { Fail "no service DB at $DataDir - the uninstall backup cannot be tested"; break }
+    $hasToken = $false
+    foreach ($f in @($db, "$db-wal")) {
+      if ((Test-Path -LiteralPath $f) -and ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($f))).Contains('auth_token')) { $hasToken = $true }
+    }
+    if ($hasToken) { Pass 'service DB present and holds an auth_token row' }
+    else { Fail 'the service DB holds no auth_token row - the scrub check below would prove nothing' }
   }
 
   'UninstallBackup' {
     $problems = @()
-    $backups = @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Filter 'SyncVault-Uninstall-Backup-*' -ErrorAction SilentlyContinue)
-    if ($backups.Count -eq 0) { $problems += "no SyncVault-Uninstall-Backup-* folder in $env:ProgramData" }
-    foreach ($b in $backups) {
-      $facts = Get-AclFacts $b.FullName
-      Write-AclFacts $b.FullName $facts
-      if (-not (Test-Path -LiteralPath (Join-Path $b.FullName 'syncvault.db'))) { $problems += "$($b.Name) holds no syncvault.db" }
-      if (-not $facts.Protected) { $problems += "$($b.Name) inherits ACEs (readable beyond admins)" }
-      $problems += @(Test-OnlySids $facts @($SYSTEM, $ADMINS))
+    $root = Join-Path $env:ProgramData 'SyncVault-backup'
+    $folders = @()
+    if (-not (Test-Path -LiteralPath $root)) { $problems += "no $root" }
+    else {
+      foreach ($dir in @(Get-Item -LiteralPath $root) + @(Get-ChildItem -LiteralPath $root -Directory)) {
+        $facts = Get-AclFacts $dir.FullName
+        Write-AclFacts $dir.FullName $facts
+        if (-not $facts.Protected) { $problems += "$($dir.FullName) inherits ACEs (readable beyond admins)" }
+        if ($facts.Owner -ne $ADMINS -and $facts.Owner -ne $SYSTEM) { $problems += "$($dir.FullName) is owned by $($facts.Owner)" }
+        $problems += @(Test-OnlySids $facts @($SYSTEM, $ADMINS))
+      }
+      $folders = @(Get-ChildItem -LiteralPath $root -Directory)
+      if ($folders.Count -ne 1) { $problems += "expected one timestamp folder in $root, found $($folders.Count)" }
     }
-    # Only the SERVICE database (ProgramData) must never land on a Desktop:
-    # the installer's per-user backup of %APPDATA%\SyncVault may sit there
-    # (it is the user's own data). A service copy is recognisable by its
-    # 'programdata' sub-folder.
-    foreach ($d in $desktops) {
-      $folders = @(Get-ChildItem -LiteralPath $d -Directory -Filter 'SyncVault-Backup-*' -ErrorAction SilentlyContinue)
-      foreach ($f in $folders) {
-        $svc = Join-Path $f.FullName 'programdata'
-        if (Test-Path -LiteralPath $svc) { $problems += "service DB copy on the Desktop: $svc" }
-        else { "    per-user backup on the Desktop (allowed): $($f.FullName)" }
+    foreach ($b in $folders) {
+      # The service copy: a restorable snapshot folder with its manifest.
+      $snap = @(Get-ChildItem -LiteralPath (Join-Path $b.FullName 'service') -Directory -ErrorAction SilentlyContinue)
+      if ($snap.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $snap[0].FullName 'syncvault.db')) -or -not (Test-Path -LiteralPath (Join-Path $snap[0].FullName 'manifest.json'))) {
+        $problems += "$($b.Name)\service holds no snapshot (syncvault.db + manifest.json)"
+      }
+      # Nothing unscrubbed: no raw copy or staging folder left, and no file
+      # below holds a credential row (the scrub deletes them and VACUUMs).
+      foreach ($left in @(Get-ChildItem -LiteralPath $b.FullName -Force -Directory | Where-Object { $_.Name -like '.*' })) {
+        $problems += "left behind: $($left.FullName)"
+      }
+      foreach ($f in @(Get-ChildItem -LiteralPath $b.FullName -Recurse -File -Force)) {
+        $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($f.FullName))
+        foreach ($key in @('auth_token', 'auth_clients', 'smtp_pass')) {
+          if ($text.Contains($key)) { $problems += "$($f.FullName) still holds $key" }
+        }
+        $facts = Get-AclFacts $f.FullName
+        $problems += @(Test-OnlySids $facts @($SYSTEM, $ADMINS) | ForEach-Object { "$($f.Name): $_" })
       }
     }
-    if ($problems.Count -eq 0) { Pass 'admin-only DB backup in ProgramData, nothing on the Desktop' }
+    # Nothing goes to a Desktop any more (CleanSlate removed older folders).
+    foreach ($d in $desktops) {
+      foreach ($f in @(Get-ChildItem -LiteralPath $d -Directory -Filter 'SyncVault-Backup-*' -ErrorAction SilentlyContinue)) {
+        $problems += "database copy on the Desktop: $($f.FullName)"
+      }
+    }
+    if ($problems.Count -eq 0) { Pass 'scrubbed admin-only DB backup in ProgramData\SyncVault-backup, nothing on the Desktop' }
     else { Fail ($problems -join '; ') }
   }
 }

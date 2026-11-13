@@ -1302,16 +1302,82 @@ describe('build/installer.nsh service-mode update', () => {
     );
   });
 
-  it('snapshots the database to the Desktop on a real uninstall only', () => {
-    // An update leaves every data dir alone; a backup folder per update (and
-    // per silent auto-update) only litters the Desktop.
-    const body = macroBody('customUnInstall');
-    const guard = body.indexOf('${IfNot} ${isUpdated}', body.indexOf('sc.exe" delete'));
-    expect(guard, 'no isUpdated guard around the Desktop backup').toBeGreaterThan(-1);
-    expect(body.indexOf('$DESKTOP\\SyncVault-Backup')).toBeGreaterThan(guard);
-    // No empty folder when there is nothing to back up.
-    const firstCreate = body.indexOf('CreateDirectory "$R0"');
-    expect(firstCreate).toBeGreaterThan(body.indexOf('${If} ${FileExists} "$APPDATA'));
+  // Review 2026-11-12 #115 (owner decision): the per-user database went to
+  // the Desktop unchanged — SMTP password and service token in plain text,
+  // often in a OneDrive folder that outlives the program.
+  describe('uninstall backup goes to an admin-only ProgramData folder, scrubbed (#115)', () => {
+    const backupCall = (body: string): number => body.indexOf('service uninstall-backup`');
+
+    it('never puts a database copy on the Desktop', () => {
+      const body = macroBody('customUnInstall');
+      expect(body).not.toMatch(/\$DESKTOP/);
+      // Every copy goes through the CLI's scrub — no raw CopyFiles of a DB.
+      expect(body).not.toMatch(/CopyFiles[^\n]*syncvault\.db/);
+      expect(body).not.toMatch(/svCreateLockedBackupDir/);
+    });
+
+    it('runs the scrubbing CLI on a real uninstall only, before the files are gone', () => {
+      const body = macroBody('customUnInstall');
+      const call = backupCall(body);
+      expect(call, 'no service uninstall-backup call').toBeGreaterThan(-1);
+      const guard = body.lastIndexOf('${IfNot} ${isUpdated}', call);
+      expect(guard).toBeGreaterThan(-1);
+      expect(body.indexOf('${EndIf}', guard)).toBeGreaterThan(call);
+      expect(body).toMatch(
+        /nsExec::Exec `"\$INSTDIR\\SyncVault\.exe" "\$INSTDIR\\resources\\app\.asar\\node_modules\\@syncvault\\service\\dist\\cli\\cli\.js" service uninstall-backup`/,
+      );
+    });
+
+    it('names the folder below the known-folder ProgramData and hands every input over as env vars', () => {
+      const body = macroBody('customUnInstall');
+      const call = backupCall(body);
+      expect(body).toMatch(/StrCpy \$R0 "\$R8\\SyncVault-backup\\\$R3-\$R2-\$R1_\$R5-\$R6-\$R7"/);
+      expect(body.indexOf('!insertmacro svMachineDataDir $R8')).toBeLessThan(call);
+      const set = (name: string, value: string): string =>
+        `System::Call 'kernel32::SetEnvironmentVariable(t "${name}", t "${value}")i'`;
+      const clear = (name: string): string =>
+        `System::Call 'kernel32::SetEnvironmentVariable(t "${name}", p 0)i'`;
+      for (const [name, value] of [
+        ['SV_UNINSTALL_BACKUP_DIR', '$R0'],
+        ['SV_UNINSTALL_APP_DIR', '$APPDATA\\@syncvault\\app'],
+        ['SV_UNINSTALL_LEGACY_DIR', '$APPDATA\\SyncVault'],
+        ['SV_UNINSTALL_MACHINE_DIR', '$R8'],
+        ['SV_UNINSTALL_VERSION', '${VERSION}'],
+        ['ELECTRON_RUN_AS_NODE', '1'],
+      ] as const) {
+        const at = body.indexOf(set(name, value));
+        expect(at, `${name} is not set`).toBeGreaterThan(-1);
+        expect(at).toBeLessThan(call);
+        expect(body.indexOf(clear(name), call), `${name} is not cleared`).toBeGreaterThan(call);
+      }
+      // No NODE_OPTIONS from the user in a process run elevated (#149).
+      expect(body.lastIndexOf(clear('NODE_OPTIONS'), call)).toBeGreaterThan(-1);
+    });
+
+    it('judges the CLI by its exit code and tells the user where the copy is', () => {
+      const body = macroBody('customUnInstall');
+      const after = body.slice(backupCall(body));
+      expect(after).toMatch(/^service uninstall-backup`\s*\n\s*Pop \$0/);
+      expect(after).not.toMatch(/ExecToStack/);
+      // 0 copied, 4 nothing to copy, 5 partly copied (see cli.ts).
+      expect(after).toMatch(/\$\{If\} \$0 == 0/);
+      expect(after).toMatch(/\$\{ElseIf\} \$0 == 4/);
+      expect(after).toMatch(/\$\{ElseIf\} \$0 == 5/);
+      const ok = after.slice(after.indexOf('${If} $0 == 0'), after.indexOf('${ElseIf} $0 == 4'));
+      expect(ok).toMatch(/MessageBox MB_OK\|MB_ICONINFORMATION "[^\n]*\$R0[^\n]*" \/SD IDOK/);
+      expect(ok).toMatch(/DetailPrint "[^"]*\$R0/);
+    });
+
+    it('keeps the data when the backup failed unless the user confirms the purge', () => {
+      expect(macroBody('customUnInstall')).toMatch(/StrCpy \$SvUninstallBackup "failed"/);
+      const purge = macroBody('customUnInstallSection');
+      const ask = purge.indexOf('${If} $SvUninstallBackup == "failed"');
+      expect(ask, 'the purge does not look at the backup outcome').toBeGreaterThan(-1);
+      expect(purge.slice(ask)).toMatch(/MessageBox MB_YESNO[^\n]*\/SD IDNO IDYES/);
+      expect(ask).toBeLessThan(purge.indexOf('RMDir /r'));
+      // Declared for the uninstaller only: an unused Var is a -WX error.
+      expect(code).toMatch(/!ifdef BUILD_UNINSTALLER\s*\nVar SvUninstallBackup/);
+    });
   });
 
   it('parks the daemon folder somewhere only administrators can write (SEC-9)', () => {
@@ -1345,19 +1411,6 @@ describe('build/installer.nsh service-mode update', () => {
     const stop = body.indexOf('net.exe" stop');
     expect(query, 'no Get-Service status query').toBeGreaterThan(-1);
     expect(stop).toBeGreaterThan(query);
-  });
-
-  it('never copies the service database (token, SMTP secret) to the Desktop (SEC-22)', () => {
-    const body = macroBody('customUnInstall');
-    expect(body).not.toMatch(/\$R0\\programdata/);
-    // The folder comes from the locking helper; nothing is copied unless it
-    // returned one.
-    const lock = body.indexOf('!insertmacro svCreateLockedBackupDir "$R8" "$R9"');
-    const guard = body.indexOf('${If} $R9 != ""', lock);
-    const copy = body.indexOf('CopyFiles /SILENT "$R8\\SyncVault\\syncvault.db" "$R9"');
-    expect(lock, 'the backup folder is not locked down').toBeGreaterThan(-1);
-    expect(guard).toBeGreaterThan(lock);
-    expect(copy).toBeGreaterThan(guard);
   });
 
   // Owner decision 2026-10-03: an UPDATE does not switch the service account
@@ -1437,11 +1490,6 @@ describe('build/installer.nsh service-mode update', () => {
         .map((l) => l.slice(3))
         .join('\n');
       expect(encoded()).toBe(source);
-    });
-
-    it('skips the copy, out loud, when no folder could be created', () => {
-      const body = macroBody('customUnInstall');
-      expect(body).toMatch(/NOT backed up/);
     });
   });
 
@@ -1671,16 +1719,14 @@ describe('build/installer.nsh service-mode update', () => {
   // looked at %APPDATA%\SyncVault and missed the app's real database.
   describe('per-user app data folder (#100)', () => {
     it('backs up the database Electron really uses, and the legacy one apart from it', () => {
+      // The CLI copies each into its own subfolder (app, legacy-SyncVault).
       const body = macroBody('customUnInstall');
-      expect(body).toMatch(/\$\{If\} \$\{FileExists\} "\$APPDATA\\@syncvault\\app\\syncvault\.db"/);
-      for (const ext of ['', '-wal', '-shm']) {
-        expect(body).toContain(
-          `CopyFiles /SILENT "$APPDATA\\@syncvault\\app\\syncvault.db${ext}" "$R0"`,
-        );
-        expect(body).toContain(
-          `CopyFiles /SILENT "$APPDATA\\SyncVault\\syncvault.db${ext}" "$R0\\legacy-SyncVault"`,
-        );
-      }
+      expect(body).toContain(
+        'SetEnvironmentVariable(t "SV_UNINSTALL_APP_DIR", t "$APPDATA\\@syncvault\\app")',
+      );
+      expect(body).toContain(
+        'SetEnvironmentVariable(t "SV_UNINSTALL_LEGACY_DIR", t "$APPDATA\\SyncVault")',
+      );
     });
 
     it('removes the app data folder on purge', () => {

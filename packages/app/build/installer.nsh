@@ -1,15 +1,16 @@
 ; ---------------------------------------------------------------------------
 ; SyncVault — NSIS installer customizations
 ; ---------------------------------------------------------------------------
-; - customUnInstall: on a REAL uninstall (not an update) snapshot the per-user
-;   config DB to the Desktop before removal (additive + safe; restorable via
-;   "syncvault restore <folder>" or the in-app Restore, both of which accept a
-;   bare syncvault.db). No folder is created when there is no DB. The
-;   service-mode DB holds secrets and goes to an admin-only folder in
-;   ProgramData instead.
+; - customUnInstall: on a REAL uninstall (not an update) the installed CLI
+;   (`service uninstall-backup`) writes a copy of the per-user and the
+;   service-mode config DB, every credential removed, to the admin-only
+;   %ProgramData%\SyncVault-backup\<date_time>, and a dialog names the folder
+;   (review 2026-11-12 #115; restorable via "syncvault restore" with the
+;   snapshot folder or its syncvault.db). Never the Desktop: it is often
+;   cloud-synced. No folder is created when there is no DB.
 ; - customUnInstallSection: an OPT-IN component checkbox to also delete the
 ;   per-user + per-machine data dirs. Runs AFTER customUnInstall, so the
-;   safety backup already exists.
+;   safety backup already exists; when it failed, the purge asks first.
 ;
 ; Notes:
 ; - `SetShellVarContext current` pins $APPDATA + $DESKTOP to the CURRENT user
@@ -30,7 +31,8 @@
 ; ${GetTime} "" "L" $R1 $R2 $R3 $R4 $R5 $R6 $R7 output order (FileFunc.nsh):
 ;   $R1 = Day, $R2 = Month, $R3 = Year, $R4 = DayOfWeekName,
 ;   $R5 = Hour, $R6 = Minute, $R7 = Second
-; Folder name: SyncVault-Backup-$R3-$R2-$R1_$R5-$R6 -> YYYY-MM-DD_HH-MM
+; Uninstall backup folder: SyncVault-backup\$R3-$R2-$R1_$R5-$R6-$R7
+;   -> YYYY-MM-DD_HH-MM-SS
 ;
 ; Windows Service mode (customCheckAppRunning + customInstall):
 ; - electron-builder's stock check kills EVERY process whose path starts with
@@ -77,6 +79,11 @@ Var SvServiceWasRunning
 Var SvBlockers
 ; Exit code of the last svFindProcess script ("" without PowerShell).
 Var SvFindExit
+!ifdef BUILD_UNINSTALLER
+; What became of the uninstall backup (#115): done, none or failed. The
+; purge asks before it deletes data that has no backup.
+Var SvUninstallBackup
+!endif
 
 ; Defining customCheckAppRunning makes allowOnlyOneInstallerInstance.nsh skip
 ; the declarations its own check needs (getProcessInfo, $pid). The process
@@ -885,51 +892,69 @@ FunctionEnd
     ${EndIf}
   ${EndIf}
 
-  ; An update keeps every data dir untouched, so the Desktop backup is for a
+  ; An update keeps every data dir untouched, so the safety copy is for a
   ; REAL uninstall only. Before 0.10.1 every update — including silent
   ; auto-updates — dropped another SyncVault-Backup-* folder on the Desktop.
+  ;
+  ; Review 2026-11-12 #115 (owner decision 2026-11-13): NOT to the Desktop.
+  ; The per-user database holds the SMTP password and the service token in
+  ; plain text, and the Desktop is often a OneDrive folder that outlives the
+  ; program. The installed CLI (`service uninstall-backup`, see
+  ; packages/service/src/uninstall-backup.ts) writes a copy of the app's,
+  ; the legacy and the service database to
+  ; <ProgramData>\SyncVault-backup\<date_time>: folders created WITH a
+  ; SYSTEM + Administrators ACL (by SID, inheritance removed) and verified
+  ; before anything is written, every credential row removed by the config
+  ; snapshot's scrub. Inputs go in as environment variables, the result comes
+  ; back as the exit code: 0 copied, 4 no database, 5 partly copied.
   ${IfNot} ${isUpdated}
-    ; Service-mode data dir (known folder, #207). Leaves the shell context at
-    ; `current`: per-user locations ($APPDATA, $DESKTOP) resolve against the
-    ; current user.
+    ; Known folder, not the environment (#207). Leaves the shell context at
+    ; `current`: $APPDATA resolves against the current user.
     !insertmacro svMachineDataDir $R8
-
-    ; Timestamped Desktop backup folder: SyncVault-Backup-YYYY-MM-DD_HH-MM
     ${GetTime} "" "L" $R1 $R2 $R3 $R4 $R5 $R6 $R7
-    StrCpy $R0 "$DESKTOP\SyncVault-Backup-$R3-$R2-$R1_$R5-$R6"
-
-    ; Per-user embedded DB (default install). Electron names userData after
-    ; package.json's `name`: %APPDATA%\@syncvault\app (review 2026-11-12 #100).
-    ${If} ${FileExists} "$APPDATA\@syncvault\app\syncvault.db"
-      CreateDirectory "$R0"
-      CopyFiles /SILENT "$APPDATA\@syncvault\app\syncvault.db" "$R0"
-      CopyFiles /SILENT "$APPDATA\@syncvault\app\syncvault.db-wal" "$R0"
-      CopyFiles /SILENT "$APPDATA\@syncvault\app\syncvault.db-shm" "$R0"
+    StrCpy $R0 "$R8\SyncVault-backup\$R3-$R2-$R1_$R5-$R6-$R7"
+    StrCpy $SvUninstallBackup "failed"
+    StrCpy $0 ""
+    ${If} ${FileExists} "$INSTDIR\SyncVault.exe"
+    ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_BACKUP_DIR", t "$R0")i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_APP_DIR", t "$APPDATA\@syncvault\app")i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_LEGACY_DIR", t "$APPDATA\SyncVault")i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_MACHINE_DIR", t "$R8")i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_VERSION", t "${VERSION}")i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
+      nsExec::Exec `"$INSTDIR\SyncVault.exe" "$INSTDIR\resources\app.asar\node_modules\@syncvault\service\dist\cli\cli.js" service uninstall-backup`
+      Pop $0
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_BACKUP_DIR", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_APP_DIR", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_LEGACY_DIR", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_MACHINE_DIR", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_UNINSTALL_VERSION", p 0)i'
     ${EndIf}
-    ; The folder older docs and tools named. Kept apart, so the two copies
-    ; cannot overwrite each other.
-    ${If} ${FileExists} "$APPDATA\SyncVault\syncvault.db"
-      CreateDirectory "$R0\legacy-SyncVault"
-      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db" "$R0\legacy-SyncVault"
-      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-wal" "$R0\legacy-SyncVault"
-      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-shm" "$R0\legacy-SyncVault"
-    ${EndIf}
-
-    ; Per-machine service-mode DB (if service mode was used). NOT to the
-    ; Desktop: it holds the service's auth token and SMTP credentials, and
-    ; the Desktop is readable by whoever owns it — often not an admin, and
-    ; often cloud-synced (SEC-22). It goes next to the data dir instead, in
-    ; a folder locked to SYSTEM + Administrators BEFORE anything is copied in.
-    ${If} ${FileExists} "$R8\SyncVault\syncvault.db"
-      !insertmacro svCreateLockedBackupDir "$R8" "$R9"
-      ${If} $R9 != ""
-        CopyFiles /SILENT "$R8\SyncVault\syncvault.db" "$R9"
-        CopyFiles /SILENT "$R8\SyncVault\syncvault.db-wal" "$R9"
-        CopyFiles /SILENT "$R8\SyncVault\syncvault.db-shm" "$R9"
-        DetailPrint "Service database backed up to $R9 (administrators only)"
-      ${Else}
-        DetailPrint "Service database NOT backed up: could not create a protected folder"
-      ${EndIf}
+    ${If} $0 == 0
+      StrCpy $SvUninstallBackup "done"
+      DetailPrint "Settings backed up without passwords to $R0 (administrators only)"
+      !insertmacro svLog "uninstall backup written to $R0"
+      MessageBox MB_OK|MB_ICONINFORMATION "Eine Sicherung Ihrer SyncVault-Einstellungen liegt in:$\r$\n$R0$\r$\n$\r$\nPasswörter und Zugangsschlüssel sind darin nicht enthalten. Den Ordner können nur Administratoren öffnen. Nach einer neuen Installation stellen Sie die Einstellungen mit $\"syncvault restore$\" und der Datei syncvault.db aus diesem Ordner wieder her.$\r$\n$\r$\nA backup of your SyncVault settings is in:$\r$\n$R0$\r$\n$\r$\nIt contains no passwords or access keys. Only administrators can open the folder. After installing SyncVault again, restore it with $\"syncvault restore$\" and the syncvault.db file from this folder." /SD IDOK
+    ${ElseIf} $0 == 4
+      StrCpy $SvUninstallBackup "none"
+      !insertmacro svLog "uninstall backup: no database found"
+    ${ElseIf} $0 == 5
+      DetailPrint "Settings only partly backed up to $R0 (administrators only)"
+      !insertmacro svLog "uninstall backup PARTLY written to $R0"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Ein Teil Ihrer SyncVault-Einstellungen wurde gesichert in:$\r$\n$R0$\r$\n$\r$\nNicht alles ließ sich sichern. Ihre Einstellungen bleiben auf diesem Computer erhalten, solange Sie sie nicht ausdrücklich löschen.$\r$\n$\r$\nPart of your SyncVault settings was backed up to:$\r$\n$R0$\r$\n$\r$\nNot everything could be backed up. Your settings stay on this computer unless you choose to delete them." /SD IDOK
+    ${ElseIf} $0 == ""
+    ${AndIfNot} ${FileExists} "$APPDATA\@syncvault\app\syncvault.db"
+    ${AndIfNot} ${FileExists} "$APPDATA\SyncVault\syncvault.db"
+    ${AndIfNot} ${FileExists} "$R8\SyncVault\syncvault.db"
+      ; No CLI to ask, and no database where one would be.
+      StrCpy $SvUninstallBackup "none"
+    ${Else}
+      DetailPrint "Settings NOT backed up (code $0)"
+      !insertmacro svLog "uninstall backup FAILED with exit $0"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Ihre SyncVault-Einstellungen konnten nicht gesichert werden (Code $0). Sie bleiben auf diesem Computer erhalten, solange Sie sie nicht ausdrücklich löschen.$\r$\n$\r$\nYour SyncVault settings could not be backed up (code $0). They stay on this computer unless you choose to delete them." /SD IDOK
     ${EndIf}
 
     ; Leftovers of the service mode: an interrupted update's daemon stash,
@@ -942,11 +967,22 @@ FunctionEnd
 !macro customUnInstallSection
   ; Unchecked by default (/o). When checked, remove ALL config data.
   Section /o "un.Auch alle Einstellungen und Daten entfernen" SEC_PURGE
-    !insertmacro svMachineDataDir $0
-    RMDir /r "$APPDATA\@syncvault\app"
-    ; Only when empty: other @syncvault tools may live there.
-    RMDir "$APPDATA\@syncvault"
-    RMDir /r "$APPDATA\SyncVault"
-    RMDir /r "$0\SyncVault"
+    ; Review 2026-11-12 #115: never delete settings the backup could not
+    ; save without asking. Silent: keep them.
+    StrCpy $1 "yes"
+    ${If} $SvUninstallBackup == "failed"
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "Ihre SyncVault-Einstellungen wurden nicht vollständig gesichert. Trotzdem alle Einstellungen und Daten löschen?$\r$\n$\r$\nYour SyncVault settings were not fully backed up. Delete all settings and data anyway?" /SD IDNO IDYES +2
+      StrCpy $1 "no"
+    ${EndIf}
+    ${If} $1 == "yes"
+      !insertmacro svMachineDataDir $0
+      RMDir /r "$APPDATA\@syncvault\app"
+      ; Only when empty: other @syncvault tools may live there.
+      RMDir "$APPDATA\@syncvault"
+      RMDir /r "$APPDATA\SyncVault"
+      RMDir /r "$0\SyncVault"
+    ${Else}
+      DetailPrint "Settings and data kept: the backup was incomplete"
+    ${EndIf}
   SectionEnd
 !macroend

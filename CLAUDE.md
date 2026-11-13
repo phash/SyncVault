@@ -617,6 +617,12 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   from API-written jobs, so the app lists them and grants what the user
   ticks. The access probe (`probeAccess`) lists the folder and creates a
   probe file — `fs.access` ignores ACLs on Windows.
+- **The uninstall backup never touches the Desktop (#115).** A real uninstall
+  runs `syncvault service uninstall-backup` (`uninstall-backup.ts`): every DB
+  is copied, scrubbed like a config snapshot, into the admin-only
+  `%ProgramData%\SyncVault-backup\<timestamp>` (both folders through
+  `prepareAdminOnlyDir`), and the dialog names it. No raw `CopyFiles` of a DB
+  in `installer.nsh`. A failed backup makes the purge ask (silent: keep).
 - **PowerShell run with privileges:** values go in as environment variables
   or through `psSingleQuoted` (five quote characters, not one). Never
   `replace(/'/g, "''")`.
