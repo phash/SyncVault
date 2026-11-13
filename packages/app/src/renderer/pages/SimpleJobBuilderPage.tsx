@@ -1090,7 +1090,8 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                 `includeHidden: true` in simple-job-mapping's backup branch),
               — conflict strategy: a Sicherung writes a NEW dated artifact
                 every run and never overwrites (invariant 2), so there is no
-                conflict to have a strategy about. */}
+                conflict to have a strategy about (nor in copy / mirror,
+                see below). */}
           {!isBackup && (
             <>
               <label className="sv-checkbox-label">
@@ -1101,23 +1102,37 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                 />
                 <span>{t('simpleJob.includeHidden')}</span>
               </label>
-              <div className="sv-form-group">
-                <label htmlFor="simple-conflict" className="sv-label">
-                  {t('simpleJob.conflict')}
-                </label>
-                <select
-                  id="simple-conflict"
-                  className="sv-select"
-                  value={form.conflict}
-                  onChange={(e) => patch('conflict', e.target.value as ConflictStrategy)}
-                >
-                  {conflictOptions.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Review 2026-11-12 #162: only a two-way job has conflicts —
+                  Kopieren and Spiegeln always let the source win, and the
+                  engine ignores the strategy there. Hidden, not reset:
+                  form.conflict stays as stored, so a job round-trips. */}
+              {form.mode === 'two-way' && (
+                <div className="sv-form-group">
+                  <label htmlFor="simple-conflict" className="sv-label">
+                    {t('simpleJob.conflict')}
+                  </label>
+                  <select
+                    id="simple-conflict"
+                    className="sv-select"
+                    value={form.conflict}
+                    aria-describedby={
+                      form.conflict === ConflictStrategy.Manual ? 'simple-conflict-hint' : undefined
+                    }
+                    onChange={(e) => patch('conflict', e.target.value as ConflictStrategy)}
+                  >
+                    {conflictOptions.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                  {form.conflict === ConflictStrategy.Manual && (
+                    <p id="simple-conflict-hint" className="sv-simple-job__hint">
+                      {t('simpleJob.conflictManualHint')}
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           )}
           {isBackup && <p className="sv-simple-job__hint">{t('simpleJob.backupFilterHint')}</p>}

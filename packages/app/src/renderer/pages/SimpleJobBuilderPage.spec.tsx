@@ -12,6 +12,7 @@ import i18n from '../i18n/index.js';
 import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { SimpleJobBuilderPage } from './SimpleJobBuilderPage.js';
 import { buildJobPayload, defaultSimpleForm } from './simple-job-mapping.js';
+import { ConflictStrategy } from '@syncvault/core';
 
 function NavigationSpy() {
   const { currentPage, params } = useNavigation();
@@ -1107,13 +1108,43 @@ describe('Editing an existing Sicherung workflow', () => {
     expect(screen.getByText(i18n.t('simpleJob.backupFilterHint'))).toBeInTheDocument();
   });
 
-  it('keeps both controls for a non-backup mode, where they do apply', async () => {
+  it('keeps the hidden-files control for a non-backup mode, where it applies', async () => {
     const user = userEvent.setup();
     renderBuilder();
     await gotoForm(user, 'copy-change');
 
-    expect(screen.getByLabelText(i18n.t('simpleJob.conflict'))).toBeInTheDocument();
     expect(screen.getByText(i18n.t('simpleJob.includeHidden'))).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #162: "Manuell entscheiden" promised a decision step
+  // that does not exist, and the select was offered for Kopieren / Spiegeln,
+  // where the source always wins and the setting is ignored.
+  it.each(['copy', 'mirror'] as const)(
+    'offers no conflict setting for %s, where the source always wins',
+    async (mode) => {
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user);
+      await user.click(screen.getByTestId(`simple-mode-${mode}`));
+      expect(screen.queryByLabelText(i18n.t('simpleJob.conflict'))).not.toBeInTheDocument();
+    },
+  );
+
+  it('says what "leave both untouched" does in a two-way job, linked to the select', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user);
+    await user.click(screen.getByTestId('simple-mode-two-way'));
+    const select = screen.getByLabelText(i18n.t('simpleJob.conflict'));
+    expect(screen.queryByText(i18n.t('simpleJob.conflictManualHint'))).not.toBeInTheDocument();
+
+    await user.selectOptions(select, ConflictStrategy.Manual);
+
+    const hint = screen.getByText(i18n.t('simpleJob.conflictManualHint'));
+    expect(select).toHaveAttribute('aria-describedby', hint.id);
+    expect(
+      screen.getByRole('option', { name: i18n.t('simpleJob.conflictManual') }),
+    ).toBeInTheDocument();
   });
 
   it('states the ZIP size limit next to the format picker, before it can be hit', async () => {
