@@ -2,7 +2,7 @@
 // SyncVault — AiJobChatPanel Tests (SDD)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
@@ -329,5 +329,41 @@ describe('AiJobChatPanel', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// Review 2026-11-12 #179: under reduced motion the chat jumps to the newest
+// message instead of gliding there.
+describe('AiJobChatPanel — reduced motion (#179)', () => {
+  const original = window.matchMedia;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus());
+  });
+  afterEach(() => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: original,
+    });
+  });
+
+  it.each([
+    [true, 'auto'],
+    [false, 'smooth'],
+  ])('reduce=%s scrolls to a new message with behavior %s', async (reduce, behavior) => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({ matches: reduce, media: query }),
+    });
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
+    mockProviderChat.mockResolvedValue('Got it!');
+    render(<AiJobChatPanel onClose={vi.fn()} />, { wrapper: Wrapper });
+    const input = await screen.findByTestId('ai-chat-input');
+    fireEvent.change(input, { target: { value: 'Hello' } });
+    fireEvent.click(screen.getByTestId('ai-chat-send'));
+    await screen.findByText('Got it!');
+    expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({ behavior });
   });
 });

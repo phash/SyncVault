@@ -15,6 +15,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../../hooks/useServiceApi.js';
+import { scrollBehavior } from '../../utils/reduced-motion.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -170,7 +171,8 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   }, [api, ollamaModel, checkStatus, t]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // #179: a jump, not a glide, under reduced motion.
+    messagesEndRef.current?.scrollIntoView({ behavior: scrollBehavior() });
   }, [messages]);
 
   // ── License activation ───────────────────────────────────────────────

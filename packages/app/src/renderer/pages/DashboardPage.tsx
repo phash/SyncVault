@@ -38,6 +38,7 @@ import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatDate, formatRelativeFromNow, formatTime } from '../utils/format.js';
+import { scrollBehavior } from '../utils/reduced-motion.js';
 import { isSimpleBackup } from './simple-job-mapping.js';
 
 // ---------------------------------------------------------------------------
@@ -662,7 +663,7 @@ export function DashboardPage(): React.JSX.Element {
             if (runningCount > 0) {
               document
                 .getElementById('sv-running-section')
-                ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+                ?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'start' });
             } else {
               navigate('jobs');
             }

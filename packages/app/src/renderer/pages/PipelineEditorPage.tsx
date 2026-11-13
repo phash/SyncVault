@@ -51,6 +51,7 @@ import { computeLayout } from '../pipeline/auto-layout.js';
 import { useUndoRedo } from '../hooks/useUndoRedo.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
 import { saveErrorKey } from '../utils/save-error-key.js';
+import { motionDuration } from '../utils/reduced-motion.js';
 import type {
   PipelineNodeData,
   NodeDefinition,
@@ -353,7 +354,8 @@ function PipelineEditorInner(): React.JSX.Element {
   // capped so a 1–2 node graph never blows up to fill the screen.
   const scheduleRefit = useCallback(() => {
     window.setTimeout(() => {
-      void fitView({ maxZoom: 1, padding: 0.3, duration: 200 });
+      // #179: no animated pan and zoom under reduced motion.
+      void fitView({ maxZoom: 1, padding: 0.3, duration: motionDuration(200) });
     }, 60);
   }, [fitView]);
 
@@ -592,7 +594,7 @@ function PipelineEditorInner(): React.JSX.Element {
 
   const handleNodeFocus = useCallback(
     (nodeId: string) => {
-      void fitView({ nodes: [{ id: nodeId }], duration: 300, padding: 0.5 });
+      void fitView({ nodes: [{ id: nodeId }], duration: motionDuration(300), padding: 0.5 });
     },
     [fitView],
   );
