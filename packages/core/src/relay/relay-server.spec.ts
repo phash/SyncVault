@@ -3,8 +3,8 @@
 // WebSocket relay server for multi-computer sync.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { RelayServer } from './relay-server.js';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { RelayServer, RELAY_REQUEST_TIMEOUT_MS } from './relay-server.js';
 import type { RelayMessage } from './relay-server.js';
 import { EventEmitter } from 'events';
 
@@ -222,6 +222,138 @@ describe('RelayServer', () => {
       ws.emit('error', new Error('connection reset'));
 
       expect(server.getPeers()).not.toContain('peer-1');
+    });
+  });
+
+  // ── Reconnect, response origin, timeout (review 2026-11-12 #202) ─────
+
+  describe('reconnect of the same peer (review 2026-11-12 #202)', () => {
+    type WS = import('ws').WebSocket;
+    const asWs = (m: MockWebSocket): WS => m as unknown as WS;
+    const lastSent = (m: MockWebSocket): RelayMessage =>
+      JSON.parse(m.send.mock.calls.at(-1)![0] as string) as RelayMessage;
+
+    for (const event of ['close', 'error'] as const) {
+      it(`keeps the new socket when the replaced one emits '${event}'`, () => {
+        const ws1 = new MockWebSocket();
+        const ws2 = new MockWebSocket();
+        const requester = new MockWebSocket();
+        server.handleConnection(asWs(ws1), 'p');
+        server.handleConnection(asWs(ws2), 'p');
+        server.handleConnection(asWs(requester), 'r');
+
+        if (event === 'error') ws1.emit('error', new Error('reset'));
+        else ws1.emit('close');
+
+        expect(server.getPeers()).toContain('p');
+        requester.emit(
+          'message',
+          JSON.stringify({
+            type: 'request',
+            requestId: 'q1',
+            targetPeerId: 'p',
+            method: 'GET',
+            path: '/x',
+          }),
+        );
+        expect(ws2.send).toHaveBeenCalledTimes(1);
+        expect(lastSent(ws2).type).toBe('forward');
+      });
+    }
+
+    it("keeps the new socket's pending requests when the replaced one closes", () => {
+      const ws1 = new MockWebSocket();
+      const ws2 = new MockWebSocket();
+      const target = new MockWebSocket();
+      server.handleConnection(asWs(ws1), 'p');
+      server.handleConnection(asWs(target), 't');
+      server.handleConnection(asWs(ws2), 'p');
+      ws2.emit(
+        'message',
+        JSON.stringify({
+          type: 'request',
+          requestId: 'q2',
+          targetPeerId: 't',
+          method: 'GET',
+          path: '/',
+        }),
+      );
+      ws1.emit('close');
+      target.emit(
+        'message',
+        JSON.stringify({ type: 'response', requestId: 'q2', status: 200, body: 1 }),
+      );
+      expect(ws2.send).toHaveBeenCalledTimes(1);
+      expect(lastSent(ws2).type).toBe('response');
+    });
+
+    it('ignores a response from a peer the request was not forwarded to', () => {
+      const a = new MockWebSocket();
+      const b = new MockWebSocket();
+      const c = new MockWebSocket();
+      server.handleConnection(asWs(a), 'a');
+      server.handleConnection(asWs(b), 'b');
+      server.handleConnection(asWs(c), 'c');
+      a.emit(
+        'message',
+        JSON.stringify({
+          type: 'request',
+          requestId: 'r1',
+          targetPeerId: 'b',
+          method: 'GET',
+          path: '/',
+        }),
+      );
+      c.emit(
+        'message',
+        JSON.stringify({ type: 'response', requestId: 'r1', status: 200, body: 'fake' }),
+      );
+      expect(a.send).not.toHaveBeenCalled();
+
+      b.emit(
+        'message',
+        JSON.stringify({ type: 'response', requestId: 'r1', status: 200, body: 'real' }),
+      );
+      expect(a.send).toHaveBeenCalledTimes(1);
+      const got = lastSent(a);
+      expect(got.type === 'response' && got.body).toBe('real');
+    });
+
+    describe('request timeout', () => {
+      beforeEach(() => {
+        vi.useFakeTimers();
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it('answers the source with an error when the target never answers, and drops a late response', () => {
+        const a = new MockWebSocket();
+        const b = new MockWebSocket();
+        server.handleConnection(asWs(a), 'a');
+        server.handleConnection(asWs(b), 'b');
+        a.emit(
+          'message',
+          JSON.stringify({
+            type: 'request',
+            requestId: 'r1',
+            targetPeerId: 'b',
+            method: 'GET',
+            path: '/',
+          }),
+        );
+        vi.advanceTimersByTime(RELAY_REQUEST_TIMEOUT_MS + 1);
+        expect(a.send).toHaveBeenCalledTimes(1);
+        const err = lastSent(a);
+        expect(err.type).toBe('error');
+        expect(err.type === 'error' && err.requestId).toBe('r1');
+
+        b.emit(
+          'message',
+          JSON.stringify({ type: 'response', requestId: 'r1', status: 200, body: 1 }),
+        );
+        expect(a.send).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });
