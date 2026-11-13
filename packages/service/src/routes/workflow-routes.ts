@@ -351,6 +351,16 @@ export default function workflowRoutes(app: FastifyInstance): void {
     { config: { rateLimit: { max: RATE_LIMIT_VERIFY_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { id, artifactId } = request.params as { id: string; artifactId: string };
+      // Follow-up of #98: the path policy below realpaths SYNCHRONOUSLY, and
+      // a dead share would block the event loop there. Ask the destination
+      // folder first — async, through the history probes' gate and deadline
+      // — and never enter the verify gate for a share that does not answer.
+      const row = app.repos.backupArtifacts.findById(artifactId);
+      if (row !== null && row.workflowId === id && (await probeArtifact(row.destDir)) === null) {
+        return reply
+          .status(503)
+          .send({ error: 'The destination did not answer', code: 'unreachable' });
+      }
       const abort = new AbortController();
       // The client went away: stop reading at the next chunk.
       reply.raw.once('close', () => {
@@ -359,14 +369,19 @@ export default function workflowRoutes(app: FastifyInstance): void {
       try {
         const outcome = await backupVerifyGate.run(() =>
           verifyBackupArtifact(
-            app.repos.backupArtifacts.findById(artifactId),
+            row,
             id,
             resolveAllowedRootsForSync(app.repos.settings.get('file_path_allowed_roots')),
             abort.signal,
           ),
         );
         if (outcome.kind === 'refused') {
-          const error = outcome.status === 404 ? 'Backup not found' : 'Not verifiable';
+          const error =
+            outcome.status === 404
+              ? 'Backup not found'
+              : outcome.status === 503
+                ? 'The destination did not answer'
+                : 'Not verifiable';
           return reply.status(outcome.status).send({ error, code: outcome.code });
         }
         return reply.send({ data: { result: outcome.result } });

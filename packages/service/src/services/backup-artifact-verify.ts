@@ -22,12 +22,58 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { resolveSafeReadPath } from '@syncvault/core';
 import type { BackupArtifact } from '@syncvault/core';
+import { BACKUP_VERIFY_FS_TIMEOUT_MS, BACKUP_VERIFY_IDLE_TIMEOUT_MS } from '../constants.js';
 
 export type ArtifactVerifyResult = 'match' | 'mismatch' | 'missing' | 'size-mismatch';
 
 export type ArtifactVerifyOutcome =
   | { kind: 'result'; result: ArtifactVerifyResult }
-  | { kind: 'refused'; status: 403 | 404 | 409; code: string };
+  | { kind: 'refused'; status: 403 | 404 | 409 | 503; code: string };
+
+/** Follow-up of #98: the destination did not answer in time. */
+const UNREACHABLE: ArtifactVerifyOutcome = { kind: 'refused', status: 503, code: 'unreachable' };
+
+const TIMED_OUT = Symbol('timed-out');
+
+/**
+ * `p`, or {@link TIMED_OUT} after `ms`. The fs call cannot be cancelled — it
+ * keeps its pool thread until the OS gives up — but the caller (and the
+ * verify gate it holds) is released. A value that arrives late goes to
+ * `onLate` (a handle is closed there, never leaked).
+ */
+async function withDeadline<T>(
+  p: Promise<T>,
+  ms: number,
+  onLate?: (value: T) => void,
+): Promise<T | typeof TIMED_OUT> {
+  let timedOut = false;
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve(TIMED_OUT);
+    }, ms);
+    timer.unref();
+  });
+  p.then(
+    (value) => {
+      if (timedOut) onLate?.(value);
+    },
+    () => undefined,
+  );
+  try {
+    return await Promise.race([p, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface VerifyDeadlines {
+  /** Each metadata step (lstat, open, stat). */
+  deadlineMs?: number;
+  /** The longest wait for the next chunk of the archive. */
+  idleMs?: number;
+}
 
 const MISSING_CODES = new Set(['ENOENT', 'ENOTDIR']);
 
@@ -49,6 +95,10 @@ export async function verifyBackupArtifact(
   workflowId: string,
   allowedRoots: string[],
   signal: AbortSignal,
+  {
+    deadlineMs = BACKUP_VERIFY_FS_TIMEOUT_MS,
+    idleMs = BACKUP_VERIFY_IDLE_TIMEOUT_MS,
+  }: VerifyDeadlines = {},
 ): Promise<ArtifactVerifyOutcome> {
   if (row === null || row.workflowId !== workflowId) {
     return { kind: 'refused', status: 404, code: 'not-found' };
@@ -69,7 +119,9 @@ export async function verifyBackupArtifact(
 
   let checked: Stats;
   try {
-    checked = await fs.lstat(canonical);
+    const st = await withDeadline(fs.lstat(canonical), deadlineMs);
+    if (st === TIMED_OUT) return UNREACHABLE;
+    checked = st;
   } catch (err) {
     if (MISSING_CODES.has(errnoCode(err) ?? '')) return { kind: 'result', result: 'missing' };
     throw err;
@@ -83,13 +135,24 @@ export async function verifyBackupArtifact(
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   let handle: fs.FileHandle;
   try {
-    handle = await fs.open(canonical, flags);
+    const opened = await withDeadline(fs.open(canonical, flags), deadlineMs, (late) => {
+      void late.close().catch(() => undefined);
+    });
+    if (opened === TIMED_OUT) return UNREACHABLE;
+    handle = opened;
   } catch (err) {
     if (MISSING_CODES.has(errnoCode(err) ?? '')) return { kind: 'result', result: 'missing' };
     throw err;
   }
+  // A handle with a hung operation is closed in the background: `close()`
+  // waits for pending operations, and awaiting it would hold the gate again.
+  let stalled = false;
   try {
-    const opened = await handle.stat();
+    const opened = await withDeadline(handle.stat(), deadlineMs);
+    if (opened === TIMED_OUT) {
+      stalled = true;
+      return UNREACHABLE;
+    }
     if (!opened.isFile() || opened.dev !== checked.dev || opened.ino !== checked.ino) {
       return { kind: 'refused', status: 409, code: 'artifact-changed' };
     }
@@ -100,13 +163,29 @@ export async function verifyBackupArtifact(
     const onAbort = (): void => {
       stream.destroy(abortError());
     };
+    // No chunk for `idleMs`: the share stopped answering mid-read.
+    let idle: NodeJS.Timeout | undefined;
+    const armIdle = (): void => {
+      clearTimeout(idle);
+      idle = setTimeout(() => {
+        stalled = true;
+        stream.destroy(new Error('The destination stopped answering'));
+      }, idleMs);
+      idle.unref();
+    };
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       if (signal.aborted) throw abortError();
+      armIdle();
       for await (const chunk of stream) {
+        armIdle();
         hash.update(chunk as Buffer);
       }
+    } catch (err) {
+      if (stalled && !signal.aborted) return UNREACHABLE;
+      throw err;
     } finally {
+      clearTimeout(idle);
       signal.removeEventListener('abort', onAbort);
       stream.destroy();
     }
@@ -116,6 +195,7 @@ export async function verifyBackupArtifact(
       result: actual === row.sha256.toLowerCase() ? 'match' : 'mismatch',
     };
   } finally {
-    await handle.close();
+    if (stalled) void handle.close().catch(() => undefined);
+    else await handle.close();
   }
 }

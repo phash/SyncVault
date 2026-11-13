@@ -127,6 +127,17 @@ export const BACKUP_HISTORY_STAT_CONCURRENCY = 2;
 export const BACKUP_HISTORY_STAT_TIMEOUT_MS = 3_000;
 
 /**
+ * Follow-up of #98: the deadline of each metadata step of an archive verify
+ * (lstat, open, the handle's stat) against a destination that does not
+ * answer. Like the history probe it bounds the RESPONSE and frees the
+ * process-wide verify gate; the hung call keeps its pool thread.
+ */
+export const BACKUP_VERIFY_FS_TIMEOUT_MS = 10_000;
+
+/** No chunk of the archive arrived for this long: the share stopped answering. */
+export const BACKUP_VERIFY_IDLE_TIMEOUT_MS = 60_000;
+
+/**
  * Rows one backup-history request may ask about, well below `MAX_PAGE_LIMIT`.
  * The route's own default was already 50; this makes it a ceiling too.
  */

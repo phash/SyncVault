@@ -14,7 +14,7 @@
 // test allowlist covers (see `applyTestAllowlist`).
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -1144,6 +1144,25 @@ describe('POST /workflows/:id/backups/:artifactId/verify', () => {
     expect(res.json()).toMatchObject({ code: 'PATH_POLICY' });
     expect(res.body).not.toContain(tmp);
   });
+
+  // Follow-up of #98: a destination that does not answer must not hold the
+  // process-wide verify gate: the answer is 503 unreachable, and the next
+  // verify is not starved behind it.
+  it('a destination that does not answer is 503 unreachable and does not starve the next verify', async () => {
+    const realStat = fs.promises.stat.bind(fs.promises);
+    const spy = vi
+      .spyOn(fs.promises, 'stat')
+      .mockImplementation((p: fs.PathLike, ...rest: unknown[]) =>
+        String(p) === tmp ? new Promise(() => undefined) : (realStat as never)(p, ...rest),
+      );
+    const res = await verify();
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ code: 'unreachable' });
+    spy.mockRestore();
+
+    const next = await verify();
+    expect(next.json()).toEqual({ data: { result: 'match' } });
+  }, 15_000);
 
   it('has a rate limit of its own', async () => {
     const codes: number[] = [];

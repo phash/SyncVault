@@ -1,6 +1,6 @@
 // Review 2026-11-12 #98 layer 2: re-hash a recorded Sicherung archive and
 // compare it with the SHA-256 the ledger stored when it was written.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +45,53 @@ describe('verifyBackupArtifact (#98)', () => {
 
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  // Follow-up of #98: a destination that does not answer (a dead NAS) hung
+  // the verify inside the process-wide gate of width 1 — every later Prüfen
+  // queued behind it for good. The fs steps have a deadline now.
+  describe('a destination that does not answer', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('a hanging lstat answers unreachable once the deadline passes', async () => {
+      vi.spyOn(fs.promises, 'lstat').mockReturnValue(new Promise(() => undefined));
+      const started = Date.now();
+      const outcome = await verifyBackupArtifact(
+        row(),
+        'wf1',
+        roots,
+        new AbortController().signal,
+        {
+          deadlineMs: 50,
+        },
+      );
+      expect(outcome).toEqual({ kind: 'refused', status: 503, code: 'unreachable' });
+      expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it('a hanging open answers unreachable, and a late handle is closed', async () => {
+      let late: (h: { close: () => Promise<void> }) => void = () => undefined;
+      const close = vi.fn(() => Promise.resolve());
+      vi.spyOn(fs.promises, 'open').mockReturnValue(
+        new Promise((resolve) => {
+          late = resolve as never;
+        }),
+      );
+      const outcome = await verifyBackupArtifact(
+        row(),
+        'wf1',
+        roots,
+        new AbortController().signal,
+        {
+          deadlineMs: 50,
+        },
+      );
+      expect(outcome).toEqual({ kind: 'refused', status: 503, code: 'unreachable' });
+      late({ close });
+      await vi.waitFor(() => expect(close).toHaveBeenCalled());
+    });
   });
 
   it('an intact archive matches', async () => {
