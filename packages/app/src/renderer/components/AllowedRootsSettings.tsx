@@ -176,7 +176,13 @@ export function AllowedRootsSettings(): React.JSX.Element {
     // One request answers both the policy verdict and the access (#80).
     const answer = await api.checkPath(dir);
     if (answer.status === 'denied') {
-      setError(t('settings.paths.errorDenied', { path: dir }));
+      // Review 2026-11-12 #17: a network share is not a system folder — say
+      // what works instead, as the job builder does.
+      setError(
+        answer.reason === 'network-path'
+          ? t('simpleJob.access.networkPath')
+          : t('settings.paths.errorDenied', { path: dir }),
+      );
       return;
     }
 

@@ -27,6 +27,8 @@ interface MockOptions {
   /** The JSON error body a refused PUT answers with. */
   putError?: Record<string, unknown>;
   checkStatus?: string;
+  /** Why a `denied` folder is denied (#17). */
+  checkReason?: string;
 }
 
 function createMockFetch(options: MockOptions = {}) {
@@ -36,6 +38,7 @@ function createMockFetch(options: MockOptions = {}) {
     putStatus = 204,
     putError,
     checkStatus = 'not-allowed',
+    checkReason,
   } = options;
 
   return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
@@ -50,7 +53,10 @@ function createMockFetch(options: MockOptions = {}) {
       return Promise.resolve({
         ok: true,
         status: 200,
-        json: () => Promise.resolve({ data: { status: checkStatus } }),
+        json: () =>
+          Promise.resolve({
+            data: { status: checkStatus, ...(checkReason ? { reason: checkReason } : {}) },
+          }),
       });
     }
     if (url.includes('/allowed-roots') && init?.method === 'PUT') {
@@ -173,6 +179,42 @@ describe('AllowedRootsSettings', () => {
 
     expect(await screen.findByTestId('allowed-roots-error')).toBeInTheDocument();
     expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  // Review 2026-11-12 #17: a NAS share picked under "Netzwerk" was called a
+  // "Systemordner"; the builder already said to map it as a drive.
+  it('says to map a network share as a drive instead of calling it a system folder', async () => {
+    mockFolderPick('\\\\nas\\backup');
+    const fetchMock = createMockFetch({
+      roots: [DOCS],
+      checkStatus: 'denied',
+      checkReason: 'network-path',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const error = await screen.findByTestId('allowed-roots-error');
+    expect(error).toHaveTextContent(/Netzlaufwerk/);
+    expect(error).not.toHaveTextContent(/Systemordner/);
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  it('still calls a protected folder a system folder', async () => {
+    const fetchMock = createMockFetch({
+      roots: [DOCS],
+      checkStatus: 'denied',
+      checkReason: 'protected',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    expect(await screen.findByTestId('allowed-roots-error')).toHaveTextContent(/Systemordner/);
   });
 
   it('surfaces a failed save instead of showing the folder as added', async () => {
