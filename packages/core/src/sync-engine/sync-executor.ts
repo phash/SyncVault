@@ -565,7 +565,16 @@ export class SyncExecutor extends EventEmitter {
     // aborts the file with the original still present — closing the window
     // where a failed overwrite left the destination (or, for a reverse
     // action, the SOURCE) holding nothing but a 30-day-expiry trash copy.
-    const tmpPath = this.assertWritable(policy, executorTempPath(writePath, runId), writeRoot);
+    //
+    // Review 2026-11-12 #25: the temp path is not checked again. It sits in
+    // the canonical, root-contained folder `writePath` was just resolved to
+    // (`executorTempPath` changes the basename only); `rm` below removes a
+    // link planted at the temp name without following it, COPYFILE_EXCL
+    // refuses anything planted after that, `flushStagedFile` proves the
+    // handle is a plain file, and the CORE-16 check before the rename
+    // validates the final target. One blocking realpath + lstat less per file
+    // — on a NAS each one is a network round trip on the main thread.
+    const tmpPath = executorTempPath(writePath, runId);
     let copiedBytes = 0;
     try {
       // CORE-15: stat the source BEFORE copying so its mtime can be carried

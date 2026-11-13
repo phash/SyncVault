@@ -612,6 +612,54 @@ describe('#28 — the path checks of one run resolve the roots once', () => {
   });
 });
 
+// ── Review 2026-11-12 #25 ───────────────────────────────────────────────────
+// The temp file's path was checked once more, although it sits in the
+// canonical folder the check before it returned. On a NAS each check is a
+// blocking realpath + lstat on the main thread.
+describe('#25 (review 2026-11-12) — four blocking path checks per copied file', () => {
+  it('makes one read and three write checks per file, not one more for the temp', async () => {
+    const actions: SyncCopyAction[] = [];
+    for (let i = 0; i < 50; i++) {
+      await put(src, `sub/f${i}.txt`, 'x');
+      actions.push(copyAction(`sub/f${i}.txt`, 1));
+    }
+    const realpaths = vi.spyOn(fs.realpathSync, 'native');
+    const lstats = vi.spyOn(fs, 'lstatSync');
+    try {
+      const result = await new SyncExecutor({ allowedRoots: [src, dst] }).execute(
+        plan(...actions),
+        src,
+        dst,
+        'run-perf-25',
+      );
+      expect(result.errors).toEqual([]);
+      expect(result.filesCopied).toBe(50);
+      expect(realpaths.mock.calls.length).toBeLessThanOrEqual(50 * 4 + 10);
+      expect(lstats.mock.calls.length).toBeLessThanOrEqual(50 * 4 + 10);
+    } finally {
+      realpaths.mockRestore();
+      lstats.mockRestore();
+    }
+    expect(await readFile(join(dst, 'sub', 'f49.txt'), 'utf-8')).toBe('x');
+  });
+
+  it('a link planted at the temp name is removed, its target untouched', async () => {
+    await put(src, 'a.txt', 'new');
+    const outside = join(root, 'outside.txt');
+    await writeFile(outside, 'outside');
+    await symlink(outside, join(dst, `a.txt.svtmp-run-link`));
+    const result = await new SyncExecutor({ allowedRoots: [src, dst] }).execute(
+      plan(copyAction('a.txt', 3)),
+      src,
+      dst,
+      'run-link',
+    );
+    expect(result.errors).toEqual([]);
+    expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('new');
+    expect(await readFile(outside, 'utf-8')).toBe('outside');
+  });
+});
+
 // ── #9 (executor safety net) ────────────────────────────────────────────────
 describe('#9 — two copies onto one Windows name in one run', () => {
   it('runs the first and refuses the second', async () => {
