@@ -210,6 +210,14 @@ export async function triggerUpdateCheck(): Promise<void> {
 /** The version the feed offered last (`update-available`). */
 let offeredVersion: string | null = null;
 
+/**
+ * Review 2026-11-12 #112: true once the signature hook (and with it the
+ * version check) passed for the download in progress. electron-updater
+ * reuses an installer cached by an EARLIER launch without calling the hook;
+ * such a file is checked in `update-downloaded` instead.
+ */
+let hookVerifiedThisDownload = false;
+
 type Semver = { core: [number, number, number]; pre: string | null };
 
 function parseVersion(v: string): Semver | null {
@@ -323,7 +331,10 @@ function installVersionCheck(logger: StructuredLogger): void {
     const verdict = await verifySignature(publisherNames, file);
     if (verdict !== null) return verdict;
     const fileVersion = await readInstallerVersion(file);
-    if (isAcceptableInstallerVersion(fileVersion, offeredVersion, app.getVersion())) return null;
+    if (isAcceptableInstallerVersion(fileVersion, offeredVersion, app.getVersion())) {
+      hookVerifiedThisDownload = true;
+      return null;
+    }
     logger.error('Update installer refused', {
       installerVersion: fileVersion,
       offeredVersion,
@@ -366,6 +377,11 @@ export async function triggerUpdateDownload(): Promise<void> {
     await shell.openExternal(PROJECT_DOWNLOAD_URL);
     return;
   }
+  hookVerifiedThisDownload = false;
+  // A refused cached installer (#112) switched the install on quit off; a
+  // new download is checked again before it counts.
+  autoUpdater.autoInstallOnAppQuit = true;
+  setAutoInstallOnAppQuit(true);
   await autoUpdater.downloadUpdate();
 }
 
@@ -435,29 +451,70 @@ export function setupAutoUpdater(
     }
   });
 
-  autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
-    // Set synchronously: from this event on, a quit installs the update.
+  const acceptDownload = async (info: UpdateInfo): Promise<void> => {
+    // Set synchronously: from this point on, a quit installs the update.
     markUpdateDownloaded();
-    pendingPreUpdateBackup = (async (): Promise<void> => {
-      if (onBeforeInstall) {
-        try {
-          await onBeforeInstall(info.version);
-        } catch (err) {
-          // Backup must NOT block the update — log loudly, surface to UI, continue.
-          const message = err instanceof Error ? err.message : String(err);
-          logger.warn('Pre-update backup failed', { error: message });
-          if (!mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('update:backup-failed', {
-              version: info.version,
-              message,
-            });
-          }
+    if (onBeforeInstall) {
+      try {
+        await onBeforeInstall(info.version);
+      } catch (err) {
+        // Backup must NOT block the update — log loudly, surface to UI, continue.
+        const message = err instanceof Error ? err.message : String(err);
+        logger.warn('Pre-update backup failed', { error: message });
+        if (!mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('update:backup-failed', {
+            version: info.version,
+            message,
+          });
         }
       }
-      _status = { kind: 'ready', version: info.version };
-      if (!mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('update:downloaded', { version: info.version });
-      }
+    }
+    _status = { kind: 'ready', version: info.version };
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update:downloaded', { version: info.version });
+    }
+  };
+
+  /** #112: the #150 check for an installer the signature hook never saw. */
+  const checkCachedInstaller = async (
+    info: UpdateInfo,
+    file: string | undefined,
+  ): Promise<boolean> => {
+    const fileVersion = file === undefined ? null : await readInstallerVersion(file);
+    const offered = offeredVersion ?? info.version;
+    if (isAcceptableInstallerVersion(fileVersion, offered, app.getVersion())) return true;
+    logger.error('Update installer refused', {
+      installerVersion: fileVersion,
+      offeredVersion: offered,
+      runningVersion: app.getVersion(),
+      cached: true,
+    });
+    reportError(
+      `installer version ${fileVersion ?? 'unknown'} is not the offered newer version ${offered}`,
+      'signature',
+    );
+    return false;
+  };
+
+  autoUpdater.on('update-downloaded', (info: UpdateInfo & { downloadedFile?: string }) => {
+    const unchecked =
+      process.platform === 'win32' &&
+      signatureHookOf(autoUpdater) !== null &&
+      !hookVerifiedThisDownload;
+    if (!unchecked) {
+      pendingPreUpdateBackup = acceptDownload(info).catch(() => undefined);
+      return;
+    }
+    // A cached installer from an earlier launch: no silent install on quit
+    // until it passed the version check — electron-updater reads the flag at
+    // quit time.
+    autoUpdater.autoInstallOnAppQuit = false;
+    setAutoInstallOnAppQuit(false);
+    pendingPreUpdateBackup = (async (): Promise<void> => {
+      if (!(await checkCachedInstaller(info, info.downloadedFile))) return;
+      autoUpdater.autoInstallOnAppQuit = true;
+      setAutoInstallOnAppQuit(true);
+      await acceptDownload(info);
     })().catch(() => undefined);
   });
 

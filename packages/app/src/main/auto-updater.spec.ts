@@ -270,6 +270,92 @@ describe('auto-updater', () => {
     });
   });
 
+  // Review 2026-11-12 #112: electron-updater hands back an installer cached by
+  // an earlier launch without running the signature hook — so without the
+  // #150 version check. A feed with that file's sha512 and a high version
+  // installed an old release on the next quit.
+  describe('cached installer (#112)', () => {
+    let original: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      original = vi.fn().mockResolvedValue(null);
+      Object.assign(mockAutoUpdater, { verifyUpdateCodeSignature: original });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(mockAutoUpdater, 'verifyUpdateCodeSignature');
+    });
+
+    async function downloadCached(fileVersion: string | null) {
+      const updater = await import('./auto-updater.js');
+      updater.setInstallerVersionReaderForTests(async () => fileVersion);
+      const backup = vi.fn().mockResolvedValue(undefined);
+      updater.setupAutoUpdater(mockWindow as never, quietLogger(), backup);
+      mockAutoUpdater.emit('update-available', { version: '99.0.0', releaseDate: '' });
+      await updater.triggerUpdateDownload();
+      // No hook call: the file came from the cache of an earlier launch.
+      mockAutoUpdater.emit('update-downloaded', {
+        version: '99.0.0',
+        downloadedFile: 'C:\\x\\pending\\SyncVault Setup 0.10.9.exe',
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      await updater.awaitPreUpdateBackup();
+      return { updater, backup };
+    }
+
+    it('refuses a cached installer that is not the offered newer version', async () => {
+      const { updater, backup } = await downloadCached('0.10.9');
+      expect(updater.isUpdateInstallInProgress()).toBe(false);
+      expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(false);
+      expect(updater.getUpdateStatus()).toMatchObject({ kind: 'error', category: 'signature' });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith(
+        'update:error',
+        expect.objectContaining({ category: 'signature' }),
+      );
+      expect(mockWindow.webContents.send).not.toHaveBeenCalledWith(
+        'update:downloaded',
+        expect.anything(),
+      );
+      expect(backup).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the version cannot be read', async () => {
+      const { updater } = await downloadCached(null);
+      expect(updater.isUpdateInstallInProgress()).toBe(false);
+      expect(updater.getUpdateStatus()).toMatchObject({ kind: 'error', category: 'signature' });
+    });
+
+    it('accepts a cached installer of the offered version', async () => {
+      const { updater, backup } = await downloadCached('99.0.0.0');
+      expect(updater.isUpdateInstallInProgress()).toBe(true);
+      expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(true);
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:downloaded', {
+        version: '99.0.0',
+      });
+      expect(backup).toHaveBeenCalledWith('99.0.0');
+    });
+
+    it('does not read the version twice after a fresh, hook-checked download', async () => {
+      const updater = await import('./auto-updater.js');
+      const reader = vi.fn(async () => '99.0.0');
+      updater.setInstallerVersionReaderForTests(reader);
+      updater.setupAutoUpdater(mockWindow as never, quietLogger());
+      mockAutoUpdater.emit('update-available', { version: '99.0.0', releaseDate: '' });
+      await updater.triggerUpdateDownload();
+      const verify = (
+        mockAutoUpdater as unknown as {
+          verifyUpdateCodeSignature: (n: string[], f: string) => Promise<string | null>;
+        }
+      ).verifyUpdateCodeSignature;
+      expect(await verify(['SyncVault'], 'C:\\x\\temp-setup.exe')).toBeNull();
+      mockAutoUpdater.emit('update-downloaded', {
+        version: '99.0.0',
+        downloadedFile: 'C:\\x\\pending\\setup.exe',
+      });
+      // Synchronously counted as downloaded, as before (#88).
+      expect(updater.isUpdateInstallInProgress()).toBe(true);
+      expect(reader).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('isAcceptableInstallerVersion', () => {
     it('wants the offered version, newer than the running one', async () => {
       const { isAcceptableInstallerVersion: ok } = await import('./auto-updater.js');
