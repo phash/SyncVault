@@ -259,6 +259,8 @@ export class FileScanner {
       const fullPath = join(dir, name);
 
       if (entry.isDirectory()) {
+        // #32: a folder a `<dir>/**` exclude removes completely is not walked.
+        if (this.excludesWholeDirectory(rootPath, fullPath, options)) continue;
         tasks.push(this.walkDirectory(fullPath, rootPath, options, result, limiter));
       } else if (entry.isFile()) {
         tasks.push(this.processFile(fullPath, rootPath, options, result, limiter));
@@ -312,6 +314,7 @@ export class FileScanner {
       return;
     }
     if (st.isDirectory()) {
+      if (this.excludesWholeDirectory(rootPath, fullPath, options)) return; // #32
       await this.walkDirectory(fullPath, rootPath, options, result, limiter);
       return;
     }
@@ -339,6 +342,15 @@ export class FileScanner {
     limiter: Semaphore,
   ): Promise<void> {
     options.signal?.throwIfAborted();
+    // Build a forward-slash normalised relative path.
+    const relPath = relative(rootPath, filePath).split('\\').join('/');
+
+    // #32: the patterns look at the name only, so they are checked BEFORE the
+    // stat — an excluded file costs no syscall (and no error if unreadable).
+    if (!this.matchesPatterns(relPath, options)) {
+      return;
+    }
+
     let fileStat;
     try {
       fileStat = await limiter.run(() => this.fs.stat(filePath));
@@ -357,12 +369,6 @@ export class FileScanner {
       return;
     }
 
-    // Build a forward-slash normalised relative path.
-    const relPath = relative(rootPath, filePath).split('\\').join('/');
-
-    if (!this.matchesPatterns(relPath, options)) {
-      return;
-    }
     if (!this.matchesSize(fileStat.size, options)) {
       // ENG-2: remembered, so the diff leaves this path alone on BOTH sides.
       result.filteredPaths.push(relPath);
@@ -468,6 +474,28 @@ export class FileScanner {
     }
 
     return true;
+  }
+
+  /**
+   * #32: true when an exclude pattern of the form `<dir-pattern>/**` (not
+   * negated) matches this folder. Every file below it then matches that
+   * exclude, so the folder is not walked at all — no readdir, no stat, and no
+   * scan error for a subfolder the user excluded (`$RECYCLE.BIN/**` on a
+   * drive root). Only this form prunes: a bare name (`node_modules`,
+   * matchBase) or a file pattern (`skip/*.log`) is still applied per file, so
+   * {@link matchesPatterns} keeps its exact meaning.
+   */
+  private excludesWholeDirectory(rootPath: string, dirPath: string, options: ScanOptions): boolean {
+    const excludes = options.excludePatterns;
+    if (!excludes || excludes.length === 0) return false;
+    const dirRel = relative(rootPath, dirPath).split('\\').join('/');
+    return excludes.some(
+      (pattern) =>
+        !pattern.startsWith('!') &&
+        pattern.endsWith('/**') &&
+        pattern.length > 3 &&
+        minimatch(dirRel, pattern.slice(0, -3), { dot: true }),
+    );
   }
 
   /** Size window [minSize, maxSize]; split from the patterns for ENG-2. */
