@@ -20,6 +20,9 @@ const DE = {
   'tray.statusIdle': 'Bereit',
   'tray.statusRunning': 'Synchronisiert…',
   'tray.statusError': 'Letzter Lauf mit Problemen – Verlauf in SyncVault ansehen',
+  'tray.statusErrorNamed': 'Probleme bei „{name}“ – Verlauf in SyncVault ansehen',
+  'tray.statusErrorNamedMore':
+    'Probleme bei „{name}“ und {count} weiteren – Verlauf in SyncVault ansehen',
   'tray.quit': 'Beenden',
   'tray.tooltip': 'SyncVault – {status}',
   'serviceError.title': 'SyncVault – Hintergrunddienst-Fehler',
@@ -98,6 +101,9 @@ const EN: StringTable = {
   'tray.statusIdle': 'Idle',
   'tray.statusRunning': 'Syncing…',
   'tray.statusError': 'Last run had problems – see the history in SyncVault',
+  'tray.statusErrorNamed': 'Problems in "{name}" – see the history in SyncVault',
+  'tray.statusErrorNamedMore':
+    'Problems in "{name}" and {count} more – see the history in SyncVault',
   'tray.quit': 'Quit',
   'tray.tooltip': 'SyncVault – {status}',
   'serviceError.title': 'SyncVault – Service error',
@@ -172,6 +178,9 @@ const IT: StringTable = {
   'tray.statusIdle': 'Pronto',
   'tray.statusRunning': 'Sincronizzazione…',
   'tray.statusError': 'Ultima esecuzione con problemi – vedi la cronologia in SyncVault',
+  'tray.statusErrorNamed': 'Problemi in «{name}» – vedi la cronologia in SyncVault',
+  'tray.statusErrorNamedMore':
+    'Problemi in «{name}» e in altri {count} – vedi la cronologia in SyncVault',
   'tray.quit': 'Esci',
   'tray.tooltip': 'SyncVault – {status}',
   'serviceError.title': 'SyncVault – Errore del servizio',
@@ -247,6 +256,9 @@ const FR: StringTable = {
   'tray.statusIdle': 'Prêt',
   'tray.statusRunning': 'Synchronisation…',
   'tray.statusError': 'Dernière exécution avec des problèmes – voir l’historique dans SyncVault',
+  'tray.statusErrorNamed': 'Problèmes dans « {name} » – voir l’historique dans SyncVault',
+  'tray.statusErrorNamedMore':
+    'Problèmes dans « {name} » et {count} autres – voir l’historique dans SyncVault',
   'tray.quit': 'Quitter',
   'tray.tooltip': 'SyncVault – {status}',
   'serviceError.title': 'SyncVault – Erreur du service',
@@ -321,6 +333,9 @@ const ES: StringTable = {
   'tray.statusIdle': 'Listo',
   'tray.statusRunning': 'Sincronizando…',
   'tray.statusError': 'La última ejecución tuvo problemas – mira el historial en SyncVault',
+  'tray.statusErrorNamed': 'Problemas en «{name}» – mira el historial en SyncVault',
+  'tray.statusErrorNamedMore':
+    'Problemas en «{name}» y {count} más – mira el historial en SyncVault',
   'tray.quit': 'Salir',
   'tray.tooltip': 'SyncVault – {status}',
   'serviceError.title': 'SyncVault – Error del servicio',

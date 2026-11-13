@@ -3,6 +3,7 @@ import type { BrowserWindow, MenuItemConstructorOptions, NativeImage } from 'ele
 import path from 'node:path';
 import { mt } from './main-i18n.js';
 import type { MainStringKey } from './main-i18n.js';
+import type { FailedSummary } from './service-manager.js';
 
 export type TrayStatus = 'idle' | 'running' | 'error';
 
@@ -27,15 +28,42 @@ const STATUS_KEY: Record<TrayStatus, MainStringKey> = {
 };
 
 /**
- * APP-29: localized status word ("Bereit", "Idle", …) — or the specific text
- * for a backend problem ("Dienst nicht erreichbar – …").
+ * #165: a job name in the tooltip is cut here. Windows shows at most 127
+ * characters of a tray tooltip; the longest locale's frame plus this stays
+ * below that.
  */
-function statusLabel(status: TrayStatus, detailKey: MainStringKey | null): string {
-  return mt(detailKey ?? STATUS_KEY[status]);
+const MAX_TRAY_NAME = 30;
+
+function shortName(name: string): string {
+  return name.length <= MAX_TRAY_NAME ? name : `${name.slice(0, MAX_TRAY_NAME - 1)}…`;
 }
 
-function getTooltip(status: TrayStatus, detailKey: MainStringKey | null): string {
-  return mt('tray.tooltip', { status: statusLabel(status, detailKey) });
+/**
+ * APP-29: localized status word ("Bereit", "Idle", …) — or the specific text
+ * for a backend problem ("Dienst nicht erreichbar – …"). #165: a red tray
+ * without a backend problem names the job that failed most recently.
+ */
+function statusLabel(
+  status: TrayStatus,
+  detailKey: MainStringKey | null,
+  failed: FailedSummary | null,
+): string {
+  if (detailKey !== null) return mt(detailKey);
+  if (status === 'error' && failed !== null && failed.name !== null && failed.count > 0) {
+    const name = shortName(failed.name);
+    return failed.count === 1
+      ? mt('tray.statusErrorNamed', { name })
+      : mt('tray.statusErrorNamedMore', { name, count: failed.count - 1 });
+  }
+  return mt(STATUS_KEY[status]);
+}
+
+function getTooltip(
+  status: TrayStatus,
+  detailKey: MainStringKey | null,
+  failed: FailedSummary | null,
+): string {
+  return mt('tray.tooltip', { status: statusLabel(status, detailKey, failed) });
 }
 
 /**
@@ -63,6 +91,7 @@ export class TrayManager {
   private tray: Tray | null = null;
   private status: TrayStatus = 'idle';
   private detailKey: MainStringKey | null = null;
+  private failed: FailedSummary | null = null;
   /** #74: the tooltip last shown — equal text and status means nothing to do. */
   private shownTooltip: string | null = null;
   /** #74: each icon is read from disk once, not on every status report. */
@@ -86,7 +115,9 @@ export class TrayManager {
         },
       },
       {
-        label: mt('tray.status', { status: statusLabel(this.status, this.detailKey) }),
+        label: mt('tray.status', {
+          status: statusLabel(this.status, this.detailKey, this.failed),
+        }),
         enabled: false,
       },
       { type: 'separator' },
@@ -115,7 +146,7 @@ export class TrayManager {
 
   create(mainWindow: BrowserWindow): void {
     this.tray = new Tray(this.iconFor(this.status));
-    this.shownTooltip = getTooltip(this.status, this.detailKey);
+    this.shownTooltip = getTooltip(this.status, this.detailKey, this.failed);
     this.tray.setToolTip(this.shownTooltip);
     this.tray.setContextMenu(this.buildMenu(mainWindow));
 
@@ -128,21 +159,23 @@ export class TrayManager {
 
   /**
    * `detailKey` replaces the plain status word in the tooltip and the menu
-   * line (status is icon AND text). Before `create()` the values are kept and
-   * used by it.
+   * line (status is icon AND text). `failed` (#165) names the failed job in
+   * the error text. Before `create()` the values are kept and used by it.
    */
   updateStatus(
     status: TrayStatus,
     mainWindow: BrowserWindow,
     detailKey: MainStringKey | null = null,
+    failed: FailedSummary | null = null,
   ): void {
     // The tooltip carries the detail text and the language: the same status
     // with the same text needs no rebuild (#74). A language change still
     // reaches the tray at the next report.
-    const tooltip = getTooltip(status, detailKey);
+    const tooltip = getTooltip(status, detailKey, failed);
     const unchanged = this.tray !== null && status === this.status && tooltip === this.shownTooltip;
     this.status = status;
     this.detailKey = detailKey;
+    this.failed = failed;
 
     if (!this.tray || unchanged) return;
 

@@ -658,8 +658,8 @@ describe('ServiceManager', () => {
 
     function seed(
       latest: Array<{ jobId: string; status: string }>,
-      jobs: Array<{ id: string; enabled: boolean }> = [],
-      workflows: Array<{ id: string; enabled: boolean }> = [],
+      jobs: Array<{ id: string; enabled: boolean; name?: string }> = [],
+      workflows: Array<{ id: string; enabled: boolean; name?: string }> = [],
     ): void {
       fetchMock.mockImplementation((url: string) => {
         if (url.endsWith('/api/runs/latest')) return Promise.resolve(respond({ data: latest }));
@@ -762,6 +762,46 @@ describe('ServiceManager', () => {
       mockWs.emit('open');
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(activity).toHaveBeenLastCalledWith('error');
+    });
+
+    // Review 2026-11-12 #165: the tray names the job that had problems.
+    it('names the failed job from the connect snapshot (#165)', async () => {
+      seed([{ jobId: 'A', status: 'error' }], [{ id: 'A', enabled: true, name: 'Praxisdaten' }]);
+      mockWs.emit('open');
+      await vi.waitFor(() =>
+        expect(tokenManager.failedSummary()).toEqual({ name: 'Praxisdaten', count: 1 }),
+      );
+    });
+
+    it('asks the service for the name of a job that fails later, newest first (#165)', async () => {
+      seed([], [{ id: 'A', enabled: true, name: 'Praxisdaten' }]);
+      mockWs.emit('open');
+      // The snapshot has landed: it reports the (idle) state once.
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('idle'));
+      const seeded = fetchMock.getMockImplementation();
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        if (url.endsWith('/api/workflows/wf9')) {
+          return Promise.resolve(respond({ data: { id: 'wf9', name: 'Fotos sichern' } }));
+        }
+        return seeded ? seeded(url, init) : Promise.reject(new Error('unexpected'));
+      });
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      expect(tokenManager.failedSummary()).toEqual({ name: 'Praxisdaten', count: 1 });
+      activity.mockClear();
+      send('workflow:finished', { runId: 'w1', workflowId: 'wf9', status: 'error' });
+      await vi.waitFor(() =>
+        expect(tokenManager.failedSummary()).toEqual({ name: 'Fotos sichern', count: 2 }),
+      );
+      // The listener heard of the new name, so the tray can rebuild its text.
+      expect(activity).toHaveBeenLastCalledWith('error');
+    });
+
+    it('a success of the named job drops its name (#165)', async () => {
+      seed([{ jobId: 'A', status: 'error' }], [{ id: 'A', enabled: true, name: 'Praxisdaten' }]);
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(tokenManager.failedSummary().count).toBe(1));
+      send('job:finished', { runId: 'r2', jobId: 'A', status: 'success' });
+      expect(tokenManager.failedSummary()).toEqual({ name: null, count: 0 });
     });
 
     // Review of #82: the snapshot is taken when the socket opens; an end

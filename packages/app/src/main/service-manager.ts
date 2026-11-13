@@ -15,6 +15,16 @@ function asRecord(value: unknown): Record<string, unknown> {
  * The job or Sicherung a run event belongs to. Without one, a shared key —
  * never weaker than the old single flag.
  */
+/**
+ * Review 2026-11-12 #165: what the red tray says — the name of the job or
+ * Sicherung that failed most recently (null while unknown) and how many
+ * owners are failed in all.
+ */
+export interface FailedSummary {
+  name: string | null;
+  count: number;
+}
+
 function ownerOf(fields: Record<string, unknown>): string {
   const owner = fields['jobId'] ?? fields['workflowId'];
   return typeof owner === 'string' ? owner : '*';
@@ -55,6 +65,10 @@ export class ServiceManager {
    * nothing. Rebuilt from the service's run history on every connect.
    */
   private readonly failedOwners = new Set<string>();
+  /** #165: job / Sicherung names by id, from the connect snapshot and lookups. */
+  private readonly ownerNames = new Map<string, string>();
+  /** #165: the token of the open connection, for name lookups. */
+  private connection: { token: string; gen: number } | null = null;
   /**
    * Owners whose end the WebSocket reported while a seed snapshot was in
    * flight: newer than the snapshot, so the snapshot does not touch them.
@@ -65,7 +79,7 @@ export class ServiceManager {
    * rebuilt (icon from disk, tooltip, menu) per report, and a sync sends ~10
    * progress frames a second — report changes only.
    */
-  private lastReported: ActivityStatus | null = null;
+  private lastReported: string | null = null;
 
   constructor(
     baseUrl = SERVICE_BASE_URL,
@@ -94,9 +108,56 @@ export class ServiceManager {
 
   private reportActivity(): void {
     const activity = this.currentActivity();
-    if (activity === this.lastReported) return;
-    this.lastReported = activity;
+    // #165: a new name for the red tray is a change too.
+    const summary = activity === 'error' ? this.failedSummary() : null;
+    const key = summary ? `${activity}|${summary.count}|${summary.name ?? ''}` : activity;
+    if (key === this.lastReported) return;
+    this.lastReported = key;
     this.onActivityChange?.(activity);
+  }
+
+  /**
+   * #165: the owner that failed most recently and has a known name, and the
+   * number of failed owners. Owners are kept in the order they failed.
+   */
+  failedSummary(): FailedSummary {
+    const owners = [...this.failedOwners];
+    for (let i = owners.length - 1; i >= 0; i -= 1) {
+      const name = this.ownerNames.get(owners[i] ?? '');
+      if (name !== undefined) return { name, count: owners.length };
+    }
+    return { name: null, count: owners.length };
+  }
+
+  /** Mark `owner` failed, as the most recent one. */
+  private addFailed(owner: string, kind: 'job' | 'workflow'): void {
+    this.failedOwners.delete(owner);
+    this.failedOwners.add(owner);
+    void this.lookupName(owner, kind);
+  }
+
+  /**
+   * #165: ask the service for the current name of a job / Sicherung that just
+   * failed (it may be new, or renamed since the snapshot). Best effort: no
+   * answer leaves the tray at its general text.
+   */
+  private async lookupName(owner: string, kind: 'job' | 'workflow'): Promise<void> {
+    const connection = this.connection;
+    if (connection === null || connection.gen !== this.generation || owner === '*') return;
+    try {
+      const path = kind === 'job' ? 'jobs' : 'workflows';
+      const response = await fetch(`${this.baseUrl}/api/${path}/${encodeURIComponent(owner)}`, {
+        headers: { Authorization: `Bearer ${connection.token}` },
+      });
+      if (!response.ok) return;
+      const body: unknown = await response.json();
+      const data = asRecord(body && typeof body === 'object' && 'data' in body ? body.data : body);
+      if (connection.gen !== this.generation || typeof data['name'] !== 'string') return;
+      this.ownerNames.set(owner, data['name']);
+      this.reportActivity();
+    } catch {
+      // Unreachable or malformed: keep the general text.
+    }
   }
 
   async checkStatus(): Promise<ServiceStatus> {
@@ -162,6 +223,7 @@ export class ServiceManager {
           return;
         }
         this.clearReconnectTimer();
+        this.connection = { token, gen };
         this.notifyRenderer('service:status-changed', 'running');
         void this.seedFailedOwners(token, gen);
       });
@@ -226,7 +288,7 @@ export class ServiceManager {
           }
           // FUNC-S-59: a non-success finish drives the tray to the error
           // icon. A user cancel is not a failure.
-          this.recordEnd(ownerOf(fields), fields['status']);
+          this.recordEnd(ownerOf(fields), fields['status'], 'job');
           break;
         }
         case 'job:error':
@@ -235,7 +297,7 @@ export class ServiceManager {
             this.endedRuns.add(runId);
           }
           this.seedTouched?.add(ownerOf(fields));
-          this.failedOwners.add(ownerOf(fields));
+          this.addFailed(ownerOf(fields), 'job');
           break;
         case 'job:paused':
           // APP-30: a paused run is no longer copying.
@@ -269,7 +331,7 @@ export class ServiceManager {
           }
           // As for jobs: a user cancel is not a failure, anything else that
           // is not a clean success turns the tray red.
-          this.recordEnd(ownerOf(fields), fields['status']);
+          this.recordEnd(ownerOf(fields), fields['status'], 'workflow');
           break;
         }
         default:
@@ -281,11 +343,11 @@ export class ServiceManager {
     }
   }
 
-  private recordEnd(owner: string, status: unknown): void {
+  private recordEnd(owner: string, status: unknown, kind: 'job' | 'workflow'): void {
     if (status === undefined || status === 'cancelled') return;
     this.seedTouched?.add(owner);
     if (status === 'success') this.failedOwners.delete(owner);
-    else this.failedOwners.add(owner);
+    else this.addFailed(owner, kind);
   }
 
   /**
@@ -326,7 +388,9 @@ export class ServiceManager {
     const enabled = new Set<string>();
     for (const owner of owners) {
       const o = asRecord(owner);
-      if (typeof o['id'] === 'string' && o['enabled'] !== false) enabled.add(o['id']);
+      if (typeof o['id'] !== 'string') continue;
+      if (typeof o['name'] === 'string') this.ownerNames.set(o['id'], o['name']);
+      if (o['enabled'] !== false) enabled.add(o['id']);
     }
     // An owner the WebSocket reported on meanwhile keeps that newer state.
     for (const owner of [...this.failedOwners]) {

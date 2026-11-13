@@ -475,7 +475,10 @@ function refreshTray(): void {
     startFailed: serviceStartFailed,
     unreachableForMs: unreachableGrace.unreachableForMs(),
   });
-  trayManager.updateStatus(status, mainWindow, detailKey);
+  // #165: the red tray names the job that failed, unless a backend problem
+  // (detailKey) is what it reports.
+  const failed = status === 'error' && detailKey === null ? serviceManager.failedSummary() : null;
+  trayManager.updateStatus(status, mainWindow, detailKey, failed);
 }
 
 onServiceLinkStateChange((state) => {

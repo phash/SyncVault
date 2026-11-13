@@ -274,6 +274,53 @@ describe('TrayManager', () => {
     );
   });
 
+  // Review 2026-11-12 #165: the red tray now says which job had problems.
+  it('names the failed job, and how many more, in the error tooltip (#165)', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+
+    manager.updateStatus('error', mockWindow as never, null, { name: 'Praxisdaten', count: 1 });
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Problems in "Praxisdaten" – see the history in SyncVault',
+    );
+
+    manager.updateStatus('error', mockWindow as never, null, { name: 'Praxisdaten', count: 3 });
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Problems in "Praxisdaten" and 2 more – see the history in SyncVault',
+    );
+  });
+
+  it('cuts a long job name so the tooltip stays within the Windows limit (#165)', async () => {
+    setMainLocaleProvider(() => 'de');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+    manager.updateStatus('error', mockWindow as never, null, { name: 'x'.repeat(200), count: 12 });
+    const tooltip = String(mockTrayMethods.setToolTip.mock.calls.at(-1)?.[0]);
+    expect(tooltip.length).toBeLessThanOrEqual(127);
+    expect(tooltip).toContain('…');
+    expect(tooltip).toContain('11');
+  });
+
+  it('a backend problem text wins over the job name, and no name keeps the old text', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+    manager.updateStatus('error', mockWindow as never, 'tray.statusStartFailed', {
+      name: 'Praxisdaten',
+      count: 1,
+    });
+    expect(String(mockTrayMethods.setToolTip.mock.calls.at(-1)?.[0])).not.toContain('Praxisdaten');
+    manager.updateStatus('error', mockWindow as never, null, { name: null, count: 2 });
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Last run had problems – see the history in SyncVault',
+    );
+  });
+
   // Review 2026-11-12 #74: the same status again must not rebuild the tray
   // (it came ~10 times a second during a sync).
   it('updateStatus with an unchanged status touches nothing', async () => {
