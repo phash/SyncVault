@@ -651,7 +651,10 @@ async function importBackupFolder(source: string, root: string): Promise<string 
   }
   if (!(await isPlainFile(path.join(canonical, BACKUP_DB_FILE)))) return null;
   await mkdir(root, { recursive: true });
-  const dest = path.join(root, `imported-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  // `imported-YYYYMMDD-HHMMSS`: the shape of the snapshots SyncVault writes,
+  // so the list's "Löschen" (#151) accepts the copy like any other.
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const dest = path.join(root, `imported-${stamp}`);
   try {
     // Not recursive: an existing folder of that name is an error, not a merge.
     await mkdir(dest);

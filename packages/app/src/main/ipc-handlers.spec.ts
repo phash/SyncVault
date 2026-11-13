@@ -1222,7 +1222,8 @@ describe('registerIpcHandlers', () => {
         const result = await (await getHandler('backup:restore'))(undefined, exported);
         expect(result).toEqual({ success: true });
         expect(path.dirname(seen)).toBe(await realpath(backupsRoot));
-        expect(path.basename(seen)).toMatch(/^imported-/);
+        // The shape core's own snapshots have, so it can be deleted from the list.
+        expect(path.basename(seen)).toMatch(/^imported-\d{8}-\d{6}$/);
         const { readdir } = await import('node:fs/promises');
         expect((await readdir(seen)).sort()).toEqual(['manifest.json', 'syncvault.db']);
         expect((await readdir(exported)).sort()).toEqual([
