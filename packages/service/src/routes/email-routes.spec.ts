@@ -503,5 +503,19 @@ describe('Email Routes', () => {
       expect(body.data.success).toBe(false);
       expect(body.data.code).toBe('ETIMEDOUT');
     });
+
+    // The strict per-route limit (RATE_LIMIT_TEST_CONNECTION_MAX, 5/min): each
+    // call opens a real SMTP connection. Without the route override it falls
+    // back to the global 100/min. Moved here when test-ftp was removed.
+    it('answers 429 after the per-route limit of 5 requests a minute', async () => {
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        const res = await app.inject({ method: 'POST', url: '/api/settings/test-email' });
+        statuses.push(res.statusCode);
+      }
+
+      expect(statuses.slice(0, 5)).toEqual([200, 200, 200, 200, 200]);
+      expect(statuses[5]).toBe(429);
+    });
   });
 });
