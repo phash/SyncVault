@@ -80,7 +80,11 @@ const BUDGETS = [
   // restore questions, the Help sections for Undo/Updates/service, plus
   // their German texts (1251 -> 1309 keys). All on pages in the entry.
   // 131.59 KB.
-  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 132 },
+  // 132 -> 133 — the same review's a11y/i18n fixes: singular forms for
+  // every counted German text (_one/_other), the titlebar's maximized
+  // state, one term each for Freigabe/Sicherung/Abgleichen, and the
+  // locale-aware size formatter (1309 -> 1324 keys). 132.04 KB.
+  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 133 },
 
   // Lazy locale chunks — one per non-default language, loaded only when the
   // user actually selects that language. German is NOT here: it is bundled
