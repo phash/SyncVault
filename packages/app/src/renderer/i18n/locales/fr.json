@@ -1256,7 +1256,12 @@
     "customKeyInvalid": "Échec de la connexion",
     "customKeyStored": "Clé API enregistrée",
     "pullStatusFailed": "Impossible d’interroger la progression du téléchargement. Réessayez plus tard.",
-    "keyRequiredAgain": "Le point de terminaison a changé — saisissez à nouveau la clé API. La clé enregistrée n’est jamais envoyée à une nouvelle adresse."
+    "keyRequiredAgain": "Le point de terminaison a changé — saisissez à nouveau la clé API. La clé enregistrée n’est jamais envoyée à une nouvelle adresse.",
+    "customUrlHint": "Uniquement des adresses https sur Internet. Pour un modèle sur ce PC, choisissez « Local (Ollama) ».",
+    "urlInsecure": "L'adresse ne commence pas par https://. Seules les adresses chiffrées sur Internet sont autorisées – pour un modèle sur ce PC, choisissez « Local (Ollama) ».",
+    "urlPrivate": "L'adresse désigne ce PC ou le réseau local. Seules les adresses sur Internet sont autorisées – pour un modèle sur ce PC, choisissez « Local (Ollama) ».",
+    "urlDnsFailed": "Le nom du serveur est introuvable. Vérifiez l'adresse et la connexion Internet.",
+    "urlInvalid": "Ce n'est pas une adresse valide. Exemple : https://api.example.com/v1"
   },
   "wizard": {
     "title": "Nouveau workflow",

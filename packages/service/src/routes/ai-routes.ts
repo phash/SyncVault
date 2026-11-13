@@ -20,7 +20,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
 import { createDecipheriv, scryptSync } from 'crypto';
 import { z } from 'zod';
-import { createConsoleLogger, type StructuredLogger } from '@syncvault/core';
+import { createConsoleLogger, SyncVaultError, type StructuredLogger } from '@syncvault/core';
 import { validateLicenseKey } from '../services/license-service.js';
 import { LlamaCppLlmService } from '../services/llm-service.js';
 import {
@@ -121,6 +121,17 @@ type AiSettingsBodyType = z.infer<typeof AiSettingsBody>;
 
 const SETTINGS_LICENSE_KEY = 'ai_license_key';
 const SETTINGS_MODEL_PATH = 'ai_model_path';
+/**
+ * The 400 body for a provider URL `assertSafeExternalUrl` refused. The code
+ * (INSECURE_PROTOCOL, PRIVATE_ADDRESS_BLOCKED, DNS_RESOLUTION_FAILED,
+ * INVALID_URL) lets the app say why in the user's language (review
+ * 2026-11-12 #200).
+ */
+function urlRefusal(err: unknown, fallback: string): { error: string; code?: string } {
+  const error = err instanceof Error ? err.message : fallback;
+  return err instanceof SyncVaultError ? { error, code: err.code } : { error };
+}
+
 const SETTINGS_AI_BACKEND = 'ai_backend';
 const SETTINGS_OLLAMA_MODEL = 'ai_ollama_model';
 
@@ -758,8 +769,7 @@ export default function aiRoutes(app: FastifyInstance): void {
           const safe = await assertSafeExternalUrl(cfg.customUrl);
           customDispatcher = createPinnedDispatcher(safe);
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Invalid custom URL';
-          return reply.status(400).send({ error: message });
+          return reply.status(400).send(urlRefusal(err, 'Invalid custom URL'));
         }
       }
 
@@ -812,8 +822,7 @@ export default function aiRoutes(app: FastifyInstance): void {
           const safe = await assertSafeExternalUrl(baseUrl);
           customDispatcher = createPinnedDispatcher(safe);
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Invalid URL';
-          return reply.status(400).send({ error: message });
+          return reply.status(400).send(urlRefusal(err, 'Invalid URL'));
         }
       }
 
@@ -896,6 +905,20 @@ export default function aiRoutes(app: FastifyInstance): void {
         }
       }
 
+      // SSRF: validate at write time, not just at chat/test time. Persisting
+      // an unchecked URL lets an attacker store a private-IP / metadata
+      // endpoint (e.g. 169.254.169.254) that a later code path could dial.
+      // Empty string is the "clear it" signal and is allowed through.
+      // Checked before anything is written (review 2026-11-12 #200: the
+      // backend used to be stored as 'custom' before a refused URL).
+      if (body.customUrl !== undefined && body.customUrl !== '') {
+        try {
+          await assertSafeExternalUrl(body.customUrl);
+        } catch (err) {
+          return reply.status(400).send(urlRefusal(err, 'Invalid custom URL'));
+        }
+      }
+
       if (body.backend) repos.settings.set(SETTINGS_AI_BACKEND, body.backend);
       if (body.ollamaModel) repos.settings.set(SETTINGS_OLLAMA_MODEL, body.ollamaModel);
 
@@ -924,19 +947,6 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (body.geminiModel) repos.settings.set(SETTINGS_GEMINI_MODEL, body.geminiModel);
 
       if (body.customUrl !== undefined) {
-        // SSRF: validate at write time, not just at chat/test time. Persisting
-        // an unchecked URL lets an attacker store a private-IP / metadata
-        // endpoint (e.g. 169.254.169.254) that a later code path could dial.
-        // Empty string is the "clear it" signal and is allowed through.
-        if (body.customUrl !== '') {
-          try {
-            await assertSafeExternalUrl(body.customUrl);
-          } catch (err) {
-            return reply
-              .status(400)
-              .send({ error: err instanceof Error ? err.message : 'Invalid custom URL' });
-          }
-        }
         repos.settings.set(SETTINGS_CUSTOM_URL, body.customUrl);
       }
       if (body.customKey !== undefined) {

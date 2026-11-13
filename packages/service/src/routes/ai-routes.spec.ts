@@ -333,6 +333,22 @@ describe('AI Routes', () => {
       expect(app.repos.settings.get('ai_custom_url') ?? '').not.toContain('169.254.169.254');
     });
 
+    // Review 2026-11-12 #200: the refusal names its reason as a code the
+    // app can translate, and a refused save writes nothing — the backend
+    // used to be stored as 'custom' before the URL was checked.
+    it('refuses an http:// customUrl with code INSECURE_PROTOCOL and stores nothing', async () => {
+      app.repos.settings.set('ai_backend', 'ollama');
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { backend: 'custom', customUrl: 'http://localhost:8080/v1', customModel: 'm' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code?: string }>().code).toBe('INSECURE_PROTOCOL');
+      expect(app.repos.settings.get('ai_backend')).toBe('ollama');
+      expect(app.repos.settings.get('ai_custom_model') ?? '').toBe('');
+    });
+
     it('allows clearing customUrl with an empty string (no validation)', async () => {
       const res = await app.inject({
         method: 'PATCH',
@@ -700,6 +716,26 @@ describe('AI Routes', () => {
       });
       expect(res.statusCode).toBe(400);
       expect(res.json<{ error: string }>().error).toMatch(/https/i);
+    });
+
+    // Review 2026-11-12 #200: the code travels with the refusal.
+    it('POST /api/ai/provider/test: names the refusal with a code', async () => {
+      const insecure = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'custom', baseUrl: 'http://localhost:8080/v1' },
+      });
+      expect(insecure.statusCode).toBe(400);
+      expect(insecure.json<{ code?: string }>().code).toBe('INSECURE_PROTOCOL');
+
+      mockDnsLookup.mockResolvedValueOnce(lookupResult('127.0.0.1'));
+      const priv = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'custom', baseUrl: 'https://127.0.0.1/v1' },
+      });
+      expect(priv.statusCode).toBe(400);
+      expect(priv.json<{ code?: string }>().code).toBe('PRIVATE_ADDRESS_BLOCKED');
     });
 
     // 3. https resolving to 10.x → 400 ───────────────────────────────────

@@ -1077,6 +1077,93 @@ describe('SettingsPage', () => {
     });
   });
 
+  // Review 2026-11-12 #76: the sticky bar saves only general, service and
+  // notifications — on the tabs that save on their own it reported "saved"
+  // for changes it never made, and the AI card's own button said nothing.
+  describe('save bar only where it saves (#76)', () => {
+    const customStatus = (url: string): unknown =>
+      url.includes('/api/ai/ollama/status')
+        ? { backend: 'custom', running: false, models: [], customUrl: '', customKeySet: false }
+        : {};
+
+    it('is absent on the AI, folder and pipeline tabs, present on General', async () => {
+      stubRoutes((url) => customStatus(url));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      expect(document.querySelector('.sv-save-bar')).not.toBeNull();
+      for (const tab of [/KI/i, /Ordner & Zugriff/i, /Pipeline/i]) {
+        fireEvent.click(screen.getByRole('tab', { name: tab }));
+        expect(document.querySelector('.sv-save-bar')).toBeNull();
+      }
+      fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+      expect(screen.getAllByRole('button', { name: 'Speichern' })).toHaveLength(1);
+    });
+
+    it('the AI card says when its settings were saved', async () => {
+      const fetchMock = stubRoutes((url) => customStatus(url));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      expect(await screen.findByTestId('ai-save-ok')).toHaveTextContent(
+        'Einstellungen gespeichert.',
+      );
+      expect(callsTo(fetchMock, '/api/ai/settings', 'PATCH')).toHaveLength(1);
+      fireEvent.change(screen.getByLabelText(/Modell/i), { target: { value: 'm2' } });
+      expect(screen.queryByTestId('ai-save-ok')).not.toBeInTheDocument();
+    });
+  });
+
+  // Review 2026-11-12 #200: the custom endpoint accepts only public https
+  // addresses; the field suggested a localhost URL and a refusal said only
+  // "Verbindung fehlgeschlagen".
+  describe('custom AI endpoint says what it accepts (#200)', () => {
+    const refusal = (code: string) => ({
+      ok: false,
+      status: 400,
+      text: () => Promise.resolve(JSON.stringify({ error: 'x', code })),
+    });
+
+    it('suggests a public https address and names the rule', async () => {
+      stubRoutes((url) =>
+        url.includes('/api/ai/ollama/status')
+          ? { backend: 'custom', running: false, models: [], customUrl: '' }
+          : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+      const input = document.getElementById('custom-url') as HTMLInputElement;
+      const suggested = new URL(input.placeholder);
+      expect(suggested.protocol).toBe('https:');
+      expect(suggested.hostname).not.toMatch(/localhost|^127\.|^10\.|^192\.168\./);
+      expect(screen.getByText(/Nur https-Adressen/)).toBeInTheDocument();
+    });
+
+    it('a refused test and a refused save name the reason', async () => {
+      stubRoutes((url, init) => {
+        if (url.includes('/api/ai/ollama/status')) {
+          return { backend: 'custom', running: false, models: [], customUrl: '' };
+        }
+        if (url.includes('/api/ai/provider/test')) return refusal('INSECURE_PROTOCOL');
+        if (url.includes('/api/ai/settings') && init?.method === 'PATCH') {
+          return refusal('PRIVATE_ADDRESS_BLOCKED');
+        }
+        return {};
+      });
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+      fireEvent.change(document.getElementById('custom-url')!, {
+        target: { value: 'http://localhost:8080/v1' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Verbindung testen/i }));
+      expect(await screen.findByText(/beginnt nicht mit https/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      expect(await screen.findByTestId('ai-save-error')).toHaveTextContent(/eigene Netz/i);
+    });
+  });
+
   describe('theme (APP-17)', () => {
     afterEach(() => {
       document.documentElement.removeAttribute('data-theme');

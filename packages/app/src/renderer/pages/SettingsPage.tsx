@@ -35,6 +35,36 @@ type SettingsSection =
   | 'backup'
   | 'about';
 type Theme = 'light' | 'dark' | 'system';
+
+/**
+ * Tabs whose fields the sticky save bar writes. The others save on their own
+ * (AI card, folder access, pipeline toggles) or have nothing to save — the bar
+ * there reported "saved" for changes it never made (review 2026-11-12 #76).
+ */
+const SAVE_BAR_SECTIONS: ReadonlySet<SettingsSection> = new Set([
+  'general',
+  'service',
+  'notifications',
+]);
+
+/**
+ * Why the service refused a custom AI endpoint (`assertSafeExternalUrl`
+ * codes) → the text that says so (review 2026-11-12 #200).
+ */
+const AI_URL_REFUSAL_KEYS: Readonly<Record<string, string>> = {
+  INSECURE_PROTOCOL: 'ai.urlInsecure',
+  PRIVATE_ADDRESS_BLOCKED: 'ai.urlPrivate',
+  DNS_RESOLUTION_FAILED: 'ai.urlDnsFailed',
+  INVALID_URL: 'ai.urlInvalid',
+};
+
+/** The i18n key for a refused custom endpoint, if `err` is one. */
+function aiUrlRefusalKey(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return AI_URL_REFUSAL_KEYS[err.code];
+  }
+  return undefined;
+}
 type ServiceStatus = 'running' | 'stopped' | 'error' | 'unknown';
 
 /** APP-13: Ollama pull progress poll — the global API limit is 100/min. */
@@ -129,6 +159,8 @@ export function SettingsPage(): React.JSX.Element {
   /** SECRET_REQUIRED → focus the secret the user has to type again. */
   const [focusRequest, setFocusRequest] = useState<{ id: string; n: number } | null>(null);
   const [aiSaveError, setAiSaveError] = useState<string | null>(null);
+  /** The AI card's own "saved" line; cleared by the next edit (#76). */
+  const [aiSaved, setAiSaved] = useState(false);
 
   // AI settings
   type AiBackend = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
@@ -175,6 +207,8 @@ export function SettingsPage(): React.JSX.Element {
   const [customKeySet, setCustomKeySet] = useState(false);
   const [customTesting, setCustomTesting] = useState(false);
   const [customValid, setCustomValid] = useState<boolean | null>(null);
+  /** i18n key of the reason the service refused the custom URL (#200). */
+  const [customUrlRefusal, setCustomUrlRefusal] = useState<string | null>(null);
 
   // Backup state
   const [backups, setBackups] = useState<BackupListItem[]>([]);
@@ -271,6 +305,25 @@ export function SettingsPage(): React.JSX.Element {
   useEffect(() => {
     if (focusRequest) document.getElementById(focusRequest.id)?.focus();
   }, [focusRequest]);
+
+  // #76: a "saved" line is about the values it saved — any edit ends it.
+  useEffect(() => {
+    setAiSaved(false);
+  }, [
+    aiBackend,
+    ollamaModel,
+    anthropicKey,
+    anthropicModel,
+    openaiKey,
+    openaiModel,
+    mistralKey,
+    mistralModel,
+    geminiKey,
+    geminiModel,
+    customUrl,
+    customKey,
+    customModel,
+  ]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -555,6 +608,7 @@ export function SettingsPage(): React.JSX.Element {
   const handleSaveAiSettings = async (): Promise<void> => {
     setAiSaving(true);
     setAiSaveError(null);
+    setAiSaved(false);
     try {
       await api.updateAiSettings({
         backend: aiBackend,
@@ -571,12 +625,17 @@ export function SettingsPage(): React.JSX.Element {
         ...(customKey ? { customKey } : {}),
         customModel,
       });
+      setAiSaved(true);
     } catch (err) {
       // A changed endpoint with a stored key must get the key again — the
       // service refuses to send the old key to a new URL (SECRET_REQUIRED).
+      const refusal = aiUrlRefusalKey(err);
       if (isSecretRequired(err)) {
         setAiSaveError(t('ai.keyRequiredAgain'));
         setFocusRequest((prev) => ({ id: 'custom-key', n: (prev?.n ?? 0) + 1 }));
+      } else if (refusal) {
+        setAiSaveError(t(refusal));
+        setFocusRequest((prev) => ({ id: 'custom-url', n: (prev?.n ?? 0) + 1 }));
       } else {
         setAiSaveError(t('settings.saveError'));
       }
@@ -617,6 +676,7 @@ export function SettingsPage(): React.JSX.Element {
       if (provider === 'custom' && !customUrl.trim()) return;
       setTesting(true);
       setValid(null);
+      if (provider === 'custom') setCustomUrlRefusal(null);
       try {
         const result = await api.testProvider({
           provider,
@@ -625,8 +685,9 @@ export function SettingsPage(): React.JSX.Element {
           model: model || undefined,
         });
         setValid(result.valid);
-      } catch {
+      } catch (err) {
         setValid(false);
+        if (provider === 'custom') setCustomUrlRefusal(aiUrlRefusalKey(err) ?? null);
       } finally {
         setTesting(false);
       }
@@ -1466,9 +1527,17 @@ export function SettingsPage(): React.JSX.Element {
                     type="url"
                     className="sv-input"
                     value={customUrl}
-                    onChange={(e) => setCustomUrl(e.target.value)}
-                    placeholder="http://localhost:8080/v1"
+                    onChange={(e) => {
+                      setCustomUrl(e.target.value);
+                      setCustomValid(null);
+                      setCustomUrlRefusal(null);
+                    }}
+                    placeholder="https://api.example.com/v1"
+                    aria-describedby="custom-url-hint"
                   />
+                  <p id="custom-url-hint" className="sv-help-text">
+                    {t('ai.customUrlHint')}
+                  </p>
                 </div>
                 <div className="sv-form-group">
                   <label htmlFor="custom-key" className="sv-label">
@@ -1517,7 +1586,7 @@ export function SettingsPage(): React.JSX.Element {
                   )}
                   {customValid === false && (
                     <p className="sv-help-text" style={{ color: 'var(--sv-status-error)' }}>
-                      ✗ {t('ai.customKeyInvalid')}
+                      ✗ {customUrlRefusal ? t(customUrlRefusal) : t('ai.customKeyInvalid')}
                     </p>
                   )}
                 </div>
@@ -1546,6 +1615,16 @@ export function SettingsPage(): React.JSX.Element {
               >
                 {aiSaving ? t('common.saving') : t('common.save')}
               </button>
+              {aiSaved && (
+                <p
+                  className="sv-status-message sv-status-message--success"
+                  role="status"
+                  data-testid="ai-save-ok"
+                >
+                  <span aria-hidden="true">✓ </span>
+                  {t('settings.saved')}
+                </p>
+              )}
               {aiSaveError && (
                 <p
                   className="sv-status-message sv-status-message--error"
@@ -1751,7 +1830,7 @@ export function SettingsPage(): React.JSX.Element {
       </Tabs>
 
       {/* ── Save bar ─────────────────────────────────────────── */}
-      {activeSection !== 'about' && activeSection !== 'backup' && (
+      {SAVE_BAR_SECTIONS.has(activeSection) && (
         <div className="sv-save-bar">
           {saveMessage && (
             <span

@@ -1256,7 +1256,12 @@
     "customKeyInvalid": "Connessione non riuscita",
     "customKeyStored": "API key memorizzata",
     "pullStatusFailed": "Impossibile verificare l’avanzamento del download. Riprovare più tardi.",
-    "keyRequiredAgain": "L’endpoint è cambiato: inserire di nuovo la chiave API. La chiave memorizzata non viene mai inviata a un nuovo indirizzo."
+    "keyRequiredAgain": "L’endpoint è cambiato: inserire di nuovo la chiave API. La chiave memorizzata non viene mai inviata a un nuovo indirizzo.",
+    "customUrlHint": "Solo indirizzi https su Internet. Per un modello su questo PC scegliere “Locale (Ollama)”.",
+    "urlInsecure": "L'indirizzo non inizia con https://. Sono ammessi solo indirizzi cifrati su Internet – per un modello su questo PC scegliere “Locale (Ollama)”.",
+    "urlPrivate": "L'indirizzo punta a questo PC o alla rete locale. Sono ammessi solo indirizzi su Internet – per un modello su questo PC scegliere “Locale (Ollama)”.",
+    "urlDnsFailed": "Il nome del server non è stato trovato. Controllare l'indirizzo e la connessione a Internet.",
+    "urlInvalid": "Questo non è un indirizzo valido. Esempio: https://api.example.com/v1"
   },
   "wizard": {
     "title": "Nuovo workflow",

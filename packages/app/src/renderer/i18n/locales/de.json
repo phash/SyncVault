@@ -1256,7 +1256,12 @@
     "customKeyInvalid": "Verbindung fehlgeschlagen",
     "customKeyStored": "API-Schlüssel gespeichert",
     "pullStatusFailed": "Der Download-Fortschritt konnte nicht abgefragt werden. Bitte später erneut versuchen.",
-    "keyRequiredAgain": "Der Endpunkt hat sich geändert — bitte den API-Schlüssel erneut eingeben. Der gespeicherte Schlüssel wird nicht an eine neue Adresse gesendet."
+    "keyRequiredAgain": "Der Endpunkt hat sich geändert — bitte den API-Schlüssel erneut eingeben. Der gespeicherte Schlüssel wird nicht an eine neue Adresse gesendet.",
+    "customUrlHint": "Nur https-Adressen im Internet. Für ein Modell auf diesem PC „Lokal (Ollama)“ wählen.",
+    "urlInsecure": "Die Adresse beginnt nicht mit https://. Erlaubt sind nur verschlüsselte Adressen im Internet – für ein Modell auf diesem PC „Lokal (Ollama)“ wählen.",
+    "urlPrivate": "Die Adresse zeigt auf diesen PC oder ins eigene Netz. Erlaubt sind nur Adressen im Internet – für ein Modell auf diesem PC „Lokal (Ollama)“ wählen.",
+    "urlDnsFailed": "Der Servername wurde nicht gefunden. Bitte die Adresse prüfen und die Internetverbindung.",
+    "urlInvalid": "Das ist keine gültige Adresse. Beispiel: https://api.example.com/v1"
   },
   "wizard": {
     "title": "Neuer Workflow",

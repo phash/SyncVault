@@ -1256,7 +1256,12 @@
     "customKeyInvalid": "Error de conexión",
     "customKeyStored": "Clave API almacenada",
     "pullStatusFailed": "No se pudo consultar el progreso de la descarga. Inténtelo más tarde.",
-    "keyRequiredAgain": "El endpoint ha cambiado: vuelva a introducir la clave de API. La clave guardada nunca se envía a una dirección nueva."
+    "keyRequiredAgain": "El endpoint ha cambiado: vuelva a introducir la clave de API. La clave guardada nunca se envía a una dirección nueva.",
+    "customUrlHint": "Solo direcciones https en Internet. Para un modelo en este PC, elija «Local (Ollama)».",
+    "urlInsecure": "La dirección no empieza por https://. Solo se permiten direcciones cifradas en Internet; para un modelo en este PC, elija «Local (Ollama)».",
+    "urlPrivate": "La dirección apunta a este PC o a la red local. Solo se permiten direcciones en Internet; para un modelo en este PC, elija «Local (Ollama)».",
+    "urlDnsFailed": "No se encontró el nombre del servidor. Compruebe la dirección y la conexión a Internet.",
+    "urlInvalid": "No es una dirección válida. Ejemplo: https://api.example.com/v1"
   },
   "wizard": {
     "title": "Nuevo flujo de trabajo",

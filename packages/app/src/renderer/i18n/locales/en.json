@@ -1256,7 +1256,12 @@
     "customKeyInvalid": "Connection failed",
     "customKeyStored": "API key stored",
     "pullStatusFailed": "The download progress could not be queried. Please try again later.",
-    "keyRequiredAgain": "The endpoint changed — please enter the API key again. The stored key is never sent to a new address."
+    "keyRequiredAgain": "The endpoint changed — please enter the API key again. The stored key is never sent to a new address.",
+    "customUrlHint": "Only https addresses on the internet. For a model on this PC, choose “Local (Ollama)”.",
+    "urlInsecure": "The address does not start with https://. Only encrypted addresses on the internet are allowed – for a model on this PC, choose “Local (Ollama)”.",
+    "urlPrivate": "The address points to this PC or to the local network. Only addresses on the internet are allowed – for a model on this PC, choose “Local (Ollama)”.",
+    "urlDnsFailed": "The server name was not found. Please check the address and the internet connection.",
+    "urlInvalid": "This is not a valid address. Example: https://api.example.com/v1"
   },
   "wizard": {
     "title": "New Workflow",
