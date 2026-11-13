@@ -1368,6 +1368,24 @@ describe('build/installer.nsh service-mode update', () => {
       expect(ok).toMatch(/DetailPrint "[^"]*\$R0/);
     });
 
+    // Follow-up of #115: the snapshot is not in $R0 itself but two levels
+    // down (<label>\uninstall-<ver>-<stamp>), and the folder is admin-only —
+    // "the syncvault.db file from this folder" failed when followed literally.
+    it('names the real subfolder and the administrator step, in German and English', () => {
+      const body = macroBody('customUnInstall');
+      const after = body.slice(backupCall(body));
+      const ok = after.slice(after.indexOf('${If} $0 == 0'), after.indexOf('${ElseIf} $0 == 4'));
+      const box = /MessageBox MB_OK\|MB_ICONINFORMATION "([^\n]*)" \/SD IDOK/.exec(ok)?.[1] ?? '';
+      expect(box).not.toMatch(/syncvault\.db (aus diesem Ordner|file from this folder)/);
+      expect(box.match(/uninstall-<Version>-<Zeit>|uninstall-<version>-<time>/g)).toHaveLength(2);
+      expect(box).toMatch(/als Administrator/);
+      expect(box).toMatch(/as an administrator/);
+      expect(box.match(/syncvault restore <(Ordner|folder)>/g)).toHaveLength(2);
+      expect(box).toMatch(/--service/);
+      // NSIS_MAX_STRLEN is 1024 in a stock build: the box must fit with two paths.
+      expect(box.length).toBeLessThan(900);
+    });
+
     it('keeps the data when the backup failed unless the user confirms the purge', () => {
       expect(macroBody('customUnInstall')).toMatch(/StrCpy \$SvUninstallBackup "failed"/);
       const purge = macroBody('customUnInstallSection');
