@@ -1149,12 +1149,7 @@
     "title": "Prochaines tâches planifiées",
     "in": "dans {{time}}",
     "estimatedDuration": "~{{duration}}",
-    "noEstimate": "Aucune estimation",
-    "durationSeconds": "{{seconds}} s",
-    "durationMinutes": "{{minutes}} min",
-    "durationMinutesSeconds": "{{minutes}} min {{seconds}} s",
-    "durationHours": "{{hours}} h",
-    "durationHoursMinutes": "{{hours}} h {{minutes}} min"
+    "noEstimate": "Aucune estimation"
   },
   "help": {
     "title": "Manuel de l’utilisateur",

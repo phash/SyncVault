@@ -1149,12 +1149,7 @@
     "title": "Próximos trabajos programados",
     "in": "en {{time}}",
     "estimatedDuration": "~{{duration}}",
-    "noEstimate": "Sin estimación",
-    "durationSeconds": "{{seconds}} s",
-    "durationMinutes": "{{minutes}} min",
-    "durationMinutesSeconds": "{{minutes}} min {{seconds}} s",
-    "durationHours": "{{hours}} h",
-    "durationHoursMinutes": "{{hours}} h {{minutes}} min"
+    "noEstimate": "Sin estimación"
   },
   "help": {
     "title": "Manual de usuario",

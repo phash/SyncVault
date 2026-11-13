@@ -293,8 +293,10 @@ describe('WorkflowLiveStatus — transfer speed (card B)', () => {
       />,
     );
     expect(container.textContent).toMatch(
-      /liveCard\.phaseDone\(liveCard\.phase\.pack\|08:12\|.* MB\/s\)/,
+      /liveCard\.phaseDone\(liveCard\.phase\.pack\|8 min 12 s\|.* MB\/s\)/,
     );
+    // Review 2026-11-12 #137: a clock-style "08:12" read as "finished at 8:12".
+    expect(container.textContent).not.toContain('08:12');
   });
 
   it('the curve plots no frozen speed while a file is in flight', () => {

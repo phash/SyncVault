@@ -1149,12 +1149,7 @@
     "title": "Prossimi job pianificati",
     "in": "tra {{time}}",
     "estimatedDuration": "~{{duration}}",
-    "noEstimate": "Nessuna stima",
-    "durationSeconds": "{{seconds}} sec",
-    "durationMinutes": "{{minutes}} min",
-    "durationMinutesSeconds": "{{minutes}} min {{seconds}} sec",
-    "durationHours": "{{hours}} h",
-    "durationHoursMinutes": "{{hours}} h {{minutes}} min"
+    "noEstimate": "Nessuna stima"
   },
   "help": {
     "title": "Manuale utente",

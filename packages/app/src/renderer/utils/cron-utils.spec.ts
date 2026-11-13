@@ -9,7 +9,8 @@ import {
   formatEstimatedDuration,
 } from './cron-utils.js';
 import type { ScheduleConfig } from './cron-utils.js';
-import type { Run } from '@syncvault/core';
+import { RunStatus, type Run } from '@syncvault/core';
+import { formatRunDuration } from './format.js';
 
 // ---------------------------------------------------------------------------
 // parseCron
@@ -360,12 +361,16 @@ describe('getNextCronDate', () => {
 // ---------------------------------------------------------------------------
 
 describe('getMedianDuration', () => {
-  function makeRun(startedAt: number, finishedAt: number | null): Run {
+  function makeRun(
+    startedAt: number,
+    finishedAt: number | null,
+    status: Run['status'] = RunStatus.Success,
+  ): Run {
     return {
       id: `run-${startedAt}`,
       jobId: 'j1',
       kind: 'job',
-      status: 'success' as Run['status'],
+      status,
       startedAt,
       finishedAt,
       filesScanned: 0,
@@ -414,6 +419,36 @@ describe('getMedianDuration', () => {
     const result = getMedianDuration(runs);
     expect(result).toBe(7500);
   });
+
+  // Review 2026-11-12 #131: a failed night (NAS off) ends in 100 ms and must
+  // not pull a 2 h estimate down to "~0 s".
+  it('ignores failed runs when newer ones failed fast', () => {
+    const runs: Run[] = [];
+    for (let i = 0; i < 3; i++) runs.push(makeRun(i * 10, i * 10 + 7_200_000));
+    for (let i = 0; i < 7; i++) {
+      runs.push(makeRun(10_000_000 + i, 10_000_000 + i + 100, RunStatus.Error));
+    }
+    expect(getMedianDuration(runs)).toBe(7_200_000);
+  });
+
+  it('returns null when only failed, cancelled or skipped runs exist', () => {
+    const runs = [
+      makeRun(0, 100, RunStatus.Error),
+      makeRun(1, 101, RunStatus.Cancelled),
+      makeRun(2, 102, RunStatus.Skipped),
+    ];
+    expect(getMedianDuration(runs)).toBeNull();
+  });
+
+  it('counts a run that ended with warnings', () => {
+    expect(getMedianDuration([makeRun(0, 5000, RunStatus.Warning)])).toBe(5000);
+  });
+
+  it('filters before taking the newest 10 runs', () => {
+    const runs: Run[] = [makeRun(0, 3000), makeRun(1, 5001)];
+    for (let i = 0; i < 12; i++) runs.push(makeRun(1000 + i, 1100 + i, RunStatus.Error));
+    expect(getMedianDuration(runs)).toBe(4000);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -421,31 +456,18 @@ describe('getMedianDuration', () => {
 // ---------------------------------------------------------------------------
 
 describe('formatEstimatedDuration', () => {
-  const t = ((key: string, opts?: Record<string, unknown>) => {
-    if (key === 'nextJobs.durationSeconds') return `${String(opts?.seconds)} Sek`;
-    if (key === 'nextJobs.durationMinutes') return `${String(opts?.minutes)} Min`;
-    if (key === 'nextJobs.durationMinutesSeconds')
-      return `${String(opts?.minutes)} Min ${String(opts?.seconds)} Sek`;
-    if (key === 'nextJobs.durationHours') return `${String(opts?.hours)} Std`;
-    if (key === 'nextJobs.durationHoursMinutes')
-      return `${String(opts?.hours)} Std ${String(opts?.minutes)} Min`;
-    return key;
-  }) as unknown as import('i18next').TFunction;
-
-  it('formats seconds only', () => {
-    expect(formatEstimatedDuration(45000, t)).toBe('45 Sek');
-  });
-  it('formats minutes only', () => {
-    expect(formatEstimatedDuration(180000, t)).toBe('3 Min');
-  });
-  it('formats minutes and seconds', () => {
-    expect(formatEstimatedDuration(135000, t)).toBe('2 Min 15 Sek');
-  });
-  it('formats hours only', () => {
-    expect(formatEstimatedDuration(7200000, t)).toBe('2 Std');
-  });
-  it('formats hours and minutes', () => {
-    expect(formatEstimatedDuration(5400000, t)).toBe('1 Std 30 Min');
+  // Review 2026-11-12 #137: one duration format across the app — the same
+  // words as the job card, the run history and the CSV.
+  it.each([
+    [45000, '45 s'],
+    [180000, '3 min'],
+    [135000, '2 min 15 s'],
+    [723000, '12 min 3 s'],
+    [7200000, '2 h'],
+    [3912000, '1 h 5 min'],
+  ])('formats %i ms like formatRunDuration (%s)', (ms, text) => {
+    expect(formatEstimatedDuration(ms)).toBe(text);
+    expect(formatEstimatedDuration(ms)).toBe(formatRunDuration(ms));
   });
 });
 

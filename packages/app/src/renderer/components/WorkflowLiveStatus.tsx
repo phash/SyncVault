@@ -6,7 +6,7 @@
 //   Letzte Aktivität vor 1 s
 //   ~~~~ speed curve ~~~~  Jetzt 48.2 MB/s · Ø 41.7 MB/s
 //   Kopieren aufs Ziel · 18.6 GB von 30.0 GB
-//   Packen: fertig in 08:12, Ø 61.0 MB/s
+//   Packen: fertig nach 8 min 12 s, Ø 61.0 MB/s
 //
 // The bar is determinate from the step's percent (7-Zip), else from files x
 // of y, else a calm indeterminate sweep (transform only, never blinking). The
@@ -22,7 +22,7 @@ import { formatPhaseSummary } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import type { FinishedPhase, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 import { useSpeedHistory } from '../hooks/useSpeedHistory.js';
-import { formatBytes } from '../utils/format.js';
+import { formatBytes, formatRunDuration } from '../utils/format.js';
 import { QUIET_AFTER_MS, curveSpeed, deriveWorkflowLive, useNow } from '../utils/live-transfer.js';
 import { isSevenZipStep, stepLabel } from '../utils/step-label.js';
 import { SpeedCurve } from './SpeedCurve.js';
@@ -62,7 +62,8 @@ function phaseDoneText(t: TFunction, phase: FinishedPhase): string {
   const { bytesPerSecond } = formatPhaseSummary(phase.bytes, phase.durationMs);
   return t('liveCard.phaseDone', {
     phase: t(`liveCard.phase.${phase.phase}`),
-    duration: formatElapsed(phase.durationMs),
+    // A duration, not a clock reading (Review 2026-11-12 #137).
+    duration: formatRunDuration(phase.durationMs),
     speed: bytesPerSecond === null ? '—' : `${formatBytes(bytesPerSecond)}/s`,
   });
 }

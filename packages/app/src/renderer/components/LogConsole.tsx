@@ -142,7 +142,7 @@ export function LogConsole({
       const text = stats
         ? t('dashboard.jobFinished', {
             name,
-            duration: formatEstimatedDuration(stats.durationMs, t),
+            duration: formatEstimatedDuration(stats.durationMs),
             count: stats.files,
           })
         : t('dashboard.jobFinishedShort', { name });

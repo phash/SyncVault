@@ -1149,12 +1149,7 @@
     "title": "Next Scheduled Jobs",
     "in": "in {{time}}",
     "estimatedDuration": "~{{duration}}",
-    "noEstimate": "No estimate",
-    "durationSeconds": "{{seconds}} sec",
-    "durationMinutes": "{{minutes}} min",
-    "durationMinutesSeconds": "{{minutes}} min {{seconds}} sec",
-    "durationHours": "{{hours}} h",
-    "durationHoursMinutes": "{{hours}} h {{minutes}} min"
+    "noEstimate": "No estimate"
   },
   "help": {
     "title": "User Manual",

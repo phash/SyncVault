@@ -1149,12 +1149,7 @@
     "title": "Nächste geplante Jobs",
     "in": "in {{time}}",
     "estimatedDuration": "~{{duration}}",
-    "noEstimate": "Keine Schätzung",
-    "durationSeconds": "{{seconds}} Sek",
-    "durationMinutes": "{{minutes}} Min",
-    "durationMinutesSeconds": "{{minutes}} Min {{seconds}} Sek",
-    "durationHours": "{{hours}} Std",
-    "durationHoursMinutes": "{{hours}} Std {{minutes}} Min"
+    "noEstimate": "Keine Schätzung"
   },
   "help": {
     "title": "Benutzerhandbuch",

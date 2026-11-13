@@ -829,7 +829,7 @@ export function DashboardPage(): React.JSX.Element {
               const durationStr =
                 entry.medianDuration !== null
                   ? t('nextJobs.estimatedDuration', {
-                      duration: formatEstimatedDuration(entry.medianDuration, t),
+                      duration: formatEstimatedDuration(entry.medianDuration),
                     })
                   : t('nextJobs.noEstimate');
 

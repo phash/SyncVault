@@ -6,7 +6,8 @@
 // ---------------------------------------------------------------------------
 
 import type { TFunction } from 'i18next';
-import type { Run } from '@syncvault/core';
+import { RunStatus, type Run } from '@syncvault/core';
+import { formatRunDuration } from './format.js';
 import { CronExpressionParser } from 'cron-parser';
 
 // ---------------------------------------------------------------------------
@@ -271,13 +272,21 @@ export function getNextCronDate(cron: string, from?: Date): Date | null {
 // ---------------------------------------------------------------------------
 
 /**
- * Calculate the median duration (in ms) from the last 10 completed runs.
- * Returns `null` if no runs have a finishedAt timestamp.
+ * Calculate the median duration (in ms) of the last 10 successful runs
+ * (status Success or Warning, with a finishedAt). Failed, cancelled and
+ * skipped runs end early and say nothing about how long the job takes; they
+ * are filtered out BEFORE taking the newest 10, so a series of failed nights
+ * does not hide the last good runs (Review 2026-11-12 #131).
+ * Returns `null` if no such run exists.
  */
 export function getMedianDuration(runs: Run[]): number | null {
-  const sorted = [...runs].sort((a, b) => b.startedAt - a.startedAt).slice(0, 10);
-  const durations = sorted
-    .filter((r): r is Run & { finishedAt: number } => r.finishedAt !== null)
+  const durations = runs
+    .filter(
+      (r): r is Run & { finishedAt: number } =>
+        r.finishedAt !== null && (r.status === RunStatus.Success || r.status === RunStatus.Warning),
+    )
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .slice(0, 10)
     .map((r) => r.finishedAt - r.startedAt)
     .sort((a, b) => a - b);
 
@@ -294,17 +303,10 @@ export function getMedianDuration(runs: Run[]): number | null {
 // ---------------------------------------------------------------------------
 
 /**
- * Format a duration in ms into a human-readable string using i18n.
+ * Format an estimated duration. It uses the same words as every other
+ * duration in the app (job card, run history, CSV): `formatRunDuration`
+ * (Review 2026-11-12 #137).
  */
-export function formatEstimatedDuration(ms: number, t: TFunction): string {
-  const totalSeconds = Math.round(ms / 1000);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-
-  if (hours > 0 && minutes > 0) return t('nextJobs.durationHoursMinutes', { hours, minutes });
-  if (hours > 0) return t('nextJobs.durationHours', { hours });
-  if (minutes > 0 && seconds > 0) return t('nextJobs.durationMinutesSeconds', { minutes, seconds });
-  if (minutes > 0) return t('nextJobs.durationMinutes', { minutes });
-  return t('nextJobs.durationSeconds', { seconds });
+export function formatEstimatedDuration(ms: number): string {
+  return formatRunDuration(ms);
 }
