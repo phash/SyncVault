@@ -20,7 +20,10 @@ import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import { ConfigBackupService, sha256File } from '@syncvault/core';
 import type { BackupManifest, BackupResult, Database, StructuredLogger } from '@syncvault/core';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { SENSITIVE_KEYS } from './settings-keys.js';
+import { scrubSnapshotSync, type ScrubJob, type ScrubReply } from './scrubbed-backup-worker.js';
 
 /** What the manifest tells a reader about the credentials that are missing. */
 export const SECRETS_NOTE =
@@ -46,31 +49,58 @@ const JOB_CREDENTIAL_SCRUBS: readonly string[] = ['source', 'destination'].flatM
 export const PRE_UPDATE_BACKUP_KEEP = 3;
 
 /**
- * Remove every sensitive settings row (and legacy job credentials, #117)
- * from a snapshot copy and rewrite the file so the old pages are gone too.
- *
- * `DELETE` alone leaves the values readable in the freelist; `VACUUM`
- * rebuilds the file from live rows only. `journal_mode = DELETE` first, so
- * the copy is one self-contained file with no `-wal` beside it to carry the
- * old pages along.
+ * The scrub (sensitive settings rows, legacy job credentials, VACUUM) in a
+ * worker thread (review 2026-11-12 #167), so the VACUUM of a large copy no
+ * longer freezes the app's main thread or the service's event loop.
+ * Resolves with the worker's thread id. A worker that cannot even start
+ * (its module or the native SQLite binding not loadable there) falls back to
+ * the same scrub inline — slower, never less scrubbed. A scrub that failed
+ * in the worker rejects.
  */
-async function scrubSnapshot(dbFile: string): Promise<void> {
-  const { default: Sqlite } = await import('better-sqlite3');
-  const db = new Sqlite(dbFile);
-  try {
-    db.pragma('journal_mode = DELETE');
-    const del = db.prepare('DELETE FROM settings WHERE key = ?');
-    const hasJobs =
-      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'`).get() !==
-      undefined;
-    db.transaction(() => {
-      for (const key of SENSITIVE_KEYS) del.run(key);
-      if (hasJobs) for (const sql of JOB_CREDENTIAL_SCRUBS) db.exec(sql);
-    })();
-    db.exec('VACUUM');
-  } finally {
-    db.close();
-  }
+export function scrubSnapshotOffThread(dbFile: string): Promise<{ threadId: number }> {
+  const job: ScrubJob = {
+    kind: 'syncvault-scrub',
+    dbFile,
+    keys: [...SENSITIVE_KEYS],
+    jobSql: JOB_CREDENTIAL_SCRUBS,
+  };
+  const inline = (): { threadId: number } => {
+    scrubSnapshotSync(job);
+    return { threadId: 0 };
+  };
+  // Beside this module, with its own extension: dist/*.js when built, src/*.ts
+  // under the specs (Node strips the types).
+  const self = fileURLToPath(import.meta.url);
+  const workerFile = path.join(path.dirname(self), `scrubbed-backup-worker${path.extname(self)}`);
+  return new Promise((resolve, reject) => {
+    let worker: Worker;
+    try {
+      worker = new Worker(workerFile, { workerData: job });
+    } catch {
+      resolve(inline());
+      return;
+    }
+    let answered = false;
+    worker.once('message', (reply: ScrubReply) => {
+      answered = true;
+      if (reply.ok) resolve({ threadId: reply.threadId });
+      else reject(new Error(`Scrubbing the snapshot failed: ${reply.message}`));
+    });
+    worker.once('error', () => {
+      if (answered) return;
+      answered = true;
+      try {
+        resolve(inline());
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    worker.once('exit', (code) => {
+      if (answered) return;
+      answered = true;
+      reject(new Error(`The snapshot scrub ended without an answer (exit ${code})`));
+    });
+  });
 }
 
 /** Move a directory, falling back to copy + remove across volumes. */
@@ -98,6 +128,8 @@ export interface ScrubbedBackupOptions {
    * the snapshot into (the route re-validates it there, A-1).
    */
   afterMkdir?: (destDir: string) => string;
+  /** The scrub of the staged copy; a seam for tests (default: in a worker, #167). */
+  scrub?: (dbFile: string) => Promise<unknown>;
 }
 
 /** A config snapshot with every sensitive setting removed (SEC-14). */
@@ -114,7 +146,7 @@ export async function createScrubbedBackup(opts: ScrubbedBackupOptions): Promise
     });
 
     const stagedDb = path.join(staged.backupDir, staged.manifest.dbFileName);
-    await scrubSnapshot(stagedDb);
+    await (opts.scrub ?? scrubSnapshotOffThread)(stagedDb);
     // #193: streamed — never the whole database in memory.
     const scrubbed = await sha256File(stagedDb);
     const manifest: BackupManifest & { secretsNote: string } = {

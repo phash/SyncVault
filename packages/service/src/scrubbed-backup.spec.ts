@@ -3,7 +3,7 @@
 // one, and pruning is per kind.
 // ---------------------------------------------------------------------------
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -13,7 +13,12 @@ import {
   createDatabase,
   sha256File,
 } from '@syncvault/core';
-import { createPreUpdateBackup, PRE_UPDATE_BACKUP_KEEP } from './scrubbed-backup.js';
+import {
+  createPreUpdateBackup,
+  createScrubbedBackup,
+  PRE_UPDATE_BACKUP_KEEP,
+  scrubSnapshotOffThread,
+} from './scrubbed-backup.js';
 import { SENSITIVE_KEYS } from './settings-keys.js';
 
 const logger = createConsoleLogger('scrubbed-backup-spec');
@@ -165,5 +170,65 @@ describe('createPreUpdateBackup', () => {
     expect(PRE_UPDATE_BACKUP_KEEP).toBe(3);
     expect(left.filter((e) => e.manifest?.reason === 'pre-update')).toHaveLength(3);
     expect(left.filter((e) => e.manifest?.reason === 'manual')).toHaveLength(8);
+  });
+});
+
+// Review 2026-11-12 #167: the VACUUM of a snapshot ran on the Electron main
+// thread in embedded mode — the window froze ("Keine Rückmeldung") and live
+// progress stopped for the whole scrub. It runs in a worker thread now.
+describe('scrubSnapshotOffThread (#167)', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'svault-scrub-worker-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('scrubs and vacuums the copy in a worker thread', async () => {
+    const file = join(dir, 'copy.db');
+    const db = createDatabase(file);
+    const set = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+    set.run('auth_token', 'TOKEN-IN-WORKER-0001');
+    set.run('smtp_host', 'smtp.example.com');
+    db.close();
+
+    const result = await scrubSnapshotOffThread(file);
+
+    expect(result.threadId).toBeGreaterThan(0);
+    expect(readFileSync(file).includes(Buffer.from('TOKEN-IN-WORKER-0001'))).toBe(false);
+    const copy = new Database(file, { readonly: true });
+    try {
+      expect(copy.prepare(`SELECT value FROM settings WHERE key = 'smtp_host'`).get()).toEqual({
+        value: 'smtp.example.com',
+      });
+    } finally {
+      copy.close();
+    }
+  });
+
+  it('rejects for a file that is no database, and createScrubbedBackup leaves no staging', async () => {
+    const bad = join(dir, 'bad.db');
+    writeFileSync(bad, 'not a database at all, just text that is long enough to matter');
+    await expect(scrubSnapshotOffThread(bad)).rejects.toThrow();
+
+    const dataDir = mkdtempSync(join(dir, 'data-'));
+    const live = createDatabase(join(dataDir, 'syncvault.db'));
+    try {
+      await expect(
+        createScrubbedBackup({
+          db: live,
+          dataDir,
+          destDir: join(dataDir, 'out'),
+          reason: 'manual',
+          appVersion: '0.10.8',
+          logger,
+          scrub: () => Promise.reject(new Error('scrub failed')),
+        }),
+      ).rejects.toThrow('scrub failed');
+    } finally {
+      live.close();
+    }
+    expect(readdirSync(dataDir).filter((n) => n.startsWith('.backup-staging-'))).toEqual([]);
   });
 });
