@@ -458,9 +458,7 @@ export function registerIpcHandlers(
   // share or a relative path is never touched (no network logon is tried).
   ipcMainHandle('fs:existsForUser', async (_event, folder: unknown): Promise<boolean> => {
     if (typeof folder !== 'string' || folder.length === 0 || folder.length > 4096) return false;
-    if (folder.startsWith('\\\\') || folder.startsWith('//') || !path.isAbsolute(folder)) {
-      return false;
-    }
+    if (!isDriveLetterFolder(folder)) return false;
     try {
       return (await stat(folder)).isDirectory();
     } catch {
@@ -509,6 +507,29 @@ export function registerIpcHandlers(
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+}
+
+/**
+ * Review 2026-11-12 #119: true only for a plain absolute folder path the
+ * user's own process may stat without touching the network. On Windows that
+ * is `X:\…` and nothing else: a prefix test let `\/host/share` (a UNC path
+ * once the separators are normalised), device paths (`\\?\`, `\??\`,
+ * GLOBALROOT) and alternate data streams through, and `stat()` then opened an
+ * SMB session as the user.
+ */
+export function isDriveLetterFolder(
+  folder: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') {
+    return !folder.startsWith('//') && !folder.startsWith('\\') && path.isAbsolute(folder);
+  }
+  const raw = folder.replace(/\//g, '\\');
+  if (!/^[A-Za-z]:\\/.test(raw)) return false;
+  if (raw.slice(2).includes(':')) return false;
+  if (/\\globalroot(\\|$)/i.test(raw)) return false;
+  const resolved = path.win32.resolve(raw);
+  return /^[A-Za-z]:\\/.test(resolved) && !resolved.startsWith('\\\\');
 }
 
 /**

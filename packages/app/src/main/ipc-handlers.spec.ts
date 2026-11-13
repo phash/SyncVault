@@ -598,6 +598,35 @@ describe('registerIpcHandlers', () => {
       expect(await existsForUser('//nas/share')).toBe(false);
       expect(await existsForUser(42)).toBe(false);
     });
+    // Review 2026-11-12 #119: mixed separators, device and stream forms
+    // passed the old prefix test on Windows and stat() opened an SMB session.
+    it.each([
+      '\\/attacker.example/x',
+      '/\\attacker.example\\x',
+      '\\\\?\\UNC\\h\\s',
+      '\\??\\UNC\\h\\s',
+      '/\\.\\pipe\\x',
+      'C:\\x::$DATA',
+      'C:\\GLOBALROOT\\x',
+      'C:relative',
+      '\\x',
+    ])('on Windows, %s is no folder of a drive letter', async (input) => {
+      const { isDriveLetterFolder } = await import('./ipc-handlers.js');
+      expect(isDriveLetterFolder(input, 'win32')).toBe(false);
+    });
+
+    it('on Windows, a drive-letter folder (also with forward slashes) passes', async () => {
+      const { isDriveLetterFolder } = await import('./ipc-handlers.js');
+      expect(isDriveLetterFolder('M:\\Sicherung', 'win32')).toBe(true);
+      expect(isDriveLetterFolder('m:/Sicherung/2026', 'win32')).toBe(true);
+    });
+
+    it('elsewhere, only an absolute path passes', async () => {
+      const { isDriveLetterFolder } = await import('./ipc-handlers.js');
+      expect(isDriveLetterFolder('/home/u/x', 'linux')).toBe(true);
+      expect(isDriveLetterFolder('//nas/share', 'linux')).toBe(false);
+      expect(isDriveLetterFolder('rel/x', 'linux')).toBe(false);
+    });
   });
 
   it('app:version returns the application version', async () => {
