@@ -834,6 +834,92 @@ describe('createBackup — unpacked', () => {
     expect(result.size).toBe(6);
   });
 
+  // Review 2026-11-12 #8: the run folder used to be written under its REAL
+  // name from the first file on. A reboot, a power loss or a killed service
+  // mid-run left a dated folder holding a subset of the files — looking
+  // exactly like a complete backup in Explorer, with no ledger row, never
+  // swept. It is now built as `<name>.tmp` (owner-marked) and renamed when
+  // every file is in.
+  describe('built under a .tmp name and renamed when complete (#8)', () => {
+    const target = (): string => path.join(dest, 'meinesicherung_20260905');
+
+    it('holds no folder under the real name while files are still being copied', async () => {
+      const seen: Array<{ final: boolean; marker: boolean }> = [];
+      await createBackup(inputs(), options(), {
+        ...ctx,
+        onFile: (_p, index) => {
+          if (index === 1) {
+            seen.push({
+              final: fs.existsSync(target()),
+              marker: fs.existsSync(path.join(`${target()}.tmp`, STAGING_MARKER_NAME)),
+            });
+          }
+        },
+      });
+      expect(seen).toEqual([{ final: false, marker: true }]);
+    });
+
+    it('ends with every file under the real name, no marker and no .tmp', async () => {
+      const result = await createBackup(inputs(), options(), ctx);
+
+      expect(result.path).toBe(target());
+      expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905']);
+      expect(fs.readdirSync(result.path).sort()).toEqual(['a', 'b']);
+      expect(fs.readFileSync(path.join(result.path, 'a', 'sub', 'one.txt'), 'utf8')).toBe('one');
+      expect(fs.readFileSync(path.join(result.path, 'b', 'two.txt'), 'utf8')).toBe('two');
+      expect(result.size).toBe(6);
+    });
+
+    it('a killed run leaves only a marked .tmp, which the sweep reports and never deletes as a tree', async () => {
+      // What a run killed after its first file leaves behind, copied out
+      // under another day's name while this run is in flight.
+      const leftover = path.join(dest, 'meinesicherung_20260904.tmp');
+      await createBackup(inputs(), options(), {
+        ...ctx,
+        onFile: (_p, index) => {
+          if (index === 1) fs.cpSync(`${target()}.tmp`, leftover, { recursive: true });
+        },
+      });
+      expect(fs.existsSync(path.join(leftover, STAGING_MARKER_NAME))).toBe(true);
+      expect(fs.existsSync(path.join(dest, 'meinesicherung_20260904'))).toBe(false);
+
+      const warnings: string[] = [];
+      await sweepOrphanTempArtifacts(dest, 'meinesicherung_', {
+        onWarning: (p) => warnings.push(p),
+      });
+      // B-2 unchanged: loud every run, named as staging, content kept.
+      expect(warnings).toEqual([leftover]);
+      expect(fs.readFileSync(path.join(leftover, 'a', 'sub', 'one.txt'), 'utf8')).toBe('one');
+    });
+
+    it('refuses a folder that took the real name mid-run, and leaves it alone', async () => {
+      await expect(
+        createBackup(inputs(), options(), {
+          ...ctx,
+          onFile: (_p, index) => {
+            if (index === 1) fs.mkdirSync(target());
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
+
+      // The stranger's (empty) folder is untouched, our .tmp is gone.
+      expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905']);
+      expect(fs.readdirSync(target())).toEqual([]);
+    });
+
+    it('a concurrent sweep with the same prefix leaves the in-flight .tmp alone', async () => {
+      let sweep: Promise<unknown> = Promise.resolve();
+      const result = await createBackup(inputs(), options(), {
+        ...ctx,
+        onFile: (_p, index) => {
+          if (index === 1) sweep = sweepOrphanTempArtifacts(dest, 'meinesicherung_');
+        },
+      });
+      await sweep;
+      expect(fs.readFileSync(path.join(result.path, 'b', 'two.txt'), 'utf8')).toBe('two');
+    });
+  });
+
   it('appends _2 for a second run on the same day', async () => {
     const first = await createBackup(inputs(), options(), ctx);
     const second = await createBackup(inputs(), options(), ctx);
@@ -864,7 +950,8 @@ describe('createBackup — unpacked', () => {
       existsInLedger: () => false,
       onFile: (_p, index) => {
         if (index === 0) {
-          sawFolder = fs.existsSync(target);
+          // #8: the folder being written is `<target>.tmp`.
+          sawFolder = fs.existsSync(`${target}.tmp`);
           fs.rmSync(path.join(src, 'b', 'two.txt'));
         }
       },
@@ -873,6 +960,7 @@ describe('createBackup — unpacked', () => {
     await expect(createBackup(inputs(), options(), vanishing)).rejects.toThrow();
     expect(sawFolder).toBe(true);
     expect(fs.existsSync(target)).toBe(false);
+    expect(fs.readdirSync(dest)).toEqual([]);
   });
 
   // ── W2-13: a cleanup that itself fails must not leave a fake backup ──────
@@ -894,10 +982,10 @@ describe('createBackup — unpacked', () => {
     };
   }
 
-  it('parks the folder as .tmp when it cannot be removed, so it cannot pass for a backup', async () => {
+  it('leaves the folder as a marked .tmp when it cannot be removed, so it cannot pass for a backup', async () => {
     const target = path.join(dest, 'meinesicherung_20260905');
-    // The folder is locked, so removing it fails under either name — which
-    // is why the rename is what saves this case.
+    // The folder is locked, so removing it fails. Since #8 it never carried
+    // the real name in the first place.
     const realRm = fsp.rm.bind(fsp);
     vi.spyOn(fsp, 'rm').mockImplementation(async (p, opts) => {
       if (String(p).startsWith(target)) {
@@ -910,12 +998,15 @@ describe('createBackup — unpacked', () => {
 
     // Nothing under the artifact's own name…
     expect(fs.existsSync(target)).toBe(false);
-    // …and what is left is unmistakably staging, which the next run's
-    // `sweepOrphanTempArtifacts` collects.
+    // …and what is left is unmistakably staging, marked as ours, which the
+    // next run's `sweepOrphanTempArtifacts` reports.
     expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.tmp']);
+    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905.tmp', STAGING_MARKER_NAME))).toBe(
+      true,
+    );
   });
 
-  it('fails loudly and names the path when the partial folder cannot even be renamed', async () => {
+  it('fails loudly and names the path when the partial folder cannot be removed', async () => {
     const target = path.join(dest, 'meinesicherung_20260905');
     vi.spyOn(fsp, 'rm').mockRejectedValue(
       Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }),

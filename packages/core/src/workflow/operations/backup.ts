@@ -507,15 +507,16 @@ export class BackupWriteFailedError extends SyncVaultError {
 }
 
 /**
- * Thrown when a failed backup's half-written folder could neither be removed
- * NOR renamed out of the way.
+ * Thrown when a failed backup's incomplete or unverified artifact could not be
+ * removed.
  *
- * A run folder carries the artifact's REAL name — nothing about it says
- * "partial" the way a `.tmp` does. Left there it is a folder that looks like
- * last night's backup, holds an arbitrary subset of the files, and has no
- * ledger row, so the tool will never list it, count it or clean it up. The
- * user is the only one who can, which is why this names the path and says
- * plainly that it is not a backup.
+ * A packed archive published under its real name and then found wrong
+ * (`unpublish`) looks like last night's backup and has no ledger row, so the
+ * tool will never list it, count it or clean it up. A run folder's leftover
+ * is named `<target>.tmp` since review 2026-11-12 #8, but the sweep never
+ * deletes a tree there (B-2). Either way the user is the only one who can
+ * remove it, which is why this names the path and says plainly that it is not
+ * a backup.
  */
 export class BackupPartialLeftBehindError extends SyncVaultError {
   constructor(target: string, cause: unknown, removeError: unknown) {
@@ -1590,7 +1591,20 @@ async function makeStagingDir(anchor: string): Promise<string> {
 }
 
 /**
- * Folder path: build the whole tree, remove it entirely if anything fails.
+ * Folder path: build the whole tree under `<target>.tmp`, rename it to
+ * `target` once every file is in, remove the `.tmp` if anything fails.
+ *
+ * Review 2026-11-12 #8: the tree used to be written under the artifact's REAL
+ * name from the first file on. A run killed mid-way (reboot, power loss, the
+ * service stopped after its deadline) never reached the cleanup and left a
+ * dated folder holding a subset of the files: in Explorer it looked exactly
+ * like a complete backup, it had no ledger row, and nothing ever swept it.
+ * Now a leftover is named `.tmp` and carries the owner marker, so
+ * `sweepOrphanTempArtifacts` reports it (`BACKUP_STAGING_LEFTOVER`) on every
+ * run — B-2 still never deletes a tree in the destination.
+ *
+ * Every file is flushed before it takes its name (`copyFileTo` stages and
+ * `datasync`s), so the rename publishes bytes that are on the device.
  *
  * ABORT GRANULARITY: here the signal really is honoured per file — the loop
  * checks it before every copy, so cancelling a 10 000-file run folder stops
@@ -1603,12 +1617,26 @@ async function writeRunFolder(
   ctx: BackupIoContext,
   total: number,
 ): Promise<number> {
-  // Non-recursive on purpose: `resolveArtifactName` already proved the name is
-  // free, so an EEXIST here means something appeared in between and we must
-  // NOT write into it. It also stays outside the try — the cleanup below must
-  // never be able to delete a folder this run did not create.
-  await fsp.mkdir(target);
+  const stagingDir = stagingPathFor(target);
+  // Non-recursive on purpose: `resolveArtifactName` proved both `target` and
+  // `<target>.tmp` free, so an EEXIST here means something appeared in
+  // between and we must NOT write into it. It also stays outside the try —
+  // the cleanup below must never be able to delete a folder this run did not
+  // create.
   try {
+    await fsp.mkdir(stagingDir);
+  } catch (err) {
+    if (err instanceof Error && 'code' in err && err.code === 'EEXIST') {
+      throw new BackupTargetExistsError(stagingDir);
+    }
+    throw err;
+  }
+  // CORE-12: live BEFORE anything can see it, so a concurrent job's sweep in
+  // the same destination leaves it alone.
+  liveArtifactStaging.add(stagingDir);
+  try {
+    // The marker is what lets a later sweep prove a leftover is ours.
+    await writeOwnerMarker(stagingDir, 'artifact-staging');
     let index = 0;
     let copied = 0;
     for (const [name] of groups) {
@@ -1621,7 +1649,7 @@ async function writeRunFolder(
           // One copy per file, not per group: a group-sized call aborts on its
           // first bad file and would take the rest of the group with it.
           // Per-file keeps the error tolerance the spec requires. The run
-          // folder is brand new, so COPYFILE_EXCL can only fire on a genuine
+          // folder is brand new, so an existing name can only be a genuine
           // bug — which is exactly when it should fire loudly.
           //
           // L8: the destination comes from the SAME plan the archive writers
@@ -1629,7 +1657,7 @@ async function writeRunFolder(
           // escape guard and no de-duplication, so the unpacked format was
           // the one place where neither M2's containment nor L7's collision
           // handling applied.
-          await copyFileTo(file, path.join(target, name, ...entry.entryName.split('/')));
+          await copyFileTo(file, path.join(stagingDir, name, ...entry.entryName.split('/')));
           copied += 1;
         } catch (err) {
           // NOT tolerated — this is the whole point of BackupWriteFailedError.
@@ -1648,49 +1676,66 @@ async function writeRunFolder(
     // means the grouping produced no files at all. Refuse it for the same
     // reason — an empty artifact would occupy a retention slot.
     if (copied === 0) throw new BackupEmptyError(path.dirname(target));
+    throwIfAborted(ctx.signal);
+    await publishRunFolder(stagingDir, target);
     return copied;
   } catch (err) {
-    // Unlike the packed path, a failing cleanup here is NOT swallowed. A
-    // leftover run folder carries the artifact's real name — nothing about it
-    // says "partial" the way a `.tmp` does — and it has no ledger row, so
-    // nothing in the product will ever list it, count it or remove it.
-    await discardFailedRunFolder(target, err);
+    await discardFailedRunFolder(stagingDir, err);
+    throw err;
+  } finally {
+    liveArtifactStaging.delete(stagingDir);
+  }
+}
+
+/**
+ * Give the finished `<target>.tmp` its real name.
+ *
+ * The marker goes first: it belongs to staging, not to the backup. `rename`
+ * of a directory replaces an EMPTY directory at the destination on POSIX
+ * (Windows refuses), so the name is checked right before; a folder that
+ * appeared there is refused (`BACKUP_TARGET_EXISTS`), never written into.
+ * The remaining window can at most replace an empty folder created in the
+ * same instant — no data in it to lose.
+ */
+async function publishRunFolder(stagingDir: string, target: string): Promise<void> {
+  await fsp.unlink(path.join(stagingDir, STAGING_MARKER_NAME));
+  let taken = true;
+  try {
+    await fsp.lstat(target);
+  } catch (err) {
+    if (!(err instanceof Error && 'code' in err && err.code === 'ENOENT')) throw err;
+    taken = false;
+  }
+  if (taken) throw new BackupTargetExistsError(target);
+  try {
+    await fsp.rename(stagingDir, target);
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? err.code : undefined;
+    if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM') {
+      // Only a taken name is "exists" — anything else is the real error.
+      if (await fileExists(target)) throw new BackupTargetExistsError(target);
+    }
     throw err;
   }
 }
 
 /**
- * Remove the half-written run folder at `target`, or at minimum stop it
- * carrying the artifact's real name.
+ * Remove this run's failed `<target>.tmp`. Recursive, because this run
+ * created it a moment ago (non-recursive `mkdir`) and nobody else writes
+ * into it — the folder under the real name is never touched from here.
  *
- * Three outcomes, in descending order of goodness:
- *   1. removed — the ordinary case;
- *   2. renamed to `<target>.tmp` — the name no longer reads as a finished
- *      backup, and `sweepOrphanTempArtifacts` collects it on the next run;
- *   3. neither worked — throws `BackupPartialLeftBehindError`, which names
- *      the path and says it is not a backup. Louder than the original error,
- *      deliberately: the run has failed either way, and the thing the user
- *      has to act on is the folder still sitting in their backup destination.
+ * When even that fails, the folder stays under its `.tmp` name with the
+ * owner marker (re-written if the failure came after the publish step took
+ * it), so it can never pass for a backup and the next runs' sweep reports
+ * it. The run fails naming the path (`BACKUP_PARTIAL_LEFT_BEHIND`): B-2
+ * never deletes a tree in the destination, so the user has to.
  */
-async function discardFailedRunFolder(target: string, cause: unknown): Promise<void> {
+async function discardFailedRunFolder(stagingDir: string, cause: unknown): Promise<void> {
   try {
-    await fsp.rm(target, { recursive: true, force: true });
-    return;
+    await fsp.rm(stagingDir, { recursive: true, force: true });
   } catch (removeError) {
-    try {
-      // `.tmp` is the suffix the sweep looks for, and the name still carries
-      // the job's prefix, so the sweep's scoping still applies.
-      await fsp.rename(target, `${target}.tmp`);
-    } catch {
-      throw new BackupPartialLeftBehindError(target, cause, removeError);
-    }
-    // CORE-12: the sweep only removes directories that carry our marker, so
-    // the parked folder gets one — otherwise it would be indistinguishable
-    // from a stranger's folder and stay forever. Best effort: if even this
-    // write fails, the folder costs disk, never a wrong delete.
-    await writeOwnerMarker(`${target}.tmp`, 'artifact-staging').catch(() => undefined);
-    // Best effort: the rename already made it harmless.
-    await fsp.rm(`${target}.tmp`, { recursive: true, force: true }).catch(() => undefined);
+    await writeOwnerMarker(stagingDir, 'artifact-staging').catch(() => undefined);
+    throw new BackupPartialLeftBehindError(stagingDir, cause, removeError);
   }
 }
 

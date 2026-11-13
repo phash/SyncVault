@@ -160,6 +160,10 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     // pass an existence check and lose every byte the user asked us to keep.
     expect(fs.readFileSync(path.join(dirs.destDir, runDir, 'a', 'one.txt'), 'utf8')).toBe('one');
     expect(fs.readFileSync(path.join(dirs.destDir, runDir, 'b', 'two.txt'), 'utf8')).toBe('two');
+    // Review 2026-11-12 #8: the folder is built as `<name>.tmp` and renamed
+    // when complete. What arrives is the user's folders only — no `.tmp`
+    // beside it (the length check above) and no staging marker inside it.
+    expect(fs.readdirSync(path.join(dirs.destDir, runDir)).sort()).toEqual(['a', 'b']);
   });
 
   // ─────────────────────────────────────────────────────────────────────────
