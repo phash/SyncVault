@@ -29,7 +29,14 @@ declare module 'node-windows' {
   export class Service {
     constructor(options: ServiceOptions);
     on(
-      event: 'install' | 'alreadyinstalled' | 'uninstall' | 'start' | 'stop' | 'error',
+      event:
+        | 'install'
+        | 'alreadyinstalled'
+        | 'uninstall'
+        | 'alreadyuninstalled'
+        | 'start'
+        | 'stop'
+        | 'error',
       listener: (err?: unknown) => void,
     ): void;
     /**

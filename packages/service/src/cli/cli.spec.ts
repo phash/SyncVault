@@ -65,6 +65,9 @@ const nodeWindowsCjs = vi.hoisted(() => ({ elevate: originalElevate }));
 // SVC-12 drives the "already installed" refresh through these.
 const nodeWindowsInstallEvents = vi.hoisted(() => [] as string[]);
 const nodeWindowsLifecycle = vi.hoisted(() => [] as string[]);
+// What each successive `uninstall()` emits ('none': nothing, the winsw-stderr
+// path in node-windows' daemon.js).
+const nodeWindowsUninstallEvents = vi.hoisted(() => [] as string[]);
 vi.mock('node-windows', () => {
   class FakeService {
     private handlers = new Map<string, Array<(err?: unknown) => void>>();
@@ -87,7 +90,8 @@ vi.mock('node-windows', () => {
     }
     uninstall(): void {
       nodeWindowsLifecycle.push('uninstall');
-      for (const cb of this.handlers.get('uninstall') ?? []) cb();
+      const event = nodeWindowsUninstallEvents.shift() ?? 'uninstall';
+      for (const cb of this.handlers.get(event) ?? []) cb();
     }
     start(): void {
       nodeWindowsLifecycle.push('start');
@@ -1191,6 +1195,106 @@ describe('CLI', () => {
 
         expect(mockExit).toHaveBeenCalledWith(1);
         expect(consoleErrors.join('\n')).toMatch(/could not set the service to manual start/);
+      });
+
+      // Review 2026-11-12 #90: node-windows settles `uninstall()` only on
+      // 'uninstall'/'error'. 'alreadyuninstalled' (wrapper files gone) and a
+      // winsw stderr line left the promise pending and the CLI exited 0.
+      describe('service uninstall result (#90)', () => {
+        afterEach(() => {
+          nodeWindowsUninstallEvents.length = 0;
+          nodeWindowsInstallEvents.length = 0;
+        });
+
+        /** SCM: registered until `sc delete` (or node-windows' uninstall) removes it. */
+        function registeredService(opts: { deleteWorks: boolean; nwRemoves?: boolean }): void {
+          let registered = true;
+          const origPush = nodeWindowsLifecycle.push.bind(nodeWindowsLifecycle);
+          nodeWindowsLifecycle.length = 0;
+          nodeWindowsLifecycle.push = (...items: string[]): number => {
+            if (items.includes('uninstall') && opts.nwRemoves === true) registered = false;
+            return origPush(...items);
+          };
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools(() => (registered ? 'Stopped' : ''), {
+              onSc: (args) => {
+                if (args[0] === 'delete') {
+                  if (!opts.deleteWorks) throw Object.assign(new Error('denied'), { status: 5 });
+                  registered = false;
+                }
+              },
+            }),
+          );
+        }
+        afterEach(() => {
+          Reflect.deleteProperty(nodeWindowsLifecycle, 'push');
+        });
+
+        it('deletes a registration node-windows skipped as already uninstalled', async () => {
+          registeredService({ deleteWorks: true });
+          nodeWindowsUninstallEvents.push('alreadyuninstalled');
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'uninstall']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(execCalls().some((c) => /sc\.exe$/i.test(c.file) && c.args[0] === 'delete')).toBe(
+            true,
+          );
+          expect(consoleLogs.join('\n')).toMatch(/Service uninstalled/);
+        });
+
+        it('exits non-zero when the service is still registered afterwards', async () => {
+          registeredService({ deleteWorks: false });
+          nodeWindowsUninstallEvents.push('alreadyuninstalled');
+
+          await expect(runCommand(['service', 'uninstall'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(consoleLogs.join('\n')).not.toMatch(/Service uninstalled/);
+          expect(consoleErrors.join('\n')).toMatch(/syncvault\.exe/);
+        });
+
+        it('does not hang or exit 0 silently when node-windows reports nothing', async () => {
+          registeredService({ deleteWorks: false });
+          nodeWindowsUninstallEvents.push('none');
+          const saved = serviceTiming.actionTimeoutMs;
+          serviceTiming.actionTimeoutMs = 10;
+          try {
+            await expect(runCommand(['service', 'uninstall'])).rejects.toThrow('process.exit');
+          } finally {
+            serviceTiming.actionTimeoutMs = saved;
+          }
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(consoleErrors.join('\n')).toMatch(/did not report a result/);
+        });
+
+        it('reports success when node-windows removed the service', async () => {
+          registeredService({ deleteWorks: false, nwRemoves: true });
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'uninstall']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(consoleLogs.join('\n')).toMatch(/Service uninstalled/);
+          expect(execCalls().some((c) => c.args[0] === 'delete')).toBe(false);
+        });
+
+        it('install fails loudly when the re-registration never reports a result', async () => {
+          nodeWindowsInstallEvents.push('alreadyinstalled');
+          nodeWindowsUninstallEvents.push('none');
+          const saved = serviceTiming.actionTimeoutMs;
+          serviceTiming.actionTimeoutMs = 10;
+          try {
+            await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+          } finally {
+            serviceTiming.actionTimeoutMs = saved;
+          }
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(consoleErrors.join('\n')).toMatch(/Re-registering failed/);
+        });
       });
 
       // Review 2026-11-12 #189: the remedy for a user-owned data dir is pasted

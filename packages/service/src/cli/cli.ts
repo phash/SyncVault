@@ -1245,26 +1245,37 @@ async function installWindowsService(): Promise<void> {
  * Call `action()` on a node-windows service and resolve with the first of
  * `events` it emits; reject on `error`. node-windows reports through events
  * only, and registers listeners cumulatively — each call adds its own.
+ *
+ * Review 2026-11-12 #90: node-windows emits NOTHING when winsw writes to
+ * stderr (it only logs "Error:"), and a pending promise lets the process exit
+ * 0. After `serviceTiming.actionTimeoutMs` this rejects instead.
  */
-function runServiceAction<E extends 'install' | 'uninstall' | 'alreadyinstalled'>(
+function runServiceAction<
+  E extends 'install' | 'uninstall' | 'alreadyinstalled' | 'alreadyuninstalled',
+>(
   svc: import('node-windows').Service,
   action: 'install' | 'uninstall',
   events: readonly E[],
 ): Promise<E> {
   return new Promise<E>((resolve, reject) => {
     let settled = false;
-    for (const event of events) {
-      svc.on(event, () => {
-        if (settled) return;
-        settled = true;
-        resolve(event);
-      });
-    }
-    svc.on('error', (err) => {
+    const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      reject(err instanceof Error ? err : new Error(String(err)));
-    });
+      reject(new Error(`node-windows did not report a result for "${action}"`));
+    }, serviceTiming.actionTimeoutMs);
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    for (const event of events) {
+      svc.on(event, () => settle(() => resolve(event)));
+    }
+    svc.on('error', (err) =>
+      settle(() => reject(err instanceof Error ? err : new Error(String(err)))),
+    );
     svc[action]();
   });
 }
@@ -1306,6 +1317,8 @@ export const serviceTiming = {
   stabilityMs: 10_000,
   /** SCM `Stopped` after `net stop`. */
   stopTimeoutMs: 30_000,
+  /** node-windows reporting the result of install/uninstall (#90). */
+  actionTimeoutMs: 60_000,
   intervalMs: 1_000,
 };
 
@@ -1443,20 +1456,53 @@ async function uninstallWindowsService(): Promise<void> {
   // this has to delete) resolves to the same place it was created in.
   const { service: svc } = createWindowsService(nw, windowsServiceOptions(scriptPath));
 
-  await new Promise<void>((resolve, reject) => {
-    svc.on('uninstall', () => {
-      console.log(chalk.green('Service uninstalled.'));
-      resolve();
-    });
-    svc.on('error', (err) => {
-      reject(err instanceof Error ? err : new Error(String(err)));
-    });
-    svc.uninstall();
-  }).catch((err: Error) => {
-    console.error(chalk.red(`Uninstall failed: ${err.message}`));
-    console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
-    process.exit(EXIT_ERROR);
-  });
+  // Review 2026-11-12 #90: node-windows' result is not the answer — it skips
+  // ('alreadyuninstalled') whenever the wrapper FILES are gone, and says
+  // nothing at all when winsw writes to stderr. The SCM decides.
+  try {
+    await runServiceAction(svc, 'uninstall', ['uninstall', 'alreadyuninstalled']);
+  } catch (err) {
+    console.error(
+      chalk.yellow(`  node-windows: ${err instanceof Error ? err.message : String(err)}`),
+    );
+  }
+  const scmName = WINDOWS_SERVICE_KEY;
+  if ((await readScmState(scmName)) !== 'not-installed') {
+    // Still registered (or unreadable): remove it by its key. Judged by the
+    // SCM afterwards, never by sc.exe's localized output.
+    for (const args of [
+      ['stop', scmName],
+      ['delete', scmName],
+    ]) {
+      try {
+        execFileSync(system32Binary('sc.exe'), args, { stdio: 'ignore', windowsHide: true });
+      } catch {
+        // Decided by the state below.
+      }
+    }
+  }
+  const after = await readScmState(scmName);
+  if (after === 'not-installed') {
+    console.log(chalk.green('Service uninstalled.'));
+    return;
+  }
+  if (after === 'unknown') {
+    console.error(
+      chalk.red(
+        `Could not confirm that the "${scmName}" service is gone. Check with ` +
+          `"sc.exe query ${scmName}" from an Administrator PowerShell.`,
+      ),
+    );
+  } else {
+    console.error(
+      chalk.red(
+        `Uninstall failed: Windows still has a "${scmName}" service. If it is marked for ` +
+          'deletion, restart Windows; otherwise run this command from an Administrator ' +
+          'PowerShell.',
+      ),
+    );
+  }
+  process.exit(EXIT_ERROR);
 }
 
 /**
