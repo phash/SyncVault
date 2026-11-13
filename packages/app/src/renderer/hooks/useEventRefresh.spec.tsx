@@ -139,7 +139,8 @@ describe('useEventRefresh (#58)', () => {
           release = resolve;
         }),
     );
-    renderProbe(load);
+    // The gap between loads (#17) has its own tests below.
+    renderProbe(load, { minIntervalMs: 0 });
     socket.emit(finished('a'));
     await advance(250);
     expect(load).toHaveBeenCalledTimes(1);
@@ -186,7 +187,7 @@ describe('useEventRefresh (#58)', () => {
       .fn<() => Promise<boolean>>()
       .mockRejectedValueOnce(new Error('429'))
       .mockResolvedValue(true);
-    renderProbe(load, { retryMs: 1_000 });
+    renderProbe(load, { retryMs: 1_000, minIntervalMs: 0 });
     socket.emit(finished('a'));
     await advance(250);
     await advance(1_000);
@@ -213,5 +214,91 @@ describe('isRunListRefreshEvent — workflow:started (#12)', () => {
         payload: { workflowId: 'wf', runId: 'r', origin: 'manual' },
       }),
     ).toBe(true);
+  });
+});
+
+// Review 2026-11-12 #17: events spread out over a minute each started their
+// own 4-request reload — the shared 100/min bucket ran out. Loads now keep a
+// minimum gap, and a hidden window only notes that it is stale.
+describe('useEventRefresh — spread events and a hidden window (#17)', () => {
+  function setVisibility(state: 'visible' | 'hidden'): void {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    socket = createFakeWebSocket();
+    setVisibility('visible');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    setVisibility('visible');
+  });
+
+  it('events 400 ms apart are throttled, and the last load follows the last event', async () => {
+    const starts: number[] = [];
+    const load = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          starts.push(Date.now());
+          setTimeout(() => resolve(true), 50);
+        }),
+    );
+    renderProbe(load);
+    let lastEventAt = 0;
+    for (let i = 0; i < 20; i++) {
+      socket.emit(finished(`r${i}`));
+      lastEventAt = Date.now();
+      await advance(400);
+    }
+    await advance(5_000);
+    expect(load.mock.calls.length).toBeLessThanOrEqual(Math.ceil(8_000 / 2_000) + 1);
+    expect(starts[starts.length - 1]).toBeGreaterThan(lastEventAt);
+  });
+
+  it('a hidden window does not load; showing it loads once', async () => {
+    const load = vi.fn(() => Promise.resolve(true));
+    renderProbe(load);
+    setVisibility('hidden');
+    for (let i = 0; i < 10; i++) {
+      socket.emit(finished(`r${i}`));
+      await advance(400);
+    }
+    await advance(5_000);
+    expect(load).not.toHaveBeenCalled();
+    setVisibility('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await advance(5_000);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('showing the window without a missed event loads nothing', async () => {
+    const load = vi.fn(() => Promise.resolve(true));
+    renderProbe(load);
+    setVisibility('hidden');
+    await advance(1_000);
+    setVisibility('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await advance(5_000);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('after unmount, showing the window loads nothing', async () => {
+    const load = vi.fn(() => Promise.resolve(true));
+    const { unmount } = renderProbe(load);
+    setVisibility('hidden');
+    socket.emit(finished('r1'));
+    unmount();
+    setVisibility('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await advance(5_000);
+    expect(load).not.toHaveBeenCalled();
   });
 });

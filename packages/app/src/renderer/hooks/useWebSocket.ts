@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { isDocumentHidden } from '../utils/visibility.js';
 import type {
   SyncProgress,
   StepStartedEvent,
@@ -164,9 +165,7 @@ function isHighFrequency(type: ServiceEvent['type']): boolean {
 }
 
 /** Review 2026-11-12 #130: a window hidden in the tray renders nothing. */
-function isPageHidden(): boolean {
-  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
-}
+const isPageHidden = isDocumentHidden;
 
 // ---------------------------------------------------------------------------
 // Hook

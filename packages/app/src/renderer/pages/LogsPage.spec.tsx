@@ -560,7 +560,8 @@ describe('LogsPage — live refresh and Sicherung runs', () => {
         },
       },
     });
-    await waitFor(() => expect(runsCalls()).toBe(before + 2));
+    // #17: two reloads keep a gap of at least 2 s.
+    await waitFor(() => expect(runsCalls()).toBe(before + 2), { timeout: 3_500 });
   });
 
   it('names Sicherung (workflow) runs and lets the filter select them (APP-15)', async () => {

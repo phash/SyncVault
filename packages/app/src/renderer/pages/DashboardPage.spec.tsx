@@ -1503,7 +1503,8 @@ describe('DashboardPage — running sync job without a progress sample (#41)', (
       type: 'job:finished',
       payload: { runId: 'other-run', jobId: 'j-other', status: 'success' },
     });
-    await waitFor(() => expect(runListLoads()).toBe(3));
+    // #17: two reloads keep a gap of at least 2 s.
+    await waitFor(() => expect(runListLoads()).toBe(3), { timeout: 3_500 });
     expect(await screen.findByTestId('running-job-row-run-1')).toHaveTextContent('Vorbereiten');
   });
 

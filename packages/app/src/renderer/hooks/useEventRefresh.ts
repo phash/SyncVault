@@ -14,6 +14,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useServiceEvents } from './useWebSocket.js';
+import { isDocumentHidden } from '../utils/visibility.js';
 import type { ServiceEvent } from './useWebSocket.js';
 
 /**
@@ -53,11 +54,17 @@ export interface EventRefreshOptions {
   retryMs?: number;
   /** Retries of one failed reload before giving up until the next event. */
   maxRetries?: number;
+  /**
+   * Review 2026-11-12 #17: the least time between the starts of two loads.
+   * Events a second apart each started their own reload otherwise.
+   */
+  minIntervalMs?: number;
 }
 
 const DEFAULT_DELAY_MS = 250;
 const DEFAULT_RETRY_MS = 5_000;
 const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_MIN_INTERVAL_MS = 2_000;
 
 /**
  * @param load          the page's reload; resolves `false` (or rejects) when
@@ -72,6 +79,7 @@ export function useEventRefresh(
   const delayMs = options.delayMs ?? DEFAULT_DELAY_MS;
   const retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
 
   const loadRef = useRef(load);
   useEffect(() => {
@@ -84,27 +92,38 @@ export function useEventRefresh(
     dirty: false,
     retries: 0,
     mounted: true,
+    /** When the last load started; null before the first. */
+    lastStartAt: null as number | null,
   });
-  const configRef = useRef({ delayMs, retryMs, maxRetries });
+  const configRef = useRef({ delayMs, retryMs, maxRetries, minIntervalMs });
   useEffect(() => {
-    configRef.current = { delayMs, retryMs, maxRetries };
+    configRef.current = { delayMs, retryMs, maxRetries, minIntervalMs };
   });
 
   const arm = useRef((waitMs: number): void => {
     const s = state.current;
     if (!s.mounted || s.timer !== null) return;
+    // #17: never sooner than the minimum gap after the last load's start.
+    const since = s.lastStartAt === null ? Infinity : Date.now() - s.lastStartAt;
+    const wait = Math.max(waitMs, configRef.current.minIntervalMs - since);
     s.timer = setTimeout(() => {
       s.timer = null;
       void run.current();
-    }, waitMs);
+    }, wait);
   });
 
   const run = useRef(async (): Promise<void> => {
     const s = state.current;
     if (!s.mounted) return;
     if (s.inFlight) return; // the running load re-arms when it settles
+    // #17: a hidden window only notes that it is stale; showing it loads.
+    if (isDocumentHidden()) {
+      s.dirty = true;
+      return;
+    }
     s.dirty = false;
     s.inFlight = true;
+    s.lastStartAt = Date.now();
     let ok: boolean;
     try {
       ok = await loadRef.current();
@@ -118,7 +137,7 @@ export function useEventRefresh(
       // A newer event asked for a reload while this one ran: it supersedes
       // any retry, and its own failure is retried in turn.
       if (ok) s.retries = 0;
-      arm.current(delay);
+      if (!isDocumentHidden()) arm.current(delay);
       return;
     }
     if (ok) {
@@ -136,10 +155,20 @@ export function useEventRefresh(
   useEffect(() => {
     const s = state.current;
     s.mounted = true;
+    // #17: the reload that waited for the window — one, whatever was missed.
+    // `focus` too, like the WebSocket commit (#130): a host may miss the
+    // visibility change.
+    const onShown = (): void => {
+      if (s.dirty && !s.inFlight && !isDocumentHidden()) arm.current(configRef.current.delayMs);
+    };
+    document.addEventListener('visibilitychange', onShown);
+    window.addEventListener('focus', onShown);
     return (): void => {
       s.mounted = false;
       if (s.timer !== null) clearTimeout(s.timer);
       s.timer = null;
+      document.removeEventListener('visibilitychange', onShown);
+      window.removeEventListener('focus', onShown);
     };
   }, []);
 
@@ -149,7 +178,7 @@ export function useEventRefresh(
     const s = state.current;
     s.dirty = true;
     s.retries = 0;
-    if (!s.inFlight) arm.current(configRef.current.delayMs);
+    if (!s.inFlight && !isDocumentHidden()) arm.current(configRef.current.delayMs);
   });
 }
 

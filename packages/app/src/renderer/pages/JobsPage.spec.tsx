@@ -570,7 +570,8 @@ describe('JobsPage — live run state (APP-6)', () => {
     await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
 
     socket.emit({ type: 'job:error', payload: { runId: 'run-9', jobId: 'job-1', error: 'x' } });
-    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 2));
+    // #17: two reloads keep a gap of at least 2 s.
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 2), { timeout: 3_500 });
     expect(screen.getByText('Daily Backup')).toBeInTheDocument();
   });
 
