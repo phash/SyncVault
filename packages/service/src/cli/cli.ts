@@ -1008,18 +1008,39 @@ function readScmRawState(name: string): string | null {
 
 /** Which account the service runs as, read BEFORE anything changes it. */
 function readServiceAccount(name: string): { kind: ServiceAccountKind; startName: string } {
-  try {
-    const out = String(
-      execFileSync(windowsPowerShell(), serviceAccountCommand(name), {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 15_000,
-      }) ?? '',
-    ).trim();
-    return { kind: classifyServiceAccount(out), startName: out };
-  } catch {
-    return { kind: 'unknown', startName: '' };
+  // Review 2026-11-12 #187: a slow WMI on a loaded domain controller must not
+  // turn into "unknown" — the same 30 s as the other PowerShell reads, and one
+  // retry before giving up.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const out = String(
+        execFileSync(windowsPowerShell(), serviceAccountCommand(name), {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 30_000,
+        }) ?? '',
+      ).trim();
+      return { kind: classifyServiceAccount(out), startName: out };
+    } catch {
+      // Tried again below, then reported as unknown.
+    }
   }
+  return { kind: 'unknown', startName: '' };
+}
+
+/**
+ * Review 2026-11-12 #187: an account that could not be read is not
+ * LocalSystem. Going on would make a failed switch "roll back" a virtual or
+ * custom-account service to LocalSystem — so nothing is changed at all.
+ */
+function refuseUnknownAccount(): never {
+  console.error(
+    chalk.red(
+      'Could not read the current service account; nothing was changed. Try again, or check ' +
+        'Services (services.msc).',
+    ),
+  );
+  process.exit(EXIT_ERROR);
 }
 
 async function verifyServiceRegistered(
@@ -1088,6 +1109,8 @@ async function installWindowsService(): Promise<void> {
   // below, which registers it as LocalSystem and so erases the answer.
   const scmKey = scmServiceName(svc as unknown as { id?: unknown; _exe?: unknown }, options.name);
   const previousAccount = readServiceAccount(scmKey).kind;
+  // The re-registration erases the answer: refuse while it cannot be read (#187).
+  if (previousAccount === 'unknown') refuseUnknownAccount();
 
   // SVC-12: an existing registration is NOT left as it is. Its winsw XML
   // carries the script path, working directory and environment of whatever
@@ -1633,6 +1656,8 @@ async function reconfigureService(
     opts.previousAccount !== undefined
       ? { kind: opts.previousAccount, startName: '' }
       : readServiceAccount(scmName);
+  // Before ANY change — no directory, no ACL, no stop (#187).
+  if (previous.kind === 'unknown') refuseUnknownAccount();
   if (previous.kind === 'not-installed' && opts.fromInstall !== true) {
     console.error(
       chalk.red('The SyncVault service is not installed. Run "syncvault service install".'),
@@ -1894,9 +1919,14 @@ async function rollBackAccountSwitch(ctx: {
       `the previous service account (${ctx.previous.startName}) needs its password and cannot be ` +
         'restored automatically — set it again in Services (services.msc)',
     );
+  } else if (ctx.previous.kind === 'unknown') {
+    // Refused before any change (#187), so unreachable; never guessed as
+    // LocalSystem if it ever is reached.
+    account = 'its previous account';
+    problems.push('the previous service account is unknown and could not be restored');
   } else {
-    // 'localsystem', a fresh registration ('not-installed' — node-windows
-    // registers as LocalSystem) or an unreadable account.
+    // 'localsystem' or a fresh registration ('not-installed' — node-windows
+    // registers as LocalSystem).
     account = 'LocalSystem';
     try {
       await runPlanned(planAccountSwitch(ctx.sc, false));

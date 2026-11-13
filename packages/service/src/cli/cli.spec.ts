@@ -868,6 +868,92 @@ describe('CLI', () => {
         expect(execCalls().some((c) => c.args.includes('obj='))).toBe(false);
       });
 
+      // Review 2026-11-12 #187: an unreadable account is not LocalSystem. A
+      // rollback to "the previous state" would otherwise hand a virtual
+      // service to LocalSystem.
+      function startNameCalls(): Array<{ timeout?: number }> {
+        return mockExecFileSync.mock.calls
+          .filter(
+            ([, args]) => Array.isArray(args) && args.some((a) => String(a).includes('.StartName')),
+          )
+          .map(([, , o]) => (o ?? {}) as { timeout?: number });
+      }
+
+      it('reconfigure refuses, changing nothing, when the current account cannot be read', async () => {
+        await emptyServiceDb();
+        rmSync(join(tmp, 'data'), { recursive: true, force: true });
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Running', {
+            account: () => {
+              throw new Error('ETIMEDOUT');
+            },
+          }),
+        );
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleErrors.join('\n')).toMatch(/Could not read the current service account/);
+        const calls = execCalls();
+        expect(calls.some((c) => c.args[0] === 'config')).toBe(false);
+        expect(calls.some((c) => /net\.exe$/i.test(c.file))).toBe(false);
+        expect(calls.some((c) => c.args.some((a) => a.includes('CreateDirectory')))).toBe(false);
+        expect(existsSync(join(tmp, 'data'))).toBe(false);
+        // One retry, with the same 30 s the other PowerShell reads get.
+        expect(startNameCalls()).toHaveLength(2);
+        expect(startNameCalls().every((o) => o.timeout === 30_000)).toBe(true);
+      });
+
+      it('reconfigure reads the account again once when the first read fails', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        let reads = 0;
+        let running = true;
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(() => (running ? 'Running' : 'Stopped'), {
+            account: () => {
+              reads++;
+              if (reads === 1) throw new Error('ETIMEDOUT');
+              return 'NT SERVICE\\syncvault.exe';
+            },
+            onNet: (args) => {
+              running = args[0] === 'start';
+            },
+          }),
+        );
+        healthAnswers(false);
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        const toLocalSystem = execCalls().some(
+          (c) => c.args.includes('obj=') && c.args.includes('LocalSystem'),
+        );
+        expect(toLocalSystem).toBe(false);
+      });
+
+      it('install refuses before re-registering when the existing account cannot be read', async () => {
+        await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Running', {
+            account: () => {
+              throw new Error('ETIMEDOUT');
+            },
+          }),
+        );
+        nodeWindowsLifecycle.length = 0;
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(nodeWindowsLifecycle).toEqual([]);
+        expect(consoleErrors.join('\n')).toMatch(/Could not read the current service account/);
+        nodeWindowsInstallEvents.length = 0;
+      });
+
       // Review 2026-11-12 #189: the remedy for a user-owned data dir is pasted
       // into an elevated prompt — its recursive walk must not follow links.
       it('reconfigure prints an ownership remedy that does not follow junctions', async () => {
