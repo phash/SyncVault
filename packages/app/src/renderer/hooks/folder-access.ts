@@ -31,3 +31,11 @@ export function allowlistFullMax(err: unknown): number | null {
   const max = err.body?.['max'];
   return typeof max === 'number' ? max : 32;
 }
+
+/**
+ * Review 2026-11-12 #0: the grant was refused because the folder's drive did
+ * not reply (a NAS asleep) — nothing was stored.
+ */
+export function isDriveUnreachable(err: unknown): boolean {
+  return err instanceof ServiceApiError && err.code === 'root-unreachable';
+}

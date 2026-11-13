@@ -37,6 +37,8 @@ export function saveErrorKey(err: unknown, fallbackKey: string): string {
   if (err.code === 'COPY_DEST_INSIDE_SOURCE') return 'simpleJob.error.copyDestInsideSource';
   if (err.code === 'WORKFLOW_CYCLE') return 'pipeline.errorCycle';
   if (err.code === 'adapter-not-wired') return 'pipeline.errorAdapterNotWired';
+  // Review 2026-11-12 #0: a folder on a drive that does not reply.
+  if (err.code === 'root-unreachable') return 'simpleJob.error.driveUnreachable';
   // Review 2026-11-12 #32: a folder the path schema refuses (a share, a
   // device path) — retrying can never help, so do not say it would.
   if (err.status === 400 && refusesAFolderPath(err.body?.['details'])) {

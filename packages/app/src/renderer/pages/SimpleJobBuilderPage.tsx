@@ -603,7 +603,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           // it failed (e.g. a full list); the save stops here.
         }
       }
-      if (check.status === 'denied') {
+      if (check.status === 'unreachable') {
+        // #0: the drive did not reply; saving would only be refused.
+        found[field] = 'simpleJob.error.driveUnreachable';
+      } else if (check.status === 'denied') {
         found[field] =
           check.reason === 'network-path'
             ? 'simpleJob.error.networkPath'

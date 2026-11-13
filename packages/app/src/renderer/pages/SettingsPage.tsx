@@ -726,6 +726,11 @@ export function SettingsPage(): React.JSX.Element {
     setBackupMsg(t('settings.backup.creating'));
     try {
       const check = await api.checkPath(dir);
+      // Review 2026-11-12 #0: the folder's drive did not reply.
+      if (check.status === 'unreachable') {
+        setBackupMsg(t('simpleJob.access.driveUnreachable'));
+        return;
+      }
       if (check.status === 'denied') {
         setBackupMsg(t('settings.backup.folderNotAllowed'));
         return;

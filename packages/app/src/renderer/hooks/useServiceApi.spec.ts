@@ -490,6 +490,18 @@ describe('useServiceApi', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    // Review 2026-11-12 #0: the folder's drive did not reply — the service
+    // did not look at the folder at all.
+    it('checkPath passes on unreachable', async () => {
+      mockFetch({ json: () => Promise.resolve({ data: { status: 'unreachable' } }) });
+      const { result } = renderHook(() => useServiceApi());
+      let check: unknown;
+      await act(async () => {
+        check = await result.current.checkPath('M:\\Sicherung');
+      });
+      expect(check).toEqual({ status: 'unreachable', access: 'unknown' });
+    });
+
     it('checkPath maps unknown or missing fields to unknown', async () => {
       mockFetch({ json: () => Promise.resolve({ data: { status: 'maybe' } }) });
       const { result } = renderHook(() => useServiceApi());

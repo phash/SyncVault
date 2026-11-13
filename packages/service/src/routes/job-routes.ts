@@ -26,6 +26,12 @@ import {
 } from '../constants.js';
 import { logRouteError } from '../logger.js';
 import { keepUndoRequested } from './keep-undo.js';
+import {
+  onSilentDrive,
+  probePolicyDrives,
+  rawJobLocalPaths,
+  rootUnreachableBody,
+} from './policy-drives.js';
 
 /**
  * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
@@ -80,6 +86,24 @@ function rejectOverlappingRoots(
     field: 'destination',
     overlap,
   });
+}
+
+/**
+ * Review 2026-11-12 #0: the job's folders are canonicalised synchronously by
+ * the schema refine and the overlap check. Ask their drives first; the field
+ * of one that does not reply, or undefined. (Returns no reply: a Fastify
+ * reply is thenable, so awaiting one from an async helper yields undefined.)
+ */
+async function silentDriveField(
+  app: FastifyInstance,
+  locations: Array<{ field: 'source' | 'destination'; path: string }>,
+): Promise<'source' | 'destination' | undefined> {
+  if (locations.length === 0) return undefined;
+  const drives = await probePolicyDrives(
+    app,
+    locations.map((l) => l.path),
+  );
+  return locations.find((l) => onSilentDrive(drives, l.path))?.field;
 }
 
 /**
@@ -150,6 +174,11 @@ export default function jobRoutes(app: FastifyInstance): void {
   app.post(
     '/jobs',
     async (request: FastifyRequest<{ Body: CreateJobBody }>, reply: FastifyReply) => {
+      const silentField = await silentDriveField(app, rawJobLocalPaths(request.body));
+      if (silentField !== undefined) {
+        return reply.status(409).send(rootUnreachableBody('job', silentField));
+      }
+
       const parsed = CreateJobBodySchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({
@@ -191,6 +220,19 @@ export default function jobRoutes(app: FastifyInstance): void {
     const existing = repos.jobs.findById(request.params.id);
     if (!existing) {
       return reply.status(404).send({ error: 'Job not found' });
+    }
+
+    // #0: a changed root is compared with the kept one (overlap check), so
+    // both drives are asked — only when a root changes at all.
+    const changed = rawJobLocalPaths(request.body);
+    if (changed.length > 0) {
+      const kept = rawJobLocalPaths(existing).filter(
+        (l) => !changed.some((c) => c.field === l.field),
+      );
+      const silentField = await silentDriveField(app, [...changed, ...kept]);
+      if (silentField !== undefined) {
+        return reply.status(409).send(rootUnreachableBody('job', silentField));
+      }
     }
 
     const parsed = UpdateJobBodySchema.safeParse(request.body);

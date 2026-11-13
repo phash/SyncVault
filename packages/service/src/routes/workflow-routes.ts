@@ -37,6 +37,12 @@ import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js
 import { logRouteError } from '../logger.js';
 import { verifyBackupArtifact } from '../services/backup-artifact-verify.js';
 import { keepUndoRequested } from './keep-undo.js';
+import {
+  onSilentDrive,
+  probePolicyDrives,
+  rawWorkflowLocalPaths,
+  rootUnreachableBody,
+} from './policy-drives.js';
 
 /**
  * M4: the backup-history `exists` probes, bounded across the WHOLE process.
@@ -235,6 +241,19 @@ function workflowGraphProblem(
 // ---------------------------------------------------------------------------
 
 export default function workflowRoutes(app: FastifyInstance): void {
+  /**
+   * Review 2026-11-12 #0: the step schemas canonicalise every folder
+   * synchronously. Whether a step folder of the body lies on a drive that
+   * does not reply — asked on the thread pool before the parse. (Returns no
+   * reply: a Fastify reply is thenable, awaiting one yields undefined.)
+   */
+  const onSilentWorkflowDrive = async (body: unknown): Promise<boolean> => {
+    const paths = rawWorkflowLocalPaths(body);
+    if (paths.length === 0) return false;
+    const drives = await probePolicyDrives(app, paths);
+    return paths.some((p) => onSilentDrive(drives, p));
+  };
+
   // ── GET /workflows ──────────────────────────────────────────────────────
   app.get('/workflows', async (_req: FastifyRequest, reply: FastifyReply) => {
     const workflows = app.repos.workflows.findAll();
@@ -249,6 +268,9 @@ export default function workflowRoutes(app: FastifyInstance): void {
 
   // ── POST /workflows ─────────────────────────────────────────────────────
   app.post('/workflows', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (await onSilentWorkflowDrive(request.body)) {
+      return reply.status(409).send(rootUnreachableBody('workflow'));
+    }
     const parsed = CreateWorkflowBodySchema.safeParse(request.body);
     if (!parsed.success) {
       return reply
@@ -406,6 +428,9 @@ export default function workflowRoutes(app: FastifyInstance): void {
       return reply.status(404).send({ error: 'Workflow not found' });
     }
 
+    if (await onSilentWorkflowDrive(request.body)) {
+      return reply.status(409).send(rootUnreachableBody('workflow'));
+    }
     const parsed = UpdateWorkflowBodySchema.safeParse(request.body);
     if (!parsed.success) {
       return reply

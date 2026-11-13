@@ -98,6 +98,14 @@ export interface RootProberOptions {
   optionalNegativeCacheMs?: number;
   stat?: (p: string) => Promise<unknown>;
   pathApi?: PathApi;
+  /**
+   * Review 2026-11-12 #0 (routes): any reply counts as an answer, an error
+   * included, and nothing is asked again. For callers that only need to know
+   * whether the synchronous policy call would BLOCK: a root that fails at
+   * once (an unplugged USB drive) fails the realpath at once too. Only a
+   * root that does not reply in time is reported.
+   */
+  anyReply?: boolean;
 }
 
 /** #87: short — an allowlisted folder no step uses must not hold a run up. */
@@ -131,6 +139,7 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
   const negativeCacheMs = options.optionalNegativeCacheMs ?? DEFAULT_OPTIONAL_NEGATIVE_CACHE_MS;
   const stat = options.stat ?? fsStat;
   const pathApi = options.pathApi ?? nodePath;
+  const anyReply = options.anyReply === true;
 
   // One request per volume at a time. A drive that never answers keeps ONE
   // thread-pool thread busy, however many runs ask about it meanwhile.
@@ -153,7 +162,7 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
         await stat(root);
         return true;
       } catch (err) {
-        if (ANSWERED_CODES.has(errorCode(err) ?? '')) return true;
+        if (anyReply || ANSWERED_CODES.has(errorCode(err) ?? '')) return true;
       }
       const left = request.deadline - Date.now();
       if (left <= 0) return false;
@@ -220,6 +229,14 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
 
 /** The process-wide prober (real `fs.promises.stat`, shared in-flight map). */
 export const probeRoots: RootProber = createRootProber();
+
+/**
+ * Review 2026-11-12 #0: the prober the HTTP routes ask before they call the
+ * synchronous policy (folder check, allowlist grant, job / Sicherung save) —
+ * in the desktop app those run on the Electron main thread. Only a drive
+ * that does not reply in time is reported (`anyReply`).
+ */
+export const probePolicyRoots: RootProber = createRootProber({ anyReply: true });
 
 /**
  * Ask `prober`, but stop waiting when `signal` aborts: resolves `undefined`

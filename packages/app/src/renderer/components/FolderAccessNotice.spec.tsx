@@ -139,6 +139,22 @@ describe('FolderAccessNotice', () => {
     expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
   });
 
+  // Review 2026-11-12 #0: the folder's drive did not reply (a NAS asleep).
+  // Say so with the next step; a grant would not help and is not offered,
+  // not even for a folder picked in the dialog.
+  it('says the drive does not answer, without a grant button or an automatic grant', async () => {
+    const fetchMock = createMockFetch({ status: 'unreachable' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path="M:\\Sicherung" autoGrant />, { wrapper: Wrapper });
+
+    const notice = await screen.findByTestId('folder-access-notice');
+    expect(notice).toHaveTextContent(i18n.t('simpleJob.access.driveUnreachable'));
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
   // The check is a courtesy; the engine enforces the policy either way. A
   // service hiccup must not produce a scary warning on a perfectly good folder.
   it('says nothing when the check could not be made', async () => {

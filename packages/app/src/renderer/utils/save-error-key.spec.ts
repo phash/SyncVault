@@ -22,6 +22,8 @@ describe('saveErrorKey', () => {
     [{ code: 'COPY_DEST_INSIDE_SOURCE' }, 'simpleJob.error.copyDestInsideSource'],
     [{ code: 'WORKFLOW_CYCLE' }, 'pipeline.errorCycle'],
     [{ code: 'adapter-not-wired' }, 'pipeline.errorAdapterNotWired'],
+    // Review 2026-11-12 #0: a folder on a drive that does not reply.
+    [{ code: 'root-unreachable', field: 'destination' }, 'simpleJob.error.driveUnreachable'],
     [
       { error: 'Validation failed', details: [{ path: ['steps', 0, 'config', 'path'] }] },
       'simpleJob.error.pathRejected',

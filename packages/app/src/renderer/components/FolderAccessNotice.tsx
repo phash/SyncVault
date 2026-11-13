@@ -19,7 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { PathAccess, PathCheck, PathCheckStatus } from '../hooks/useServiceApi.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
-import { allowlistFullMax, grantFolder } from '../hooks/folder-access.js';
+import { allowlistFullMax, grantFolder, isDriveUnreachable } from '../hooks/folder-access.js';
 
 export interface FolderAccessNoticeProps {
   /** The folder to check. Empty / undefined means "nothing chosen yet". */
@@ -116,6 +116,7 @@ export function FolderAccessNotice({
   /** A refused grant: name a full list (#107), else the generic failure. */
   const grantFailure = useCallback(
     (err: unknown): string => {
+      if (isDriveUnreachable(err)) return t('simpleJob.access.driveUnreachable');
       const max = allowlistFullMax(err);
       return max === null
         ? t('simpleJob.access.grantError')
@@ -234,6 +235,18 @@ export function FolderAccessNotice({
         </div>
       );
     }
+  }
+
+  // Review 2026-11-12 #0: the folder's drive did not reply. No grant button:
+  // the service did not look at the folder, and a grant would not wake it.
+  if (status === 'unreachable') {
+    return (
+      <div className="sv-folder-access" data-testid="folder-access-notice">
+        <p className="sv-error-text" role="alert">
+          <span aria-hidden="true">⚠</span> {t('simpleJob.access.driveUnreachable')}
+        </p>
+      </div>
+    );
   }
 
   // #78: a source a one-way job only reads may be read-only.

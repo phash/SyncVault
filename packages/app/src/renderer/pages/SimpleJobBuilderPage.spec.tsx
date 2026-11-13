@@ -283,6 +283,36 @@ describe('SimpleJobBuilderPage', () => {
       'GET /api/settings/allowed-roots': { data: ['C:\\Docs'] },
     };
 
+    // Review 2026-11-12 #0: the folder's drive did not reply (a NAS asleep).
+    // Save stops with the next step instead of a generic failure.
+    it('stops Save for a folder whose drive does not answer, and says so', async () => {
+      const fetchMock = fetchRouter({
+        'POST /api/settings/allowed-roots/check': { data: { status: 'unreachable' } },
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+      await user.type(screen.getByTestId('simple-name'), 'Praxis');
+      fireEvent.change(screen.getByTestId('simple-source-0'), { target: { value: 'D:\\Daten' } });
+      fireEvent.change(screen.getByTestId('simple-destination'), {
+        target: { value: 'M:\\Sicherung' },
+      });
+      await user.click(screen.getByTestId('simple-when-manual'));
+      await user.click(screen.getByTestId('simple-save'));
+
+      expect(
+        (await screen.findAllByText(i18n.t('simpleJob.error.driveUnreachable'))).length,
+      ).toBeGreaterThan(0);
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).includes('/api/jobs') &&
+            (init as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(false);
+    });
+
     it('warns about a destination outside the allowlist', async () => {
       vi.stubGlobal('fetch', fetchRouter(ALLOWLIST_ROUTES));
       const user = userEvent.setup();

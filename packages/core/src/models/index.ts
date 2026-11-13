@@ -122,6 +122,7 @@ export type {
 // Is the drive behind a folder answering? (review 2026-11-12 #0)
 export {
   probeRoots,
+  probePolicyRoots,
   createRootProber,
   probeUnlessAborted,
   volumeRootOf,

@@ -248,6 +248,34 @@ describe('AllowedRootsSettings', () => {
     expect(error).toHaveTextContent(/32/);
   });
 
+  // Review 2026-11-12 #0: a folder on a NAS that is asleep. The service does
+  // not touch it; the page says what to check instead of "could not save".
+  it('says the drive does not answer, before saving and when the save is refused', async () => {
+    const before = createMockFetch({ roots: [DOCS], checkStatus: 'unreachable' });
+    vi.stubGlobal('fetch', before);
+    const { unmount } = render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+    expect(await screen.findByTestId('allowed-roots-error')).toHaveTextContent(
+      i18n.t('simpleJob.access.driveUnreachable'),
+    );
+    expect(lastPutRoots(before)).toBeNull();
+    unmount();
+
+    const refused = createMockFetch({
+      roots: [DOCS],
+      putStatus: 409,
+      putError: { error: 'The drive of this folder does not answer', code: 'root-unreachable' },
+    });
+    vi.stubGlobal('fetch', refused);
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+    expect(await screen.findByTestId('allowed-roots-error')).toHaveTextContent(
+      i18n.t('simpleJob.access.driveUnreachable'),
+    );
+  });
+
   describe('removing a folder', () => {
     const usageWithJobs = [
       { root: DOCS, entities: [] },

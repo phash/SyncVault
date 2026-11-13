@@ -132,6 +132,7 @@
       "stagingNotPrivate": "Non è stato possibile limitare la cartella di lavoro di questo archivio a te e agli amministratori. Non è stato scritto nulla. Scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",
       "tooManyEntries": "Troppi file per il formato ZIP (massimo 65.535). Scegli 7z o esegui il backup di meno file alla volta.",
       "folderNotGranted": "SyncVault non ha ancora accesso a questa cartella. Autorizzala con «Autorizza cartella» e poi salva di nuovo.",
+      "driveUnreachable": "Un’unità di questo job al momento non risponde – non è stato salvato nulla. Controlla che l’unità di rete sia collegata e il dispositivo acceso, poi salva di nuovo.",
       "folderDenied": "Questa è una cartella di sistema e non può essere usata. Scegli un’altra cartella.",
       "networkPath": "Collega la cartella di rete come unità di rete (ad es. M:) e scegli lì la cartella.",
       "pathRejected": "Una cartella di origine o di destinazione non può essere usata. Indica una cartella di rete come unità di rete (ad es. M:); le cartelle di sistema sono bloccate."
@@ -153,6 +154,7 @@
       "networkPath": "SyncVault non può usare direttamente una cartella di rete (\\\\server\\condivisione). Collega la condivisione come unità di rete (ad es. M:) e scegli lì la cartella.",
       "grantListFull": "L'elenco delle cartelle autorizzate è pieno (al massimo {{max}}). Rimuovi in Impostazioni › Cartelle e accessi una cartella che nessun job usa più.",
       "sourceMissing": "Questa cartella non esiste. Controlla come è scritta o scegli la cartella con «Sfoglia».",
+      "driveUnreachable": "L’unità di questa cartella al momento non risponde. Controlla che l’unità di rete sia collegata e il dispositivo acceso, poi scegli di nuovo la cartella.",
       "serviceCannotSeeDrive": "Il servizio SyncVault non vede questa unità: è collegata solo nella tua sessione di Windows (ad es. un’unità di rete). Un’autorizzazione qui non aiuta. Scegli una cartella su un’unità locale o chiedi a un amministratore di configurare l’unità di rete per il servizio.",
       "serviceGrantRefused": "Accesso rifiutato: SyncVault non concede automaticamente questa cartella al servizio, ad esempio perché il percorso passa per un collegamento, altri utenti possono sostituire la cartella, oppure manca o è protetta. Riprovare non serve. Un amministratore può vedere il motivo eseguendo “syncvault service grant <cartella>” in una console, oppure dare accesso a “NT SERVICE\\syncvault.exe” nelle proprietà della cartella."
     },

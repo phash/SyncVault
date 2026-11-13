@@ -12,7 +12,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { AllowedRootUsage, PathCheck } from '../hooks/useServiceApi.js';
-import { allowlistFullMax } from '../hooks/folder-access.js';
+import { allowlistFullMax, isDriveUnreachable } from '../hooks/folder-access.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
 import { isUncPath } from '../utils/folders.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
@@ -154,7 +154,11 @@ export function AllowedRootsSettings(): React.JSX.Element {
         // Review 2026-11-12 #107: a full list is fixable here — say so.
         const max = allowlistFullMax(err);
         setError(
-          max === null ? t('settings.paths.errorSave') : t('settings.paths.errorFull', { max }),
+          isDriveUnreachable(err)
+            ? t('simpleJob.access.driveUnreachable')
+            : max === null
+              ? t('settings.paths.errorSave')
+              : t('settings.paths.errorFull', { max }),
         );
         return false;
       } finally {
@@ -175,6 +179,11 @@ export function AllowedRootsSettings(): React.JSX.Element {
     // denylist runs before the allowlist inside `resolveSafePath`.
     // One request answers both the policy verdict and the access (#80).
     const answer = await api.checkPath(dir);
+    // Review 2026-11-12 #0: the drive did not reply — the grant would be refused.
+    if (answer.status === 'unreachable') {
+      setError(t('simpleJob.access.driveUnreachable'));
+      return;
+    }
     if (answer.status === 'denied') {
       // Review 2026-11-12 #17: a network share is not a system folder — say
       // what works instead, as the job builder does.

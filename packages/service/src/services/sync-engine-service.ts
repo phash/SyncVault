@@ -32,6 +32,7 @@ import {
   describeOverlap,
   SYNC_ROOTS_OVERLAP_CODE,
   probeRoots as defaultProbeRoots,
+  probePolicyRoots,
   probeUnlessAborted,
   pauseEndsAt,
   parseHistoryRetentionDays,
@@ -540,6 +541,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    */
   private rootProber: RootProber = defaultProbeRoots;
   /**
+   * Review 2026-11-12 #0 (routes): the probe the folder check, the allowlist
+   * grant and the job / Sicherung save ask before their policy call. Only a
+   * drive that does not reply counts (an unplugged one fails the policy call
+   * at once, as before).
+   */
+  private policyProber: RootProber = probePolicyRoots;
+  /**
    * Review 2026-11-12 #185: the jobs `runShutdownJobsWithDeadline` started.
    * Their drive probe is capped at {@link SHUTDOWN_ROOT_PROBE_TIMEOUT_MS}.
    */
@@ -608,6 +616,25 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   /** Replace the drive probe — for tests standing in for a silent drive. */
   useRootProber(prober: RootProber): void {
     this.rootProber = prober;
+  }
+
+  /** Replace the routes' drive probe (#0) — for tests standing in for a silent drive. */
+  usePolicyProber(prober: RootProber): void {
+    this.policyProber = prober;
+  }
+
+  /**
+   * Review 2026-11-12 #0: which of `paths` (and of the `optional` allowed
+   * folders) lie on a drive that does not reply within `timeoutMs`. A route
+   * asks this before its synchronous policy call, which on a sleeping NAS
+   * froze the desktop app's window and tray on every folder check.
+   */
+  probePolicyDrives(
+    paths: readonly string[],
+    optional: readonly string[],
+    timeoutMs: number,
+  ): Promise<RootProbeResult> {
+    return this.policyProber(paths, { optional, timeoutMs });
   }
 
   /**

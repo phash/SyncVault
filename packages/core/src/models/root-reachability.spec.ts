@@ -2,6 +2,7 @@ import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   createRootProber,
+  probePolicyRoots,
   probeUnlessAborted,
   volumeRootOf,
   RootUnreachableError,
@@ -349,6 +350,48 @@ describe('root reachability (review 2026-11-12 #0)', () => {
     expect(err.code).toBe(ROOT_UNREACHABLE_CODE);
     expect(err.message).toContain('M:\\');
     expect(err.message).toContain(ROOT_UNREACHABLE_CODE);
+  });
+});
+
+// Review 2026-11-12 #0 (routes): the folder check, the allowlist grant and
+// the job / Sicherung save ask the drives before the synchronous policy call.
+// There the question is only "would realpath block?" — a root that fails at
+// once (an unplugged USB drive) fails the realpath at once too, so it must not
+// wait out the #86 retries and turn a save into a 409.
+describe('anyReply prober (#0, routes)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('counts a root that fails at once as answering, without asking again', async () => {
+    const stat = vi.fn(async () => {
+      throw errno('ENOENT');
+    });
+    const probe = createRootProber({ stat, pathApi: win, anyReply: true });
+
+    const result = await probe(['E:\\usb\\backup']);
+
+    expect(result.unreachable).toEqual([]);
+    expect(stat).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reports a root that does not answer in time', async () => {
+    vi.useFakeTimers();
+    const stat = vi.fn((p: string) =>
+      p === 'M:\\' ? new Promise<void>(() => undefined) : Promise.resolve(),
+    );
+    const probe = createRootProber({ stat, pathApi: win, anyReply: true });
+
+    const pending = probe(['M:\\nas', 'D:\\data'], { timeoutMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const result = await pending;
+
+    expect(result.unreachable).toEqual(['M:\\']);
+    expect(result.isReachable('D:\\data')).toBe(true);
+  });
+
+  it('is exported as the routes’ default prober', () => {
+    expect(typeof probePolicyRoots).toBe('function');
   });
 });
 

@@ -21,6 +21,7 @@ import {
   ACCESS_PROBE_PREFIX,
 } from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
+import { onSilentDrive, probePolicyDrives, rootUnreachableBody } from './policy-drives.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -230,12 +231,30 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         });
       }
 
+      // Review 2026-11-12 #0: the drives first — the policy call below
+      // dereferences every root synchronously. A NEW root on a drive that
+      // does not reply is refused; one already stored passed this check when
+      // it was stored and must not block re-saving the list (every grant
+      // sends the full list).
+      const previous = new Set(storedRoots());
+      const drives = await probePolicyDrives(app, parsed.data.roots);
+      const silentNew = parsed.data.roots.filter(
+        (root) => onSilentDrive(drives, root) && !previous.has(root),
+      );
+      if (silentNew.length > 0) {
+        return reply.status(409).send({
+          ...rootUnreachableBody('folder'),
+          details: silentNew.map((root) => ({ path: root })),
+        });
+      }
+
       // Reject roots the denylist would override anyway. Storing one is
       // accepted-but-inert: it shows up in the settings list as though it
       // granted access while `resolveSafePath` keeps refusing every path
       // under it. Nothing is written when any entry fails, so a rejected
       // PUT leaves the previous allowlist intact.
       const inert = parsed.data.roots.filter((root) => {
+        if (onSilentDrive(drives, root)) return false;
         try {
           resolveSafePath(root);
           return false;
@@ -275,7 +294,19 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         });
       }
 
-      const { status, canonical } = classifyPathCanonical(parsed.data.path, storedRoots());
+      // Review 2026-11-12 #0: ask the drives on the thread pool before the
+      // synchronous policy. A folder on a drive that does not reply is not
+      // touched at all; an allowed folder on such a drive is left out, which
+      // only narrows the allowlist.
+      const roots = storedRoots();
+      const drives = await probePolicyDrives(app, [parsed.data.path], roots);
+      if (onSilentDrive(drives, parsed.data.path)) {
+        return reply.send({ data: { status: 'unreachable' } });
+      }
+      const { status, canonical } = classifyPathCanonical(
+        parsed.data.path,
+        roots.filter((root) => !onSilentDrive(drives, root)),
+      );
       // Never touch a denied path. Review 2026-11-12 #153: the write probe
       // (create and remove a file) runs only in an ALLOWED folder; a folder
       // outside the allowlist is only listed — the user never granted it.

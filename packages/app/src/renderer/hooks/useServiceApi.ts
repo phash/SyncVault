@@ -44,8 +44,11 @@ export type UpdateJobPayload = Partial<CreateJobPayload>;
  * `unknown` is client-side only: the check could not be made (service down,
  * request failed). The caller must treat it as "say nothing" — the check is a
  * courtesy, and the engine enforces the policy either way.
+ *
+ * `unreachable` (review 2026-11-12 #0): the folder's drive did not reply (a
+ * NAS asleep or switched off). The service did not look at the folder at all.
  */
-export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied' | 'unknown';
+export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied' | 'unreachable' | 'unknown';
 
 /**
  * Whether the SERVICE process can read and write a folder (SEC-6). In service
@@ -811,7 +814,10 @@ export function useServiceApi(): ServiceApi {
       // Anything the client does not recognise is "we do not know", never a
       // warning: an unexpected response shape must not flag a good folder.
       const status: PathCheckStatus =
-        data?.status === 'allowed' || data?.status === 'not-allowed' || data?.status === 'denied'
+        data?.status === 'allowed' ||
+        data?.status === 'not-allowed' ||
+        data?.status === 'denied' ||
+        data?.status === 'unreachable'
           ? data.status
           : 'unknown';
       const access: PathAccess =

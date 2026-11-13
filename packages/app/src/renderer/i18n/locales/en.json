@@ -132,6 +132,7 @@
       "stagingNotPrivate": "The work folder for this archive could not be restricted to you and administrators. Nothing was written. Please choose another work folder under Settings › Folders & access.",
       "tooManyEntries": "Too many files for the ZIP format (at most 65,535). Please choose 7z or back up less at a time.",
       "folderNotGranted": "SyncVault does not have access to this folder yet. Grant it with “Grant access”, then save again.",
+      "driveUnreachable": "A drive of this job is not answering right now – nothing was saved. Please check that the network drive is connected and the device is switched on, then save again.",
       "folderDenied": "This is a system folder and cannot be used. Please choose another folder.",
       "networkPath": "Please connect a network folder as a network drive (e.g. M:) and choose the folder there.",
       "pathRejected": "A source or destination folder cannot be used. Give a network folder as a network drive (e.g. M:); system folders are locked."
@@ -153,6 +154,7 @@
       "networkPath": "SyncVault cannot use a network folder (\\\\server\\share) directly. Connect the share as a network drive (e.g. M:) and choose the folder there.",
       "grantListFull": "The list of allowed folders is full (at most {{max}}). Remove a folder no job needs any more under Settings › Folders & access.",
       "sourceMissing": "This folder does not exist. Please check the spelling or choose the folder with “Browse”.",
+      "driveUnreachable": "This folder’s drive is not answering right now. Please check that the network drive is connected and the device is switched on, then choose the folder again.",
       "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). Granting access does not help here. Choose a folder on a local drive or ask an administrator to set up the network drive for the service.",
       "serviceGrantRefused": "Grant refused: SyncVault does not grant this folder to the service automatically, for example because the path runs through a link, other users can replace the folder, or it is missing or protected. Trying again will not help. An administrator can see the reason by running “syncvault service grant <folder>” in a console, or give “NT SERVICE\\syncvault.exe” access in the folder's properties."
     },
