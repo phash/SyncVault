@@ -137,3 +137,46 @@ describe('schedules with interval 1 (describeSchedule)', () => {
     expect(describeSchedule(config, tEn)).toBe(expectedEn);
   });
 });
+
+// Review 2026-11-12 #139: Italian, French and Spanish have a CLDR „many“
+// category (exact multiples of a million: 1 000 000, 2 000 000 …). i18next
+// looks up `key_many` there, found nothing and fell back to GERMAN —
+// "„Praxis“ abgeschlossen (…, 2000000 Dateien)" in a French UI.
+describe('locales with a „many“ plural category', () => {
+  const MANY = Object.keys(LOCALES).filter((lng) =>
+    new Intl.PluralRules(lng).resolvedOptions().pluralCategories.includes('many'),
+  );
+
+  it('are Italian, French and Spanish', () => {
+    expect(MANY.sort()).toEqual(['es', 'fr', 'it']);
+  });
+
+  it.each(MANY)('%s has a _many form next to every _other form', (lng) => {
+    const keys = new Set(leaves(LOCALES[lng] ?? {}).map(([k]) => k));
+    const missing = [...keys]
+      .filter((k) => k.endsWith('_other'))
+      .map((k) => `${k.slice(0, -'_other'.length)}_many`)
+      .filter((k) => !keys.has(k));
+    expect(missing).toEqual([]);
+  });
+
+  it.each(MANY)('%s never shows German for a count of one million', (lng) => {
+    const instance = i18next.createInstance();
+    void instance.init({
+      lng,
+      fallbackLng: 'de',
+      resources: { [lng]: { translation: LOCALES[lng] ?? {} }, de: { translation: de } },
+      interpolation: { escapeValue: false },
+      initAsync: false,
+    });
+    const tDe = translator('de');
+    const vars = { name: 'X', duration: '1 s', count: 2_000_000 };
+    const bases = leaves(LOCALES[lng] ?? {})
+      .map(([k]) => k)
+      .filter((k) => k.endsWith('_other'))
+      .map((k) => k.slice(0, -'_other'.length));
+    expect(bases.length).toBeGreaterThan(10);
+    const german = bases.filter((base) => instance.t(base, vars) === tDe(base, vars));
+    expect(german).toEqual([]);
+  });
+});

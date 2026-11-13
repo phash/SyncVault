@@ -78,9 +78,21 @@ const locales = {
 
 const enKeys = collectKeys(locales.en);
 
+/**
+ * Italian, French and Spanish have a CLDR „many“ plural category, so they
+ * carry a `_many` form next to every `_other` form (review 2026-11-12 #139;
+ * i18n-plural.spec.ts checks that). German and English have none — those
+ * extra keys are not drift.
+ */
+function hasManyCategory(lang: string): boolean {
+  return new Intl.PluralRules(lang).resolvedOptions().pluralCategories.includes('many');
+}
+
 describe('i18n locale parity', () => {
   describe.each(['de', 'it', 'fr', 'es'] as const)('%s', (lang) => {
-    const langKeys = collectKeys(locales[lang]);
+    const langKeys = collectKeys(locales[lang]).filter(
+      (k) => !(hasManyCategory(lang) && k.endsWith('_many')),
+    );
 
     it(`has the same set of keys as en.json (${enKeys.length} keys)`, () => {
       // Using toEqual with sorted arrays gives a clean diff in the failure output
