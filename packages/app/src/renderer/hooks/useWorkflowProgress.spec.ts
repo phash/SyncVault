@@ -1022,6 +1022,39 @@ describe('step statuses after the run ended (#126)', () => {
     expect(runs.get('r1')?.steps.get('a')?.status).toBe('error');
     expect(runs.get('r1')?.steps.get('b')?.status).toBe('cancelled');
   });
+
+  // Review of fix run 4: a Sicherung over two folders, stopped while both
+  // sources run. run:summary already settled the running steps to 'error',
+  // so the one without the focus read "fehlgeschlagen".
+  it('every step running at the Stop is cancelled, not only the focus step', () => {
+    const summary = summaryEv('r1', [
+      { stepId: 'source-1', status: 'error' },
+      { stepId: 'source-2', status: 'error' },
+    ]);
+    const runs = reduceAll([
+      startedEv('r1', 'source-1', 0),
+      startedEv('r1', 'source-2', 1),
+      { type: 'run:summary', payload: summary },
+      finishedEv('r1', 'cancelled', summary),
+    ]);
+    expect(runs.get('r1')?.steps.get('source-1')?.status).toBe('cancelled');
+    expect(runs.get('r1')?.steps.get('source-2')?.status).toBe('cancelled');
+  });
+
+  it('a step that ended with its own abort code at the Stop is cancelled', () => {
+    const summary = summaryEv('r1', [
+      { stepId: 'source-1', status: 'error' },
+      { stepId: 'backup', status: 'error' },
+    ]);
+    const runs = reduceAll([
+      startedEv('r1', 'backup', 0),
+      startedEv('r1', 'source-1', 1),
+      ...completedEv('r1', 'backup', 'BACKUP_ABORTED'),
+      { type: 'run:summary', payload: summary },
+      finishedEv('r1', 'cancelled', summary),
+    ]);
+    expect(runs.get('r1')?.steps.get('backup')?.status).toBe('cancelled');
+  });
 });
 
 // ---------------------------------------------------------------------------

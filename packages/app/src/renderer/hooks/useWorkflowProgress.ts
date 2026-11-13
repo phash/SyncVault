@@ -29,6 +29,11 @@ export interface StepProgress {
     code?: string;
   }>;
   durationMs: number;
+  /**
+   * Still running when the run ended (set by `settleSteps`): after a Stop
+   * such a step was interrupted, not failed on its own (#126).
+   */
+  interrupted?: true;
   /** 0.10.4 B.3: whole-step percent (0-100) when the step measures one (7z backup). */
   percent?: number;
   /** Transfer speed: what the step is doing right now (see StepProgressEvent). */
@@ -245,16 +250,30 @@ function settleSteps(
   const next = new Map(steps);
   for (const result of summary.stepResults) {
     const step = next.get(result.stepId) ?? blankStep(result.stepId, result.stepType);
-    next.set(result.stepId, { ...step, status: result.status, durationMs: result.durationMs });
+    const interrupted = step.status === 'running' ? { interrupted: true as const } : {};
+    next.set(result.stepId, {
+      ...step,
+      ...interrupted,
+      status: result.status,
+      durationMs: result.durationMs,
+    });
   }
   for (const [id, step] of next) {
-    if (step.status === 'running') next.set(id, { ...step, status: 'error' });
+    if (step.status === 'running') next.set(id, { ...step, status: 'error', interrupted: true });
   }
   return next;
 }
 
-/** The executor's code for a step the cancel stopped or kept from starting. */
-const ABORTED_CODE = 'WORKFLOW_ABORTED';
+/**
+ * The codes of a step the cancel stopped or kept from starting: the
+ * executor's own, and those a step's operation reports when the Stop reaches
+ * it mid-work (the backup's file loop, a sync).
+ */
+const ABORTED_CODES: ReadonlySet<string> = new Set([
+  'WORKFLOW_ABORTED',
+  'BACKUP_ABORTED',
+  'SYNC_ABORTED',
+]);
 
 /**
  * Review 2026-11-12 #126: the run row is final. After a Stop, the step it
@@ -270,11 +289,12 @@ function finishSteps(
 ): Map<string, StepProgress> {
   const next = new Map(steps);
   for (const [id, step] of next) {
-    const aborted = step.logs.some((l) => l.code === ABORTED_CODE);
+    const aborted = step.logs.some((l) => l.code !== undefined && ABORTED_CODES.has(l.code));
     if (
       cancelled &&
       (step.status === 'running' ||
-        (step.status === 'error' && (id === currentStepId || aborted)) ||
+        (step.status === 'error' &&
+          (id === currentStepId || aborted || step.interrupted === true)) ||
         (step.status === 'pending' && aborted))
     ) {
       next.set(id, { ...step, status: 'cancelled' });
