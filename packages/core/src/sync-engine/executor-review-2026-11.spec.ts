@@ -14,6 +14,8 @@ import {
   chmod,
   stat,
   rename as fsRename,
+  appendFile,
+  copyFile as fsCopyFile,
 } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -167,5 +169,90 @@ describe.skipIf(isRoot)('#6 — a read-only source file is copied', () => {
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]!.error).toMatch(/EPERM/);
     expect(await readdir(dst)).toEqual([]);
+  });
+});
+
+// ── #103 ────────────────────────────────────────────────────────────────────
+// verifyAfterWrite compared the staged copy with the SCAN-time size, so a
+// file that grew between scan and copy (a log, a mailbox) failed every run.
+describe('#103 — verify-after-write judges the bytes against the source at copy time', () => {
+  it('a file that grew since the scan is copied whole', async () => {
+    await put(src, 'app.log', 'line one\n'); // 9 bytes, plan still says 5
+    const exec = new SyncExecutor({ verifyAfterWrite: true });
+    const result = await exec.execute(plan(copyAction('app.log', 5)), src, dst, 'run-grow');
+    expect(result.errors).toEqual([]);
+    expect(result.filesCopied).toBe(1);
+    expect(result.bytesTotal).toBe(9);
+    expect(await readFile(join(dst, 'app.log'), 'utf-8')).toBe('line one\n');
+  });
+
+  it('a file that shrank since the scan is copied too', async () => {
+    await put(src, 'app.log', 'abc');
+    const exec = new SyncExecutor({ verifyAfterWrite: true });
+    const result = await exec.execute(plan(copyAction('app.log', 8)), src, dst, 'run-shrink');
+    expect(result.errors).toEqual([]);
+    expect(await readFile(join(dst, 'app.log'), 'utf-8')).toBe('abc');
+  });
+
+  it('a real short write is still refused and the old destination stays', async () => {
+    await put(src, 'a.txt', 'hello world');
+    await put(dst, 'a.txt', 'previous good version');
+    const undoEvents: unknown[] = [];
+    const exec = new SyncExecutor({
+      undoDir: join(root, 'undo'),
+      verifyAfterWrite: true,
+      fsOps: {
+        copyFile: async (_from, to) => {
+          await writeFile(to, 'hel', { flag: 'wx' });
+        },
+      },
+    });
+    exec.on('undo-backup-created', (e) => undoEvents.push(e));
+    const result = await exec.execute(plan(copyAction('a.txt', 11)), src, dst, 'run-short');
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.error).toMatch(/verification failed/);
+    expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('previous good version');
+    expect(undoEvents).toEqual([]);
+    expect(await leftovers(dst)).toEqual([]);
+  });
+
+  it('a file that keeps changing during the copy is a clear error, old destination kept', async () => {
+    await put(src, 'mail.pst', 'v1');
+    await put(dst, 'mail.pst', 'old copy');
+    const exec = new SyncExecutor({
+      verifyAfterWrite: true,
+      fsOps: {
+        copyFile: async (from, to, mode) => {
+          await fsCopyFile(from, to, mode);
+          await appendFile(from, '+more');
+        },
+      },
+    });
+    const result = await exec.execute(plan(copyAction('mail.pst', 2)), src, dst, 'run-busy');
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.error).toMatch(/changed while it was being copied/);
+    expect(result.errors[0]!.error).not.toMatch(/verification failed/);
+    expect(await readFile(join(dst, 'mail.pst'), 'utf-8')).toBe('old copy');
+    expect(await leftovers(dst)).toEqual([]);
+  });
+
+  it('a file that changed once during the copy is copied again and lands complete', async () => {
+    await put(src, 'mail.pst', 'v1');
+    let appended = false;
+    const exec = new SyncExecutor({
+      verifyAfterWrite: true,
+      fsOps: {
+        copyFile: async (from, to, mode) => {
+          await fsCopyFile(from, to, mode);
+          if (!appended) {
+            appended = true;
+            await appendFile(from, '+more');
+          }
+        },
+      },
+    });
+    const result = await exec.execute(plan(copyAction('mail.pst', 2)), src, dst, 'run-once');
+    expect(result.errors).toEqual([]);
+    expect(await readFile(join(dst, 'mail.pst'), 'utf-8')).toBe('v1+more');
   });
 });

@@ -336,10 +336,11 @@ export class SyncExecutor extends EventEmitter {
           );
         }
         try {
-          const { source, dest } = await this.copyOne(action, sourceRoot, destRoot, runId);
+          // #103: the bytes actually copied, not the scan-time size.
+          const { source, dest, size } = await this.copyOne(action, sourceRoot, destRoot, runId);
           filesCopied++;
-          bytesCopied += action.fileInfo.size;
-          this.emit('file-copied', { source, dest, size: action.fileInfo.size });
+          bytesCopied += size;
+          this.emit('file-copied', { source, dest, size });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           errors.push({ path: relPath, error: message });
@@ -505,15 +506,15 @@ export class SyncExecutor extends EventEmitter {
    * failure never destroys the existing destination), REL-01 (canonical
    * write-target re-validation), and REL-03 (verify-after-write).
    *
-   * @returns the resolved `{ source, dest }` paths for the `file-copied`
-   *          event. Throws on any failure (recorded as a per-file error).
+   * @returns the resolved `{ source, dest }` paths and the bytes copied for
+   *          the `file-copied` event. Throws on any failure (recorded as a per-file error).
    */
   private async copyOne(
     action: SyncCopyAction,
     sourceRoot: string,
     destRoot: string,
     runId: string,
-  ): Promise<{ source: string; dest: string }> {
+  ): Promise<{ source: string; dest: string; size: number }> {
     const relPath = action.fileInfo.relativePath;
 
     // ENGINE-B1: a 'reverse' action reads from the destination root and
@@ -524,7 +525,7 @@ export class SyncExecutor extends EventEmitter {
     let writePath = isReverse ? join(sourceRoot, relPath) : join(destRoot, relPath);
 
     if (this.options.dryRun) {
-      return { source: readPath, dest: writePath };
+      return { source: readPath, dest: writePath, size: action.fileInfo.size };
     }
 
     // CORE-16: every write target is validated against the WRITE root of this
@@ -552,6 +553,7 @@ export class SyncExecutor extends EventEmitter {
     // where a failed overwrite left the destination (or, for a reverse
     // action, the SOURCE) holding nothing but a 30-day-expiry trash copy.
     const tmpPath = this.assertWritable(`${writePath}${EXECUTOR_TEMP_INFIX}${runId}`, writeRoot);
+    let copiedBytes = 0;
     try {
       // CORE-15: stat the source BEFORE copying so its mtime can be carried
       // over. `copyFile` does not preserve mtime on Linux; without this every
@@ -559,12 +561,35 @@ export class SyncExecutor extends EventEmitter {
       // newer-wins job copied the fresh-mtime destination back over the
       // source. Taking the stat before the copy means a file modified during
       // the copy gets the OLDER mtime and is simply recopied next run.
-      const srcStat = await this.fs.stat(readPath);
-      // A leftover temp of the same run (resume) is removed first; `rm` on a
-      // link removes the link, never its target. COPYFILE_EXCL then refuses
-      // to create the temp through anything planted at that name meanwhile.
-      await rm(tmpPath, { force: true });
-      await this.fs.copyFile(readPath, tmpPath, fsConstants.COPYFILE_EXCL);
+      //
+      // #103: the staged bytes are judged against THIS stat, not against the
+      // scan-time size in the plan — a log or mailbox that grew between scan
+      // and copy is a normal file, not a failed write. With verification on,
+      // a source that changed DURING the copy is copied once more, and if it
+      // changes again the file is reported as such (not as a bad write); the
+      // previous destination stays untouched either way.
+      let srcStat: Stats | undefined;
+      for (let attempt = 1; srcStat === undefined; attempt++) {
+        const before = await this.fs.stat(readPath);
+        // A leftover temp of the same run (resume) is removed first; `rm` on
+        // a link removes the link, never its target. COPYFILE_EXCL then
+        // refuses to create the temp through anything planted at that name.
+        await rm(tmpPath, { force: true });
+        await this.fs.copyFile(readPath, tmpPath, fsConstants.COPYFILE_EXCL);
+        if (!this.options.verifyAfterWrite) {
+          srcStat = before;
+          break;
+        }
+        const after = await this.fs.stat(readPath);
+        if (after.size === before.size && after.mtimeMs === before.mtimeMs) {
+          srcStat = before;
+        } else if (attempt >= 2) {
+          throw new Error(
+            `${relPath} changed while it was being copied; it was left as it was and will be copied again on the next run`,
+          );
+        }
+      }
+      copiedBytes = srcStat.size;
       try {
         await this.fs.utimes(tmpPath, srcStat.atime, srcStat.mtime);
       } catch {
@@ -576,9 +601,9 @@ export class SyncExecutor extends EventEmitter {
       // the good destination into the trash by the time it was caught.
       if (this.options.verifyAfterWrite) {
         const staged = await this.fs.stat(tmpPath);
-        if (staged.size !== action.fileInfo.size) {
+        if (staged.size !== srcStat.size) {
           throw new Error(
-            `post-write verification failed for ${relPath}: expected ${action.fileInfo.size} bytes, staged ${staged.size}`,
+            `post-write verification failed for ${relPath}: expected ${srcStat.size} bytes, staged ${staged.size}`,
           );
         }
       }
@@ -668,14 +693,14 @@ export class SyncExecutor extends EventEmitter {
     // just above), so the error is loud and the old content restorable.
     if (this.options.verifyAfterWrite) {
       const written = await this.fs.stat(writePath);
-      if (written.size !== action.fileInfo.size) {
+      if (written.size !== copiedBytes) {
         throw new Error(
-          `post-write verification failed for ${relPath}: expected ${action.fileInfo.size} bytes, found ${written.size}`,
+          `post-write verification failed for ${relPath}: expected ${copiedBytes} bytes, found ${written.size}`,
         );
       }
     }
 
-    return { source: readPath, dest: writePath };
+    return { source: readPath, dest: writePath, size: copiedBytes };
   }
 
   /**
