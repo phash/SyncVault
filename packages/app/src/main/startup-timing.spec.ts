@@ -199,4 +199,62 @@ describe('startup breadcrumbs', () => {
     h.crumbs.ok('listen');
     expect(h.crumbs.current()).toBeNull();
   });
+
+  // Review 2026-11-12 #125: every line opened, appended and closed the file
+  // again (about 11 times per start, each close scanned by the virus scanner).
+  describe('one handle per start', () => {
+    function handleHarness(openFails = false) {
+      let text = '';
+      const open = vi.fn((_file: string): number => {
+        if (openFails) throw new Error('EACCES');
+        return 42;
+      });
+      const writeFd = vi.fn((_fd: number, data: string) => {
+        text += data;
+      });
+      const closeFd = vi.fn();
+      const append = vi.fn((_file: string, data: string) => {
+        text += data;
+      });
+      const crumbs = createStartupBreadcrumbs({
+        file: '/x/startup.log',
+        open,
+        writeFd,
+        closeFd,
+        append,
+        read: () => '',
+        now: () => 't',
+      });
+      return { crumbs, open, writeFd, closeFd, append, text: () => text };
+    }
+
+    it('opens the file once and writes every line to that handle', () => {
+      const h = handleHarness();
+      h.crumbs.begin('serviceCheck');
+      h.crumbs.ok('serviceCheck');
+      h.crumbs.begin('import');
+      h.crumbs.fail('import', 'error');
+      expect(h.open).toHaveBeenCalledTimes(1);
+      expect(h.writeFd).toHaveBeenCalledTimes(5);
+      expect(h.append).not.toHaveBeenCalled();
+      expect(lastUnfinishedPhase(h.text())).toBeNull();
+    });
+
+    it('end() closes the handle once; later lines still reach the file', () => {
+      const h = handleHarness();
+      h.crumbs.end();
+      h.crumbs.end();
+      expect(h.closeFd).toHaveBeenCalledTimes(1);
+      h.crumbs.begin('late');
+      expect(h.append).toHaveBeenCalledTimes(1);
+      expect(h.text()).toContain('begin late');
+    });
+
+    it('falls back to appending line by line when the file cannot be opened', () => {
+      const h = handleHarness(true);
+      h.crumbs.begin('listen');
+      expect(h.append).toHaveBeenCalledTimes(2);
+      expect(h.writeFd).not.toHaveBeenCalled();
+    });
+  });
 });

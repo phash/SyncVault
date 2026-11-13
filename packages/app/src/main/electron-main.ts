@@ -197,7 +197,6 @@ async function startEmbeddedService(): Promise<StartResult> {
   // real Fastify server avoids port conflicts AND prevents teardown hangs
   // caused by the service's long-lived scheduler + file-watcher event loops.
   if (runMode.e2e) return { success: true };
-  const timer = createStartupTimer();
   // One line per phase, written synchronously BEFORE the phase runs: a start
   // that hangs or is killed still says where (userData/startup.log), and
   // `service:startupPhase` can name the phase while the renderer waits.
@@ -205,6 +204,16 @@ async function startEmbeddedService(): Promise<StartResult> {
     file: path.join(app.getPath('userData'), 'startup.log'),
   });
   setStartupPhaseProvider(crumbs.current);
+  try {
+    return await startEmbeddedServiceWith(crumbs);
+  } finally {
+    // Review 2026-11-12 #125: the file stays open for the start only.
+    crumbs.end();
+  }
+}
+
+async function startEmbeddedServiceWith(crumbs: StartupBreadcrumbs): Promise<StartResult> {
+  const timer = createStartupTimer();
   // M14 (service-mode review): with the Windows Service installed the app
   // never starts its own server — not even while the service is down or
   // still starting. Winning the port would mean running the user's own
@@ -778,8 +787,14 @@ if (!gotLock) {
   });
 
   void app.whenReady().then(() => {
-    // Start service in parallel — do NOT await here so the window opens
-    // immediately and the splash screen is visible while the service starts.
+    // Review 2026-11-12 #125: the window first, then the service start in the
+    // same tick (not awaited) — its synchronous first steps (startup.log,
+    // sc.exe) no longer delay the window or the tray icon. The ready promise
+    // is set before the event loop turns, so no IPC handler can miss it. The
+    // splash screen stays until the renderer's bootstrap() awaits readiness.
+    createWindow(shouldStartHidden(process.argv, readStartupPrefs(startupPrefsFile())));
+
+    // Start the service — not awaited, so the window stays responsive.
     void startEmbeddedServiceAsync()
       .then((result) => {
         // APP-29: localized. Not awaited and not blocking: the main process
@@ -809,10 +824,6 @@ if (!gotLock) {
     } catch (err) {
       logServiceError('Could not update the login item', err);
     }
-
-    // Open the window immediately — the splash screen is shown by inline HTML
-    // and remains visible until the renderer's bootstrap() awaits service readiness.
-    createWindow(shouldStartHidden(process.argv, readStartupPrefs(startupPrefsFile())));
 
     // FUNC-S-57: cold start — a deep link that launched the app arrives in
     // process.argv. It is stored for the renderer to fetch once its listener

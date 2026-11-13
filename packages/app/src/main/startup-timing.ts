@@ -9,7 +9,14 @@
 // log instead of guessed at.
 // ---------------------------------------------------------------------------
 
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  closeSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 
 export interface StartupTimer {
   /** Close the current phase under `phase` and start the next one. */
@@ -121,6 +128,8 @@ export interface StartupBreadcrumbs {
   current: () => string | null;
   /** Where the PREVIOUS start stopped without finishing, or null. */
   readonly previousUnfinished: string | null;
+  /** Close the file handle; a later line is appended on its own (#125). */
+  end: () => void;
 }
 
 export interface StartupBreadcrumbOptions {
@@ -129,6 +138,10 @@ export interface StartupBreadcrumbOptions {
   write?: (file: string, data: string) => void;
   read?: (file: string) => string;
   now?: () => string;
+  /** Open the file for appending; by default only when `append` is not injected. */
+  open?: (file: string) => number;
+  writeFd?: (fd: number, data: string) => void;
+  closeFd?: (fd: number) => void;
 }
 
 /**
@@ -140,11 +153,22 @@ export function createStartupBreadcrumbs(options: StartupBreadcrumbOptions): Sta
   const write = options.write ?? ((file, data): void => writeFileSync(file, data));
   const read = options.read ?? ((file): string => readFileSync(file, 'utf8'));
   const now = options.now ?? ((): string => new Date().toISOString());
+  // Review 2026-11-12 #125: one handle for the whole start instead of an
+  // open/append/close per line. Each write is still synchronous, so a start
+  // that hangs or is killed leaves its last line on disk.
+  const openFile =
+    options.open ??
+    (options.append === undefined ? (file: string): number => openSync(file, 'a') : undefined);
+  const writeFd = options.writeFd ?? ((fd: number, data: string): void => void writeSync(fd, data));
+  const closeFd = options.closeFd ?? ((fd: number): void => closeSync(fd));
+  let fd: number | null = null;
   const open: string[] = [];
 
   const line = (event: string, rest = ''): void => {
+    const data = `${now()} ${event}${rest === '' ? '' : ` ${rest}`}\n`;
     try {
-      append(options.file, `${now()} ${event}${rest === '' ? '' : ` ${rest}`}\n`);
+      if (fd !== null) writeFd(fd, data);
+      else append(options.file, data);
     } catch {
       /* best-effort */
     }
@@ -160,6 +184,13 @@ export function createStartupBreadcrumbs(options: StartupBreadcrumbOptions): Sta
     }
   } catch {
     /* no file yet, or unreadable */
+  }
+  if (openFile) {
+    try {
+      fd = openFile(options.file);
+    } catch {
+      fd = null; // per-line appends below
+    }
   }
   line(START_MARK, previousUnfinished === null ? '' : `previous-unfinished=${previousUnfinished}`);
 
@@ -183,5 +214,15 @@ export function createStartupBreadcrumbs(options: StartupBreadcrumbOptions): Sta
     },
     current: (): string | null => open.at(-1) ?? null,
     previousUnfinished,
+    end(): void {
+      if (fd === null) return;
+      const handle = fd;
+      fd = null;
+      try {
+        closeFd(handle);
+      } catch {
+        /* best-effort */
+      }
+    },
   };
 }
