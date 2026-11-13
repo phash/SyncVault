@@ -466,7 +466,8 @@ export default function workflowRoutes(app: FastifyInstance): void {
 
     const updated = app.repos.workflows.update(id, parsed.data);
     // Re-register cron triggers with updated config
-    app.syncEngine.removeWorkflowFromScheduler(id);
+    // #158: an edit that leaves it enabled keeps a planned follow-up.
+    app.syncEngine.removeWorkflowFromScheduler(id, { keepFollowUp: updated.enabled });
     app.syncEngine.addWorkflowToScheduler(updated);
     app.syncEngine.notifyOwnerUpdated(id, 'workflow', updated.enabled);
     return reply.send({ data: updated });

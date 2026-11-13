@@ -921,7 +921,7 @@ describe('SyncEngineService — run control', () => {
       expect(realRuns(job.id)).toHaveLength(1);
     });
 
-    it('taking the job off the scheduler (edit, disable, delete) drops the follow-up', async () => {
+    it('taking the job off the scheduler (disable, delete) drops the follow-up', async () => {
       const job = localJob();
       const { gate } = heldRun(job.id);
       await vi.waitFor(() => expect(gate.calls()).toBe(1));
@@ -934,6 +934,29 @@ describe('SyncEngineService — run control', () => {
 
       await tick(1_500);
       expect(realRuns(job.id)).toHaveLength(1);
+    });
+
+    // Review 2026-11-12 #158: saving an edit re-registers the triggers. The
+    // file change the follow-up stands for happened before the new watcher
+    // existed — dropping it left the destination stale after a green run.
+    it('an edit that keeps the job enabled keeps the follow-up (#158)', async () => {
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      fireTrigger(job.id, TriggerType.FileWatcher);
+
+      // What PATCH does for an edit that leaves the job enabled.
+      syncEngine.removeJobFromScheduler(job.id, { keepFollowUp: true });
+      syncEngine.addJobToScheduler(job);
+      expect(syncEngine.pendingFollowUps()).toBe(1);
+      const first = settle(job.id);
+      gate.release();
+      await first;
+
+      await vi.waitFor(() => expect(realRuns(job.id)).toHaveLength(2), {
+        timeout: FOLLOW_UP_WAIT_MS,
+      });
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
     });
 
     it('a job disabled before the follow-up is due does not run again', async () => {
@@ -1057,6 +1080,59 @@ describe('SyncEngineService — run control', () => {
         expect(repos.runs.findByWorkflowId(workflow.id).map((r) => r.status)).toEqual([
           RunStatus.Error,
         ]);
+      });
+
+      it('an edit that keeps the Sicherung enabled keeps the follow-up (#158)', async () => {
+        const workflow = slowWorkflow('Edited Sicherung');
+        const finishedRuns: string[] = [];
+        syncEngine.on('workflow:finished', (e) => finishedRuns.push(e.runId));
+        await syncEngine.runWorkflow(workflow.id);
+        syncEngine.triggerWorkflowDebounced(workflow.id, 10);
+        await tick(60);
+
+        syncEngine.removeWorkflowFromScheduler(workflow.id, { keepFollowUp: true });
+        syncEngine.addWorkflowToScheduler(workflow);
+
+        await vi.waitFor(() => expect(finishedRuns).toHaveLength(2), { timeout: 5_000 });
+      });
+
+      it('an armed watcher trigger survives an edit that keeps the Sicherung enabled (#158)', async () => {
+        const workflow = slowWorkflow('Edited before the debounce');
+        const finishedRuns: string[] = [];
+        syncEngine.on('workflow:finished', (e) => finishedRuns.push(e.runId));
+        syncEngine.triggerWorkflowDebounced(workflow.id, 200);
+
+        syncEngine.removeWorkflowFromScheduler(workflow.id, { keepFollowUp: true });
+        syncEngine.addWorkflowToScheduler(workflow);
+
+        await vi.waitFor(() => expect(finishedRuns).toHaveLength(1), { timeout: 5_000 });
+      });
+
+      it('a Sicherung disabled underneath gets no follow-up (#158)', async () => {
+        const workflow = slowWorkflow('Disabled underneath');
+        const done = workflowFinished(workflow.id);
+        await syncEngine.runWorkflow(workflow.id);
+        syncEngine.triggerWorkflowDebounced(workflow.id, 10);
+        await tick(60);
+        repos.workflows.update(workflow.id, { enabled: false });
+        await done;
+
+        await tick(1_500);
+        expect(repos.runs.findByWorkflowId(workflow.id)).toHaveLength(1);
+      });
+
+      it('disabling the Sicherung drops the follow-up (#158)', async () => {
+        const workflow = slowWorkflow('Disabled Sicherung');
+        const done = workflowFinished(workflow.id);
+        await syncEngine.runWorkflow(workflow.id);
+        syncEngine.triggerWorkflowDebounced(workflow.id, 10);
+        await tick(60);
+        repos.workflows.update(workflow.id, { enabled: false });
+        syncEngine.removeWorkflowFromScheduler(workflow.id);
+        await done;
+
+        await tick(1_500);
+        expect(repos.runs.findByWorkflowId(workflow.id)).toHaveLength(1);
       });
 
       it('a manual duplicate start is still recorded as skipped', async () => {

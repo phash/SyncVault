@@ -439,6 +439,11 @@ export interface SyncEngineEvents {
   ];
 }
 
+/** Options of `removeJobFromScheduler` / `removeWorkflowFromScheduler` (#158). */
+export interface SchedulerRemoval {
+  keepFollowUp?: boolean;
+}
+
 /**
  * Who asked for a run. A manual start (button, API) is the user's word and
  * supersedes a paused run; an automatic one — `schedule` (cron, system start,
@@ -2400,12 +2405,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
-   * Remove a job from the scheduler.
+   * Remove a job from the scheduler. `keepFollowUp` (review 2026-11-12 #158):
+   * an edit that leaves the job enabled re-registers its triggers right
+   * after — the follow-up a file change asked for stays, since the new
+   * watcher never sees that change again.
    */
-  removeJobFromScheduler(jobId: string): void {
+  removeJobFromScheduler(jobId: string, { keepFollowUp = false }: SchedulerRemoval = {}): void {
     this.scheduler.removeJob(jobId);
-    // #9: an edited, disabled or deleted job gets no follow-up run.
-    this.dropFollowUp(jobId);
+    // #9: a disabled or deleted job gets no follow-up run.
+    if (!keepFollowUp) this.dropFollowUp(jobId);
   }
 
   /**
@@ -2628,6 +2636,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       if (this.workflowDebounceTimers.get(workflowId) === timers) {
         this.workflowDebounceTimers.delete(workflowId);
       }
+      // #158: still enabled? Unscheduling clears this timer; this covers a
+      // row switched off underneath (as `endJobRun` does for a job).
+      try {
+        if (this.repos.workflows.findById(workflowId)?.enabled === false) return;
+      } catch (err) {
+        this.logTriggerError('Workflow file-watcher trigger error', workflowId, err);
+        return;
+      }
       void this.runWorkflow(workflowId, 'watcher').catch((err: unknown) => {
         this.logTriggerError('Workflow file-watcher trigger error', workflowId, err);
       });
@@ -2651,11 +2667,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
-   * Remove a workflow's triggers from the scheduler.
+   * Remove a workflow's triggers from the scheduler. `keepFollowUp` as for
+   * a job (#158): an edit that leaves it enabled keeps the follow-up wish,
+   * and a watcher trigger or follow-up that was armed is armed again.
    */
-  removeWorkflowFromScheduler(workflowId: string): void {
+  removeWorkflowFromScheduler(
+    workflowId: string,
+    { keepFollowUp = false }: SchedulerRemoval = {},
+  ): void {
+    const armed = this.pendingWorkflowTriggers(workflowId) > 0;
     this.clearWorkflowTriggers(workflowId);
-    this.followUpWanted.delete(workflowId); // #9
+    if (keepFollowUp) {
+      if (armed) this.triggerWorkflowDebounced(workflowId, FOLLOW_UP_DELAY_MS);
+    } else {
+      this.followUpWanted.delete(workflowId); // #9
+    }
     const tasks = this.workflowCronTasks.get(workflowId);
     if (tasks) {
       for (const task of tasks) void task.destroy(); // #104

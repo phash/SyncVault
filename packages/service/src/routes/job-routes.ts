@@ -264,7 +264,8 @@ export default function jobRoutes(app: FastifyInstance): void {
     const updated = repos.jobs.update(request.params.id, parsed.data);
 
     // Re-register with scheduler
-    syncEngine.removeJobFromScheduler(updated.id);
+    // #158: an edit that leaves the job enabled keeps a planned follow-up.
+    syncEngine.removeJobFromScheduler(updated.id, { keepFollowUp: updated.enabled });
     if (updated.enabled) {
       syncEngine.addJobToScheduler(updated);
     }
