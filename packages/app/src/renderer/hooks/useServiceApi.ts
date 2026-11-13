@@ -519,10 +519,8 @@ export interface ServiceApi {
    * FS2 (audit v0.4.2): apply a previously-computed OrganizePlan on disk.
    * Returns a result summary with per-file success/failure.
    */
-  executePhotoSyncMoves: (
-    moves: Array<{ from: string; to: string }>,
-    overwrite?: boolean,
-  ) => Promise<{
+  /** Never overwrites (review 2026-11-12 #148): an existing target is skipped. */
+  executePhotoSyncMoves: (moves: Array<{ from: string; to: string }>) => Promise<{
     total: number;
     copied: number;
     skipped: number;
@@ -977,7 +975,6 @@ export function useServiceApi(): ServiceApi {
   const executePhotoSyncMoves = useCallback(
     (
       moves: Array<{ from: string; to: string }>,
-      overwrite = false,
     ): Promise<{
       total: number;
       copied: number;
@@ -987,7 +984,7 @@ export function useServiceApi(): ServiceApi {
     }> => {
       return request('/api/photo-sync/execute', {
         method: 'POST',
-        body: JSON.stringify({ moves, overwrite }),
+        body: JSON.stringify({ moves }),
       });
     },
     [],

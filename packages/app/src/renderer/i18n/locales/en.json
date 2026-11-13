@@ -787,7 +787,6 @@
     "noNoExif": "All files have EXIF date information.",
     "execute": "Organize {{count}} file(s)",
     "executing": "Organizing…",
-    "overwriteExisting": "Overwrite existing destination files",
     "executeResult": "{{copied}} copied, {{skipped}} skipped, {{failed}} failed of {{total}}",
     "failedReason": "Reason",
     "failedNotice": "{{count}} item(s) (photos or folders) could not be read (e.g. locked or no permission) – photos in them will not be organized.",
@@ -797,7 +796,10 @@
     "cancelExecute": "Cancel",
     "executeCancelled": "Cancelled after {{done}} of {{total}} files. Photos already copied stay in the destination – a new scan shows what is still missing.",
     "executeStopped": "An error occurred after {{done}} of {{total}} files ({{error}}). Photos already copied stay in the destination – a new scan shows what is still missing.",
-    "errorTooLarge": "The request was too large for the service. Please scan a smaller folder and try again."
+    "errorTooLarge": "The request was too large for the service. Please scan a smaller folder and try again.",
+    "planStale": "Source, destination or pattern changed after the scan. Please scan again before organizing.",
+    "leaveWhileExecuting": "Organizing is still running. If you leave the page, it stops after the current part; photos already copied stay in the destination. Leave anyway?",
+    "leaveDiscardsPlan": "The scan result has not been applied yet and is lost when you leave the page. Leave anyway?"
   },
   "update": {
     "title": "Updates",

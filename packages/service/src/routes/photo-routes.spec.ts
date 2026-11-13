@@ -527,7 +527,10 @@ describe('photo-routes', () => {
       await rm(root, { recursive: true, force: true });
     });
 
-    it('overwrites the destination when overwrite=true', async () => {
+    // Review 2026-11-12 #148: the planner already picks free names for
+    // targets that exist at scan time, so overwrite could only ever destroy a
+    // file that appeared after the scan — without an undo copy. Refused.
+    it('refuses overwrite=true and leaves an existing destination as it is', async () => {
       const { mkdtemp, writeFile, mkdir, readFile, rm } = await import('node:fs/promises');
       const { tmpdir } = await import('node:os');
       const { join } = await import('node:path');
@@ -550,11 +553,8 @@ describe('photo-routes', () => {
         payload: { moves: [{ from: src, to: dest }], overwrite: true },
       });
 
-      expect(res.statusCode).toBe(200);
-      const body = res.json<{ data: { copied: number; skipped: number } }>();
-      expect(body.data.copied).toBe(1);
-      expect(body.data.skipped).toBe(0);
-      expect((await readFile(dest)).toString()).toBe('NEW content');
+      expect(res.statusCode).toBe(400);
+      expect((await readFile(dest)).toString()).toBe('OLD content');
 
       await rm(root, { recursive: true, force: true });
     });

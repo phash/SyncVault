@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { OrganizePlan } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
+import { useUnsavedWork } from '../context/NavigationContext.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 import { chunkPhotoMoves, photoExecuteTiming } from './photo-execute-chunks.js';
@@ -53,6 +54,13 @@ export function PhotoSyncPage(): React.JSX.Element {
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [plan, setPlan] = useState<OrganizePlan | null>(null);
+  // Review 2026-11-12 #52: the inputs the plan was made from. Its targets
+  // follow them; a plan applied after a change copied into the old folder.
+  const [planInputs, setPlanInputs] = useState<{
+    source: string;
+    dest: string;
+    pattern: string;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<ResultTab>('moves');
   // UI-08: per-view row cap. Reset when the tab changes or a new scan runs.
   const [visibleRows, setVisibleRows] = useState(ROW_WINDOW_SIZE);
@@ -60,7 +68,6 @@ export function PhotoSyncPage(): React.JSX.Element {
   // FS2 (audit v0.4.2): execute state — separate from scan state so the user
   // sees per-step progress and can re-scan after applying.
   const [executing, setExecuting] = useState(false);
-  const [overwrite, setOverwrite] = useState(false);
   const [executeResult, setExecuteResult] = useState<{
     total: number;
     copied: number;
@@ -76,13 +83,35 @@ export function PhotoSyncPage(): React.JSX.Element {
   );
   const cancelExecuteRef = useRef(false);
   // Leaving the page stops the parts still to be sent: nothing would show
-  // their progress, and there is no Cancel button any more.
+  // their progress. Review 2026-11-12 #53: the user is asked first.
   useEffect(
     () => (): void => {
       cancelExecuteRef.current = true;
     },
     [],
   );
+
+  const planStale =
+    plan !== null &&
+    planInputs !== null &&
+    (planInputs.source !== sourceDir.trim() ||
+      planInputs.dest !== destDir.trim() ||
+      planInputs.pattern !== pattern.trim());
+
+  // Review 2026-11-12 #53: leaving stopped a running apply after the current
+  // part and threw away a scanned plan — without a word. Now it asks.
+  const { setUnsavedWork } = useUnsavedWork();
+  const planPending = plan !== null && plan.moves.length > 0 && executeResult === null;
+  useEffect(() => {
+    setUnsavedWork(
+      executing
+        ? t('photoSync.leaveWhileExecuting')
+        : scanning || planPending
+          ? t('photoSync.leaveDiscardsPlan')
+          : null,
+    );
+  }, [executing, scanning, planPending, setUnsavedWork, t]);
+  useEffect(() => (): void => setUnsavedWork(null), [setUnsavedWork]);
 
   // Review 2026-11-12 #73: the destination is required — without it the plan
   // held relative targets that the service resolved against its own folder.
@@ -127,9 +156,11 @@ export function PhotoSyncPage(): React.JSX.Element {
     setError(null);
     setPlan(null);
     setExecuteResult(null);
+    const inputs = { source: sourceDir.trim(), dest: destDir.trim(), pattern: pattern.trim() };
     try {
-      const result = await api.fetchPhotoSyncPlan(sourceDir.trim(), pattern.trim(), destDir.trim());
+      const result = await api.fetchPhotoSyncPlan(inputs.source, inputs.pattern, inputs.dest);
       setPlan(result);
+      setPlanInputs(inputs);
       setActiveTab('moves');
       setVisibleRows(ROW_WINDOW_SIZE);
     } catch (err: unknown) {
@@ -143,7 +174,7 @@ export function PhotoSyncPage(): React.JSX.Element {
   // The server re-validates every path; the client does not need to retry
   // or hash-check — a failed move is reported in the summary below.
   const handleExecute = useCallback(async () => {
-    if (!plan || plan.moves.length === 0 || executing) return;
+    if (!plan || plan.moves.length === 0 || executing || planStale) return;
     setExecuting(true);
     setError(null);
     setExecuteResult(null);
@@ -161,7 +192,7 @@ export function PhotoSyncPage(): React.JSX.Element {
         let result: Awaited<ReturnType<typeof api.executePhotoSyncMoves>> | undefined;
         for (let attempt = 0; result === undefined; attempt++) {
           try {
-            result = await api.executePhotoSyncMoves(chunk, overwrite);
+            result = await api.executePhotoSyncMoves(chunk);
           } catch (err) {
             // Too many parts a minute: wait and send the same part again.
             const limited = err instanceof ServiceApiError && err.status === 429;
@@ -192,7 +223,7 @@ export function PhotoSyncPage(): React.JSX.Element {
       setExecuting(false);
       setExecuteProgress(null);
     }
-  }, [api, plan, overwrite, executing, t]);
+  }, [api, plan, planStale, executing, t]);
 
   const handleCancelExecute = useCallback(() => {
     cancelExecuteRef.current = true;
@@ -421,20 +452,23 @@ export function PhotoSyncPage(): React.JSX.Element {
               style={{ marginBottom: 'var(--sv-space-3)' }}
               data-testid="execute-controls"
             >
-              <label className="sv-checkbox-label" style={{ marginBottom: 'var(--sv-space-2)' }}>
-                <input
-                  type="checkbox"
-                  checked={overwrite}
-                  onChange={(e) => setOverwrite(e.target.checked)}
-                  disabled={executing}
-                />
-                <span>{t('photoSync.overwriteExisting')}</span>
-              </label>
+              {planStale && (
+                <p
+                  className="sv-status-message sv-status-message--warning"
+                  role="status"
+                  id="photo-plan-stale"
+                  data-testid="plan-stale"
+                >
+                  <span aria-hidden="true">⚠ </span>
+                  {t('photoSync.planStale')}
+                </p>
+              )}
               <div className="sv-btn-group">
                 <button
                   type="button"
                   className="sv-btn sv-btn--primary"
-                  disabled={executing || plan.moves.length === 0}
+                  disabled={executing || plan.moves.length === 0 || planStale}
+                  aria-describedby={planStale ? 'photo-plan-stale' : undefined}
                   onClick={() => void handleExecute()}
                   aria-busy={executing}
                   data-testid="execute-button"

@@ -3,11 +3,12 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import type React from 'react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
-import { NavigationProvider } from '../context/NavigationContext.js';
+import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { PhotoSyncPage } from './PhotoSyncPage.js';
 import { photoExecuteTiming } from './photo-execute-chunks.js';
 import type { OrganizePlan } from '@syncvault/core';
@@ -619,6 +620,186 @@ describe('PhotoSyncPage', () => {
           'true',
         ),
       );
+    });
+  });
+
+  // ── Review 2026-11-12 #52 / #53 / #148 ───────────────────────────────────
+
+  describe('the plan belongs to the inputs it was made from', () => {
+    /** /plan answers `plan`; /execute answers every move as copied. */
+    function planAndExecuteFetch(plan: OrganizePlan = samplePlan): ReturnType<typeof vi.fn> {
+      return vi.fn().mockImplementation(async (url: string, init?: { body: string }) => {
+        if (url.endsWith('/api/photo-sync/plan')) {
+          return { ok: true, status: 200, json: () => Promise.resolve({ data: plan }) };
+        }
+        const n = (JSON.parse(init?.body ?? '{}') as { moves: unknown[] }).moves.length;
+        return {
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({ data: { total: n, copied: n, skipped: 0, failed: 0, results: [] } }),
+        };
+      });
+    }
+
+    const executeCalls = (f: ReturnType<typeof vi.fn>): unknown[] =>
+      f.mock.calls.filter((c) => String(c[0]).endsWith('/api/photo-sync/execute'));
+
+    async function scan(): Promise<void> {
+      render(<PhotoSyncPage />, { wrapper: Wrapper });
+      fillForm('C:\\Photos', 'D:\\Sorted');
+      fireEvent.click(screen.getByTestId('scan-button'));
+      await screen.findByTestId('execute-button');
+    }
+
+    it.each([
+      ['the destination', 'photo-dest-input', 'E:\\Sorted'],
+      ['the source', 'photo-source-input', 'C:\\Other'],
+      ['the pattern', 'photo-pattern-input', '{year}/{filename}'],
+    ])('a changed %s blocks applying the old plan until a new scan', async (_l, id, value) => {
+      const f = planAndExecuteFetch();
+      vi.stubGlobal('fetch', f);
+      await scan();
+      fireEvent.change(screen.getByTestId(id), { target: { value } });
+      const button = screen.getByTestId('execute-button');
+      expect(button).toBeDisabled();
+      expect(screen.getByTestId('plan-stale')).toHaveTextContent(/neu scannen/i);
+      fireEvent.click(button);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(executeCalls(f)).toHaveLength(0);
+    });
+
+    it('a destination picked with "Durchsuchen" also blocks the old plan', async () => {
+      vi.stubGlobal('syncvault', { dialog: { openDirectory: async () => 'E:\\Sorted' } });
+      vi.stubGlobal('fetch', planAndExecuteFetch());
+      await scan();
+      fireEvent.click(screen.getByTestId('photo-dest-browse'));
+      await waitFor(() => expect(screen.getByTestId('execute-button')).toBeDisabled());
+    });
+
+    it('setting the input back, or scanning again, allows applying', async () => {
+      const f = planAndExecuteFetch();
+      vi.stubGlobal('fetch', f);
+      await scan();
+      fireEvent.change(screen.getByTestId('photo-dest-input'), { target: { value: 'E:\\Sorted' } });
+      fireEvent.change(screen.getByTestId('photo-dest-input'), { target: { value: 'D:\\Sorted' } });
+      expect(screen.getByTestId('execute-button')).toBeEnabled();
+      expect(screen.queryByTestId('plan-stale')).not.toBeInTheDocument();
+
+      fireEvent.change(screen.getByTestId('photo-dest-input'), { target: { value: 'E:\\Sorted' } });
+      fireEvent.click(screen.getByTestId('scan-button'));
+      await waitFor(() => expect(screen.getByTestId('execute-button')).toBeEnabled());
+      const planBody = JSON.parse(
+        (f.mock.calls.filter((c) => String(c[0]).endsWith('/plan')).at(-1)?.[1] as { body: string })
+          .body,
+      ) as { destDir: string };
+      expect(planBody.destDir).toBe('E:\\Sorted');
+      fireEvent.click(screen.getByTestId('execute-button'));
+      await screen.findByTestId('execute-result');
+      expect(executeCalls(f)).toHaveLength(1);
+    });
+
+    // #148: overwriting could only destroy a file that appeared after the
+    // scan; the option is gone and the request never asks for it.
+    it('offers no overwrite option and never sends one', async () => {
+      const f = planAndExecuteFetch();
+      vi.stubGlobal('fetch', f);
+      await scan();
+      expect(screen.queryByRole('checkbox', { name: /überschreiben/i })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('execute-button'));
+      await screen.findByTestId('execute-result');
+      const body = JSON.parse((executeCalls(f)[0] as [string, { body: string }])[1].body) as Record<
+        string,
+        unknown
+      >;
+      expect(body['overwrite']).toBeUndefined();
+    });
+  });
+
+  describe('leaving the page asks first (#53)', () => {
+    function NavProbe(): React.JSX.Element {
+      const { navigate, currentPage } = useNavigation();
+      return (
+        <>
+          <div data-testid="current-page">{currentPage}</div>
+          <button type="button" onClick={() => navigate('dashboard')}>
+            probe-leave
+          </button>
+        </>
+      );
+    }
+
+    function renderWithProbe(): void {
+      render(
+        <I18nextProvider i18n={i18n}>
+          <NavigationProvider initialPage="photo-sync">
+            <NavProbe />
+            <PhotoSyncPage />
+          </NavigationProvider>
+        </I18nextProvider>,
+      );
+    }
+
+    it('asks while the plan is applied, and says what leaving does', async () => {
+      let release: (() => void) | undefined;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(async (url: string) => {
+          if (url.endsWith('/api/photo-sync/plan')) {
+            return { ok: true, status: 200, json: () => Promise.resolve({ data: samplePlan }) };
+          }
+          return new Promise((resolve) => {
+            release = () =>
+              resolve({
+                ok: true,
+                status: 200,
+                json: () =>
+                  Promise.resolve({
+                    data: { total: 2, copied: 2, skipped: 0, failed: 0, results: [] },
+                  }),
+              });
+          });
+        }),
+      );
+      renderWithProbe();
+      fillForm('C:\\Photos');
+      fireEvent.click(screen.getByTestId('scan-button'));
+      fireEvent.click(await screen.findByTestId('execute-button'));
+      await waitFor(() => expect(release).toBeDefined());
+
+      fireEvent.click(screen.getByRole('button', { name: 'probe-leave' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent(/bereits kopierte Fotos bleiben/i);
+      fireEvent.click(within(dialog).getByRole('button', { name: /abbrechen/i }));
+      expect(screen.getByTestId('current-page')).toHaveTextContent('photo-sync');
+      expect(screen.getByTestId('execute-progress')).toBeInTheDocument();
+
+      release!();
+      await screen.findByTestId('execute-result');
+      fireEvent.click(screen.getByRole('button', { name: 'probe-leave' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('current-page')).toHaveTextContent('dashboard'),
+      );
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
+    it('asks before a scanned plan that was not applied is thrown away', async () => {
+      vi.stubGlobal('fetch', createPlanFetch());
+      renderWithProbe();
+      fillForm('C:\\Photos');
+      fireEvent.click(screen.getByTestId('scan-button'));
+      await screen.findByTestId('execute-button');
+      fireEvent.click(screen.getByRole('button', { name: 'probe-leave' }));
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent(/Scan/);
+    });
+
+    it('leaves an empty form without a question', async () => {
+      renderWithProbe();
+      fireEvent.click(screen.getByRole('button', { name: 'probe-leave' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('current-page')).toHaveTextContent('dashboard'),
+      );
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
   });
 });

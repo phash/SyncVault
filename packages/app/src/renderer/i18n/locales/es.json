@@ -787,7 +787,6 @@
     "noNoExif": "Todos los archivos tienen información de fecha EXIF.",
     "execute": "Organizar {{count}} archivo(s)",
     "executing": "Organizando…",
-    "overwriteExisting": "Sobrescribir archivos de destino existentes",
     "executeResult": "{{copied}} copiado(s), {{skipped}} omitido(s), {{failed}} fallido(s) de {{total}}",
     "failedReason": "Motivo",
     "failedNotice": "{{count}} elemento(s) (fotos o carpetas) no se pudieron leer (p. ej. bloqueados o sin permiso): las fotos que contienen no se organizarán.",
@@ -797,7 +796,10 @@
     "cancelExecute": "Cancelar",
     "executeCancelled": "Cancelado tras {{done}} de {{total}} archivos. Las fotos ya copiadas se quedan en el destino: un nuevo análisis muestra lo que aún falta.",
     "executeStopped": "Se produjo un error tras {{done}} de {{total}} archivos ({{error}}). Las fotos ya copiadas se quedan en el destino: un nuevo análisis muestra lo que aún falta.",
-    "errorTooLarge": "La solicitud era demasiado grande para el servicio. Analiza una carpeta más pequeña y vuelve a intentarlo."
+    "errorTooLarge": "La solicitud era demasiado grande para el servicio. Analiza una carpeta más pequeña y vuelve a intentarlo.",
+    "planStale": "El origen, el destino o el patrón cambiaron después del escaneo. Vuelve a escanear antes de organizar.",
+    "leaveWhileExecuting": "La organización sigue en curso. Si sales de la página, se detiene tras la parte actual; las fotos ya copiadas se quedan en el destino. ¿Salir de todos modos?",
+    "leaveDiscardsPlan": "El resultado del escaneo aún no se ha aplicado y se pierde si sales de la página. ¿Salir de todos modos?"
   },
   "update": {
     "title": "Actualizaciones",

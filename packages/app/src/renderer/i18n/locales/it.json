@@ -787,7 +787,6 @@
     "noNoExif": "Tutti i file hanno informazioni sulla data EXIF.",
     "execute": "Organizza {{count}} file",
     "executing": "Organizzazione in corso…",
-    "overwriteExisting": "Sovrascrivi i file di destinazione esistenti",
     "executeResult": "{{copied}} copiati, {{skipped}} saltati, {{failed}} falliti su {{total}}",
     "failedReason": "Motivo",
     "failedNotice": "{{count}} elementi (foto o cartelle) non sono leggibili (ad es. bloccati o senza autorizzazione): le foto contenute non verranno organizzate.",
@@ -797,7 +796,10 @@
     "cancelExecute": "Annulla",
     "executeCancelled": "Annullato dopo {{done}} di {{total}} file. Le foto già copiate restano nella destinazione: una nuova scansione mostra cosa manca ancora.",
     "executeStopped": "Si è verificato un errore dopo {{done}} di {{total}} file ({{error}}). Le foto già copiate restano nella destinazione: una nuova scansione mostra cosa manca ancora.",
-    "errorTooLarge": "La richiesta era troppo grande per il servizio. Scansiona una cartella più piccola e riprova."
+    "errorTooLarge": "La richiesta era troppo grande per il servizio. Scansiona una cartella più piccola e riprova.",
+    "planStale": "Origine, destinazione o modello sono cambiati dopo la scansione. Scansiona di nuovo prima di organizzare.",
+    "leaveWhileExecuting": "L'organizzazione è ancora in corso. Se lasci la pagina, si interrompe dopo la parte attuale; le foto già copiate restano nella destinazione. Uscire comunque?",
+    "leaveDiscardsPlan": "Il risultato della scansione non è ancora stato applicato e va perso se lasci la pagina. Uscire comunque?"
   },
   "update": {
     "title": "Aggiornamenti",

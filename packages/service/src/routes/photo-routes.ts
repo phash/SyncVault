@@ -43,7 +43,11 @@ const ExecuteBodySchema = z.object({
     )
     .min(1)
     .max(MAX_BATCH_MOVES), // guard against accidental runaway requests
-  overwrite: z.boolean().default(false),
+  // Review 2026-11-12 #148: never overwrite. The planner already picks a
+  // free name for a target that exists at scan time; overwriting could only
+  // destroy a file that appeared after the scan, with no undo copy. `false`
+  // is still accepted from older clients.
+  overwrite: z.literal(false).optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -118,7 +122,7 @@ export default function photoRoutes(app: FastifyInstance): void {
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
       }
-      const { moves, overwrite } = parsed.data;
+      const { moves } = parsed.data;
 
       // Review 2026-11-12 #73: a relative path would be resolved against the
       // process's working folder (System32 for the service) — refuse it
@@ -173,7 +177,7 @@ export default function photoRoutes(app: FastifyInstance): void {
           // L-3: and the copy goes to the path as it resolves NOW (like the
           // undo restore in run-routes.ts), not to the pre-flight answer.
           safeTo = resolveSafePath(safeTo, { allowedRoots });
-          // Refuse to clobber unless explicitly asked — and let the COPY do
+          // Refuse to clobber — and let the COPY do
           // the refusing (SVC-20). A separate `access()` check followed by a
           // plain copy overwrote any file that appeared in between.
           // Existing destination + overwrite=false is not a hard error: it is
@@ -185,7 +189,7 @@ export default function photoRoutes(app: FastifyInstance): void {
           // checks where it really landed, and only then puts it in place.
           const outcome = await copyIntoAllowedFolder(safeFrom, safeTo, {
             allowedRoots,
-            overwrite,
+            overwrite: false,
           });
           if (outcome === 'exists') {
             results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
