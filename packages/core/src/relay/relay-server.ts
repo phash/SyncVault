@@ -161,6 +161,16 @@ export class RelayServer {
 
     // Track pending request so we can route the response back
     const previous = this.pendingRequests.get(msg.requestId);
+    if (previous && previous.sourcePeerId !== fromPeerId) {
+      // Pending for another peer: taking the entry over would hand that
+      // peer's answer to this one. The newcomer picks another id.
+      this.sendTo(fromPeerId, {
+        type: 'error',
+        requestId: msg.requestId,
+        message: 'duplicate requestId',
+      });
+      return;
+    }
     if (previous) clearTimeout(previous.timer);
     const requestId = msg.requestId;
     const timer = setTimeout(() => {

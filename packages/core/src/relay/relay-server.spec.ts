@@ -319,6 +319,38 @@ describe('RelayServer', () => {
       expect(got.type === 'response' && got.body).toBe('real');
     });
 
+    // A second peer re-using a pending requestId took over the entry, and
+    // the target's real answer went to it instead of the first peer.
+    it('refuses a requestId that is pending for another peer and answers the first', () => {
+      const a = new MockWebSocket();
+      const b = new MockWebSocket();
+      const c = new MockWebSocket();
+      server.handleConnection(asWs(a), 'a');
+      server.handleConnection(asWs(b), 'b');
+      server.handleConnection(asWs(c), 'c');
+      const request = JSON.stringify({
+        type: 'request',
+        requestId: 'r1',
+        targetPeerId: 'b',
+        method: 'GET',
+        path: '/',
+      });
+      a.emit('message', request);
+      c.emit('message', request);
+      expect(c.send).toHaveBeenCalledTimes(1);
+      expect(lastSent(c).type).toBe('error');
+      expect(b.send).toHaveBeenCalledTimes(1);
+
+      b.emit(
+        'message',
+        JSON.stringify({ type: 'response', requestId: 'r1', status: 200, body: 'for a' }),
+      );
+      expect(a.send).toHaveBeenCalledTimes(1);
+      const got = lastSent(a);
+      expect(got.type === 'response' && got.body).toBe('for a');
+      expect(c.send).toHaveBeenCalledTimes(1);
+    });
+
     describe('request timeout', () => {
       beforeEach(() => {
         vi.useFakeTimers();
