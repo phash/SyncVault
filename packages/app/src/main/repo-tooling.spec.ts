@@ -440,6 +440,20 @@ describe('electron-builder.yml electronVersion', () => {
     ).version;
     expect(pinned).toBe(installed);
   });
+
+  // Review 2026-11-12 #111: the dependency docs said Electron 42.4.1 long
+  // after the pin moved, listed ssh2 (removed) as a native module and sent
+  // bundle work to manualChunks (replaced by Rolldown codeSplitting).
+  it('the dependency docs name the pinned Electron and no removed tooling', () => {
+    const yml = readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8');
+    const pinned = /^electronVersion: '([^']+)'$/m.exec(yml)?.[1] ?? '';
+    for (const rel of ['docs/tech-stack.md', 'docs/native-modules.md']) {
+      const doc = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      const named = [...doc.matchAll(/Electron (\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+      for (const version of named) expect(version, rel).toBe(pinned);
+      expect(doc, rel).not.toMatch(/manualChunks|\bssh2\b/);
+    }
+  });
 });
 
 describe('fetch-7zip.mjs build-host extractor', () => {

@@ -10,7 +10,8 @@ NODE_MODULE_VERSION, missing bindings, ABI drift).
 for `require(esm)` stability and newer V8, **NOT because it matches
 Electron's ABI**. That floor is a minimum, not a pin — the dev host
 currently runs **Node 26.x (`process.versions.modules` = `147`)**, while
-**Electron 42.4.1's** bundled Node reports **ABI `146`**. Host Node and
+**Electron 42.11.18's** bundled Node (the version pinned as
+`electronVersion` in `packages/app/electron-builder.yml`) reports **ABI `146`**. Host Node and
 Electron are different Node forks with different module-version numbers
 regardless of the exact versions, so a single compiled `.node` only ever
 matches one of the two runtimes.
@@ -26,15 +27,15 @@ exact numbers have since moved (now 147 host / 146 Electron); the lesson
 
 **The actual defense against drift is CI-M2** — the
 `copy-workspace-deps.mjs` invocation in `scripts/ci/e2e.sh` that
-rebuilds `packages/app/node_modules/{better-sqlite3,keytar,cpu-features}`
+rebuilds `packages/app/node_modules/{better-sqlite3,keytar}`
 against Electron headers via node-gyp. Don't remove.
 
 ## Native module ABI mismatch
 
-Electron 42.4.1 bundles Node at ABI 146; the host Node is whatever you
+Electron 42.11.18 bundles Node at ABI 146; the host Node is whatever you
 have installed (currently Node 26.x = ABI 147). Whenever the host ABI
 differs from Electron's, `npm install` compiles `better-sqlite3` /
-`keytar` / `ssh2` against the HOST ABI and Electron refuses to load them with:
+`keytar` against the HOST ABI and Electron refuses to load them with:
 
 ```
 The module '…/better-sqlite3.node' was compiled against a different
@@ -68,7 +69,7 @@ was likely a vitest run — just re-run `npm run rebuild:electron`.
 `@electron/rebuild` walks the declared dependency graph from the
 project root and rebuilds `root/node_modules/*`, but it does NOT
 see the physical copies under
-`packages/app/node_modules/{better-sqlite3,keytar,cpu-features}`
+`packages/app/node_modules/{better-sqlite3,keytar}`
 that `predist` creates. Electron loads the physical copies at
 runtime (their location is closer in Node's module resolution than
 root), so both rebuild calls are required. Do NOT "simplify"
@@ -89,7 +90,7 @@ gets re-introduced.
 **After `npm run dist` — clean up before `npm run dev`.** The
 `predist` hook (`packages/app/scripts/copy-workspace-deps.mjs`)
 copies `@syncvault/{core,service}` AND their native deps
-(`better-sqlite3`, `keytar`, `cpu-features`) into
+(`better-sqlite3`, `keytar`) into
 `packages/app/node_modules/` as PHYSICAL copies for electron-builder
 to pack. These stay on disk after the build and break subsequent
 `npm run dev` / e2e runs with a different error:
@@ -108,8 +109,7 @@ stops walking before reaching the root `node_modules/`. Fix:
 ```bash
 rm -rf packages/app/node_modules/@syncvault \
        packages/app/node_modules/better-sqlite3 \
-       packages/app/node_modules/keytar \
-       packages/app/node_modules/cpu-features
+       packages/app/node_modules/keytar
 npm run rebuild:electron
 ```
 
