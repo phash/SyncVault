@@ -94,6 +94,8 @@ contextBridge.exposeInMainWorld('syncvault', {
         state: 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
       }>;
     }> => ipcRenderer.invoke('service:hardening'),
+    /** Review 2026-11-12 #15: only whether "Dienst härten" is offered. */
+    getHardeningOffer: (): Promise<boolean> => ipcRenderer.invoke('service:hardeningOffer'),
     /** Switch the service to its virtual account (UAC). */
     harden: (): Promise<{
       result:

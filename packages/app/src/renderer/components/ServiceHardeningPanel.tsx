@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from './ui/Button.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
 import {
+  announceHardeningChanged,
   dismissHardening,
   HARDENING_REOPEN_EVENT,
   isHardeningDismissed,
@@ -91,12 +92,21 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
     }
   }, []);
 
+  // Review 2026-11-12 #15: while "Später" holds nothing is shown, so the
+  // status — a PowerShell probe per job folder in main — is not asked for.
+  // Reopening asks.
+  const dismissedRef = useRef(dismissed);
   useEffect(() => {
-    void refresh();
+    dismissedRef.current = dismissed;
+  }, [dismissed]);
+
+  useEffect(() => {
+    if (!dismissedRef.current) void refresh();
   }, [refresh]);
 
   useEffect(() => {
     const reopen = (): void => {
+      dismissedRef.current = false;
       setDismissed(false);
       void refresh();
     };
@@ -110,7 +120,9 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
   useEffect(() => {
     const before = lastLink.current;
     lastLink.current = link;
-    if (before !== null && link !== null && before !== link) void refresh();
+    if (before !== null && link !== null && before !== link && !dismissedRef.current) {
+      void refresh();
+    }
   }, [link, refresh]);
 
   if (dismissed) return null;
@@ -162,6 +174,8 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
       const result = await window.syncvault?.service?.harden?.();
       if (result?.result === 'done') {
         setDone(true);
+        // #155: Settings › Dienst still offered the switch.
+        announceHardeningChanged();
         await refresh();
       } else setProblem(result?.result ?? 'failed');
     } catch {

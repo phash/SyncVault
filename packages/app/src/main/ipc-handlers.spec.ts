@@ -65,6 +65,7 @@ vi.mock('./service-identity.js', () => ({ setPairedClient: vi.fn() }));
 vi.mock('./service-pairing-deps.js', () => ({
   currentServiceToken: vi.fn().mockResolvedValue('test-token'),
   currentHardeningStatus: vi.fn().mockResolvedValue({ offer: false, folders: [] }),
+  currentHardeningOffer: vi.fn().mockResolvedValue(false),
   runElevatedCli: vi.fn().mockResolvedValue(0),
   createPairingDeps: vi.fn().mockResolvedValue({}),
   grantServiceAccess: vi.fn().mockResolvedValue(0),
@@ -302,8 +303,8 @@ describe('registerIpcHandlers', () => {
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
     // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92),
-    // update:getAutoCheck + update:setAutoCheck (#153).
-    expect(ipcMain.handle).toHaveBeenCalledTimes(33);
+    // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15).
+    expect(ipcMain.handle).toHaveBeenCalledTimes(34);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -348,6 +349,23 @@ describe('registerIpcHandlers', () => {
   // F10: hardening needs the job list, i.e. a client token — only a paired
   // app has one in service mode. Unpaired, the offer came from the public
   // /health and showed an empty folder list.
+  // Review 2026-11-12 #15: Settings asks only whether to offer the switch.
+  it('service:hardeningOffer answers false unless paired, and never lists folders', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const auth = await import('./auth-state.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const offer = await getHandler('service:hardeningOffer');
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+    expect(await offer()).toBe(false);
+    expect(deps.currentHardeningOffer).not.toHaveBeenCalled();
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
+    vi.mocked(deps.currentHardeningOffer).mockResolvedValueOnce(true);
+    expect(await offer()).toBe(true);
+    expect(deps.currentHardeningStatus).not.toHaveBeenCalled();
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+  });
+
   it('service:hardening offers nothing unless paired', async () => {
     const deps = await import('./service-pairing-deps.js');
     const auth = await import('./auth-state.js');
@@ -1394,7 +1412,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(33);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(34);
   });
 
   it('removes each expected channel', async () => {

@@ -32,6 +32,7 @@ import {
 import {
   createPairingDeps,
   currentHardeningStatus,
+  currentHardeningOffer,
   currentServiceToken,
   runElevatedCli,
   findUnreachableAfterConnect,
@@ -91,6 +92,7 @@ const CHANNELS = [
   'service:grant',
   'service:unreachableFolders',
   'service:hardening',
+  'service:hardeningOffer',
   'service:harden',
   'service:waitReady',
   'service:startupPhase',
@@ -337,6 +339,14 @@ export function registerIpcHandlers(
     await waitForService();
     if (getServiceLinkState() !== 'paired') return { offer: false, folders: [] };
     return currentHardeningStatus(SERVICE_BASE_URL);
+  });
+
+  // Review 2026-11-12 #15: Settings shows "Dienst härten …" from the offer
+  // alone; the full status runs a PowerShell probe per job folder.
+  ipcMainHandle('service:hardeningOffer', async (): Promise<boolean> => {
+    await waitForService();
+    if (getServiceLinkState() !== 'paired') return false;
+    return currentHardeningOffer(SERVICE_BASE_URL);
   });
 
   ipcMainHandle('service:harden', async () => {

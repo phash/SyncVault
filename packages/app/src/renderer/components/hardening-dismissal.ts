@@ -15,6 +15,16 @@ export const HARDENING_DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
 /** Window event that shows the panel again (Settings › Dienst). */
 export const HARDENING_REOPEN_EVENT = 'sv:hardening-reopen';
 
+/**
+ * Window event: the service account changed (review 2026-11-12 #15/#155) —
+ * a page that shows the offer asks main again.
+ */
+export const HARDENING_CHANGED_EVENT = 'sv:hardening-changed';
+
+export function announceHardeningChanged(): void {
+  window.dispatchEvent(new Event(HARDENING_CHANGED_EVENT));
+}
+
 /** True while a "Später" from the last 30 days holds. */
 export function isHardeningDismissed(now: number = Date.now()): boolean {
   try {

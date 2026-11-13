@@ -70,13 +70,22 @@ function storedStagingFolder(body: unknown): string | null {
   return typeof stored === 'string' && stored.trim() !== '' ? stored.trim() : null;
 }
 
-export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningStatus> {
-  const health = await deps.getJson('/health');
+/**
+ * Whether the switch is offered at all: only while the service runs as
+ * LocalSystem — decided by /health alone (review 2026-11-12 #15: Settings
+ * needs nothing more, and the full status probes every job folder).
+ */
+export async function hardeningOffer(getJson: HardeningDeps['getJson']): Promise<boolean> {
+  const health = await getJson('/health');
   const account =
     health !== null && typeof health === 'object'
       ? (health as Record<string, unknown>)['serviceAccount']
       : undefined;
-  if (account !== 'localsystem') return { offer: false, folders: [] };
+  return account === 'localsystem';
+}
+
+export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningStatus> {
+  if (!(await hardeningOffer(deps.getJson))) return { offer: false, folders: [] };
 
   const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
   const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));

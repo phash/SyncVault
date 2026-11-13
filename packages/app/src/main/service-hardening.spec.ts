@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { hardeningStatus } from './service-hardening.js';
+import { hardeningOffer, hardeningStatus } from './service-hardening.js';
 
 const collect = ({ jobs }: { jobs: readonly string[] }): string[] =>
   jobs.flatMap((j) => {
@@ -123,5 +123,27 @@ describe('hardeningStatus — one entry per folder (F11)', () => {
       { path: 'C:\\Users\\m\\Docs', state: 'needs-grant' },
       { path: '\\\\NAS\\x', state: 'network' },
     ]);
+  });
+});
+
+// Review 2026-11-12 #15: Settings needs only the offer — one /health call,
+// no job list, no per-folder PowerShell probe.
+describe('hardeningOffer', () => {
+  it.each([
+    ['localsystem', true],
+    ['virtual', false],
+    [undefined, false],
+  ])('account %s → offer %s, asking /health only', async (account, offer) => {
+    const asked: string[] = [];
+    const result = await hardeningOffer(async (p) => {
+      asked.push(p);
+      return p === '/health' ? { serviceAccount: account } : { data: [] };
+    });
+    expect(result).toBe(offer);
+    expect(asked).toEqual(['/health']);
+  });
+
+  it('offers nothing when /health does not answer', async () => {
+    expect(await hardeningOffer(async () => null)).toBe(false);
   });
 });

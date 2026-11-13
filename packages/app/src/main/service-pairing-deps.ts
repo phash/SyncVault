@@ -13,7 +13,7 @@ import type { PairingDeps, StoredClient } from './service-pairing.js';
 import { parseWhoamiSid, readAdminOwnedHandover } from './service-pairing.js';
 import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
 import { verifiedServiceToken } from './service-identity.js';
-import { hardeningStatus, type HardeningStatus } from './service-hardening.js';
+import { hardeningOffer, hardeningStatus, type HardeningStatus } from './service-hardening.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
@@ -397,6 +397,25 @@ export async function isServiceRegistered(): Promise<boolean> {
 }
 
 /** "Dienst härten": which job folders the virtual account could not reach yet. */
+/**
+ * Review 2026-11-12 #15: the offer alone — one unauthenticated /health call
+ * (a credential never goes to /health), no folder probes.
+ */
+export async function currentHardeningOffer(baseUrl: string): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  return hardeningOffer(async (p) => {
+    try {
+      const res = await fetch(`${baseUrl}${p}`, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
+      });
+      return res.ok ? ((await res.json()) as unknown) : null;
+    } catch {
+      return null;
+    }
+  });
+}
+
 export async function currentHardeningStatus(baseUrl: string): Promise<HardeningStatus> {
   if (process.platform !== 'win32') return { offer: false, folders: [] };
   const service = await import('@syncvault/service/client');

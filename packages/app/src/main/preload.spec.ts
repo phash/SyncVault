@@ -89,6 +89,7 @@ describe('preload service bridge', () => {
     grant: 'service:grant',
     getUnreachableFolders: 'service:unreachableFolders',
     getHardening: 'service:hardening',
+    getHardeningOffer: 'service:hardeningOffer',
     harden: 'service:harden',
     waitReady: 'service:waitReady',
     getStartupPhase: 'service:startupPhase',

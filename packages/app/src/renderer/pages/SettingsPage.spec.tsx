@@ -2044,13 +2044,20 @@ describe('SettingsPage', () => {
 
   // Review 2026-11-12 #79: after "Später" the hardening panel had no way back.
   describe('harden the service from the service tab (#79)', () => {
+    let getHardening: ReturnType<typeof vi.fn>;
+    let getHardeningOffer: ReturnType<typeof vi.fn>;
     function stubBridge(offer: boolean): void {
+      // Review 2026-11-12 #15: Settings asks for the offer only; the full
+      // status probes every job folder.
+      getHardening = vi.fn().mockResolvedValue({ offer, folders: [] });
+      getHardeningOffer = vi.fn().mockResolvedValue(offer);
       Object.defineProperty(window, 'syncvault', {
         value: {
           service: {
             getStatus: vi.fn().mockResolvedValue('running'),
             getLink: vi.fn().mockResolvedValue('paired'),
-            getHardening: vi.fn().mockResolvedValue({ offer, folders: [] }),
+            getHardening,
+            getHardeningOffer,
           },
           app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
           on: vi.fn(),
@@ -2082,6 +2089,28 @@ describe('SettingsPage', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
       await act(async () => {});
       expect(screen.queryByRole('button', { name: /Dienst härten/ })).toBeNull();
+      expect(getHardeningOffer).toHaveBeenCalled();
+      expect(getHardening).not.toHaveBeenCalled();
+    });
+
+    // Review 2026-11-12 #155: the button stayed after the switch succeeded.
+    it('drops the button once the panel reports a finished switch', async () => {
+      stubBridge(true);
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      await screen.findByRole('button', { name: /Dienst härten/ });
+      expect(document.getElementById('settings-harden-hint')).toBeInTheDocument();
+      getHardeningOffer.mockResolvedValue(false);
+      act(() => {
+        window.dispatchEvent(new Event('sv:hardening-changed'));
+      });
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /Dienst härten/ })).toBeNull(),
+      );
+      expect(document.getElementById('settings-harden-hint')).toBeNull();
+      expect(getHardening).not.toHaveBeenCalled();
     });
   });
 

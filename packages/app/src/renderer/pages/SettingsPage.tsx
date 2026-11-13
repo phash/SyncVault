@@ -14,7 +14,10 @@ import type {
 import { useWebSocketStatus } from '../hooks/useWebSocket.js';
 import { useServiceLink, type ServiceLink } from '../hooks/useServiceLink.js';
 import { runsUnattended } from '../utils/trigger-utils.js';
-import { reopenHardeningPanel } from '../components/hardening-dismissal.js';
+import {
+  HARDENING_CHANGED_EVENT,
+  reopenHardeningPanel,
+} from '../components/hardening-dismissal.js';
 import { applyTheme, isThemeSetting } from '../utils/theme.js';
 import { rememberUiSettings } from '../startup-settings.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
@@ -440,23 +443,33 @@ export function SettingsPage(): React.JSX.Element {
   }, [loadSettings]);
 
   // #79: after "Später" the hardening notice is reachable from here again.
+  // Review 2026-11-12 #15: only the offer is asked for (one /health call in
+  // main) — the full status runs a PowerShell probe per job folder. #155:
+  // asked again on every link change and when the panel finished a switch.
   useEffect(() => {
     if (!serviceMode) {
       setHardeningOffered(false);
       return;
     }
     let alive = true;
-    void (window.syncvault?.service?.getHardening?.() ?? Promise.resolve(null))
-      .then((h) => {
-        if (alive) setHardeningOffered(h?.offer === true);
-      })
-      .catch(() => {
-        if (alive) setHardeningOffered(false);
-      });
+    let seq = 0;
+    const ask = (): void => {
+      const mine = ++seq;
+      void (window.syncvault?.service?.getHardeningOffer?.() ?? Promise.resolve(false))
+        .then((offer) => {
+          if (alive && mine === seq) setHardeningOffered(offer === true);
+        })
+        .catch(() => {
+          if (alive && mine === seq) setHardeningOffered(false);
+        });
+    };
+    ask();
+    window.addEventListener(HARDENING_CHANGED_EVENT, ask);
     return (): void => {
       alive = false;
+      window.removeEventListener(HARDENING_CHANGED_EVENT, ask);
     };
-  }, [serviceMode]);
+  }, [serviceMode, serviceLink]);
 
   useEffect(() => {
     if (window.syncvault?.service) {

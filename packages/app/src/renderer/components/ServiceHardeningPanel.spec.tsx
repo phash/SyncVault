@@ -6,7 +6,11 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { ServiceHardeningPanel } from './ServiceHardeningPanel.js';
-import { reopenHardeningPanel } from './hardening-dismissal.js';
+import {
+  dismissHardening,
+  HARDENING_CHANGED_EVENT,
+  reopenHardeningPanel,
+} from './hardening-dismissal.js';
 
 type State = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
 
@@ -267,5 +271,65 @@ describe('ServiceHardeningPanel — review 2026-11-12 #79', () => {
     stub([{ path: 'E:\\Backup', state: 'granted' }]);
     render(<ServiceHardeningPanel />);
     expect(await screen.findByTestId('service-hardening')).toBeVisible();
+  });
+});
+
+// Review 2026-11-12 #15: after "Später" the full status (a PowerShell probe
+// per job folder) ran on every start and every link change for nothing.
+describe('ServiceHardeningPanel — no probes while dismissed (#15)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  it('asks nothing while "Später" holds, and asks once when reopened', async () => {
+    dismissHardening();
+    const service = stub([{ path: 'E:\\Backup', state: 'granted' }]);
+    render(<ServiceHardeningPanel />);
+    await act(async () => {});
+    expect(service.getHardening).not.toHaveBeenCalled();
+    act(() => reopenHardeningPanel());
+    expect(await screen.findByTestId('service-hardening')).toBeVisible();
+    expect(service.getHardening).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks nothing on link changes while "Später" holds', async () => {
+    dismissHardening();
+    let onLink: ((l: string) => void) | null = null;
+    const service = stub([], {
+      getLink: vi.fn().mockResolvedValue('paired'),
+      onLinkChanged: (cb: (l: string) => void) => {
+        onLink = cb;
+        return () => (onLink = null);
+      },
+    });
+    render(<ServiceHardeningPanel />);
+    await waitFor(() => expect(onLink).not.toBeNull());
+    act(() => onLink?.('unreachable'));
+    act(() => onLink?.('paired'));
+    await act(async () => {});
+    expect(service.getHardening).not.toHaveBeenCalled();
+  });
+});
+
+// Review 2026-11-12 #155: Settings kept offering "Dienst härten …" after the
+// switch — it is told when the state changed.
+describe('ServiceHardeningPanel — tells the page about a change (#155)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  it('announces a finished switch on window', async () => {
+    const heard = vi.fn();
+    window.addEventListener(HARDENING_CHANGED_EVENT, heard);
+    try {
+      stub([{ path: 'E:\\Backup', state: 'granted' }]);
+      render(<ServiceHardeningPanel />);
+      await userEvent.click(await screen.findByRole('button', { name: /jetzt härten/i }));
+      await waitFor(() => expect(heard).toHaveBeenCalledTimes(1));
+    } finally {
+      window.removeEventListener(HARDENING_CHANGED_EVENT, heard);
+    }
   });
 });

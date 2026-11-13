@@ -43,6 +43,8 @@ export interface SyncVaultAPI {
         state: 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
       }>;
     }>;
+    /** Review 2026-11-12 #15: only whether "Dienst härten" is offered. */
+    getHardeningOffer: () => Promise<boolean>;
     /** Switch the service to its virtual account (UAC). */
     harden: () => Promise<{
       result:
