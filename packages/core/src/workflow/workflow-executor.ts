@@ -3381,7 +3381,16 @@ export class WorkflowExecutor extends EventEmitter {
         // Hidden files filter
         const includeHidden = Boolean(cfg['includeHidden']);
         if (!includeHidden) {
-          filtered = filtered.filter((p) => !path.basename(p).startsWith('.'));
+          // Review 2026-11-12 (3) #10: "files AND folders whose name starts
+          // with a dot", like the job scanner — every part of the path below
+          // the source root counts, so `.ssh/id_rsa` and `.git/config` are
+          // left out too, not only `.env`.
+          filtered = filtered.filter(
+            (p) =>
+              !relOf(p)
+                .split(/[\\/]/)
+                .some((part) => part.startsWith('.')),
+          );
         }
 
         this.emitStepLog(

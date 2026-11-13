@@ -19,6 +19,9 @@
 //        now staged under a temp name and never left torn under its own.
 //   #7   A Sicherung whose source holds the app's own data folder failed
 //        every run; now that folder is left out and the rest backed up.
+//   (3) #10  A filter step that leaves dot names out dropped `.env` but let
+//        `.ssh/id_rsa` and `.git/config` through; the editor's default
+//        (dot names included) must really land in the destination.
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '@playwright/test';
@@ -32,6 +35,7 @@ import {
   writeFileRel,
   setMtimeRel,
   readRel,
+  collectRelativePaths,
   cleanupRealSync,
   createWorkflowViaApi,
   runBackupWorkflowInUi,
@@ -360,4 +364,54 @@ test.describe('A Sicherung over a folder holding the app data (#7)', () => {
     expect(files.some((f) => f.endsWith('urlaub.jpg'))).toBe(true);
     expect(files.some((f) => f.endsWith('syncvault.db'))).toBe(false);
   });
+  for (const includeHidden of [false, true]) {
+    test(`a filter step with includeHidden ${String(includeHidden)} treats dot folders like dot files (review 3 #10)`, async () => {
+      writeFileRel(dirs.sourceDir, 'docs/a.txt', 'a');
+      writeFileRel(dirs.sourceDir, '.env', 'SECRET=1');
+      writeFileRel(dirs.sourceDir, '.ssh/id_rsa', 'key');
+      writeFileRel(dirs.sourceDir, '.config/a.txt', 'cfg');
+      writeFileRel(dirs.sourceDir, 'docs/x.tmp', 'tmp');
+
+      const id = await createWorkflowViaApi(page, {
+        name: `Filter ${String(includeHidden)}`,
+        roots: [dirs.sourceDir, dirs.destDir],
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: dirs.sourceDir },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'filter-1',
+            type: 'filter',
+            config: { exclude: '*.tmp', includeHidden },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'dest-1',
+            type: 'destination',
+            config: { path: dirs.destDir },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [
+          { id: 'e1', from: 'source-1', to: 'filter-1', condition: 'always' },
+          { id: 'e2', from: 'filter-1', to: 'dest-1', condition: 'always' },
+        ],
+      });
+
+      const run = await runBackupWorkflowInUi(page, id);
+      expect(run.status, run.errorMessage ?? '').toBe('success');
+      const landed = collectRelativePaths(dirs.destDir)
+        .map((p) => p.split(path.sep).join('/'))
+        .sort();
+      expect(landed).toEqual(
+        includeHidden ? ['.config/a.txt', '.env', '.ssh/id_rsa', 'docs/a.txt'] : ['docs/a.txt'],
+      );
+    });
+  }
 });

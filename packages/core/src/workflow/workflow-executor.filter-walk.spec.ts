@@ -372,3 +372,42 @@ describe('source walk skips the engine staging files', () => {
     ).toEqual(['.hidden']);
   });
 });
+
+describe('filter step leaves out dot FOLDERS too (review 2026-11-12 (3) #10)', () => {
+  it('with includeHidden off, drops files inside .ssh and .git as well as .env', async () => {
+    const executor = new WorkflowExecutor([tempDir]);
+    const keep = join(src, 'docs', 'a.txt');
+    const env = join(src, '.env');
+    const key = join(src, '.ssh', 'id_rsa');
+    const gitConfig = join(src, 'repo', '.git', 'config');
+    stubSource(executor, [keep, env, key, gitConfig]);
+
+    const result = await executor.execute(
+      makeWorkflow([
+        step('source-1', 'source', { path: src }),
+        step('filter-1', 'filter', { includeHidden: false }),
+      ]),
+      'run-filter-dot-folders',
+    );
+
+    expect(result.stepResults.find((r) => r.stepId === 'filter-1')?.outputPaths).toEqual([keep]);
+  });
+
+  it('a source folder whose own name starts with a dot is not itself a reason to drop', async () => {
+    const executor = new WorkflowExecutor([tempDir]);
+    const dotRoot = join(tempDir, '.config');
+    await mkdir(dotRoot, { recursive: true });
+    const keep = join(dotRoot, 'app', 'settings.json');
+    stubSource(executor, [keep]);
+
+    const result = await executor.execute(
+      makeWorkflow([
+        step('source-1', 'source', { path: dotRoot }),
+        step('filter-1', 'filter', { includeHidden: false }),
+      ]),
+      'run-filter-dot-root',
+    );
+
+    expect(result.stepResults.find((r) => r.stepId === 'filter-1')?.outputPaths).toEqual([keep]);
+  });
+});

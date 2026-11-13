@@ -20,6 +20,7 @@ import {
   decompileWorkflow,
   requiresWorkflowApi,
   hiddenConfigKeysForGraph,
+  initialNodeConfig,
   JobConflictUnsupportedError,
 } from './compiler.js';
 import type { PipelineNodeData, PipelineMetadata } from './types.js';
@@ -1219,5 +1220,121 @@ describe('validatePipeline — no deleting a step’s own output (#69)', () => {
       makeNode('x', 'action', 'delete-action'),
     ];
     expect(validatePipeline(nodes, [makeEdge('s', 'f'), makeEdge('f', 'x')])).toEqual([]);
+  });
+});
+
+// Review 2026-11-12 (3) #10 / owner decision #50: dot-files are included by
+// default — a job or Sicherung from the advanced editor too.
+describe('dot-files from the advanced editor (#10)', () => {
+  const src = makeNode('s1', 'source', 'local-source', { path: 'C:\\Source' });
+  const dst = makeNode('d1', 'destination', 'local-dest', { path: 'D:\\Backup' });
+
+  it('a new job without a filter node includes dot-files', () => {
+    const result = compilePipeline([src, dst], [makeEdge('s1', 'd1')], baseMeta);
+    expect(result.filters.includeHidden).toBe(true);
+  });
+
+  it('a loaded mirror without a filter node keeps leaving them out', () => {
+    const meta: PipelineMetadata = {
+      ...baseMeta,
+      jobSettings: {
+        type: JobType.SyncOne,
+        options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: true },
+      },
+    };
+    const result = compilePipeline([src, dst], [makeEdge('s1', 'd1')], meta);
+    expect(result.filters.includeHidden).not.toBe(true);
+  });
+
+  it('a loaded copy job that left them out keeps leaving them out', () => {
+    const meta: PipelineMetadata = {
+      ...baseMeta,
+      jobSettings: {
+        type: JobType.Backup,
+        options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      },
+    };
+    const result = compilePipeline([src, dst], [makeEdge('s1', 'd1')], meta);
+    expect(result.filters.includeHidden).not.toBe(true);
+  });
+
+  it('a filter node left at its default includes them in a new job', () => {
+    const f = makeNode('f1', 'action', 'filter', { exclude: '*.tmp' });
+    const result = compilePipeline(
+      [src, f, dst],
+      [makeEdge('s1', 'f1'), makeEdge('f1', 'd1')],
+      baseMeta,
+    );
+    expect(result.filters.includeHidden).toBe(true);
+  });
+
+  it('a filter node with the box unticked leaves them out', () => {
+    const f = makeNode('f1', 'action', 'filter', { exclude: '*.tmp', includeHidden: false });
+    const result = compilePipeline(
+      [src, f, dst],
+      [makeEdge('s1', 'f1'), makeEdge('f1', 'd1')],
+      baseMeta,
+    );
+    expect(result.filters.includeHidden).toBe(false);
+  });
+
+  it('a filter node added to a loaded mirror or two-way job starts unticked', () => {
+    const options = { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: true };
+    for (const type of [JobType.SyncOne, JobType.SyncTwo]) {
+      expect(initialNodeConfig('filter', { ...baseMeta, jobSettings: { type, options } })).toEqual({
+        includeHidden: false,
+      });
+    }
+    expect(
+      initialNodeConfig('filter', { ...baseMeta, jobSettings: { type: JobType.Backup, options } }),
+    ).toEqual({});
+    expect(initialNodeConfig('filter', baseMeta)).toEqual({});
+    expect(initialNodeConfig('local-source', baseMeta)).toEqual({});
+  });
+
+  it('the filter node offers the box ticked by default', () => {
+    const def = NODE_REGISTRY.find((d) => d.type === 'filter');
+    expect(def?.configFields.find((f) => f.key === 'includeHidden')?.defaultValue).toBe(true);
+  });
+
+  it('a workflow filter step left at its default includes them, and the step parses', () => {
+    const f = makeNode('f1', 'action', 'filter', { exclude: '*.tmp' });
+    const payload = compileWorkflow(
+      [src, f, dst],
+      [makeEdge('s1', 'f1'), makeEdge('f1', 'd1')],
+      baseMeta,
+    );
+    const step = payload.steps.find((s) => s.id === 'f1');
+    expect(step?.config['includeHidden']).toBe(true);
+    expect(WorkflowStepSchema.safeParse(step).success).toBe(true);
+  });
+
+  it('a stored workflow filter step without the setting keeps leaving them out', () => {
+    const step = (
+      id: string,
+      type: Workflow['steps'][number]['type'],
+      config: Record<string, unknown>,
+    ) => ({ id, type, config, retryCount: 0, retryDelayMs: 5000 });
+    const wf: Workflow = {
+      id: 'w1',
+      name: 'W',
+      description: '',
+      enabled: true,
+      steps: [
+        step('s1', 'source', { path: 'C:\\Source' }),
+        step('f1', 'filter', { exclude: '*.tmp' }),
+        step('d1', 'destination', { path: 'D:\\Backup' }),
+      ],
+      edges: [
+        { id: 'e1', from: 's1', to: 'f1', condition: 'always' },
+        { id: 'e2', from: 'f1', to: 'd1', condition: 'always' },
+      ],
+      triggers: [{ type: TriggerType.Manual }],
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const { nodes, edges, metadata } = decompileWorkflow(wf);
+    const payload = compileWorkflow(nodes, edges, metadata);
+    expect(payload.steps.find((s) => s.id === 'f1')?.config['includeHidden']).toBe(false);
   });
 });

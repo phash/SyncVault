@@ -152,7 +152,10 @@ const filterAction: NodeDefinition = {
       key: 'includeHidden',
       labelKey: 'pipeline.config.includeHidden',
       type: 'checkbox',
-      defaultValue: false,
+      // Review 2026-11-12 (3) #10 / owner decision #50: dot-files are
+      // included by default. A filter node in a loaded mirror or two-way job
+      // starts unticked instead (`initialNodeConfig`).
+      defaultValue: true,
     },
     ...RETRY_FIELDS,
   ],

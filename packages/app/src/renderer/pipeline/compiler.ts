@@ -443,6 +443,33 @@ function findNodeInCycle(nodes: Node<PipelineNodeData>[], edges: Edge[]): string
 // ── Compile: Pipeline → Job ────────────────────────────────────────────────
 
 /**
+ * Review 2026-11-12 (3) #10: whether a job of this type includes dot-files
+ * when nothing says otherwise — the simple builder's rule
+ * (`dotFilesDefaultForMode`): a copy includes them; a mirror and a two-way
+ * sync leave them out, so a NAS's .@__thumb or .snapshot is never deleted as
+ * an orphan or copied back.
+ */
+export function dotFilesDefaultForJobType(type: JobType): boolean {
+  return type === JobType.Backup;
+}
+
+/**
+ * The config a node starts with when it is added to the canvas. Empty, except
+ * a filter node in a loaded mirror or two-way job: its box starts unticked, as
+ * that job's mode wants, instead of the registry's "include" default.
+ */
+export function initialNodeConfig(
+  nodeType: string,
+  metadata: PipelineMetadata,
+): Record<string, unknown> {
+  const type = metadata.jobSettings?.type;
+  if (nodeType === 'filter' && type !== undefined && !dotFilesDefaultForJobType(type)) {
+    return { includeHidden: false };
+  }
+  return {};
+}
+
+/**
  * A conflict choice a Job has no strategy for (review 2026-11-12 (2) #47):
  * "Nichts tun" exists only for workflow steps. The editor shows the reason
  * instead of saving a job that would overwrite.
@@ -473,6 +500,10 @@ export function compilePipeline(
   // does not show. A new pipeline is a plain copy job.
   const base = metadata.jobSettings;
   const jobType: JobType = base?.type ?? JobType.Backup;
+  // Review 2026-11-12 (3) #10: a new pipeline is a copy job, and a copy
+  // includes dot-files (owner decision #50). A loaded job keeps what it was
+  // saved with — decompile shows a stored `true` as a filter node.
+  if (base === undefined) filters.includeHidden = dotFilesDefaultForJobType(jobType);
 
   for (const node of ordered) {
     const { category, nodeType, config } = node.data;
@@ -515,9 +546,11 @@ export function compilePipeline(
         if (config['maxSize'] !== undefined && config['maxSize'] !== '') {
           filters.maxSize = Number(config['maxSize']);
         }
-        if (config['includeHidden']) {
-          filters.includeHidden = true;
-        }
+        // An untouched box means the default it shows: written out, so an
+        // unticked box is `false` and never "not set".
+        const hidden = config['includeHidden'];
+        filters.includeHidden =
+          typeof hidden === 'boolean' ? hidden : dotFilesDefaultForJobType(jobType);
       }
       // B4 (audit v0.4.2): `version-backup`, `encrypt` branches removed —
       // those node types no longer exist in the registry.
@@ -790,6 +823,20 @@ function stepTypeToCategory(stepType: string): 'source' | 'action' | 'destinatio
 }
 
 /**
+ * Review 2026-11-12 (3) #10: a stored filter step without `includeHidden`
+ * leaves dot-files out (the executor reads it as false). Shown and saved as
+ * that, so opening and saving it never switches them on behind the user's back
+ * — the box's "include" default is for new filter nodes only.
+ */
+function hiddenFormOf(step: {
+  type: string;
+  config: Record<string, unknown>;
+}): Record<string, unknown> {
+  if (step.type !== 'filter' || typeof step.config['includeHidden'] === 'boolean') return {};
+  return { includeHidden: false };
+}
+
+/**
  * Convert a Workflow into a visual pipeline graph (nodes + edges).
  * Used when editing an existing workflow in the pipeline editor.
  */
@@ -835,7 +882,7 @@ export function decompileWorkflow(workflow: Workflow): {
         nodeType,
         label: def?.labelKey ?? `pipeline.nodes.${step.type}`,
         icon: def?.icon ?? 'folder',
-        config: { ...step.config, ...retryFormOf(step) },
+        config: { ...step.config, ...hiddenFormOf(step), ...retryFormOf(step) },
         isConfigured: true,
       },
     });
@@ -876,12 +923,16 @@ export function compileWorkflow(
 ): CreateWorkflowPayload {
   const realNodes = nodes.filter((n) => n.type !== 'addNode');
 
-  const steps = realNodes.map((node) => ({
-    id: node.id,
-    type: mapNodeTypeToStepType(node.data.nodeType),
-    config: toStepConfig(node.data.config, mapNodeTypeToStepType(node.data.nodeType)),
-    ...stepRetry(node.data.config),
-  }));
+  const steps = realNodes.map((node) => {
+    const type = mapNodeTypeToStepType(node.data.nodeType);
+    const config = toStepConfig(node.data.config, type);
+    // Review 2026-11-12 (3) #10: a filter box left alone means the "include"
+    // default it shows; the executor reads a missing value as "leave out".
+    if (type === 'filter' && typeof config['includeHidden'] !== 'boolean') {
+      config['includeHidden'] = true;
+    }
+    return { id: node.id, type, config, ...stepRetry(node.data.config) };
+  });
 
   const workflowEdges = edges
     .filter((e) => !e.target.startsWith('add-node') && !e.source.startsWith('add-node'))

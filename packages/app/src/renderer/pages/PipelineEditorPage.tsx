@@ -46,6 +46,7 @@ import {
   decompileWorkflow,
   requiresWorkflowApi,
   hiddenConfigKeysForGraph,
+  initialNodeConfig,
   JobConflictUnsupportedError,
   validatePipeline,
 } from '../pipeline/compiler.js';
@@ -409,7 +410,7 @@ function PipelineEditorInner(): React.JSX.Element {
           nodeType: definition.type,
           label: definition.labelKey,
           icon: definition.icon,
-          config: {},
+          config: initialNodeConfig(definition.type, metadata),
           isConfigured: definition.configFields.length === 0,
         } satisfies PipelineNodeData,
       };
@@ -472,7 +473,7 @@ function PipelineEditorInner(): React.JSX.Element {
       }
       setIsDirty(true);
     },
-    [nodes, edges, showSuggestion, setNodes, setEdges, recordEdge, history],
+    [nodes, edges, showSuggestion, setNodes, setEdges, recordEdge, history, metadata],
   );
 
   // Add a new isolated source node (multi-source DAG support)
@@ -698,7 +699,7 @@ function PipelineEditorInner(): React.JSX.Element {
           nodeType: definition.type,
           label: definition.labelKey,
           icon: definition.icon,
-          config: {},
+          config: initialNodeConfig(definition.type, metadata),
           isConfigured: definition.configFields.length === 0,
         } satisfies PipelineNodeData,
       };
@@ -714,7 +715,7 @@ function PipelineEditorInner(): React.JSX.Element {
         setPendingNodeId(nodeId);
       }
     },
-    [screenToFlowPosition, setNodes, scheduleRefit, nodes, edges, history],
+    [screenToFlowPosition, setNodes, scheduleRefit, nodes, edges, history, metadata],
   );
 
   // Request deletion of a node (shows confirmation)
