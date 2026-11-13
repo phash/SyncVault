@@ -8,8 +8,9 @@ import { mt } from './main-i18n.js';
 import type { MainStringKey } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readFileSync, existsSync } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { readFileSync, existsSync, createWriteStream } from 'node:fs';
+import { lstat, mkdir, open, realpath, rm, stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import type { ServiceManager } from './service-manager.js';
 import {
   getServiceLinkState,
@@ -550,8 +551,28 @@ export function registerIpcHandlers(
     }
     // Only an entry of the backups folder, by its canonical path (SEC-M4):
     // any other SQLite file would become the live configuration.
-    const canonical = await backupEntryWithin(source, hooks.backupsRoot);
-    if (canonical === null) return invalidRestoreSource();
+    let canonical = await backupEntryWithin(source, hooks.backupsRoot);
+    // Review 2026-11-12 #3: a folder written by "In Ordner exportieren …"
+    // lies elsewhere. It is copied into the backups folder first — the
+    // snapshot and its manifest, nothing else — and restored from there;
+    // core then checks the manifest's hash and the content as for any entry.
+    let imported: string | null = null;
+    if (canonical === null) {
+      imported = await importBackupFolder(source, hooks.backupsRoot);
+      if (imported === null) return invalidRestoreSource();
+      canonical = await backupEntryWithin(imported, hooks.backupsRoot);
+      if (canonical === null) {
+        await removeImported(imported);
+        return invalidRestoreSource();
+      }
+    }
+    const result = await restoreFrom(canonical);
+    // A refused or failed attempt leaves no extra entry in the list.
+    if (imported !== null && !result.success) await removeImported(imported);
+    return result;
+  });
+
+  async function restoreFrom(canonical: string): Promise<RestoreAnswer> {
     try {
       const outcome = await hooks.restoreConfig(canonical);
       // Follow-up of #96: the live ledger could not be read — archives made
@@ -587,7 +608,109 @@ export function registerIpcHandlers(
       }
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
-  });
+  }
+}
+
+type RestoreAnswer =
+  | { success: true; trackingLost?: true; notice?: string }
+  | { success: false; code?: string; count?: number; error: string };
+
+const BACKUP_DB_FILE = 'syncvault.db';
+const BACKUP_MANIFEST_FILE = 'manifest.json';
+
+/**
+ * Review 2026-11-12 #3: copies an exported backup folder into
+ * `<root>/imported-<timestamp>` and returns that folder, or null when the
+ * source is no backup folder. Only `syncvault.db` (required) and
+ * `manifest.json` (optional) are copied, each only when it is a plain file —
+ * never a link — and never over an existing file. A folder whose canonical
+ * path leaves its drive (a link to a share) is refused.
+ */
+async function importBackupFolder(source: string, root: string): Promise<string | null> {
+  let canonical: string;
+  try {
+    canonical = await realpath(source);
+    if (!(await stat(canonical)).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  if (!(await staysOnItsDrive(source, canonical))) return null;
+  const files = [BACKUP_DB_FILE];
+  if (await isPlainFile(path.join(canonical, BACKUP_MANIFEST_FILE))) {
+    files.push(BACKUP_MANIFEST_FILE);
+  }
+  if (!(await isPlainFile(path.join(canonical, BACKUP_DB_FILE)))) return null;
+  await mkdir(root, { recursive: true });
+  const dest = path.join(root, `imported-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  try {
+    // Not recursive: an existing folder of that name is an error, not a merge.
+    await mkdir(dest);
+  } catch {
+    return null;
+  }
+  try {
+    for (const name of files)
+      await copyPlainFile(path.join(canonical, name), path.join(dest, name));
+    return dest;
+  } catch {
+    await removeImported(dest);
+    return null;
+  }
+}
+
+/**
+ * True when `canonical` (links resolved) still lies on the drive `source`
+ * names. A mapped network drive resolves to its share; comparing against the
+ * drive root's own canonical form keeps it usable while a link from a local
+ * folder to a share is refused (#147).
+ */
+async function staysOnItsDrive(source: string, canonical: string): Promise<boolean> {
+  if (isDriveLetterFolder(canonical)) return true;
+  try {
+    const driveRoot = await realpath(path.parse(source).root);
+    const rel = path.relative(driveRoot, canonical);
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+async function isPlainFile(p: string): Promise<boolean> {
+  try {
+    return (await lstat(p)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Copies one file through a handle that is checked to be the plain file
+ * `lstat` saw (no link swapped in between); the target must not exist.
+ */
+async function copyPlainFile(from: string, to: string): Promise<void> {
+  const before = await lstat(from);
+  if (!before.isFile()) throw new Error('not a plain file');
+  const handle = await open(from, 'r');
+  try {
+    const now = await handle.stat();
+    if (!now.isFile() || now.ino !== before.ino || now.dev !== before.dev) {
+      throw new Error('the file changed while it was opened');
+    }
+    await pipeline(
+      handle.createReadStream({ autoClose: false }),
+      createWriteStream(to, { flags: 'wx' }),
+    );
+  } finally {
+    await handle.close();
+  }
+}
+
+async function removeImported(folder: string): Promise<void> {
+  try {
+    await rm(folder, { recursive: true, force: true });
+  } catch (err) {
+    console.warn('Could not remove an imported backup copy', err);
+  }
 }
 
 /**

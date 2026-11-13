@@ -1166,6 +1166,108 @@ describe('registerIpcHandlers', () => {
         expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
       });
     });
+
+    // Review 2026-11-12 #3: "In Ordner exportieren …" writes outside the
+    // backups folder and "Aus Ordner wiederherstellen …" was refused for
+    // exactly that folder. Such a folder is now copied into the backups
+    // folder first (two plain files, nothing else) and restored from there.
+    describe('imports an exported backup folder', () => {
+      let exportRoot: string;
+      let exported: string;
+      const importedEntries = async (): Promise<string[]> => {
+        const { readdir } = await import('node:fs/promises');
+        return (await readdir(backupsRoot)).filter((n) => n.startsWith('imported-'));
+      };
+      beforeEach(async () => {
+        exportRoot = path.join(startupPrefsDir, `usb-${Math.random().toString(36).slice(2)}`);
+        exported = path.join(exportRoot, 'syncvault-backup-2026');
+        await mkdir(exported, { recursive: true });
+        await writeFile(path.join(exported, 'syncvault.db'), 'db-bytes');
+        await writeFile(path.join(exported, 'manifest.json'), '{"reason":"manual"}');
+        await writeFile(path.join(exported, 'stray.txt'), 'not copied');
+        for (const n of await importedEntries()) {
+          await rm(path.join(backupsRoot, n), { recursive: true, force: true });
+        }
+      });
+
+      it('restores from a copy inside the backups folder and leaves the source untouched', async () => {
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        let seen = '';
+        stubHooks.restoreConfig.mockImplementation(async (src) => {
+          seen = src;
+          expect(await readFile(path.join(src, 'syncvault.db'), 'utf-8')).toBe('db-bytes');
+          expect(await readFile(path.join(src, 'manifest.json'), 'utf-8')).toBe(
+            '{"reason":"manual"}',
+          );
+        });
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({ success: true });
+        expect(path.dirname(seen)).toBe(await realpath(backupsRoot));
+        expect(path.basename(seen)).toMatch(/^imported-/);
+        const { readdir } = await import('node:fs/promises');
+        expect((await readdir(seen)).sort()).toEqual(['manifest.json', 'syncvault.db']);
+        expect((await readdir(exported)).sort()).toEqual([
+          'manifest.json',
+          'stray.txt',
+          'syncvault.db',
+        ]);
+      });
+
+      it('imports a folder without a manifest', async () => {
+        await rm(path.join(exported, 'manifest.json'));
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        stubHooks.restoreConfig.mockResolvedValue(undefined);
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({ success: true });
+        expect(await importedEntries()).toHaveLength(1);
+      });
+
+      it('removes the copy again when the restore is refused', async () => {
+        const refused = Object.assign(new Error('Config restore refused: manifest-mismatch'), {
+          code: 'CONFIG_RESTORE_REFUSED',
+          reason: 'manifest-mismatch',
+        });
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        stubHooks.restoreConfig.mockRejectedValue(refused);
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({
+          success: false,
+          code: 'restore-manifest-mismatch',
+          error: expect.stringMatching(/\S/),
+        });
+        expect(await importedEntries()).toEqual([]);
+      });
+
+      it('refuses a folder whose syncvault.db is a link, and copies nothing', async () => {
+        const target = path.join(exportRoot, 'elsewhere.db');
+        await writeFile(target, 'x');
+        await rm(path.join(exported, 'syncvault.db'));
+        await symlink(target, path.join(exported, 'syncvault.db'));
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({
+          success: false,
+          code: 'invalid-source',
+          error: expect.stringMatching(/\S/),
+        });
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+        expect(await importedEntries()).toEqual([]);
+      });
+
+      it('refuses a folder without syncvault.db', async () => {
+        await rm(path.join(exported, 'syncvault.db'));
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toMatchObject({ success: false, code: 'invalid-source' });
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+        expect(await importedEntries()).toEqual([]);
+      });
+    });
   });
 });
 

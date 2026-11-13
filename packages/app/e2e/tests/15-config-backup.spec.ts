@@ -21,9 +21,14 @@
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '@playwright/test';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { makeRealSyncDirs, launchRealApp, createJobViaApi } from '../helpers/real-sync-helper.js';
+import {
+  makeRealSyncDirs,
+  launchRealApp,
+  createJobViaApi,
+  setAllowedRootsViaApi,
+} from '../helpers/real-sync-helper.js';
 
 test.describe('Config backup — real round-trip', () => {
   test.setTimeout(120_000);
@@ -81,6 +86,74 @@ test.describe('Config backup — real round-trip', () => {
       expect(found, `Expected a backup subfolder containing syncvault.db under ${backupsDir}`).toBe(
         true,
       );
+    } finally {
+      await app.close();
+    }
+  });
+
+  // Review 2026-11-12 #3: a folder written by "In Ordner exportieren …" was
+  // refused by "Aus Ordner wiederherstellen …" — it is not in userData/backups.
+  // The export runs through the same API call the button makes; the restore
+  // through the same bridge call (the folder dialog is skipped headless).
+  test('restores a backup exported to another folder', async () => {
+    const exportDirs = makeRealSyncDirs('sv-config-export');
+    const exportDir = path.join(exportDirs.root, 'export');
+    mkdirSync(exportDir, { recursive: true });
+    const { app, page } = await launchRealApp(exportDirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+    try {
+      await createJobViaApi(page, exportDirs.sourceDir, exportDirs.destDir, {
+        name: 'Before export',
+      });
+      await setAllowedRootsViaApi(page, [exportDirs.sourceDir, exportDirs.destDir, exportDir]);
+      const backupDir = await page.evaluate(async (destDir) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://127.0.0.1:7432/api/backup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ reason: 'manual', destDir }),
+        });
+        if (!res.ok) throw new Error(`POST /api/backup failed: ${res.status}`);
+        const json = (await res.json()) as { data: { backupDir: string } };
+        return json.data.backupDir;
+      }, exportDir);
+      expect(existsSync(path.join(backupDir, 'syncvault.db'))).toBe(true);
+
+      await createJobViaApi(page, exportDirs.sourceDir, exportDirs.destDir, {
+        name: 'After export',
+      });
+
+      const result = await page.evaluate(
+        (source) => window.syncvault.backup.restore(source),
+        backupDir,
+      );
+      expect(result).toMatchObject({ success: true });
+      // The exported folder itself is left as it was.
+      expect(readdirSync(backupDir).sort()).toEqual(['manifest.json', 'syncvault.db']);
+
+      await expect
+        .poll(
+          async () =>
+            page.evaluate(async () => {
+              try {
+                const token = await window.syncvault.service.getAuthToken();
+                const res = await fetch('http://127.0.0.1:7432/api/jobs', {
+                  headers: token ? { Authorization: `Bearer ${token}` } : {},
+                });
+                if (!res.ok) return null;
+                const json = (await res.json()) as { data: { name: string }[] };
+                return json.data.map((j) => j.name).sort();
+              } catch {
+                return null;
+              }
+            }),
+          { timeout: 30_000 },
+        )
+        .toEqual(['Before export']);
     } finally {
       await app.close();
     }

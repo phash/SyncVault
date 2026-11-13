@@ -64,7 +64,7 @@ const DE = {
   'restore.schemaTooNew':
     'Diese Sicherung stammt aus einer neueren SyncVault-Version. Es wurde nichts geändert. Aktualisieren Sie SyncVault zuerst und stellen Sie sie dann wieder her.',
   'restore.invalidSource':
-    'Diese Sicherung liegt nicht im Sicherungsordner von SyncVault und wird deshalb nicht wiederhergestellt. Es wurde nichts geändert. Wählen Sie eine Sicherung aus der Liste.',
+    'In diesem Ordner liegt keine SyncVault-Sicherung (syncvault.db), oder er ist eine Netzwerkfreigabe. Es wurde nichts geändert. Wählen Sie den Ordner, den „In Ordner exportieren …“ angelegt hat, oder eine Sicherung aus der Liste.',
   'restore.manifestMismatch':
     'Die Sicherung ist beschädigt oder wurde verändert: Ihre Prüfsumme stimmt nicht mehr. Es wurde nichts geändert. Wählen Sie eine andere Sicherung.',
   'serviceError.portInUse':
@@ -166,7 +166,7 @@ const EN: StringTable = {
   'restore.schemaTooNew':
     'This backup comes from a newer SyncVault version. Nothing was changed. Update SyncVault first, then restore it.',
   'restore.invalidSource':
-    'This backup is not in the SyncVault backup folder, so it is not restored. Nothing was changed. Choose a backup from the list.',
+    'This folder holds no SyncVault backup (syncvault.db), or it is a network share. Nothing was changed. Choose the folder that “Export to folder …” created, or a backup from the list.',
   'restore.manifestMismatch':
     'The backup is damaged or was changed: its checksum no longer matches. Nothing was changed. Choose another backup.',
   'serviceError.portInUse':
@@ -264,7 +264,7 @@ const IT: StringTable = {
   'restore.schemaTooNew':
     'Questo backup proviene da una versione più recente di SyncVault. Non è stato modificato nulla. Aggiorna prima SyncVault, poi ripristinalo.',
   'restore.invalidSource':
-    "Questo backup non si trova nella cartella dei backup di SyncVault, quindi non viene ripristinato. Non è stato modificato nulla. Scegli un backup dall'elenco.",
+    "Questa cartella non contiene un backup di SyncVault (syncvault.db), oppure è una condivisione di rete. Non è stato modificato nulla. Scegli la cartella creata da «Esporta in una cartella …» o un backup dall'elenco.",
   'restore.manifestMismatch':
     'Il backup è danneggiato o è stato modificato: il suo checksum non corrisponde più. Non è stato modificato nulla. Scegli un altro backup.',
   'serviceError.portInUse':
@@ -362,7 +362,7 @@ const FR: StringTable = {
   'restore.schemaTooNew':
     "Cette sauvegarde provient d'une version plus récente de SyncVault. Rien n'a été modifié. Mettez d'abord SyncVault à jour, puis restaurez-la.",
   'restore.invalidSource':
-    "Cette sauvegarde ne se trouve pas dans le dossier de sauvegarde de SyncVault ; elle n'est donc pas restaurée. Rien n'a été modifié. Choisissez une sauvegarde dans la liste.",
+    "Ce dossier ne contient aucune sauvegarde SyncVault (syncvault.db), ou il s'agit d'un partage réseau. Rien n'a été modifié. Choisissez le dossier créé par « Exporter dans un dossier … » ou une sauvegarde de la liste.",
   'restore.manifestMismatch':
     "La sauvegarde est endommagée ou a été modifiée : sa somme de contrôle ne correspond plus. Rien n'a été modifié. Choisissez une autre sauvegarde.",
   'serviceError.portInUse':
@@ -461,7 +461,7 @@ const ES: StringTable = {
   'restore.schemaTooNew':
     'Esta copia procede de una versión más reciente de SyncVault. No se ha cambiado nada. Actualiza primero SyncVault y después restáurala.',
   'restore.invalidSource':
-    'Esta copia no está en la carpeta de copias de SyncVault, por eso no se restaura. No se ha cambiado nada. Elige una copia de la lista.',
+    'Esta carpeta no contiene ninguna copia de SyncVault (syncvault.db), o es una carpeta compartida de red. No se ha cambiado nada. Elige la carpeta que creó «Exportar a una carpeta …» o una copia de la lista.',
   'restore.manifestMismatch':
     'La copia está dañada o se ha modificado: su suma de comprobación ya no coincide. No se ha cambiado nada. Elige otra copia.',
   'serviceError.portInUse':
