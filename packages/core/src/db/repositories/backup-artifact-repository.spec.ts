@@ -87,6 +87,12 @@ describe('BackupArtifactRepository', () => {
     expect(repo.findByPath('nope')).toBeNull();
   });
 
+  it('finds one row by id (#98: the verify route looks a row up by it)', () => {
+    repo.insert(artifact({ id: 'a1' }));
+    expect(repo.findById('a1')?.path).toBe(artifact().path);
+    expect(repo.findById('nope')).toBeNull();
+  });
+
   it('rejects two rows for the same path', () => {
     repo.insert(artifact({ id: 'first' }));
     expect(() => repo.insert(artifact({ id: 'second' }))).toThrow();

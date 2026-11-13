@@ -13,6 +13,7 @@ import {
   VALID_WORKFLOW_STEP_TYPES,
   findNestedBackupPaths,
   findWorkflowCycle,
+  resolveAllowedRootsForSync,
 } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import {
@@ -23,6 +24,7 @@ import {
   BACKUP_HISTORY_STAT_TIMEOUT_MS,
   RATE_LIMIT_BACKUP_HISTORY_MAX,
   RATE_LIMIT_RUN_MAX,
+  RATE_LIMIT_VERIFY_MAX,
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
 import {
@@ -33,6 +35,7 @@ import {
 import { createGate } from '../concurrency.js';
 import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 import { logRouteError } from '../logger.js';
+import { verifyBackupArtifact } from '../services/backup-artifact-verify.js';
 
 /**
  * M4: the backup-history `exists` probes, bounded across the WHOLE process.
@@ -43,6 +46,13 @@ import { logRouteError } from '../logger.js';
  * every other async `fs`, `dns` and `crypto` operation in the service shares.
  */
 const backupStatGate = createGate(BACKUP_HISTORY_STAT_CONCURRENCY);
+
+/**
+ * #98: one archive re-hash at a time, process-wide. A hash reads the whole
+ * archive; several at once against one NAS only make each slower and keep
+ * the disk busy while a Sicherung may be writing to it.
+ */
+const backupVerifyGate = createGate(1);
 
 /**
  * Does this artifact still exist, and how big is it? `null` when the answer
@@ -328,6 +338,46 @@ export default function workflowRoutes(app: FastifyInstance): void {
         }),
       );
       return reply.send({ data });
+    },
+  );
+
+  // ── POST /workflows/:id/backups/:artifactId/verify ─────────────────────
+  // Review 2026-11-12 #98: re-hash one recorded archive and compare it with
+  // the SHA-256 the ledger stored when it was written. Read-only; it decides
+  // nothing about retention. The guards live in `verifyBackupArtifact`.
+  app.post(
+    '/workflows/:id/backups/:artifactId/verify',
+    { config: { rateLimit: { max: RATE_LIMIT_VERIFY_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { id, artifactId } = request.params as { id: string; artifactId: string };
+      const abort = new AbortController();
+      // The client went away: stop reading at the next chunk.
+      reply.raw.once('close', () => {
+        if (!reply.raw.writableFinished) abort.abort();
+      });
+      try {
+        const outcome = await backupVerifyGate.run(() =>
+          verifyBackupArtifact(
+            app.repos.backupArtifacts.findById(artifactId),
+            id,
+            resolveAllowedRootsForSync(app.repos.settings.get('file_path_allowed_roots')),
+            abort.signal,
+          ),
+        );
+        if (outcome.kind === 'refused') {
+          const error = outcome.status === 404 ? 'Backup not found' : 'Not verifiable';
+          return reply.status(outcome.status).send({ error, code: outcome.code });
+        }
+        return reply.send({ data: { result: outcome.result } });
+      } catch (err) {
+        if (abort.signal.aborted) return reply;
+        // No err.message: an errno message carries the archive's full path.
+        logRouteError(app.log, 'Backup verification failed', { err, workflowId: id, artifactId });
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        return reply
+          .status(500)
+          .send({ error: 'Verification failed', ...(typeof code === 'string' ? { code } : {}) });
+      }
     },
   );
 

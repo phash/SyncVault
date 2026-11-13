@@ -18,6 +18,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer, createAuthTestServer } from '../test-helpers.js';
 import {
@@ -26,6 +27,7 @@ import {
   MAX_WORKFLOW_EDGES,
   MAX_WORKFLOW_STEPS,
   RATE_LIMIT_BACKUP_HISTORY_MAX,
+  RATE_LIMIT_VERIFY_MAX,
 } from '../constants.js';
 
 function makeWorkflowPayload(overrides?: Record<string, unknown>): Record<string, unknown> {
@@ -1049,5 +1051,106 @@ describe('GET /workflows/:id/backups', () => {
       headers: authHeaders,
     });
     expect(res.statusCode).toBe(400);
+  });
+});
+
+// Review 2026-11-12 #98 layer 2: re-check a recorded archive against the
+// SHA-256 the ledger stored when the Sicherung wrote it.
+describe('POST /workflows/:id/backups/:artifactId/verify', () => {
+  let app: FastifyInstance;
+  let authHeaders: Record<string, string>;
+  let tmp: string;
+  let archive: string;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+    const token = app.repos.settings.get('auth_token');
+    authHeaders = { Authorization: `Bearer ${token ?? ''}` };
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-backup-verify-')));
+    archive = path.join(tmp, 'sich_2026.zip');
+    fs.writeFileSync(archive, 'abcdef');
+    app.repos.backupArtifacts.insert({
+      id: 'a1',
+      workflowId: 'wf1',
+      runId: 'r1',
+      path: archive,
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 6,
+      createdAt: 1,
+      sha256: createHash('sha256').update('abcdef').digest('hex'),
+    });
+  });
+
+  afterEach(async () => {
+    await app.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const verify = (workflowId = 'wf1', artifactId = 'a1', headers = authHeaders) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/workflows/${workflowId}/backups/${artifactId}/verify`,
+      headers,
+    });
+
+  it('requires authentication', async () => {
+    expect((await verify('wf1', 'a1', {})).statusCode).toBe(401);
+  });
+
+  it('an intact archive answers match', async () => {
+    const res = await verify();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ data: { result: 'match' } });
+  });
+
+  it('a changed byte answers mismatch, a deleted file missing', async () => {
+    fs.writeFileSync(archive, 'abcdeX');
+    expect((await verify()).json()).toEqual({ data: { result: 'mismatch' } });
+    fs.rmSync(archive);
+    expect((await verify()).json()).toEqual({ data: { result: 'missing' } });
+  });
+
+  it('a row of another workflow is 404', async () => {
+    expect((await verify('wf2')).statusCode).toBe(404);
+    expect((await verify('wf1', 'nope')).statusCode).toBe(404);
+  });
+
+  it('a row without a hash is 409 not-verifiable', async () => {
+    app.repos.backupArtifacts.insert({
+      id: 'old',
+      workflowId: 'wf1',
+      runId: 'r0',
+      path: path.join(tmp, 'sich_old.zip'),
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 6,
+      createdAt: 0,
+    });
+    const res = await verify('wf1', 'old');
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'not-verifiable' });
+  });
+
+  it('a path outside the allowlist is 403 PATH_POLICY', async () => {
+    app.repos.settings.set(
+      'file_path_allowed_roots',
+      JSON.stringify([path.join(tmp, 'somewhere-else')]),
+    );
+    const res = await verify();
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ code: 'PATH_POLICY' });
+    expect(res.body).not.toContain(tmp);
+  });
+
+  it('has a rate limit of its own', async () => {
+    const codes: number[] = [];
+    for (let i = 0; i < RATE_LIMIT_VERIFY_MAX + 1; i += 1) {
+      codes.push((await verify()).statusCode);
+    }
+    expect(codes.slice(0, RATE_LIMIT_VERIFY_MAX).every((c) => c === 200)).toBe(true);
+    expect(codes[RATE_LIMIT_VERIFY_MAX]).toBe(429);
   });
 });

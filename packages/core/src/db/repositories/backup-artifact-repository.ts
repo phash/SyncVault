@@ -101,6 +101,13 @@ export class BackupArtifactRepository {
     return rows.map(rowToArtifact);
   }
 
+  findById(id: string): BackupArtifact | null {
+    const row = this.db.prepare('SELECT * FROM backup_artifacts WHERE id = ?').get(id) as
+      | BackupArtifactRow
+      | undefined;
+    return row ? rowToArtifact(row) : null;
+  }
+
   findByPath(p: string): BackupArtifact | null {
     const row = this.db.prepare('SELECT * FROM backup_artifacts WHERE path = ?').get(p) as
       | BackupArtifactRow
