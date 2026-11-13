@@ -66,6 +66,8 @@ import {
   waitForIdle,
 } from './shutdown-drain.js';
 import { runConfigRestore } from './restore-config.js';
+import { lazyLogger, lineLogger } from './lazy-logger.js';
+import type { StructuredLogger } from '@syncvault/core';
 import { confirmWhileJobsRunning } from './confirm-running.js';
 import { migrateLegacyLoginItem, readStartupPrefs, shouldStartHidden } from './startup-mode.js';
 import type { RunningConfirmKind } from './confirm-running.js';
@@ -191,6 +193,13 @@ function logServiceError(message: string, err: unknown): void {
 
 type StartResult = { success: boolean; error?: string };
 
+/** The embedded server's file logger (app-*.log), once it exists. */
+let fileLogger: StructuredLogger | null = null;
+/** Review 2026-11-12 #19: what the auto-updater logs through, always current. */
+const updaterLogger = lazyLogger(
+  () => fileLogger ?? lineLogger((message, detail) => logServiceError(message, detail)),
+);
+
 async function startEmbeddedService(): Promise<StartResult> {
   if (runMode.dev) return { success: true };
   // Playwright e2e mode: tests use a renderer-side fetch mock. Skipping the
@@ -267,13 +276,14 @@ async function startEmbeddedServiceWith(crumbs: StartupBreadcrumbs): Promise<Sta
         });
         // The file logger exists from here on — also for a start that fails
         // or hangs in a later phase.
-        const fileLogger = getFileLogger();
+        const startLogger = getFileLogger();
+        fileLogger = startLogger;
         logStall = ({ blockedMs, atMs }): void => {
-          fileLogger.warn('Main process was blocked', { blockedMs, msSinceStartupBegan: atMs });
+          startLogger.warn('Main process was blocked', { blockedMs, msSinceStartupBegan: atMs });
         };
         for (const stall of earlyStalls.splice(0)) logStall(stall);
         if (crumbs.previousUnfinished !== null) {
-          fileLogger.warn('Previous start did not finish', { phase: crumbs.previousUnfinished });
+          startLogger.warn('Previous start did not finish', { phase: crumbs.previousUnfinished });
         }
         return server;
       },
@@ -674,24 +684,19 @@ function createWindow(startHidden = false): void {
 
   // Auto-update (production only, and not during e2e tests where the 30s
   // startup timer would keep the event loop alive past teardown).
-  // CODE-C2: inject the service's Winston file logger so startup-check
-  // failures land in app-*.log instead of stderr. getFileLogger() returns
-  // a silent no-op logger if initFileLogger was never called (e.g. the
-  // embedded service failed to start), so the call is always safe.
-  // The dynamic import reuses the module graph already loaded by
-  // startEmbeddedService — effectively a cache lookup, not a second load.
+  // Review 2026-11-12 #19: the updater keeps its logger for the whole
+  // process, so it gets one that forwards to the file logger once the
+  // embedded server created it (service mode: service-error.log). The
+  // `getFileLogger()` handed over here before was a silent logger.
   if (!runMode.dev && !runMode.e2e) {
-    void import('@syncvault/service').then(({ getFileLogger }) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        setupAutoUpdater(mainWindow, getFileLogger(), async (version: string) => {
-          if (!embeddedServer) return;
-          const { ConfigBackupService } = await import('@syncvault/core');
-          const svc = new ConfigBackupService(embeddedServer.db, getFileLogger());
-          const dir = path.join(app.getPath('userData'), 'backups');
-          await svc.createBackup({ destDir: dir, reason: 'pre-update', appVersion: version });
-          svc.pruneBackups(dir, 5);
-        });
-      }
+    setupAutoUpdater(mainWindow, updaterLogger, async (version: string) => {
+      const server = embeddedServer;
+      if (!server) return;
+      const { ConfigBackupService } = await import('@syncvault/core');
+      const svc = new ConfigBackupService(server.db, updaterLogger);
+      const dir = path.join(app.getPath('userData'), 'backups');
+      await svc.createBackup({ destDir: dir, reason: 'pre-update', appVersion: version });
+      svc.pruneBackups(dir, 5);
     });
   }
 
