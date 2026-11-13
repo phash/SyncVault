@@ -883,7 +883,7 @@ describe('SettingsPage', () => {
 
       // The ConfirmDialog (role=alertdialog) appears with the confirm prompt.
       const dialog = await screen.findByRole('alertdialog');
-      expect(dialog).toHaveTextContent(/Aktuelle Konfiguration durch diese Sicherung ersetzen/i);
+      expect(dialog).toHaveTextContent(/Jobs und Einstellungen durch diese Sicherung ersetzen/i);
 
       // Confirm → restore is invoked with the selected backupDir. The dialog
       // confirm button shares its label with the per-item restore buttons, so
