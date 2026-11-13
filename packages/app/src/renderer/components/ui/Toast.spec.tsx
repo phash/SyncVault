@@ -48,9 +48,7 @@ describe('Toast', () => {
     });
 
     it('should display icon with aria-hidden="true"', () => {
-      const { container } = render(
-        <Toast message="Done" type="success" onClose={vi.fn()} />,
-      );
+      const { container } = render(<Toast message="Done" type="success" onClose={vi.fn()} />);
       const icon = container.querySelector('[aria-hidden="true"]');
       expect(icon).toBeInTheDocument();
     });
@@ -64,5 +62,20 @@ describe('Toast', () => {
       await user.click(screen.getByRole('button', { name: 'Close notification' }));
       expect(onClose).toHaveBeenCalledTimes(1);
     });
+  });
+  // Review 2026-11-12 #43: the Dashboard / Jobs start-error toast is sticky
+  // and floats over the page once it scrolls. Its status tint is 8–10 %
+  // opaque, so card titles showed through behind the message: the tint is
+  // laid over an opaque elevated surface.
+  describe('background', () => {
+    it.each(['success', 'error', 'warning', 'info'] as const)(
+      'lays the %s tint over an opaque surface',
+      (type) => {
+        render(<Toast message="m" type={type} onClose={vi.fn()} />);
+        const style = screen.getByRole('alert').style;
+        expect(style.backgroundColor).toBe('var(--sv-surface-card)');
+        expect(style.backgroundImage).toContain(`var(--sv-status-${type}-bg)`);
+      },
+    );
   });
 });
