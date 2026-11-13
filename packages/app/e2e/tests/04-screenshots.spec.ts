@@ -19,7 +19,7 @@
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '../fixtures/electron-app.js';
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import { openPipelineEditorForNewJob } from '../helpers/navigation.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -206,6 +206,35 @@ async function capture(page: Page, file: string): Promise<void> {
   capturedThisRun.set(file, await page.screenshot({ path: path.join(SCREENSHOTS_DIR, file) }));
 }
 
+/**
+ * `element` lies wholly inside the pipeline canvas and has stopped moving
+ * (two reads 150 ms apart give the same box).
+ */
+async function expectSettledInsideCanvas(page: Page, element: Locator): Promise<void> {
+  const canvas = page.locator('.react-flow');
+  let previous = '';
+  await expect
+    .poll(
+      async () => {
+        const box = await element.boundingBox();
+        const area = await canvas.boundingBox();
+        if (!box || !area) return 'not rendered';
+        const inside =
+          box.x >= area.x &&
+          box.y >= area.y &&
+          box.x + box.width <= area.x + area.width &&
+          box.y + box.height <= area.y + area.height;
+        if (!inside) return 'outside the canvas';
+        const now = JSON.stringify(box);
+        const settled = now === previous;
+        previous = now;
+        return settled ? 'settled inside' : 'moving';
+      },
+      { timeout: 10_000, intervals: [150] },
+    )
+    .toBe('settled inside');
+}
+
 async function openJobs(page: Page): Promise<void> {
   await page.getByRole('button', { name: /jobs/i }).first().click();
   await expect(page.getByTestId('page-jobs')).toBeVisible({ timeout: 15_000 });
@@ -256,9 +285,14 @@ test('screen-04: Pipeline-Editor (Node-Popup)', async ({ page }) => {
     .getByRole('button', { name: 'Lokaler Ordner' })
     .first()
     .click();
-  await expect(page.locator('.sv-pipeline-node__inline-config')).toBeVisible({
-    timeout: 10_000,
-  });
+  const config = page.locator('.sv-pipeline-node__inline-config');
+  await expect(config).toBeVisible({ timeout: 10_000 });
+  // The editor re-fits the view ~260 ms after the node lands (60 ms delay +
+  // 200 ms pan/zoom). Captured earlier, the picture showed the settings cut
+  // off at the right window edge — the node still sat where it was placed,
+  // beside the '+' placeholder at zoom 1. Wait until the panel lies wholly
+  // inside the canvas and has stopped moving.
+  await expectSettledInsideCanvas(page, config);
   await capture(page, 'screen-04-pipeline-node.png');
 });
 
