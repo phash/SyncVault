@@ -258,9 +258,10 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
         failed: 'Le workflow {name} a échoué.',
       },
     },
-    subjectSuccess: '[SyncVault] {host} : {noun} « {name} » terminée',
-    subjectWarning: '[SyncVault] {host} : {noun} « {name} » terminée avec des avertissements',
-    subjectFailed: '[SyncVault] {host} : {noun} « {name} » en échec',
+    // No participle: "Tâche"/"Sauvegarde" are feminine, "Workflow" masculine.
+    subjectSuccess: '[SyncVault] {host} : {noun} « {name} » : succès',
+    subjectWarning: '[SyncVault] {host} : {noun} « {name} » : avec des avertissements',
+    subjectFailed: '[SyncVault] {host} : {noun} « {name} » : échec',
     titleSuccess: 'Terminée',
     titleWarning: 'Terminée avec des avertissements',
     titleFailed: 'Échec',
