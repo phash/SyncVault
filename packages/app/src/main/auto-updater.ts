@@ -1,5 +1,6 @@
 import { autoUpdater } from 'electron-updater';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { app } from 'electron';
 import type { BrowserWindow } from 'electron';
@@ -193,6 +194,143 @@ export async function triggerUpdateCheck(): Promise<void> {
   await runCheck();
 }
 
+// ---------------------------------------------------------------------------
+// Installer version check (review 2026-11-12 #150)
+//
+// The signature check proves only that SyncVault signed the file. A feed
+// that claims `99.0.0` while pointing at a genuine, signed OLD installer (with
+// its correct sha512) passed it and rolled the machine back to a release with
+// fixed security holes. The downloaded installer must carry exactly the
+// version the feed offered, and that version must be newer than this one.
+// ---------------------------------------------------------------------------
+
+/** The version the feed offered last (`update-available`). */
+let offeredVersion: string | null = null;
+
+type Semver = { core: [number, number, number]; pre: string | null };
+
+function parseVersion(v: string): Semver | null {
+  // NSIS writes VIProductVersion with a 4th component (`0.11.0.0`).
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:\.0)?(?:-([0-9A-Za-z.-]+))?$/.exec(v.trim());
+  if (!m) return null;
+  return { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ?? null };
+}
+
+function compareVersions(a: Semver, b: Semver): number {
+  for (let i = 0; i < 3; i++) {
+    const d = a.core[i]! - b.core[i]!;
+    if (d !== 0) return d;
+  }
+  if (a.pre === b.pre) return 0;
+  if (a.pre === null) return 1; // a release is newer than its pre-release
+  if (b.pre === null) return -1;
+  return a.pre < b.pre ? -1 : 1;
+}
+
+/** True iff the installer is the offered version and newer than `running`. */
+export function isAcceptableInstallerVersion(
+  fileVersion: string | null,
+  offered: string | null,
+  running: string,
+): boolean {
+  if (fileVersion === null || offered === null) return false;
+  const file = parseVersion(fileVersion);
+  const want = parseVersion(offered);
+  const current = parseVersion(running);
+  if (!file || !want || !current) return false;
+  return compareVersions(file, want) === 0 && compareVersions(file, current) > 0;
+}
+
+/**
+ * ProductVersion of the downloaded installer. The path goes in as an
+ * environment variable, never as script text; anything but exit 0 and a
+ * version-shaped line is "unknown", which fails the update closed.
+ */
+function readInstallerVersionWithPowerShell(file: string): Promise<string | null> {
+  const root = process.env['SystemRoot'] ?? 'C:\\Windows';
+  const powershell = path.win32.join(
+    root,
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
+  return new Promise((resolve) => {
+    execFile(
+      powershell,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-Item -LiteralPath $env:SV_INSTALLER_FILE).VersionInfo.ProductVersion',
+      ],
+      {
+        windowsHide: true,
+        timeout: 30_000,
+        env: { ...process.env, SV_INSTALLER_FILE: file },
+      },
+      (err, stdout) => {
+        if (err) return resolve(null);
+        const line = String(stdout)
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => /^\d+\.\d+\.\d+/.test(l));
+        resolve(line ?? null);
+      },
+    );
+  });
+}
+
+let readInstallerVersion: (file: string) => Promise<string | null> =
+  readInstallerVersionWithPowerShell;
+
+/** Test seam: replaces the PowerShell read of the installer's version. */
+export function setInstallerVersionReaderForTests(
+  reader: (file: string) => Promise<string | null>,
+): void {
+  readInstallerVersion = reader;
+}
+
+type VerifyCodeSignature = (publisherNames: string[], file: string) => Promise<string | null>;
+
+/** The NSIS updater's signature hook (Windows only; absent on the others). */
+function signatureHookOf(
+  updater: object,
+): { get: () => VerifyCodeSignature; set: (v: VerifyCodeSignature) => void } | null {
+  if (!('verifyUpdateCodeSignature' in updater)) return null;
+  const current: unknown = updater.verifyUpdateCodeSignature;
+  if (typeof current !== 'function') return null;
+  // NsisUpdater declares exactly this signature for the property; the
+  // typeof test above is what can be checked at run time.
+  const target = updater as { verifyUpdateCodeSignature: VerifyCodeSignature };
+  return {
+    get: () => target.verifyUpdateCodeSignature,
+    set: (v) => {
+      target.verifyUpdateCodeSignature = v;
+    },
+  };
+}
+
+function installVersionCheck(logger: StructuredLogger): void {
+  if (process.platform !== 'win32') return;
+  const hook = signatureHookOf(autoUpdater);
+  if (!hook) return;
+  const verifySignature = hook.get();
+  hook.set(async (publisherNames, file) => {
+    const verdict = await verifySignature(publisherNames, file);
+    if (verdict !== null) return verdict;
+    const fileVersion = await readInstallerVersion(file);
+    if (isAcceptableInstallerVersion(fileVersion, offeredVersion, app.getVersion())) return null;
+    logger.error('Update installer refused', {
+      installerVersion: fileVersion,
+      offeredVersion,
+      runningVersion: app.getVersion(),
+    });
+    // Ends as ERR_UPDATER_INVALID_SIGNATURE → category 'signature' in the UI.
+    return `installer version ${fileVersion ?? 'unknown'} is not the offered newer version ${offeredVersion ?? 'unknown'}`;
+  });
+}
+
 export function triggerInstall(): void {
   if (_status.kind === 'unsupported') return;
   // Set first: the quit that follows must not relaunch the app (a second
@@ -231,6 +369,8 @@ export function setupAutoUpdater(
   autoUpdater.autoInstallOnAppQuit = true; // OK — user already consented when they clicked Download
   setAutoInstallOnAppQuit(true);
 
+  installVersionCheck(logger);
+
   autoUpdater.on('checking-for-update', () => {
     _status = { kind: 'checking' };
   });
@@ -243,6 +383,7 @@ export function setupAutoUpdater(
   });
 
   autoUpdater.on('update-available', (info: UpdateInfo) => {
+    offeredVersion = info.version;
     _status = { kind: 'available', version: info.version, releaseDate: info.releaseDate };
     if (!mainWindow.isDestroyed()) {
       mainWindow.webContents.send('update:available', {

@@ -42,6 +42,7 @@ const userData = vi.hoisted(() => ({ dir: '' }));
 vi.mock('electron', () => ({
   app: {
     getPath: (): string => userData.dir,
+    getVersion: (): string => '0.10.8',
   },
 }));
 
@@ -178,6 +179,72 @@ describe('auto-updater', () => {
       expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
       expect(updater.isUpdateInstallInProgress()).toBe(false);
       mockAutoUpdater.autoInstallOnAppQuit = true;
+    });
+  });
+
+  // Review 2026-11-12 #150: a feed claiming 99.0.0 that points at a genuine,
+  // signed OLD installer passed the signature check and rolled the machine
+  // back to a release with known security holes.
+  describe('installer version check (Windows)', () => {
+    const platform = process.platform;
+    let original: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      original = vi.fn().mockResolvedValue(null);
+      Object.assign(mockAutoUpdater, { verifyUpdateCodeSignature: original });
+    });
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', { value: platform });
+      Reflect.deleteProperty(mockAutoUpdater, 'verifyUpdateCodeSignature');
+    });
+
+    async function verifyWith(
+      fileVersion: string | null,
+      offered = '0.11.0',
+    ): Promise<string | null> {
+      const updater = await import('./auto-updater.js');
+      updater.setInstallerVersionReaderForTests(async () => fileVersion);
+      updater.setupAutoUpdater(mockWindow as never, quietLogger());
+      mockAutoUpdater.emit('update-available', { version: offered, releaseDate: '' });
+      const verify = (
+        mockAutoUpdater as unknown as {
+          verifyUpdateCodeSignature: (n: string[], f: string) => Promise<string | null>;
+        }
+      ).verifyUpdateCodeSignature;
+      return verify(['SyncVault'], 'C:\\tmp\\setup.exe');
+    }
+
+    it('accepts the installer of exactly the offered, newer version', async () => {
+      expect(await verifyWith('0.11.0.0')).toBeNull();
+      expect(original).toHaveBeenCalledWith(['SyncVault'], 'C:\\tmp\\setup.exe');
+    });
+
+    it('refuses an older installer behind a higher feed version', async () => {
+      expect(await verifyWith('0.8.0.0', '99.0.0')).toMatch(/installer version/);
+    });
+
+    it('refuses when the installer version cannot be read (fails closed)', async () => {
+      expect(await verifyWith(null)).toMatch(/installer version/);
+    });
+
+    it('keeps the signature verdict when the signature itself is bad', async () => {
+      original.mockResolvedValue('not signed');
+      expect(await verifyWith('0.11.0.0')).toBe('not signed');
+    });
+  });
+
+  describe('isAcceptableInstallerVersion', () => {
+    it('wants the offered version, newer than the running one', async () => {
+      const { isAcceptableInstallerVersion: ok } = await import('./auto-updater.js');
+      expect(ok('0.11.0.0', '0.11.0', '0.10.8')).toBe(true);
+      expect(ok('0.11.0', 'v0.11.0', '0.10.8')).toBe(true);
+      expect(ok('0.10.8.0', '0.10.8', '0.10.8')).toBe(false);
+      expect(ok('0.10.7', '0.10.7', '0.10.8')).toBe(false);
+      expect(ok('0.11.0', '0.12.0', '0.10.8')).toBe(false);
+      expect(ok('1.0.0', '1.0.0', '0.10.8')).toBe(true);
+      expect(ok(null, '0.11.0', '0.10.8')).toBe(false);
+      expect(ok('0.11.0', null, '0.10.8')).toBe(false);
+      expect(ok('garbage', 'garbage', '0.10.8')).toBe(false);
     });
   });
 
