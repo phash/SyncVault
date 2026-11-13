@@ -380,6 +380,35 @@ describe('App', () => {
 // Review 2026-11-12 #92: a deep link that STARTED the app was pushed once,
 // before React had attached its listener, and was dropped — the app opened on
 // the dashboard. The link is now fetched from the main process.
+// Review 2026-11-12 #14: after the background prefetch, the first visit to
+// a lazy page renders it at once — no "Lade …" skeleton, which React keeps on
+// screen for at least 300 ms once it was committed.
+describe('App — prefetched pages open without the skeleton (#14)', () => {
+  it('opens Hilfe at once after the prefetch', async () => {
+    await import('./pages/HelpPage.js'); // the chunk itself is warm already
+    let navigateFn: ReturnType<typeof useNavigation>['navigate'] = () => {
+      throw new Error('navigate captured before NavTrigger mounted');
+    };
+    render(
+      <Wrapper>
+        <NavigationProvider initialPage="dashboard">
+          <App />
+          <NavTrigger onReady={(nav) => (navigateFn = nav)} />
+        </NavigationProvider>
+      </Wrapper>,
+    );
+    // The prefetch runs 1.5 s after the first paint.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1_800));
+    });
+    act(() => {
+      navigateFn('help');
+    });
+    expect(screen.getByTestId('page-help')).toBeInTheDocument();
+    expect(document.querySelector('.sv-page-skeleton')).toBeNull();
+  });
+});
+
 describe('App deep links', () => {
   function PageProbe() {
     const { currentPage, params } = useNavigation();

@@ -95,4 +95,63 @@ describe('retryableLazy', () => {
     );
     expect(load).toHaveBeenCalledTimes(1);
   });
+
+  // Review 2026-11-12 #14: a preloaded page renders at once — no fallback is
+  // committed, so React's 300 ms reveal throttle never applies.
+  it('a preloaded page renders without suspending', async () => {
+    const load = vi.fn(() => Promise.resolve((): React.JSX.Element => <p>sofort</p>));
+    const Page = retryableLazy(load);
+    await Page.preload();
+    let fallbackMounted = false;
+    function Fallback(): null {
+      fallbackMounted = true;
+      return null;
+    }
+    render(
+      <Suspense fallback={<Fallback />}>
+        <Page />
+      </Suspense>,
+    );
+    expect(screen.getByText('sofort')).toBeInTheDocument();
+    expect(fallbackMounted).toBe(false);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('a preload and the first render share one load', async () => {
+    const load = vi.fn(() => Promise.resolve((): React.JSX.Element => <p>einmal</p>));
+    const Page = retryableLazy(load);
+    const preload = Page.preload();
+    render(
+      <Suspense fallback={null}>
+        <Page />
+      </Suspense>,
+    );
+    await preload;
+    expect(await screen.findByText('einmal')).toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed preload leaves the page loadable, and the retry still works', async () => {
+    let calls = 0;
+    const Page = retryableLazy(() => {
+      calls++;
+      return calls <= 2
+        ? Promise.reject(new Error('Failed to fetch'))
+        : Promise.resolve((): React.JSX.Element => <p>doch</p>);
+    });
+    await expect(Page.preload()).rejects.toThrow('Failed to fetch');
+    render(
+      <Boundary>
+        <Suspense fallback={null}>
+          <Page />
+        </Suspense>
+      </Boundary>,
+    );
+    const retry = await screen.findByRole('button', { name: 'retry' });
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(await screen.findByText('doch')).toBeInTheDocument();
+    expect(calls).toBe(3);
+  });
 });

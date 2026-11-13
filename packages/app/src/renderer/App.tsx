@@ -20,52 +20,47 @@ const PipelineEditorPage = retryableLazy(() =>
 // background once the app is idle (prefetchPages), so a warm navigation
 // stays instant. The start/recovery paths (error boundary, slow-start notice,
 // start-failure screen) stay in the entry: main.tsx needs them before mount.
-const loadLogs = (): Promise<typeof import('./pages/LogsPage.js')> => import('./pages/LogsPage.js');
-const loadSettings = (): Promise<typeof import('./pages/SettingsPage.js')> =>
-  import('./pages/SettingsPage.js');
-const loadCompareView = (): Promise<typeof import('./pages/CompareViewPage.js')> =>
-  import('./pages/CompareViewPage.js');
-const loadUndo = (): Promise<typeof import('./pages/UndoPage.js')> => import('./pages/UndoPage.js');
-const loadPhotoSync = (): Promise<typeof import('./pages/PhotoSyncPage.js')> =>
-  import('./pages/PhotoSyncPage.js');
-const loadUpdate = (): Promise<typeof import('./pages/UpdatePage.js')> =>
-  import('./pages/UpdatePage.js');
-const loadHelp = (): Promise<typeof import('./pages/HelpPage.js')> => import('./pages/HelpPage.js');
-const loadSimpleJobBuilder = (): Promise<typeof import('./pages/SimpleJobBuilderPage.js')> =>
-  import('./pages/SimpleJobBuilderPage.js');
-
-const LogsPage = retryableLazy(() => loadLogs().then((m) => m.LogsPage));
-const SettingsPage = retryableLazy(() => loadSettings().then((m) => m.SettingsPage));
-const CompareViewPage = retryableLazy(() => loadCompareView().then((m) => m.CompareViewPage));
-const UndoPage = retryableLazy(() => loadUndo().then((m) => m.UndoPage));
-const PhotoSyncPage = retryableLazy(() => loadPhotoSync().then((m) => m.PhotoSyncPage));
-const UpdatePage = retryableLazy(() => loadUpdate().then((m) => m.UpdatePage));
-const HelpPage = retryableLazy(() => loadHelp().then((m) => m.HelpPage));
+const LogsPage = retryableLazy(() => import('./pages/LogsPage.js').then((m) => m.LogsPage));
+const SettingsPage = retryableLazy(() =>
+  import('./pages/SettingsPage.js').then((m) => m.SettingsPage),
+);
+const CompareViewPage = retryableLazy(() =>
+  import('./pages/CompareViewPage.js').then((m) => m.CompareViewPage),
+);
+const UndoPage = retryableLazy(() => import('./pages/UndoPage.js').then((m) => m.UndoPage));
+const PhotoSyncPage = retryableLazy(() =>
+  import('./pages/PhotoSyncPage.js').then((m) => m.PhotoSyncPage),
+);
+const UpdatePage = retryableLazy(() => import('./pages/UpdatePage.js').then((m) => m.UpdatePage));
+const HelpPage = retryableLazy(() => import('./pages/HelpPage.js').then((m) => m.HelpPage));
 const SimpleJobBuilderPage = retryableLazy(() =>
-  loadSimpleJobBuilder().then((m) => m.SimpleJobBuilderPage),
+  import('./pages/SimpleJobBuilderPage.js').then((m) => m.SimpleJobBuilderPage),
 );
 
 const PREFETCH_DELAY_MS = 1500;
 
 /**
- * Fetches the lazy page chunks once the first paint is done, so the first
- * visit to each page does not wait for a chunk. A failed prefetch shows up
- * as the page's error when it is opened (the browser may keep a failed
- * import); its Retry asks for the chunk again (`retryableLazy`).
+ * Loads the lazy pages once the first paint is done, so the first visit to
+ * each page renders at once. Review 2026-11-12 #14: through `preload`, not
+ * the raw import — a warm module cache still let React.lazy suspend, and the
+ * "Lade …" skeleton then stood for React's 300 ms reveal throttle on every
+ * first visit. A failed preload shows up as the page's error when it is
+ * opened (the browser may keep a failed import); its Retry asks for the
+ * chunk again (`retryableLazy`).
  */
 function prefetchPages(): () => void {
   const run = (): void => {
-    for (const load of [
-      loadSimpleJobBuilder,
-      loadLogs,
-      loadSettings,
-      loadHelp,
-      loadUndo,
-      loadPhotoSync,
-      loadUpdate,
-      loadCompareView,
+    for (const page of [
+      SimpleJobBuilderPage,
+      LogsPage,
+      SettingsPage,
+      HelpPage,
+      UndoPage,
+      PhotoSyncPage,
+      UpdatePage,
+      CompareViewPage,
     ]) {
-      load().catch(() => undefined);
+      page.preload().catch(() => undefined);
     }
   };
   const timer = setTimeout(() => {

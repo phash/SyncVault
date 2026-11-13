@@ -324,11 +324,16 @@ test.describe('Performance benchmarks', () => {
           { k: key, id: testId },
         );
 
+      // Review 2026-11-12 #14: the app preloads the lazy pages 1.5 s after
+      // the first paint. Let that finish, as a user's first click would.
+      await page.waitForTimeout(2_500);
+
       // Start from a page that is not first in the list, so every
       // measurement is a real route change.
       await navigate('8', 'page-help');
 
-      // Pass 1: first visit (lazy chunks load) — recorded, not budgeted.
+      // Pass 1: first visit after the preload — budgeted like a warm visit
+      // (#14: it used to stand behind the skeleton for React's 300 ms).
       for (const nav of navPages) {
         firstVisit.push({ page: nav.id, ms: await navigate(nav.key, nav.testId) });
       }
@@ -395,6 +400,11 @@ test.describe('Performance benchmarks', () => {
     // Every page was reached (a failed navigation throws above) and every
     // warm median is inside the budget × the documented tolerance.
     const ceiling = WARM_NAV_BUDGET_MS * E2E_TOLERANCE;
+    const slowFirst = firstVisit.filter((f) => f.ms >= ceiling);
+    expect(
+      slowFirst,
+      `first visit after the preload over ${WARM_NAV_BUDGET_MS} ms × ${E2E_TOLERANCE}: ${JSON.stringify(slowFirst)}`,
+    ).toEqual([]);
     const slow = warm.filter((w) => w.median >= ceiling);
     expect(
       slow,
