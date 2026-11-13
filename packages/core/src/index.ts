@@ -121,6 +121,7 @@ export {
   KEYRING_NOTE,
   RESTORE_RESET_SETTINGS,
   sha256File,
+  restoreJournalPath,
 } from './backup/index.js';
 export type { BackupManifest, BackupResult, BackupEntry, RestoreResult } from './backup/index.js';
 

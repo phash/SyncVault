@@ -20,6 +20,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   assertNoLinksInDataDir,
+  assertNothingPlantedDuringStartup,
+  startupPlantSnapshot,
   assertTrustedDataDir,
   DataDirHardeningError,
   DataDirIsLinkError,
@@ -1070,5 +1072,36 @@ describe('DataDirHardeningError message', () => {
     const msg = new DataDirHardeningError('C:\\ProgramData\\SyncVault', 'icacls', 'denied').message;
     expect(msg).not.toMatch(/default after/i);
     expect(msg).toMatch(/syncvault service reconfigure/);
+  });
+});
+
+// Review of fix run 4 (S4): a standard user who won the mkdir race could plant
+// a restore journal plus a `.pre-restore-*` file instead of syncvault.db; the
+// "database appeared during startup" check passed and the restore recovery
+// renamed the planted file into place for the SYSTEM service to adopt.
+describe('assertNothingPlantedDuringStartup', () => {
+  const dbPath = path.join('C:', 'ProgramData', 'SyncVault', 'syncvault.db');
+
+  it('refuses a restore journal that appeared during startup', () => {
+    const before = startupPlantSnapshot(dbPath, () => false);
+    const now = (p: string): boolean => p === `${dbPath}.restore-pending`;
+    expect(() =>
+      assertNothingPlantedDuringStartup(path.dirname(dbPath), dbPath, before, now),
+    ).toThrow(/restore journal appeared during startup/);
+  });
+
+  it('refuses a database that appeared during startup', () => {
+    const before = startupPlantSnapshot(dbPath, () => false);
+    expect(() =>
+      assertNothingPlantedDuringStartup(path.dirname(dbPath), dbPath, before, (p) => p === dbPath),
+    ).toThrow(/database appeared during startup/);
+  });
+
+  it('accepts a journal that was already there at the trust check', () => {
+    const journal = (p: string): boolean => p === `${dbPath}.restore-pending`;
+    const before = startupPlantSnapshot(dbPath, journal);
+    expect(() =>
+      assertNothingPlantedDuringStartup(path.dirname(dbPath), dbPath, before, journal),
+    ).not.toThrow();
   });
 });

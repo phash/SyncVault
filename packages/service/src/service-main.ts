@@ -38,7 +38,12 @@ import {
   type Dirent,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
+import {
+  findBundledSevenZip,
+  findSevenZip,
+  restoreJournalPath,
+  SyncVaultError,
+} from '@syncvault/core';
 import { createServer } from './server.js';
 import { system32Binary, windowsPowerShell } from './windows-binaries.js';
 import {
@@ -380,6 +385,39 @@ export function assertTrustedDataDir(dir: string, dbPath: string, deps: DataDirT
   }
   if ((stat.mode & 0o022) !== 0) {
     throw new UntrustedDataDirError(dir, `mode ${(stat.mode & 0o777).toString(8)}`);
+  }
+}
+
+/** What was in the data dir at the S4 trust check. */
+export interface StartupPlantSnapshot {
+  db: boolean;
+  journal: boolean;
+}
+
+export function startupPlantSnapshot(
+  dbPath: string,
+  exists: (p: string) => boolean,
+): StartupPlantSnapshot {
+  return { db: exists(dbPath), journal: exists(restoreJournalPath(dbPath)) };
+}
+
+/**
+ * S4, after hardening: a database — or a config-restore journal, which makes
+ * createServer rename a `.pre-restore-*` file into place — that was not
+ * there at the trust check was planted while the directory was still open.
+ * Never adopt either.
+ */
+export function assertNothingPlantedDuringStartup(
+  dataDir: string,
+  dbPath: string,
+  before: StartupPlantSnapshot,
+  exists: (p: string) => boolean,
+): void {
+  if (!before.db && exists(dbPath)) {
+    throw new UntrustedDataDirError(dataDir, 'database appeared during startup');
+  }
+  if (!before.journal && exists(restoreJournalPath(dbPath))) {
+    throw new UntrustedDataDirError(dataDir, 'restore journal appeared during startup');
   }
 }
 
@@ -818,7 +856,7 @@ export async function main(): Promise<void> {
   // adopted — and no log file is written into it either.
   const trustDeps = dataDirTrustDeps();
   assertTrustedDataDir(dataDir, dbPath, trustDeps);
-  const dbExisted = existsSync(dbPath);
+  const atTrustCheck = startupPlantSnapshot(dbPath, existsSync);
   const isWindows = process.platform === 'win32';
   const trustEscape = process.env['SYNCVAULT_TRUST_DATA_DIR'] === '1';
 
@@ -914,11 +952,9 @@ export async function main(): Promise<void> {
       // AFTER hardening: from here a standard user can no longer plant or swap
       // anything in the tree, so what these see is what the service will use.
       assertNoLinksInDataDir(dataDir);
-      // A database that was not there at the trust check was planted while the
-      // directory was still open — never adopt it.
-      if (!dbExisted && existsSync(dbPath)) {
-        throw new UntrustedDataDirError(dataDir, 'database appeared during startup');
-      }
+      // A database (or restore journal) that was not there at the trust check
+      // was planted while the directory was still open — never adopt it.
+      assertNothingPlantedDuringStartup(dataDir, dbPath, atTrustCheck, existsSync);
     }
   }
 

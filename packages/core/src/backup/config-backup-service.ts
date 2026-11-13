@@ -444,7 +444,7 @@ function stamp(d: Date = new Date()): string {
 }
 
 /** Beside the database while a restore has the live file moved aside (#72). */
-function restoreJournalPath(dbPath: string): string {
+export function restoreJournalPath(dbPath: string): string {
   return `${dbPath}.restore-pending`;
 }
 
