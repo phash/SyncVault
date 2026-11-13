@@ -42,9 +42,13 @@ export interface FolderAccessCheck {
   readable?: boolean;
 }
 
+/** Workflow steps that change files in the folder a `source` step read. */
+const SOURCE_WRITING_STEPS = new Set(['move', 'delete', 'delete-condition']);
+
 /**
  * Review 2026-11-12 #149: folders that every job and Sicherung only READS —
- * the source of a one-way job and the folder of a workflow `source` step.
+ * the source of a one-way job and the folder of a workflow `source` step
+ * (unless that workflow moves or deletes what it collected).
  * Keyed lower-case. A folder that is also written somewhere (a destination,
  * a two-way job) is not in the set: the write requirement wins.
  */
@@ -67,6 +71,9 @@ export function readOnlyFolders(
   for (const workflow of workflows) {
     const steps = record(workflow)['steps'];
     if (!Array.isArray(steps)) continue;
+    // move / delete / delete-condition unlink the collected files IN their
+    // source folder: such a workflow's sources need write access.
+    if (steps.some((step) => SOURCE_WRITING_STEPS.has(String(record(step)['type'])))) continue;
     for (const step of steps) {
       const st = record(step);
       if (st['type'] !== 'source') continue;

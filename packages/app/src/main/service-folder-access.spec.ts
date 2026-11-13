@@ -139,6 +139,32 @@ describe('findUnreachableJobFolders — read-only sources (#149)', () => {
     expect(left).toEqual(['D:\\src', 'E:\\dst']);
   });
 
+  // Review of fix run 4: move / delete / delete-condition act on the files
+  // the source step collected — they unlink them IN the source folder.
+  it.each(['move', 'delete', 'delete-condition'])(
+    'lists a readable source of a workflow with a %s step, which needs write',
+    async (type) => {
+      const left = await findUnreachableJobFolders({
+        getJson: async (p) =>
+          p === '/api/workflows'
+            ? {
+                data: [
+                  {
+                    steps: [
+                      { type: 'source', config: { path: 'D:\\inbox' } },
+                      { type, config: {} },
+                    ],
+                  },
+                ],
+              }
+            : { data: [] },
+        checkAccess: readOnlyOk,
+        collectFolders: collect,
+      });
+      expect(left).toEqual(['D:\\inbox']);
+    },
+  );
+
   it('lists a source the service cannot even read', async () => {
     const left = await findUnreachableJobFolders({
       getJson: async (p) =>
