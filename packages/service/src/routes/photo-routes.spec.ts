@@ -306,6 +306,62 @@ describe('photo-routes', () => {
       expect(existsSync(join(process.cwd(), 'sv-photo-rel-2024'))).toBe(false);
     });
 
+    // Review 2026-11-12 #3: the app sends a large plan in parts of up to
+    // 1000 moves / 512 KiB. Fastify's default 1 MiB body limit refused a part
+    // with long paths, and 10 requests a minute cut a 12-part plan off.
+    it('accepts a part of 1000 moves with long paths (body over 1 MiB)', async () => {
+      const { mkdtemp, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-big-'));
+      try {
+        const deep = ['a', 'b', 'c'].map((ch) => ch.repeat(200));
+        const moves = Array.from({ length: 1000 }, (_, i) => ({
+          from: join(root, 'src', ...deep, `${i}.jpg`),
+          to: join(root, 'dest', ...deep, `${i}.jpg`),
+        }));
+        const payload = JSON.stringify({ moves });
+        expect(payload.length).toBeGreaterThan(1024 * 1024);
+
+        const app = await buildApp();
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/photo-sync/execute',
+          headers: { 'content-type': 'application/json' },
+          payload,
+        });
+
+        expect(res.statusCode).toBe(200);
+        // The sources do not exist: every move is a per-file failure.
+        expect(res.json<{ data: { total: number; failed: number } }>().data).toMatchObject({
+          total: 1000,
+          failed: 1000,
+        });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('lets a plan of many parts through the rate limit', async () => {
+      const { default: rateLimit } = await import('@fastify/rate-limit');
+      const app = Fastify({ logger: false });
+      app.decorate('repos', { settings: { get: () => null } } as unknown as Repositories);
+      await app.register(rateLimit, { global: true, max: 100, timeWindow: 60_000 });
+      await app.register(photoRoutes, { prefix: '/api' });
+      await app.ready();
+
+      const statuses: number[] = [];
+      for (let i = 0; i < 30; i++) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/photo-sync/execute',
+          payload: { moves: [] },
+        });
+        statuses.push(res.statusCode);
+      }
+      expect(statuses).not.toContain(429);
+    });
+
     it('rejects with 403 when any move path fails the allowlist', async () => {
       mockResolveSafePath
         .mockImplementationOnce(() => 'ok') // from allowed

@@ -41,8 +41,18 @@ export const RATE_LIMIT_AI_MAX = 10;
 export const RATE_LIMIT_TEST_CONNECTION_MAX = 5;
 /** job run / workflow run: each call can exhaust disk + CPU. */
 export const RATE_LIMIT_RUN_MAX = 20;
-/** photo-sync /execute: a batch copy that can churn the disk. */
-export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 10;
+/**
+ * photo-sync /execute: a batch copy that can churn the disk. The app sends a
+ * large plan in parts of up to 1000 moves (review 2026-11-12 #3); at 10 a
+ * minute a library of more than 10,000 photos was cut off with 429.
+ */
+export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 60;
+/**
+ * Body limit of photo-sync /execute (review 2026-11-12 #3). Fastify's default
+ * 1 MiB refused a part of 1000 moves with long paths (413). The app keeps a
+ * part under 512 KiB; this leaves room for paths up to MAX_PATH_LEN.
+ */
+export const PHOTO_EXECUTE_BODY_LIMIT = 4 * 1024 * 1024;
 /** POST /jobs/:id/verify: hashes every file on both sides of a job (SVC-23). */
 export const RATE_LIMIT_VERIFY_MAX = 5;
 /** config-backup POST /backup: triggers a DB hot-snapshot + fs writes. */

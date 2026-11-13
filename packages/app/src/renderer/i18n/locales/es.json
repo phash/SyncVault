@@ -697,7 +697,12 @@
     "failedReason": "Motivo",
     "failedNotice": "{{count}} foto(s) no se pudieron leer (p. ej. bloqueadas o sin permiso) y no se organizarán.",
     "errorPathNotAllowed": "SyncVault no puede acceder a esta carpeta: todavía no está permitida. Permite la carpeta debajo del campo (o en Configuración › Carpetas y acceso) y vuelve a intentarlo.",
-    "errorPathRelative": "Indica las carpetas de origen y destino con la ruta completa (p. ej. D:\\Fotos): lo más fácil es el botón «…» junto al campo."
+    "errorPathRelative": "Indica las carpetas de origen y destino con la ruta completa (p. ej. D:\\Fotos): lo más fácil es el botón «…» junto al campo.",
+    "executeProgress": "{{done}} de {{total}} archivos procesados …",
+    "cancelExecute": "Cancelar",
+    "executeCancelled": "Cancelado tras {{done}} de {{total}} archivos. Las fotos ya copiadas se quedan en el destino: un nuevo análisis muestra lo que aún falta.",
+    "executeStopped": "Se produjo un error tras {{done}} de {{total}} archivos: {{error}} Las fotos ya copiadas se quedan en el destino: un nuevo análisis muestra lo que aún falta.",
+    "errorTooLarge": "La solicitud era demasiado grande para el servicio. Analiza una carpeta más pequeña y vuelve a intentarlo."
   },
   "update": {
     "title": "Actualizaciones",

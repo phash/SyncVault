@@ -36,7 +36,8 @@ describe('service constants', () => {
     expect(RATE_LIMIT_AI_MAX).toBe(10);
     expect(RATE_LIMIT_TEST_CONNECTION_MAX).toBe(5);
     expect(RATE_LIMIT_RUN_MAX).toBe(20);
-    expect(RATE_LIMIT_PHOTO_EXECUTE_MAX).toBe(10);
+    // Review 2026-11-12 #3: the app sends a large photo plan in parts.
+    expect(RATE_LIMIT_PHOTO_EXECUTE_MAX).toBe(60);
   });
 
   it('pins the pagination + batch/size bounds', () => {

@@ -697,7 +697,12 @@
     "failedReason": "Motivo",
     "failedNotice": "{{count}} foto non sono leggibili (ad es. bloccate o senza autorizzazione) e non verranno organizzate.",
     "errorPathNotAllowed": "SyncVault non può accedere a questa cartella: non è ancora autorizzata. Autorizza la cartella sotto il campo (o in Impostazioni › Cartelle e accessi) e riprova.",
-    "errorPathRelative": "Indica la cartella di origine e di destinazione con il percorso completo (es. D:\\Foto): il modo più semplice è il pulsante “…” accanto al campo."
+    "errorPathRelative": "Indica la cartella di origine e di destinazione con il percorso completo (es. D:\\Foto): il modo più semplice è il pulsante “…” accanto al campo.",
+    "executeProgress": "{{done}} di {{total}} file elaborati …",
+    "cancelExecute": "Annulla",
+    "executeCancelled": "Annullato dopo {{done}} di {{total}} file. Le foto già copiate restano nella destinazione: una nuova scansione mostra cosa manca ancora.",
+    "executeStopped": "Si è verificato un errore dopo {{done}} di {{total}} file: {{error}} Le foto già copiate restano nella destinazione: una nuova scansione mostra cosa manca ancora.",
+    "errorTooLarge": "La richiesta era troppo grande per il servizio. Scansiona una cartella più piccola e riprova."
   },
   "update": {
     "title": "Aggiornamenti",

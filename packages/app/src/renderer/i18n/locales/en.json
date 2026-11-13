@@ -697,7 +697,12 @@
     "failedReason": "Reason",
     "failedNotice": "{{count}} photo(s) could not be read (e.g. locked or no permission) and will not be organized.",
     "errorPathNotAllowed": "SyncVault may not access this folder – it has not been allowed yet. Please allow the folder below the field (or in Settings › Folders & access) and try again.",
-    "errorPathRelative": "Please enter the source and destination folders as full paths (e.g. D:\\Photos) – the easiest way is the “…” button next to the field."
+    "errorPathRelative": "Please enter the source and destination folders as full paths (e.g. D:\\Photos) – the easiest way is the “…” button next to the field.",
+    "executeProgress": "{{done}} of {{total}} files processed …",
+    "cancelExecute": "Cancel",
+    "executeCancelled": "Cancelled after {{done}} of {{total}} files. Photos already copied stay in the destination – a new scan shows what is still missing.",
+    "executeStopped": "An error occurred after {{done}} of {{total}} files: {{error}} Photos already copied stay in the destination – a new scan shows what is still missing.",
+    "errorTooLarge": "The request was too large for the service. Please scan a smaller folder and try again."
   },
   "update": {
     "title": "Updates",

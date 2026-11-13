@@ -360,6 +360,161 @@ describe('PhotoSyncPage', () => {
     });
   });
 
+  // Review 2026-11-12 #3: "Organisieren" sent the whole plan in one request.
+  // A few thousand photos passed the service's 1 MiB body limit (413, shown
+  // as the English "Request body is too large") and nothing was copied.
+  describe('a large plan is applied in parts (#3)', () => {
+    function bigPlan(n: number): OrganizePlan {
+      return {
+        moves: Array.from({ length: n }, (_, i) => ({
+          from: `C:\\Photos\\IMG_${i}.jpg`,
+          to: `D:\\Sorted\\2024\\IMG_${i}.jpg`,
+        })),
+        duplicates: [],
+        noExif: [],
+        failed: [],
+      };
+    }
+
+    type ExecuteReply =
+      | { status: number; body: string }
+      | Promise<{ status: number; body: string }>;
+
+    /** /plan answers `plan`; each /execute call answers `onExecute(moves, callIndex)`. */
+    function serviceFetch(
+      plan: OrganizePlan,
+      onExecute: (moves: unknown[], call: number) => ExecuteReply,
+    ): ReturnType<typeof vi.fn> {
+      let calls = 0;
+      return vi.fn().mockImplementation(async (url: string, init: { body: string }) => {
+        if (url.endsWith('/api/photo-sync/plan')) {
+          return { ok: true, status: 200, json: () => Promise.resolve({ data: plan }) };
+        }
+        const { moves } = JSON.parse(init.body) as { moves: unknown[] };
+        const reply = await onExecute(moves, calls++);
+        return {
+          ok: reply.status < 400,
+          status: reply.status,
+          json: () => Promise.resolve(JSON.parse(reply.body) as unknown),
+          text: () => Promise.resolve(reply.body),
+        };
+      });
+    }
+
+    function okReply(moves: unknown[]): { status: number; body: string } {
+      const n = moves.length;
+      return {
+        status: 200,
+        body: JSON.stringify({
+          data: { total: n, copied: n - 1, skipped: 1, failed: 0, results: [] },
+        }),
+      };
+    }
+
+    function executeBodies(mockFetch: ReturnType<typeof vi.fn>): unknown[][] {
+      return mockFetch.mock.calls
+        .filter((c) => String(c[0]).endsWith('/api/photo-sync/execute'))
+        .map((c) => (JSON.parse((c[1] as { body: string }).body) as { moves: unknown[] }).moves);
+    }
+
+    async function scanAndExecute(): Promise<void> {
+      render(<PhotoSyncPage />, { wrapper: Wrapper });
+      fillForm('C:\\Photos');
+      fireEvent.click(screen.getByTestId('scan-button'));
+      fireEvent.click(await screen.findByTestId('execute-button'));
+    }
+
+    it('sends at most 1000 moves per request, in order, and adds up the results', async () => {
+      const plan = bigPlan(2500);
+      const mockFetch = serviceFetch(plan, (moves) => okReply(moves));
+      vi.stubGlobal('fetch', mockFetch);
+
+      await scanAndExecute();
+
+      const result = await screen.findByTestId('execute-result');
+      const bodies = executeBodies(mockFetch);
+      expect(bodies.map((b) => b.length)).toEqual([1000, 1000, 500]);
+      expect(bodies.flat()).toEqual(plan.moves);
+      expect(result).toHaveTextContent('2497 kopiert, 3 übersprungen, 0 fehlgeschlagen von 2500');
+    });
+
+    it('keeps each request small even when paths are long', async () => {
+      const long = 'x'.repeat(900);
+      const plan: OrganizePlan = {
+        ...bigPlan(0),
+        moves: Array.from({ length: 1200 }, (_, i) => ({
+          from: `C:\\${long}\\${i}.jpg`,
+          to: `D:\\${long}\\${i}.jpg`,
+        })),
+      };
+      const mockFetch = serviceFetch(plan, (moves) => okReply(moves));
+      vi.stubGlobal('fetch', mockFetch);
+
+      await scanAndExecute();
+      await screen.findByTestId('execute-result');
+
+      const sizes = mockFetch.mock.calls
+        .filter((c) => String(c[0]).endsWith('/api/photo-sync/execute'))
+        .map((c) => (c[1] as { body: string }).body.length);
+      expect(Math.max(...sizes)).toBeLessThanOrEqual(512 * 1024);
+      expect(executeBodies(mockFetch).flat()).toHaveLength(1200);
+    });
+
+    it('keeps the counts of the parts already done when a later part fails', async () => {
+      const mockFetch = serviceFetch(bigPlan(2500), (moves, call) =>
+        call === 1
+          ? { status: 500, body: '{"error":"Internal server error","code":"EIO"}' }
+          : okReply(moves),
+      );
+      vi.stubGlobal('fetch', mockFetch);
+
+      await scanAndExecute();
+
+      const box = await screen.findByTestId('error-message');
+      expect(box).toHaveTextContent(/1000 von 2500/);
+      expect(screen.getByTestId('execute-result')).toHaveTextContent(
+        '999 kopiert, 1 übersprungen, 0 fehlgeschlagen von 1000',
+      );
+      expect(executeBodies(mockFetch)).toHaveLength(2);
+    });
+
+    it("says a too-large request in the user's language (413)", async () => {
+      const mockFetch = serviceFetch(bigPlan(3), () => ({
+        status: 413,
+        body: '{"error":"Request body is too large","code":"FST_ERR_CTP_BODY_TOO_LARGE"}',
+      }));
+      vi.stubGlobal('fetch', mockFetch);
+
+      await scanAndExecute();
+
+      const box = await screen.findByTestId('error-message');
+      expect(box).toHaveTextContent(/zu groß/i);
+      expect(box.textContent).not.toContain('Request body is too large');
+    });
+
+    it('stops before the next part when the user cancels', async () => {
+      let release: (() => void) | undefined;
+      const mockFetch = serviceFetch(bigPlan(2500), (moves, call) =>
+        call === 0
+          ? new Promise((resolve) => {
+              release = () => resolve(okReply(moves));
+            })
+          : okReply(moves),
+      );
+      vi.stubGlobal('fetch', mockFetch);
+
+      await scanAndExecute();
+      expect(await screen.findByTestId('execute-progress')).toHaveTextContent(/0 von 2500/);
+      fireEvent.click(screen.getByTestId('execute-cancel'));
+      await waitFor(() => expect(release).toBeDefined());
+      release!();
+
+      expect(await screen.findByTestId('execute-cancelled')).toHaveTextContent(/1000 von 2500/);
+      expect(executeBodies(mockFetch)).toHaveLength(1);
+      expect(screen.getByTestId('execute-result')).toHaveTextContent('von 1000');
+    });
+  });
+
   // Review 2026-11-12 #76: a folder outside the allowlist showed the raw
   // response body, and nothing offered to grant it.
   describe('folders outside the allowlist (#76)', () => {

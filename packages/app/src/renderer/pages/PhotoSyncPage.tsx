@@ -2,13 +2,14 @@
 // SyncVault — Photo Sync Page (Redesigned)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { OrganizePlan } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
+import { chunkPhotoMoves } from './photo-execute-chunks.js';
 
 type ResultTab = 'moves' | 'duplicates' | 'noExif' | 'failed';
 
@@ -28,6 +29,8 @@ function photoErrorText(err: unknown, t: (key: string) => string): string {
     if (err.code === 'PATH_POLICY') return t('photoSync.errorPathNotAllowed');
     // Review 2026-11-12 #73: a relative path is not a missing grant.
     if (err.code === 'PATH_RELATIVE') return t('photoSync.errorPathRelative');
+    // Review 2026-11-12 #3: never the service's English "Request body is too large".
+    if (err.status === 413) return t('photoSync.errorTooLarge');
     const text = err.body?.['error'];
     if (typeof text === 'string' && text !== '') return text;
   }
@@ -64,6 +67,14 @@ export function PhotoSyncPage(): React.JSX.Element {
     skipped: number;
     failed: number;
   } | null>(null);
+  // Review 2026-11-12 #3: the plan is applied in parts; this is how far it got.
+  const [executeProgress, setExecuteProgress] = useState<{ done: number; total: number } | null>(
+    null,
+  );
+  const [executeCancelled, setExecuteCancelled] = useState<{ done: number; total: number } | null>(
+    null,
+  );
+  const cancelExecuteRef = useRef(false);
 
   // Review 2026-11-12 #73: the destination is required — without it the plan
   // held relative targets that the service resolved against its own folder.
@@ -125,20 +136,44 @@ export function PhotoSyncPage(): React.JSX.Element {
     setExecuting(true);
     setError(null);
     setExecuteResult(null);
+    setExecuteCancelled(null);
+    cancelExecuteRef.current = false;
+    // Review 2026-11-12 #3: one request per plan passed the service's body
+    // limit at a few thousand photos and nothing was copied. Send the plan in
+    // parts, one after another, and add up what each part reports.
+    const total = plan.moves.length;
+    const sums = { total: 0, copied: 0, skipped: 0, failed: 0 };
+    setExecuteProgress({ done: 0, total });
     try {
-      const result = await api.executePhotoSyncMoves(plan.moves, overwrite);
-      setExecuteResult({
-        total: result.total,
-        copied: result.copied,
-        skipped: result.skipped,
-        failed: result.failed,
-      });
+      for (const chunk of chunkPhotoMoves(plan.moves)) {
+        if (cancelExecuteRef.current) break;
+        const result = await api.executePhotoSyncMoves(chunk, overwrite);
+        sums.total += result.total;
+        sums.copied += result.copied;
+        sums.skipped += result.skipped;
+        sums.failed += result.failed;
+        setExecuteResult({ ...sums });
+        setExecuteProgress({ done: sums.total, total });
+      }
+      if (cancelExecuteRef.current && sums.total < total) {
+        setExecuteCancelled({ done: sums.total, total });
+      }
     } catch (err: unknown) {
-      setError(photoErrorText(err, t));
+      const reason = photoErrorText(err, t);
+      setError(
+        sums.total > 0
+          ? t('photoSync.executeStopped', { done: sums.total, total, error: reason })
+          : reason,
+      );
     } finally {
       setExecuting(false);
+      setExecuteProgress(null);
     }
   }, [api, plan, overwrite, executing, t]);
+
+  const handleCancelExecute = useCallback(() => {
+    cancelExecuteRef.current = true;
+  }, []);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -390,7 +425,32 @@ export function PhotoSyncPage(): React.JSX.Element {
                     t('photoSync.execute', { count: plan.moves.length })
                   )}
                 </button>
+                {executing && (
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--ghost"
+                    onClick={handleCancelExecute}
+                    data-testid="execute-cancel"
+                  >
+                    {t('photoSync.cancelExecute')}
+                  </button>
+                )}
               </div>
+              {executeProgress && (
+                <p className="sv-help-text" role="status" data-testid="execute-progress">
+                  {t('photoSync.executeProgress', executeProgress)}
+                </p>
+              )}
+              {executeCancelled && (
+                <p
+                  className="sv-status-message sv-status-message--warning"
+                  role="status"
+                  data-testid="execute-cancelled"
+                >
+                  <span aria-hidden="true">⚠ </span>
+                  {t('photoSync.executeCancelled', executeCancelled)}
+                </p>
+              )}
               {executeResult && (
                 <div
                   role="status"

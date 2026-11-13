@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { PhotoOrganizer, resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
 import {
   MAX_BATCH_MOVES,
+  PHOTO_EXECUTE_BODY_LIMIT,
   RATE_LIMIT_PHOTO_EXECUTE_MAX,
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
@@ -106,6 +107,7 @@ export default function photoRoutes(app: FastifyInstance): void {
   app.post(
     '/photo-sync/execute',
     {
+      bodyLimit: PHOTO_EXECUTE_BODY_LIMIT,
       config: {
         rateLimit: { max: RATE_LIMIT_PHOTO_EXECUTE_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
       },
