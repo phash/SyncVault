@@ -17,6 +17,7 @@ import {
   formatMailTime,
 } from './email-strings.js';
 import type { EmailLanguage, EmailTexts, RunKind } from './email-strings.js';
+import { emailReason } from './email-reasons.js';
 
 // ---------------------------------------------------------------------------
 // SMTP timeouts (review 2026-11-12 #72)
@@ -146,6 +147,19 @@ interface MailContext {
   host: string;
 }
 
+/**
+ * Review 2026-11-12 #39: a run's reason as the app tells it. A code the mail
+ * knows gives the sentence in the mail's language, with the English
+ * diagnostic below it; any other keeps the diagnostic. Escaped either way.
+ */
+function reasonCell(ctx: MailContext, message: string, code: string | undefined): string {
+  const sentence = emailReason(ctx.lang, code);
+  if (sentence === undefined) return escapeHtml(message);
+  return message === ''
+    ? escapeHtml(sentence)
+    : `${escapeHtml(sentence)}<br /><span class="ids">${escapeHtml(message)}</span>`;
+}
+
 function idsLine(ctx: MailContext, jobId: string, runId: string): string {
   return `<p class="ids">${fill(ctx.text.ids, { jobId: escapeHtml(jobId), runId: escapeHtml(runId) })}</p>`;
 }
@@ -167,7 +181,9 @@ function jobCompletedTemplate(data: JobCompletedData, ctx: MailContext): string 
       warning ? text.statusWarning : text.statusSuccess,
       warning ? 'status-warning' : 'status-success',
     ),
-    warning && data.reason ? row(text.reason, escapeHtml(data.reason)) : '',
+    warning && (data.reason || data.reasonCode)
+      ? row(text.reason, reasonCell(ctx, data.reason ?? '', data.reasonCode))
+      : '',
     row(text.scanned, count(data.filesScanned)),
     row(text.copied, count(data.filesCopied)),
     // Review 2026-11-12 #63: a Sicherung has no deleted counter — no row
@@ -194,7 +210,12 @@ function jobFailedTemplate(data: JobFailedData, ctx: MailContext): string {
   const rows = [
     row(text.computer, escapeHtml(ctx.host)),
     row(text.status, text.statusFailed, 'status-error'),
-    row(text.error, escapeHtml(data.error)),
+    row(
+      text.error,
+      data.error === '' && data.errorCode === undefined && data.errorCount !== undefined
+        ? escapeHtml(fill(text.errorCount, { n: formatMailCount(ctx.lang, data.errorCount) }))
+        : reasonCell(ctx, data.error, data.errorCode),
+    ),
     row(text.finishedAt, formatMailTime(ctx.lang, data.finishedAt)),
   ].join('');
   const body = `
@@ -237,6 +258,8 @@ export interface JobCompletedData {
   status: string;
   /** Why a Warning run did not process everything (the run row's message). */
   reason?: string;
+  /** #39: the run row's code for `reason`, told in the mail's language. */
+  reasonCode?: string;
   filesScanned: number;
   filesCopied: number;
   /** Undefined when the run does not count deletions (a workflow): no row. */
@@ -255,7 +278,12 @@ export interface JobFailedData {
   jobId: string;
   jobName: string;
   runId: string;
+  /** The run's English diagnostic text; may be empty. */
   error: string;
+  /** #39: the run row's code — told in the mail's language when known. */
+  errorCode?: string;
+  /** #39: shown as "{n} Fehler" when `error` is empty. */
+  errorCount?: number;
   /** When the run ended (epoch ms); shown in the service's local time. */
   finishedAt: number;
   host?: string;

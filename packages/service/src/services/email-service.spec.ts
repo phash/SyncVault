@@ -438,6 +438,44 @@ describe('EmailService', () => {
       expect(mail.html).toContain('Verlauf');
     });
 
+    // Review 2026-11-12 #39: the run row's code is told in the mail's
+    // language; the English diagnostic stays as a small second line.
+    it('tells a coded error in the mail language, the English text below', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendJobFailed({
+        ...failed,
+        error: 'Destination is not reachable: M:\\ (root-unreachable)',
+        errorCode: 'RUN_DESTINATION_UNREACHABLE',
+      });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { html: string };
+      const cell = /<th>Fehler<\/th><td>([^]*?)<\/td>/.exec(mail.html)?.[1] ?? '';
+      expect(cell.startsWith('Das Ziel ist nicht erreichbar.')).toBe(true);
+      expect(cell).toContain(
+        '<span class="ids">Destination is not reachable: M:\\ (root-unreachable)</span>',
+      );
+    });
+
+    it('keeps the raw, escaped message for a code it does not know', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendJobFailed({ ...failed, error: 'odd <x>', errorCode: 'NEW_CODE' });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { html: string };
+      expect(mail.html).toContain('<th>Fehler</th><td>odd &lt;x&gt;</td>');
+    });
+
+    it('tells a Warning reason code in English when English is chosen', async () => {
+      emailService.updateConfig(testConfig);
+      app.repos.settings.set('language', 'en');
+      await emailService.sendJobCompleted({
+        ...completed,
+        status: 'warning',
+        reason: '2 file(s) had errors',
+        reasonCode: 'RUN_FILE_ERRORS',
+      });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { html: string };
+      expect(mail.html).toContain('Some files could not be copied.');
+      expect(mail.html).toContain('<span class="ids">2 file(s) had errors</span>');
+    });
+
     it('falls back to German for an unknown language', async () => {
       emailService.updateConfig(testConfig);
       app.repos.settings.set('language', 'xx');

@@ -130,6 +130,67 @@ describe('attachEmailNotifications (SVC-5)', () => {
     });
   });
 
+  // Review 2026-11-12 #39: the mail used the English diagnostic although the
+  // run row carries a code the app tells in the user's language.
+  it('mails a failed job with the reason its run row names', async () => {
+    new EmailService(app.repos.settings).setEnabled(true);
+    const job = app.repos.jobs.create(jobPayload(src, dst));
+    const run = app.repos.runs.create({ jobId: job.id });
+    app.repos.runs.markAsFinished(
+      run.id,
+      RunStatus.Error,
+      'Destination is not reachable: M:\\ (root-unreachable)',
+      'RUN_DESTINATION_UNREACHABLE',
+    );
+
+    app.syncEngine.emit('job:error', { jobId: job.id, runId: run.id, error: 'x' });
+    await notifier.pending();
+
+    const mail = mockSendMail.mock.calls[0]?.[0] as { html: string };
+    expect(mail.html).toContain('Das Ziel ist nicht erreichbar.');
+  });
+
+  it('mails a failed workflow without a message with a localized error count', async () => {
+    new EmailService(app.repos.settings).setEnabled(true);
+    const workflow = app.repos.workflows.create({
+      name: 'Ohne Grund',
+      description: '',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+      ],
+      edges: [],
+      triggers: [],
+      enabled: true,
+    });
+    const run = app.repos.runs.create({ workflowId: workflow.id });
+    app.repos.runs.markAsFinished(run.id, RunStatus.Error);
+    app.syncEngine.emit('workflow:finished', {
+      workflowId: workflow.id,
+      runId: run.id,
+      cancelled: false,
+      status: RunStatus.Error,
+      summary: {
+        runId: run.id,
+        workflowId: workflow.id,
+        success: false,
+        partial: false,
+        durationMs: 1000,
+        filesScanned: 0,
+        filesCopied: 0,
+        bytesTransferred: 0,
+        throughputBytes: 0,
+        errors: 3,
+        skipped: 0,
+        stepResults: [],
+      },
+    });
+    await notifier.pending();
+
+    const mail = mockSendMail.mock.calls[0]?.[0] as { html: string };
+    expect(mail.html).toContain('3 Fehler');
+    expect(mail.html).not.toContain('error(s)');
+  });
+
   it('sends nothing while notifications are disabled', async () => {
     writeFileSync(join(src, 'a.txt'), 'a');
     const job = app.repos.jobs.create(jobPayload(src, dst));

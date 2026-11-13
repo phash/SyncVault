@@ -93,6 +93,8 @@ export function attachEmailNotifications(
           runId,
           status,
           reason: status === RunStatus.Warning ? (run?.errorMessage ?? undefined) : undefined,
+          // #39: the code the app tells in the user's language.
+          reasonCode: status === RunStatus.Warning ? (run?.errorCode ?? undefined) : undefined,
           filesScanned: run?.filesScanned ?? 0,
           filesCopied: run?.filesCopied ?? 0,
           filesDeleted: run?.filesDeleted ?? 0,
@@ -106,6 +108,9 @@ export function attachEmailNotifications(
 
   engine.on('job:error', ({ jobId, runId, error }) => {
     const job = repos.jobs.findById(jobId);
+    // #39: the run row is final before the event; its code names the cause
+    // in the user's language.
+    const errorCode = repos.runs.findById(runId)?.errorCode ?? undefined;
     dispatch(
       'job-failed',
       { jobId, runId },
@@ -115,6 +120,7 @@ export function attachEmailNotifications(
           jobName: job?.name ?? jobId,
           runId,
           error,
+          ...(errorCode === undefined ? {} : { errorCode }),
           finishedAt: Date.now(),
         }),
       true,
@@ -131,10 +137,9 @@ export function attachEmailNotifications(
     const kind = workflowMailKind(workflow);
     const context = { workflowId, runId };
     if (status === RunStatus.Success || status === RunStatus.Warning) {
-      const reason =
-        status === RunStatus.Warning
-          ? (repos.runs.findById(runId)?.errorMessage ?? undefined)
-          : undefined;
+      const row = status === RunStatus.Warning ? repos.runs.findById(runId) : null;
+      const reason = row?.errorMessage ?? undefined;
+      const reasonCode = row?.errorCode ?? undefined;
       dispatch(
         'workflow-completed',
         context,
@@ -146,6 +151,7 @@ export function attachEmailNotifications(
             runId,
             status,
             reason,
+            reasonCode,
             filesScanned: summary.filesScanned,
             filesCopied: summary.filesCopied,
             // A workflow summary counts no deletions: no row, not a false 0
@@ -159,7 +165,11 @@ export function attachEmailNotifications(
     } else {
       // The cause from the run row — the words the Verlauf shows. The mail
       // itself points to the Verlauf, in the UI language (#63).
-      const cause = repos.runs.findById(runId)?.errorMessage ?? `${summary.errors} error(s)`;
+      // #39: the code beside it is told in the mail's language; without any
+      // message the mail counts the errors in that language.
+      const failedRow = repos.runs.findById(runId);
+      const cause = failedRow?.errorMessage ?? '';
+      const errorCode = failedRow?.errorCode ?? undefined;
       dispatch(
         'workflow-failed',
         context,
@@ -170,6 +180,8 @@ export function attachEmailNotifications(
             jobName: name,
             runId,
             error: cause,
+            ...(errorCode === undefined ? {} : { errorCode }),
+            errorCount: summary.errors,
             finishedAt: Date.now(),
           }),
         true,

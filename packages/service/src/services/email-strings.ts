@@ -75,6 +75,8 @@ export interface EmailTexts {
   testLine1: string;
   testLine2: string;
   sentAt: string;
+  /** #39: a failed run without a message — `{n}` errors. */
+  errorCount: string;
 }
 
 export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
@@ -126,6 +128,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     testLine1: 'Dies ist eine Test-E-Mail von <strong>SyncVault</strong>.',
     testLine2: 'Wenn Sie diese E-Mail erhalten, funktionieren die SMTP-Einstellungen.',
     sentAt: 'Gesendet',
+    errorCount: '{n} Fehler',
   },
   en: {
     kinds: {
@@ -175,6 +178,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     testLine1: 'This is a test email from <strong>SyncVault</strong>.',
     testLine2: 'If you received this email, your SMTP settings work.',
     sentAt: 'Sent',
+    errorCount: '{n} error(s)',
   },
   it: {
     kinds: {
@@ -224,6 +228,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     testLine1: 'Questa è un’e-mail di prova di <strong>SyncVault</strong>.',
     testLine2: 'Se la ricevi, le impostazioni SMTP funzionano.',
     sentAt: 'Inviata',
+    errorCount: '{n} errori',
   },
   fr: {
     kinds: {
@@ -273,6 +278,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     testLine1: 'Ceci est un e-mail de test de <strong>SyncVault</strong>.',
     testLine2: 'Si vous le recevez, les paramètres SMTP fonctionnent.',
     sentAt: 'Envoyé le',
+    errorCount: '{n} erreur(s)',
   },
   es: {
     kinds: {
@@ -323,6 +329,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     testLine1: 'Este es un correo de prueba de <strong>SyncVault</strong>.',
     testLine2: 'Si lo recibes, la configuración SMTP funciona.',
     sentAt: 'Enviado',
+    errorCount: '{n} error(es)',
   },
 };
 
