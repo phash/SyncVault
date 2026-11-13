@@ -4294,6 +4294,9 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-job-card__header {
   display: flex;
+  /* Review 2026-11-12 #9: when name and actions do not fit on one line, the
+     actions move below the name instead of squeezing it to one letter. */
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sv-space-2);
 }
@@ -4303,8 +4306,8 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   gap: var(--sv-space-2);
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 14rem;
+  min-width: 10rem;
   padding: 0;
   border: 0;
   background: none;
@@ -4367,6 +4370,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: 0.9375rem;
   color: var(--sv-text-primary);
   flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4445,9 +4449,11 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--sv-space-1);
-  flex-shrink: 0;
-  /* #64: the run actions carry words now; on a narrow card they wrap. */
-  max-width: 70%;
+  /* #64: the run actions carry words now; on a narrow card they wrap — and
+     (#9) the whole group moves to its own row before it eats the name. */
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
 }
 
 .sv-job-card__body {
