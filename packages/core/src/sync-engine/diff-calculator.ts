@@ -304,6 +304,12 @@ export class DiffCalculator {
    * a real edit almost always changes the size too, caught by
    * `a.size === b.size`, and users who need certainty enable `computeHash`,
    * which takes the authoritative path above.
+   *
+   * Review 2026-11-12 #104: equal-size pairs exactly one hour apart (the DST
+   * shift of a FAT32 destination) are hashed before the diff even without
+   * integrity checking (`isDstShiftedPair`), so their content decides here.
+   * A pair whose hash could not be read falls back to size + mtime — it is
+   * copied, never skipped on the hour alone.
    */
   private isSameFile(a: FileInfo, b: FileInfo): boolean {
     if (a.hash !== undefined && b.hash !== undefined) {

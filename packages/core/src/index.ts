@@ -32,6 +32,7 @@ export {
   getFilteredPaths,
   DiffCalculator,
   hashEqualSizePairs,
+  isDstShiftedPair,
   sweepExecutorTempFiles,
   isExecutorTempName,
   EXECUTOR_TEMP_INFIX,

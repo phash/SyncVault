@@ -14,6 +14,7 @@ import {
   FileScanner,
   DiffCalculator,
   hashEqualSizePairs,
+  isDstShiftedPair,
   SyncExecutor,
   PauseController,
   WorkflowExecutor,
@@ -2673,9 +2674,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
     const sourceTree = sourceScan.value;
     const destTree = destScan.value;
-    if (job.options.verifyIntegrity === true && destination.state === 'present') {
+    if (destination.state === 'present') {
       // A cancel rejects here and the catch below leaves quietly (#47).
-      await hashEqualSizePairs(sourceRoot, destRoot, sourceTree, destTree, { signal });
+      // Without integrity checking only the pairs an hour apart are read:
+      // after a DST change on FAT32 their content decides, never the hour
+      // alone (review 2026-11-12 #104).
+      await hashEqualSizePairs(sourceRoot, destRoot, sourceTree, destTree, {
+        signal,
+        ...(job.options.verifyIntegrity === true ? {} : { only: isDstShiftedPair }),
+      });
       if (signal.aborted) {
         return { kind: 'aborted' };
       }

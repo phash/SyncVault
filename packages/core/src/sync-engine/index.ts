@@ -8,7 +8,7 @@ export type {
   ScannerFsOps,
 } from './file-scanner.js';
 export { DiffCalculator } from './diff-calculator.js';
-export { hashEqualSizePairs } from './pair-hasher.js';
+export { hashEqualSizePairs, isDstShiftedPair } from './pair-hasher.js';
 export type { PairHashOptions } from './pair-hasher.js';
 export type { DiffPlan, DiffCalculatorOptions } from './diff-calculator.js';
 export { buildComparePreview, DEFAULT_COMPARE_PREVIEW_MAX_ITEMS } from './compare-preview.js';

@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { FileScanner } from './file-scanner.js';
 import { DiffCalculator } from './diff-calculator.js';
-import { hashEqualSizePairs, hashPairFile } from './pair-hasher.js';
+import { hashEqualSizePairs, hashPairFile, isDstShiftedPair } from './pair-hasher.js';
 import { JobType, ConflictStrategy } from '../models/types.js';
 
 let root: string;
@@ -128,4 +128,56 @@ describe('hashEqualSizePairs (#134)', () => {
       expect(plan.toCopy.map((a) => a.fileInfo.relativePath)).not.toContain('p0.txt');
     },
   );
+});
+
+// Review 2026-11-12 #104 (rest): after the autumn DST change a FAT32
+// destination reads every file an hour newer. Only such pairs are read when
+// integrity checking is off — the content decides, never the hour alone.
+describe('DST-shifted pairs (#104)', () => {
+  const T = 1_700_000_000;
+
+  it('recognises equal size at exactly one hour apart, within the FAT window', () => {
+    const f = (mtime: number, size = 4) => ({ relativePath: 'a', size, mtime });
+    expect(isDstShiftedPair(f(T * 1000), f(T * 1000 + 3_600_000))).toBe(true);
+    expect(isDstShiftedPair(f(T * 1000 + 3_600_000), f(T * 1000))).toBe(true);
+    expect(isDstShiftedPair(f(T * 1000), f(T * 1000 + 3_601_999))).toBe(true);
+    expect(isDstShiftedPair(f(T * 1000), f(T * 1000 + 3_602_000))).toBe(false);
+    expect(isDstShiftedPair(f(T * 1000), f(T * 1000))).toBe(false);
+    expect(isDstShiftedPair(f(T * 1000), f(T * 1000 + 3_600_000, 5))).toBe(false);
+  });
+
+  it('hashes only the pairs `only` keeps, and the diff skips equal bytes an hour apart', async () => {
+    await put(src, 'shifted-same.txt', 'same', T);
+    await put(dst, 'shifted-same.txt', 'same', T + 3600);
+    await put(src, 'shifted-diff.txt', 'old!', T);
+    await put(dst, 'shifted-diff.txt', 'new!', T + 3600);
+    await put(src, 'equal.txt', 'abcd', T);
+    await put(dst, 'equal.txt', 'abcd', T);
+    const scanner = new FileScanner();
+    const srcTree = await scanner.scan(src);
+    const dstTree = await scanner.scan(dst);
+    const hashed: string[] = [];
+    await hashEqualSizePairs(src, dst, srcTree, dstTree, {
+      only: isDstShiftedPair,
+      hash: async (p, signal) => {
+        hashed.push(p);
+        return hashPairFile(p, signal);
+      },
+    });
+    expect(hashed.filter((p) => p.endsWith('equal.txt'))).toEqual([]);
+    expect(hashed).toHaveLength(4);
+
+    const plan = new DiffCalculator().calculate(
+      srcTree,
+      dstTree,
+      JobType.SyncTwo,
+      ConflictStrategy.NewerWins,
+    );
+    const copied = plan.toCopy.map((a) => a.fileInfo.relativePath);
+    expect(copied).toEqual(['shifted-diff.txt']);
+    expect(plan.toSkip.map((a) => a.fileInfo.relativePath).sort()).toEqual([
+      'equal.txt',
+      'shifted-same.txt',
+    ]);
+  });
 });

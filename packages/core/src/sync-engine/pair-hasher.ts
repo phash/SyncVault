@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { FileTree } from '../models/types.js';
+import type { FileInfo, FileTree } from '../models/types.js';
 import { hashFile } from '../workflow/operations/backup-staging.js';
 import { ScannedFileTree, type ScanError } from './file-scanner.js';
 
@@ -19,6 +19,29 @@ export interface PairHashOptions {
   concurrency?: number;
   /** Test seam. */
   hash?: (filePath: string, signal?: AbortSignal) => Promise<string>;
+  /**
+   * Hash only the equal-size pairs this keeps (default: every one). Without
+   * integrity checking the service hashes the DST-shifted pairs alone
+   * ({@link isDstShiftedPair}, review 2026-11-12 #104).
+   */
+  only?: (source: FileInfo, dest: FileInfo) => boolean;
+}
+
+/** One hour: the shift FAT32 shows after a DST change (it stores local time). */
+const DST_SHIFT_MS = 3_600_000;
+/** FAT32's 2 s mtime steps — the diff's own tolerance window. */
+const MTIME_TOLERANCE_MS = 2_000;
+
+/**
+ * Review 2026-11-12 #104: equal size and mtimes exactly one hour apart (within
+ * the 2 s FAT window). After the autumn DST change every file on a FAT32
+ * destination reads like this; a two-way newer-wins job then copied every
+ * one back over its source. Such a pair is decided by its content — hashed
+ * before the diff, never skipped (or copied) on the hour alone.
+ */
+export function isDstShiftedPair(a: FileInfo, b: FileInfo): boolean {
+  if (a.size !== b.size) return false;
+  return Math.abs(Math.abs(a.mtime - b.mtime) - DST_SHIFT_MS) < MTIME_TOLERANCE_MS;
 }
 
 /**
@@ -72,6 +95,7 @@ export async function hashEqualSizePairs(
   for (const [rel, srcInfo] of source) {
     const dstInfo = dest.get(rel);
     if (!dstInfo || dstInfo.size !== srcInfo.size) continue;
+    if (options.only && !options.only(srcInfo, dstInfo)) continue;
     tasks.push(() => hashInto(source, sourceRoot, rel));
     tasks.push(() => hashInto(dest, destRoot, rel));
   }
