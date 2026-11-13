@@ -1551,6 +1551,35 @@ describe('build/installer.nsh service-mode update', () => {
     expect(macroBody('svRestoreDaemonAndService')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
   });
 
+  // Review 2026-11-12 #207: the elevated (un)installer inherits the user's
+  // environment — HKCU\Environment can set ProgramData to a folder the user
+  // chose, and the purge then deleted THAT while the real data dir stayed.
+  describe('machine data dir from the known folder, not the environment (#207)', () => {
+    it('reads ProgramData nowhere from the environment', () => {
+      expect(code).not.toMatch(/ReadEnvStr\s+\S+\s+"ProgramData"/i);
+    });
+
+    it('takes CSIDL_COMMON_APPDATA through SetShellVarContext all, then goes back to current', () => {
+      const body = macroBody('svMachineDataDir');
+      const all = body.indexOf('SetShellVarContext all');
+      const copy = body.indexOf('StrCpy ${OUT} $APPDATA');
+      const current = body.indexOf('SetShellVarContext current');
+      expect(all).toBeGreaterThan(-1);
+      expect(copy).toBeGreaterThan(all);
+      expect(current).toBeGreaterThan(copy);
+    });
+
+    it('is used wherever the service data dir is needed', () => {
+      for (const name of [
+        'customUnInstall',
+        'customUnInstallSection',
+        'svRelocateDesktopServiceBackups',
+      ]) {
+        expect(macroBody(name), name).toMatch(/!insertmacro svMachineDataDir /);
+      }
+    });
+  });
+
   // Review 2026-11-12 #91: `net start` exits 0 as soon as the winsw WRAPPER
   // runs, so a new service-main that crashed on start went unnoticed after an
   // update. The restart goes through the CLI's `service start`, which creates

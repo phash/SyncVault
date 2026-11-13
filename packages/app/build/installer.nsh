@@ -16,7 +16,9 @@
 ;   (not the all-users/common locations) — that is where the embedded app
 ;   stores its data (app.getPath('userData') = %APPDATA%\SyncVault).
 ; - There is NO NSIS `$PROGRAMDATA` constant. The service-mode data dir is
-;   resolved from the ProgramData environment variable via ReadEnvStr.
+;   CSIDL_COMMON_APPDATA, read through `SetShellVarContext all` (svMachineDataDir)
+;   - NOT the ProgramData environment variable, which the elevated process
+;   inherits from the user (review 2026-11-12 #207).
 ;
 ; Caveat: under UAC the uninstaller runs elevated, so $APPDATA resolves to the
 ; elevated token's profile — correct under same-user consent, wrong under
@@ -80,6 +82,21 @@ Var SvFindExit
 ; is this process, which svFindProcess / svKillProcess must spare.
 !include "getProcessInfo.nsh"
 Var pid
+
+; Review 2026-11-12 #207: the machine-wide data root (C:\ProgramData) from the
+; known-folder API (CSIDL_COMMON_APPDATA via `SetShellVarContext all`), never
+; from the ProgramData environment variable: the elevated (un)installer
+; inherits the user's environment, and HKCU\Environment can point it at a
+; folder that user chose. Leaves the shell context at `current`, so the
+; per-user $APPDATA and $DESKTOP keep naming the user's folders.
+!macro svMachineDataDir OUT
+  SetShellVarContext all
+  StrCpy ${OUT} $APPDATA
+  SetShellVarContext current
+  ${If} ${OUT} == ""
+    StrCpy ${OUT} "C:\ProgramData"
+  ${EndIf}
+!macroend
 
 ; Put the daemon folder back (if the old uninstaller removed it) and start
 ; the service again if this run stopped it. Used on success AND on every
@@ -767,11 +784,7 @@ FunctionEnd
 ; $DESKTOP\SyncVault-Backup-*\programdata. Move every such copy into an
 ; administrator-only folder instead of leaving the secrets on the Desktop.
 !macro svRelocateDesktopServiceBackups
-  SetShellVarContext current
-  ReadEnvStr $R8 "ProgramData"
-  ${If} $R8 == ""
-    StrCpy $R8 "C:\ProgramData"
-  ${EndIf}
+  !insertmacro svMachineDataDir $R8
   FindFirst $R6 $R7 "$DESKTOP\SyncVault-Backup-*"
   ${DoWhile} $R7 != ""
     ${If} ${FileExists} "$DESKTOP\$R7\programdata\syncvault.db"
@@ -852,14 +865,10 @@ FunctionEnd
   ; REAL uninstall only. Before 0.10.1 every update — including silent
   ; auto-updates — dropped another SyncVault-Backup-* folder on the Desktop.
   ${IfNot} ${isUpdated}
-    ; Per-user locations ($APPDATA, $DESKTOP) resolve against the current user.
-    SetShellVarContext current
-
-    ; Service-mode data dir — no NSIS constant for ProgramData; read the env var.
-    ReadEnvStr $R8 "ProgramData"
-    ${If} $R8 == ""
-      StrCpy $R8 "C:\ProgramData"
-    ${EndIf}
+    ; Service-mode data dir (known folder, #207). Leaves the shell context at
+    ; `current`: per-user locations ($APPDATA, $DESKTOP) resolve against the
+    ; current user.
+    !insertmacro svMachineDataDir $R8
 
     ; Timestamped Desktop backup folder: SyncVault-Backup-YYYY-MM-DD_HH-MM
     ${GetTime} "" "L" $R1 $R2 $R3 $R4 $R5 $R6 $R7
@@ -900,11 +909,7 @@ FunctionEnd
 !macro customUnInstallSection
   ; Unchecked by default (/o). When checked, remove ALL config data.
   Section /o "un.Auch alle Einstellungen und Daten entfernen" SEC_PURGE
-    SetShellVarContext current
-    ReadEnvStr $0 "ProgramData"
-    ${If} $0 == ""
-      StrCpy $0 "C:\ProgramData"
-    ${EndIf}
+    !insertmacro svMachineDataDir $0
     RMDir /r "$APPDATA\SyncVault"
     RMDir /r "$0\SyncVault"
   SectionEnd
