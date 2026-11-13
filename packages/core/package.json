@@ -25,12 +25,10 @@
     "minimatch": "^11.0.8",
     "node-cron": "^4.5.0",
     "safe-regex2": "^5.1.0",
-    "ws": "^8.19.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
-    "@types/ws": "^8.18.1",
     "memfs": "^4.57.8"
   }
 }

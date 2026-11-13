@@ -46,7 +46,7 @@ i18n: German (default), English, Italian, French, Spanish (1341 keys per locale)
 packages/
   core/      — Sync engine, database, models, photo-sync, backup
                verification, structured-logger
-  service/   — Fastify REST/WS API, CLI, email service, mobile routes,
+  service/   — Fastify REST/WS API, CLI, email service,
                Windows Service host + pairing, shared Pino redact config
                (`logger-config.ts`)
   app/       — Electron main process + React UI
@@ -769,12 +769,12 @@ code: <errno> }` — raw `err.message` leaks absolute filesystem
     `shell.openExternal`. Default allowlist is `https:` + `mailto:`
     only (SEC-H5). Renderer's API fetch is a direct `fetch()` and
     does not go through this IPC channel.
-  - `enableCompanion` / `enableRelay` `createServer` options —
-    default `false` (SEC-C1/C2). Companion PWA and relay WebSocket
-    remain in-tree but are not mounted unless explicitly opted in.
-    `test-helpers.ts` enables them for `createTestServer`; the
-    dedicated `createTestServerWithoutOptionalRoutes` asserts the
-    404 gate.
+  - The companion PWA (`/companion`, `/api/mobile/*`) and the relay
+    WebSocket (`/relay`, `/api/relay/*`, core `RelayServer`) were
+    REMOVED (review 2026-11-12 #203), with their `enableCompanion` /
+    `enableRelay` options: no shipped entry point ever mounted them.
+    `server-gate.spec.ts` asserts every path answers 404 even on the
+    test server.
 - **Auto-update signature verification is strict (the 0.8.0 lesson).**
   `verifyUpdateCodeSignature: true` (`electron-builder.yml`) makes
   electron-updater reject a downloaded installer unless its Authenticode

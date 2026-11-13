@@ -126,7 +126,6 @@ export const SYNCVAULT_SYSTEM_PROMPT = [
   '- FotoSync: EXIF date/camera detection, automatic folder organization',
   '- Email notifications: SMTP-based alerts on job completion or failure',
   '- VSS (Volume Shadow Copy): infrastructure exists; may not yet be invoked by running jobs.',
-  '- Multi-computer sync / relay: opt-in, disabled by default pending an identity-pairing flow.',
   '',
   '## Instructions',
   '- Answer in the same language the user writes in (German or English).',

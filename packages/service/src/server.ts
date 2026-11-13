@@ -32,10 +32,7 @@ import runRoutes from './routes/run-routes.js';
 import settingsRoutes from './routes/settings-routes.js';
 import emailRoutes from './routes/email-routes.js';
 import verificationRoutes from './routes/verification-routes.js';
-import mobileRoutes from './routes/mobile-routes.js';
 import photoRoutes from './routes/photo-routes.js';
-import companionRoutes from './routes/companion-routes.js';
-import relayRoutes from './routes/relay-routes.js';
 import wsRoutes from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
 import aiRoutes, { migrateAiKeysToKeytar } from './routes/ai-routes.js';
@@ -126,23 +123,6 @@ export interface ServerOptions {
    * packages in packaged builds.
    */
   enableDocs?: boolean;
-  /**
-   * C1 (audit v0.4.2): gate the Companion PWA behind an explicit opt-in.
-   * The companion HTML currently ships without auth while its fetch targets
-   * (`/api/mobile/*`) do require auth — which means the page is either
-   * silently broken in production or a DNS-rebinding-friendly open door
-   * depending on how a future fix lands. Until the signed-pairing flow
-   * (SEC-L09 backlog) ships, the feature must be opt-in. Default: false.
-   */
-  enableCompanion?: boolean;
-  /**
-   * C2 (audit v0.4.2): gate the relay WebSocket behind an explicit opt-in.
-   * The current relay protocol trusts client-supplied `peerId` with no
-   * identity binding, which allows a peer-impersonation attack by anyone
-   * who has the service bearer token. Until ed25519 peer identities land
-   * (SEC-L09 backlog), the relay must be opt-in. Default: false.
-   */
-  enableRelay?: boolean;
   appVersion?: string;
 }
 
@@ -416,12 +396,6 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     await app.register(authPlugin);
   }
 
-  // C1/C2 (audit v0.4.2): companion + relay default OFF. See ServerOptions
-  // doc blocks above. Callers that genuinely need them (explicit user
-  // opt-in, an internal staging environment, etc.) pass `true`.
-  const enableCompanion = options?.enableCompanion === true;
-  const enableRelay = options?.enableRelay === true;
-
   // Register routes in parallel — order within this batch is not significant
   // (auth plugin is already registered above, so all hooks are in place).
   // Fastify's `register()` returns `FastifyInstance & PromiseLike` (chain-
@@ -442,15 +416,8 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(backupRoutes, { prefix: '/api' }),
     app.register(backupStagingRoutes, { prefix: '/api' }),
   ];
-  if (enableCompanion) {
-    registrations.push(
-      app.register(companionRoutes),
-      app.register(mobileRoutes, { prefix: '/api' }),
-    );
-  }
-  if (enableRelay) {
-    registrations.push(app.register(relayRoutes));
-  }
+  // Review 2026-11-12 #203: the companion PWA, /api/mobile/* and the relay
+  // WebSocket were removed; no shipped entry point ever mounted them.
   await Promise.all(registrations);
 
   // SEC-B3 + A-3 (audit v0.4.2 re-review): global error handler. Fastify's

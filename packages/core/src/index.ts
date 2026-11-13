@@ -113,9 +113,6 @@ export type {
   ImportResult,
 } from './multi-sync/index.js';
 
-export { RelayServer, RelayClient } from './relay/index.js';
-export type { RelayMessage } from './relay/index.js';
-
 export {
   ConfigBackupService,
   KEYRING_NOTE,
