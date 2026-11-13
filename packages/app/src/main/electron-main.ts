@@ -717,9 +717,6 @@ function createWindow(startHidden = false): void {
   });
 }
 
-// Deep links — must be set before app.whenReady()
-setupDeepLinks();
-
 /**
  * FUNC-S-57: route a `syncvault://` URL into the renderer.
  *
@@ -760,6 +757,10 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  // Deep links — before app.whenReady(), and only in the instance that holds
+  // the lock: a second launch quits at once (review 2026-11-12 #126).
+  setupDeepLinks();
+
   app.on('second-instance', (_event, argv) => {
     // This instance is on its way out and still holds the lock while it
     // drains: its window is about to close, so revealing it would leave the
