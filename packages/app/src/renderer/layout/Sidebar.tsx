@@ -445,8 +445,16 @@ export function Sidebar({
 
       {/* Version */}
       {version && (
-        <div className="sv-sidebar__version" aria-label={`${t('settings.version')} ${version}`}>
-          {!isCollapsed && <span className="sv-sidebar__version-text">v{version}</span>}
+        // Review 2026-11-12 #180: an aria-label on a plain div is never
+        // announced — the prefix is real (sr-only) text instead.
+        <div className="sv-sidebar__version">
+          {isCollapsed ? (
+            <span className="sv-sr-only">{`${t('settings.version')} ${version}`}</span>
+          ) : (
+            <span className="sv-sidebar__version-text">
+              <span className="sv-sr-only">{`${t('settings.version')} `}</span>v{version}
+            </span>
+          )}
         </div>
       )}
 

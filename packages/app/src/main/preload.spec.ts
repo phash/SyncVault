@@ -276,3 +276,41 @@ describe('preload fs bridge', () => {
     expect(dts).toMatch(/fs: \{\s*[^}]*existsForUser: \(path: string\) => Promise<boolean>;/);
   });
 });
+
+// Review 2026-11-12 #180: the titlebar follows the window's maximized state.
+describe('preload window bridge', () => {
+  interface WindowBridge {
+    isMaximized: () => Promise<boolean>;
+    onMaximizedChange: (cb: (maximized: boolean) => void) => () => void;
+  }
+  let win: WindowBridge;
+
+  beforeEach(async () => {
+    ipc.listeners.clear();
+    vi.resetModules();
+    await import('./preload.js');
+    win = (ipc.exposed.value as { window: WindowBridge }).window;
+  });
+
+  it('onMaximizedChange delivers the state and unsubscribes only its own listener', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = win.onMaximizedChange(a);
+    win.onMaximizedChange(b);
+    emit('window:maximized-changed', true);
+    expect(a).toHaveBeenCalledWith(true);
+    offA();
+    emit('window:maximized-changed', false);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenLastCalledWith(false);
+  });
+
+  it('preload.d.ts declares every window method', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /\n {2}window: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    const declared = [...block.matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]).sort();
+    expect(Object.keys(win).sort()).toEqual(declared);
+  });
+});

@@ -1097,6 +1097,35 @@ describe('registerIpcHandlers', () => {
   });
 });
 
+// Review 2026-11-12 #180: the titlebar's middle button follows the window.
+describe('forwardMaximizedState', () => {
+  it('sends window:maximized-changed on maximize and unmaximize', async () => {
+    const { EventEmitter } = await import('node:events');
+    const win = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      webContents: { send: vi.fn() },
+    });
+    const { forwardMaximizedState } = await import('./ipc-handlers.js');
+    forwardMaximizedState(win as never);
+    win.emit('maximize');
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window:maximized-changed', true);
+    win.emit('unmaximize');
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window:maximized-changed', false);
+  });
+
+  it('sends nothing to a destroyed window', async () => {
+    const { EventEmitter } = await import('node:events');
+    const win = Object.assign(new EventEmitter(), {
+      isDestroyed: () => true,
+      webContents: { send: vi.fn() },
+    });
+    const { forwardMaximizedState } = await import('./ipc-handlers.js');
+    forwardMaximizedState(win as never);
+    win.emit('maximize');
+    expect(win.webContents.send).not.toHaveBeenCalled();
+  });
+});
+
 describe('shell:openExternal allowlist', () => {
   let consoleWarnSpy: { mockRestore: () => void; mock: any };
 

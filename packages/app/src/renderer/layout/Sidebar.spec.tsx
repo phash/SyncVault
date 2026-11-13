@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { Sidebar } from './Sidebar.js';
@@ -291,6 +291,33 @@ describe('Sidebar', () => {
       expect(screen.getByRole('status', { name: 'Dienststatus' })).toHaveTextContent(
         'Dienst nicht erreichbar',
       );
+    });
+  });
+
+  // Review 2026-11-12 #180: aria-label on a plain div is never announced.
+  // The version is real text — visible when expanded, sr-only when collapsed.
+  describe('version (review 2026-11-12 #180)', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    function stubVersion(): void {
+      vi.stubGlobal('syncvault', { app: { getVersion: vi.fn().mockResolvedValue('0.10.8') } });
+    }
+
+    it('reads "Version 0.10.8" when collapsed', async () => {
+      stubVersion();
+      render(<Sidebar collapsed={true} onToggle={vi.fn()} />);
+      expect(await screen.findByText('Version 0.10.8')).toHaveClass('sv-sr-only');
+    });
+
+    it('shows the version and reads it with its prefix when expanded', async () => {
+      stubVersion();
+      render(<Sidebar collapsed={false} onToggle={vi.fn()} />);
+      const visible = await screen.findByText('v0.10.8');
+      expect(visible).toBeVisible();
+      expect(visible.closest('.sv-sidebar__version')).toHaveTextContent('Version');
+      expect(visible.closest('.sv-sidebar__version')).not.toHaveAttribute('aria-label');
     });
   });
 });

@@ -148,6 +148,21 @@ export interface IpcHooks {
   runMode?: RunMode;
 }
 
+/**
+ * Review 2026-11-12 #180: push the window's maximized state, so the
+ * titlebar's middle button can say "Maximieren" or "Fenster
+ * wiederherstellen" (the click toggles, see 'window:maximize'). Call once
+ * per window — unlike registerIpcHandlers it is not re-registered.
+ */
+export function forwardMaximizedState(win: BrowserWindow): void {
+  const send = (maximized: boolean): void => {
+    if (win.isDestroyed()) return;
+    win.webContents.send('window:maximized-changed', maximized);
+  };
+  win.on('maximize', () => send(true));
+  win.on('unmaximize', () => send(false));
+}
+
 export function registerIpcHandlers(
   mainWindow: BrowserWindow,
   serviceManager: ServiceManager,

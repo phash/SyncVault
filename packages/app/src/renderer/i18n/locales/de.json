@@ -1035,6 +1035,7 @@
     "windowControls": "Fenstersteuerung",
     "minimize": "Minimieren",
     "maximize": "Maximieren",
+    "restoreWindow": "Fenster wiederherstellen",
     "pageContent": "Seiteninhalt",
     "apply": "Übernehmen",
     "serviceUnreachable": "Dienst nicht erreichbar",

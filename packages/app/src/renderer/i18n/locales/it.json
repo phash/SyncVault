@@ -1035,6 +1035,7 @@
     "windowControls": "Controlli finestra",
     "minimize": "Riduci a icona",
     "maximize": "Ingrandisci",
+    "restoreWindow": "Ripristina finestra",
     "pageContent": "Contenuto della pagina",
     "apply": "Applica",
     "serviceUnreachable": "Servizio non raggiungibile",

@@ -8,6 +8,7 @@ import { ServiceManager } from './service-manager.js';
 import { TrayManager, revealWindow } from './tray-manager.js';
 import {
   registerIpcHandlers,
+  forwardMaximizedState,
   removeIpcHandlers,
   ALLOWED_EXTERNAL_SCHEMES,
 } from './ipc-handlers.js';
@@ -752,6 +753,8 @@ function createWindow(startHidden = false): void {
     },
     onDrained: () => app.quit(),
   });
+
+  forwardMaximizedState(mainWindow);
 
   // Minimize → hide to tray instead of minimizing to taskbar
   mainWindow.on('minimize', () => {

@@ -1035,6 +1035,7 @@
     "windowControls": "Window controls",
     "minimize": "Minimize",
     "maximize": "Maximize",
+    "restoreWindow": "Restore window",
     "pageContent": "Page content",
     "apply": "Apply",
     "serviceUnreachable": "Service unreachable",

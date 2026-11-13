@@ -25,6 +25,8 @@ export interface SyncVaultAPI {
     maximize: () => Promise<void>;
     close: () => Promise<void>;
     isMaximized: () => Promise<boolean>;
+    /** The window was maximized (true) or restored (false). Returns the unsubscribe. */
+    onMaximizedChange: (callback: (maximized: boolean) => void) => () => void;
   };
   service: {
     getStatus: () => Promise<'running' | 'stopped' | 'error'>;

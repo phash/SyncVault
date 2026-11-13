@@ -20,6 +20,8 @@ const VALID_CHANNELS = [
   'service:unreachable-folders-changed',
   // The service start (first, or after a config restore) finished.
   'service:ready',
+  // Review 2026-11-12 #180: the window was maximized or restored.
+  'window:maximized-changed',
 ] as const;
 
 type ValidChannel = (typeof VALID_CHANNELS)[number];
@@ -57,6 +59,9 @@ contextBridge.exposeInMainWorld('syncvault', {
     maximize: (): Promise<void> => ipcRenderer.invoke('window:maximize'),
     close: (): Promise<void> => ipcRenderer.invoke('window:close'),
     isMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
+    /** The window was maximized (true) or restored (false). Returns the unsubscribe. */
+    onMaximizedChange: (callback: (maximized: boolean) => void): (() => void) =>
+      subscribe('window:maximized-changed', callback, false),
   },
 
   // Service connection
