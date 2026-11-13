@@ -889,15 +889,19 @@ describe('createBackup — unpacked', () => {
     });
 
     it('a killed run leaves only a marked .tmp, which the sweep reports and never deletes as a tree', async () => {
-      // What a run killed after its first file leaves behind, copied out
-      // under another day's name while this run is in flight.
+      // What a run killed before its publish leaves behind, copied out
+      // under another day's name while this run is in flight. (Taken right
+      // before the publishing rename: since #20 several copies are in flight
+      // at once, so "after the first file" is no fixed moment any more.)
       const leftover = path.join(dest, 'meinesicherung_20260904.tmp');
-      await createBackup(inputs(), options(), {
-        ...ctx,
-        onFile: (_p, index) => {
-          if (index === 1) fs.cpSync(`${target()}.tmp`, leftover, { recursive: true });
-        },
+      const realRename = fsp.rename.bind(fsp);
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === `${target()}.tmp`) {
+          fs.cpSync(String(from), leftover, { recursive: true });
+        }
+        return realRename(from, to);
       });
+      await createBackup(inputs(), options(), ctx);
       expect(fs.existsSync(path.join(leftover, STAGING_MARKER_NAME))).toBe(true);
       expect(fs.existsSync(path.join(dest, 'meinesicherung_20260904'))).toBe(false);
 
@@ -1082,17 +1086,15 @@ describe('createBackup — unpacked', () => {
     expect(failure instanceof Error ? failure.message : '').toContain('NOT a usable backup');
   });
 
-  it('fails the run even when onFileError says "continue", and leaves no folder', async () => {
-    // THE REGRESSION THIS PINS. The copy loop used to ask `onFileError`
-    // whether to carry on, and the executor answers `true` unconditionally.
-    // `copyFiles` throws on ANY failure — ENOSPC, EACCES on the destination,
-    // an unplugged drive, a dropped share — so all of those were recorded as
-    // "skipped files", the run needed only one successful copy to declare the
-    // artifact good, wrote a ledger row, reported success, and the on-success
-    // edge fired retention, which pruned a COMPLETE backup to make room for
-    // the partial one.
-    //
-    // Reverting the fix makes this test RESOLVE with a one-file artifact.
+  it('reports a source that vanished after the pre-flight as skipped (#66)', async () => {
+    // The regression this USED to pin — a destination fault (ENOSPC, a
+    // dropped share) counted as a "skipped file", a short artifact recorded
+    // and retention pruning a complete one for it — is pinned in
+    // backup.review3.spec.ts ("a destination failure stops dispatch…"): with
+    // the source still readable, the run fails with BACKUP_WRITE_FAILED and
+    // `onFileError` is not asked. Review 2026-11-12 #66: a source that is
+    // GONE by the time it is copied is the source's fault; it is reported
+    // like the packed formats report it, and the other files are kept.
     const errors: string[] = [];
     const tolerant: BackupIoContext = {
       ...collectingCtx(errors, true),
@@ -1101,15 +1103,12 @@ describe('createBackup — unpacked', () => {
       },
     };
 
-    await expect(createBackup(inputs(), options(), tolerant)).rejects.toMatchObject({
-      code: 'BACKUP_WRITE_FAILED',
-    });
-    // `onFileError` is not even consulted in the write loop any more —
-    // tolerance lives in `collectReadableInputs` and nowhere else.
-    expect(errors).toEqual([]);
-    // No partial artifact, so nothing for retention to count as a backup.
-    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905'))).toBe(false);
-    expect(fs.readdirSync(dest)).toEqual([]);
+    const result = await createBackup(inputs(), options(), tolerant);
+
+    expect(errors).toEqual([path.join(src, 'b', 'two.txt')]);
+    expect(fs.readFileSync(path.join(result.path, 'a', 'sub', 'one.txt'), 'utf8')).toBe('one');
+    expect(fs.existsSync(path.join(result.path, 'b', 'two.txt'))).toBe(false);
+    expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905']);
   });
 
   it('stops at a file boundary when the signal aborts', async () => {
@@ -1201,12 +1200,10 @@ describe('createBackup — unpacked', () => {
     expect(fs.existsSync(path.join(result.path, '_unzugeordnet_2', 'inside.txt'))).toBe(true);
   });
 
-  it('fails on the FIRST unwritable file rather than emptying the artifact out', async () => {
-    // Realistic on Windows: `access(R_OK)` passes on a file held under an
-    // exclusive share lock and `copyFile` then fails EBUSY. That is a write
-    // failure, so the run stops at the first one — it no longer walks the
-    // whole list collecting "skips" and then decides whether what is left is
-    // worth calling a backup.
+  it('every source gone by the time it is copied is an empty backup, never a folder (#66)', async () => {
+    // Each vanished source is a reported skip now (the source is read again
+    // to tell which side failed); with nothing left there is no backup —
+    // the BackupEmptyError backstop, no folder, nothing for retention.
     const errors: string[] = [];
     const vanishing: BackupIoContext = {
       ...collectingCtx(errors, true),
@@ -1214,10 +1211,10 @@ describe('createBackup — unpacked', () => {
     };
 
     await expect(createBackup(inputs(), options(), vanishing)).rejects.toMatchObject({
-      code: 'BACKUP_WRITE_FAILED',
+      code: 'BACKUP_NO_FILES',
     });
-    expect(errors).toEqual([]);
-    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905'))).toBe(false);
+    expect(errors.sort()).toEqual([...inputs()].sort());
+    expect(fs.readdirSync(dest)).toEqual([]);
   });
 
   it('yields an absolute artifact path for a relative destDir', async () => {
