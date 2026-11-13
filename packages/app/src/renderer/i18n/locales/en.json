@@ -305,6 +305,7 @@
     "noJobsHint": "Create your first job using the button above.",
     "sort": "Sort",
     "cardPreview": "Preview (what would be synced?)",
+    "cardPreviewShort": "Preview",
     "convertConfirm": "The job is created anew (as a backup or advanced job) and the old one is deleted with its history. Its restore copies stay on the \"Undo / Restore\" page. Source and destination files stay unchanged. Continue?",
     "convertTitle": "Convert the job?",
     "convertOk": "Convert",

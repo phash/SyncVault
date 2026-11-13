@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { JobCard } from './JobCard.js';
 import type { DisplayJob } from './JobCard.js';
 import type { Job, Run, SyncProgress, Workflow, WorkflowStep } from '@syncvault/core';
-import { formatBytes, formatDate } from '../utils/format.js';
+import { formatBytes, formatCount, formatDate } from '../utils/format.js';
 import {
   ConflictStrategy,
   JobType,
@@ -1479,6 +1479,59 @@ describe('JobCard — run actions in words (#64)', () => {
   });
 });
 
+// Review 2026-11-12 #136: the remaining card actions carry their word too,
+// and Delete never shares the "✕" of "Verwerfen" on a paused card.
+describe('JobCard — every action in words (#136)', () => {
+  const pausedRun: Run = { ...lastRun, status: RunStatus.Paused };
+
+  it('Edit, Delete, Preview and the log button show their word', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={lastRun}
+        onShowLog={noop}
+        onPreview={noop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByLabelText('jobs.cardEdit')).toHaveTextContent('jobs.cardEdit');
+    expect(screen.getByLabelText('jobs.cardDelete')).toHaveTextContent('jobs.cardDelete');
+    expect(screen.getByTestId('job-preview-j1')).toHaveTextContent('jobs.cardPreviewShort');
+    expect(screen.getByTestId('job-log-j1')).toHaveTextContent('runLog.title');
+  });
+
+  it('no two actions of a paused card share a glyph; Delete is no "✕"', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={pausedRun}
+        onShowLog={noop}
+        onPreview={noop}
+        onResume={noop}
+        onStop={noop}
+        onToggleEnabled={noop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const glyphs = Array.from(container.querySelectorAll('.sv-job-card__actions button'))
+      .map((b) => b.querySelector('[aria-hidden="true"]')?.textContent?.trim() ?? '')
+      .filter((g) => g !== '');
+    expect(new Set(glyphs).size).toBe(glyphs.length);
+    expect(screen.getByLabelText('jobs.cardDelete').textContent).not.toContain('\u2715');
+  });
+
+  it('Delete still calls onDelete', async () => {
+    const onDelete = vi.fn();
+    render(<JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={onDelete} />);
+    await userEvent.click(screen.getByLabelText('jobs.cardDelete'));
+    expect(onDelete).toHaveBeenCalledWith('j1', false);
+  });
+});
+
 // Review 2026-11-12 #170: after a run the card says what it did — from the
 // stored run row, so a plain job and a reloaded Sicherung show it too.
 describe('JobCard — what the last run did (#170)', () => {
@@ -1495,8 +1548,8 @@ describe('JobCard — what the last run did (#170)', () => {
   it('names copied, deleted, size and duration', () => {
     render(<JobCard job={baseJob} lastRun={done} onStart={noop} onEdit={noop} onDelete={noop} />);
     const line = screen.getByTestId('job-run-counts-j1');
-    expect(line).toHaveTextContent(`jobs.cardCopied(${(1204).toLocaleString()})`);
-    expect(line).toHaveTextContent(`jobs.cardDeleted(${(812).toLocaleString()})`);
+    expect(line).toHaveTextContent(`jobs.cardCopied(${formatCount(1204)})`);
+    expect(line).toHaveTextContent(`jobs.cardDeleted(${formatCount(812)})`);
     expect(line).toHaveTextContent(formatBytes(3.2 * 1024 ** 3));
     expect(line).toHaveTextContent('jobs.cardDuration 12 min');
   });

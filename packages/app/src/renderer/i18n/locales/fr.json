@@ -305,6 +305,7 @@
     "noJobsHint": "Créez votre première tâche en utilisant le bouton ci-dessus.",
     "sort": "Trier",
     "cardPreview": "Aperçu (qu’est-ce qui serait synchronisé ?)",
+    "cardPreviewShort": "Aperçu",
     "convertConfirm": "La tâche est recréée (comme sauvegarde ou tâche avancée) et l’ancienne est supprimée avec son historique. Ses copies de restauration restent sur la page « Annuler / Restaurer ». Les fichiers source et de destination restent inchangés. Continuer ?",
     "convertTitle": "Transformer la tâche ?",
     "convertOk": "Transformer",

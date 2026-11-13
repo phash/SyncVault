@@ -579,7 +579,9 @@ function JobCardImpl({
                   strokeWidth="1"
                   strokeLinecap="round"
                 />
-              </svg>
+              </svg>{' '}
+              {/* #136: the word too — tooltips are unreliable over RDP. */}
+              {t('runLog.title')}
             </button>
           )}
           {!isWorkflow && onPreview && (
@@ -591,7 +593,7 @@ function JobCardImpl({
               title={t('jobs.cardPreview')}
               data-testid={`job-preview-${job.id}`}
             >
-              &#x1F441;
+              <span aria-hidden="true">&#x1F441;</span> {t('jobs.cardPreviewShort')}
             </button>
           )}
           {onToggleEnabled && (
@@ -614,7 +616,8 @@ function JobCardImpl({
             aria-label={t('jobs.cardEdit')}
             title={t('jobs.cardEdit')}
           >
-            &#x270E;
+            {/* #136: glyph and word, like the run actions (#64). */}
+            <span aria-hidden="true">&#x270E;</span> {t('jobs.cardEdit')}
           </button>
           <button
             type="button"
@@ -623,7 +626,9 @@ function JobCardImpl({
             aria-label={t('jobs.cardDelete')}
             title={t('jobs.cardDelete')}
           >
-            &#x2715;
+            {/* #136: a bin, never the "✕" of "Verwerfen" — on a paused card
+                the two sat side by side and looked like the same action. */}
+            <span aria-hidden="true">&#x1F5D1;</span> {t('jobs.cardDelete')}
           </button>
         </div>
       </div>

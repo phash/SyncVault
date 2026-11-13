@@ -305,6 +305,7 @@
     "noJobsHint": "Crea tu primer trabajo usando el botón de arriba.",
     "sort": "Ordenar",
     "cardPreview": "Vista previa (¿qué se sincronizaría?)",
+    "cardPreviewShort": "Vista previa",
     "convertConfirm": "El trabajo se crea de nuevo (como copia de seguridad o trabajo avanzado) y el anterior se elimina con su historial. Sus copias de restauración permanecen en la página «Deshacer / Restaurar». Los archivos de origen y destino no cambian. ¿Continuar?",
     "convertTitle": "¿Convertir el trabajo?",
     "convertOk": "Convertir",
