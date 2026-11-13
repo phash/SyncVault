@@ -345,4 +345,37 @@ describe('LogRepository — line code (#53)', () => {
     const rows = logRepo.findByRunId(runId);
     expect(rows.map((r) => r.code)).toEqual(['SEVENZIP_NOT_FOUND', null, 'BACKUP_PARTIAL']);
   });
+
+  // Review 2026-11-12 #59: the run log can show only its problems — the 4
+  // error rows of a 6,000-file run sat behind 30 pages of info rows.
+  describe('level filter (#59)', () => {
+    beforeEach(() => {
+      const rows: Array<Omit<LogEntry, 'id'>> = [];
+      for (let i = 0; i < 300; i++) {
+        rows.push({ runId, level: LogLevel.Info, message: `i${i}`, filePath: null, timestamp: i });
+      }
+      rows.push({ runId, level: LogLevel.Warn, message: 'w1', filePath: null, timestamp: 400 });
+      rows.push({ runId, level: LogLevel.Error, message: 'e1', filePath: null, timestamp: 401 });
+      rows.push({ runId, level: LogLevel.Warn, message: 'w2', filePath: null, timestamp: 402 });
+      rows.push({ runId, level: LogLevel.Error, message: 'e2', filePath: null, timestamp: 403 });
+      rows.push({ runId, level: LogLevel.Error, message: 'e3', filePath: null, timestamp: 404 });
+      for (const r of rows) logRepo.create(r);
+    });
+
+    it('finds and counts only the given levels, oldest first', () => {
+      const levels = [LogLevel.Warn, LogLevel.Error];
+      const found = logRepo.findByRunId(runId, { levels, limit: 200 });
+      expect(found.map((r) => r.message)).toEqual(['w1', 'e1', 'w2', 'e2', 'e3']);
+      expect(logRepo.countByRunId(runId, levels)).toBe(5);
+      expect(
+        logRepo.findByRunId(runId, { levels, limit: 2, offset: 2 }).map((r) => r.message),
+      ).toEqual(['w2', 'e2']);
+    });
+
+    it('without levels counts and pages everything as before', () => {
+      expect(logRepo.countByRunId(runId)).toBe(305);
+      expect(logRepo.findByRunId(runId, { limit: 200 })).toHaveLength(200);
+      expect(logRepo.countByRunId(runId, [])).toBe(305);
+    });
+  });
 });

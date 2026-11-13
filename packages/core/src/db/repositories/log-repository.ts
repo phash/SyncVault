@@ -32,6 +32,18 @@ function rowToLogEntry(row: LogRow): LogEntry {
   };
 }
 
+/** `AND level IN (?, …)` for a non-empty level list, else nothing. */
+function levelFilter(levels: readonly LogLevel[] | undefined): {
+  clause: string;
+  params: string[];
+} {
+  if (!levels || levels.length === 0) return { clause: '', params: [] };
+  return {
+    clause: ` AND level IN (${levels.map(() => '?').join(', ')})`,
+    params: [...levels],
+  };
+}
+
 export class LogRepository {
   constructor(private db: Database.Database) {}
 
@@ -44,12 +56,20 @@ export class LogRepository {
    * both the filter and the `ORDER BY` directly. `limit`/`offset` are optional
    * so existing callers keep the all-logs behaviour.
    */
-  findByRunId(runId: string, options?: { limit?: number; offset?: number }): LogEntry[] {
+  findByRunId(
+    runId: string,
+    options?: { limit?: number; offset?: number; levels?: readonly LogLevel[] },
+  ): LogEntry[] {
+    // Review 2026-11-12 #59: only these levels ("Nur Warnungen und Fehler").
+    // One placeholder per level, never the value in the SQL text.
+    const { clause, params } = levelFilter(options?.levels);
     if (options?.limit === undefined && options?.offset === undefined) {
       // DB-03: bounded backstop even on the "all logs" path.
       const rows = this.db
-        .prepare('SELECT * FROM logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC LIMIT ?')
-        .all(runId, UNPAGINATED_SAFETY_CAP) as LogRow[];
+        .prepare(
+          `SELECT * FROM logs WHERE run_id = ?${clause} ORDER BY timestamp ASC, id ASC LIMIT ?`,
+        )
+        .all(runId, ...params, UNPAGINATED_SAFETY_CAP) as LogRow[];
       return rows.map(rowToLogEntry);
     }
 
@@ -57,16 +77,18 @@ export class LogRepository {
     const offset = options?.offset ?? 0;
     const rows = this.db
       .prepare(
-        'SELECT * FROM logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC LIMIT ? OFFSET ?',
+        `SELECT * FROM logs WHERE run_id = ?${clause} ORDER BY timestamp ASC, id ASC LIMIT ? OFFSET ?`,
       )
-      .all(runId, limit, offset) as LogRow[];
+      .all(runId, ...params, limit, offset) as LogRow[];
     return rows.map(rowToLogEntry);
   }
 
-  countByRunId(runId: string): number {
-    const row = this.db.prepare('SELECT COUNT(*) AS c FROM logs WHERE run_id = ?').get(runId) as {
-      c: number;
-    };
+  /** The run's log rows, or only those of `levels` when given (#59). */
+  countByRunId(runId: string, levels?: readonly LogLevel[]): number {
+    const { clause, params } = levelFilter(levels);
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM logs WHERE run_id = ?${clause}`)
+      .get(runId, ...params) as { c: number };
     return row.c;
   }
 

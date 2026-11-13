@@ -235,6 +235,59 @@ describe('Run Routes', () => {
       expect(body.pagination.total).toBe(3);
     });
 
+    // Review 2026-11-12 #59: the run log can ask for its problems only.
+    describe('level filter (#59)', () => {
+      async function seedMixed(): Promise<string> {
+        const runId = await seedRunWithLogs(300);
+        const base = Date.now() + 10_000;
+        app.repos.logs.createMany([
+          { runId, level: LogLevel.Warn, message: 'w1', filePath: null, timestamp: base },
+          { runId, level: LogLevel.Error, message: 'e1', filePath: null, timestamp: base + 1 },
+          { runId, level: LogLevel.Error, message: 'e2', filePath: null, timestamp: base + 2 },
+        ]);
+        return runId;
+      }
+
+      it('returns only the given levels, with their total and the problem count', async () => {
+        const runId = await seedMixed();
+        const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}?level=warn,error` });
+        expect(res.statusCode).toBe(200);
+        const body = res.json<{
+          data: { logs: Array<{ message: string }> };
+          pagination: { total: number };
+          problemCount: number;
+        }>();
+        expect(body.data.logs.map((l) => l.message)).toEqual(['w1', 'e1', 'e2']);
+        expect(body.pagination.total).toBe(3);
+        expect(body.problemCount).toBe(3);
+      });
+
+      it('without a level, pages everything and still reports the problem count', async () => {
+        const runId = await seedMixed();
+        const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}` });
+        const body = res.json<{
+          data: { logs: unknown[] };
+          pagination: { total: number };
+          problemCount: number;
+        }>();
+        expect(body.data.logs).toHaveLength(200);
+        expect(body.pagination.total).toBe(303);
+        expect(body.problemCount).toBe(3);
+      });
+
+      it.each(['bogus', 'warn,', 'warn,bogus', "error' OR 1=1 --"])(
+        'refuses level=%s with 400',
+        async (level) => {
+          const runId = await seedMixed();
+          const res = await app.inject({
+            method: 'GET',
+            url: `/api/runs/${runId}?level=${encodeURIComponent(level)}`,
+          });
+          expect(res.statusCode).toBe(400);
+        },
+      );
+    });
+
     it('returns 400 for invalid pagination on the run-detail endpoint', async () => {
       const runId = await seedRunWithLogs(1);
       const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}?limit=-1` });

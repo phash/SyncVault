@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Run } from '@syncvault/core';
 import {
+  LogLevel,
   PathNotAllowedError,
   PathTraversalError,
   resolveAllowedRootsForSync,
@@ -56,6 +57,31 @@ type ApiRun = Omit<Run, 'remainingPlan'>;
  * version holds every pending action of the run — tens of MB that every run
  * list sent along, on every refresh, for as long as the job stayed paused.
  */
+/** Review 2026-11-12 #59: the levels "Nur Warnungen und Fehler" shows. */
+const PROBLEM_LEVELS: readonly LogLevel[] = [LogLevel.Warn, LogLevel.Error];
+
+const LOG_LEVELS: ReadonlySet<string> = new Set(Object.values(LogLevel));
+
+function isLogLevel(value: string): value is LogLevel {
+  return LOG_LEVELS.has(value);
+}
+
+/**
+ * `?level=warn,error` → the levels; absent → undefined (all rows); anything
+ * that is not a known level (an empty item included) → null, a 400. No raw
+ * value reaches the SQL.
+ */
+function parseLevelQuery(raw: string | undefined): LogLevel[] | undefined | null {
+  if (raw === undefined) return undefined;
+  const levels: LogLevel[] = [];
+  for (const item of raw.split(',')) {
+    const level = item.trim();
+    if (!isLogLevel(level)) return null;
+    levels.push(level);
+  }
+  return levels;
+}
+
 function toApiRun(run: Run): ApiRun {
   const { remainingPlan, ...rest } = run;
   void remainingPlan; // dropped on purpose
@@ -103,7 +129,7 @@ export default function runRoutes(app: FastifyInstance): void {
   // multi-MB JSON payload, blocking the event loop. Paginate like the list
   // endpoints (clamped to MAX_PAGE_LIMIT) and report the total so the UI can
   // page through.
-  app.get<{ Params: IdParams; Querystring: PaginationQuery }>(
+  app.get<{ Params: IdParams; Querystring: PaginationQuery & { level?: string } }>(
     '/runs/:id',
     {
       schema: {
@@ -119,11 +145,17 @@ export default function runRoutes(app: FastifyInstance): void {
           properties: {
             limit: { type: 'string' },
             offset: { type: 'string' },
+            // Review 2026-11-12 #59: a comma list of log levels.
+            level: { type: 'string', maxLength: 64 },
           },
         },
       },
     },
     async (request, reply) => {
+      const levels = parseLevelQuery(request.query.level);
+      if (levels === null) {
+        return reply.status(400).send({ error: 'Invalid log level filter', code: 'INVALID_LEVEL' });
+      }
       const run = repos.runs.findById(request.params.id);
       if (!run) {
         return reply.status(404).send({ error: 'Run not found' });
@@ -135,11 +167,15 @@ export default function runRoutes(app: FastifyInstance): void {
       }
       const { limit, offset } = page;
 
-      const logs = repos.logs.findByRunId(run.id, { limit, offset });
-      const total = repos.logs.countByRunId(run.id);
+      const logs = repos.logs.findByRunId(run.id, { limit, offset, levels });
+      const total = repos.logs.countByRunId(run.id, levels);
+      // #59: the warnings and errors of the whole run, for "Nur Warnungen und
+      // Fehler (4)" — whatever the current filter is.
+      const problemCount = repos.logs.countByRunId(run.id, PROBLEM_LEVELS);
       return reply.send({
         data: { ...toApiRun(run), logs },
         pagination: { limit, offset, total },
+        problemCount,
       });
     },
   );
