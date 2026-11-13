@@ -129,6 +129,25 @@ describe('ConfigBackupService.createBackup', () => {
     }
   });
 
+  // The install-time snapshot runs under a 3 s limit: a server.close() in the
+  // middle left a folder with a partial DB and no manifest, listed as the
+  // newest restorable backup and never pruned.
+  it('leaves no folder behind when the snapshot fails midway', async () => {
+    const destDir = join(tempDir, 'backups');
+    const writeSpy = vi
+      .spyOn(fsp, 'writeFile')
+      .mockRejectedValueOnce(new Error('The database connection is not open'));
+    try {
+      await expect(
+        svc.createBackup({ destDir, reason: 'pre-update', appVersion: '0.10.8' }),
+      ).rejects.toThrow();
+    } finally {
+      writeSpy.mockRestore();
+    }
+    expect(readdirSync(destDir)).toEqual([]);
+    expect(svc.listBackups(destDir)).toEqual([]);
+  });
+
   it('snapshot is a readable SQLite DB containing the original rows', async () => {
     const destDir = join(tempDir, 'backups');
     const res = await svc.createBackup({ destDir, reason: 'manual', appVersion: '0.6.0' });

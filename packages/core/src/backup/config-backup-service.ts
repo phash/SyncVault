@@ -201,8 +201,12 @@ export class ConfigBackupService {
     const safeVer = appVersion.replace(/[^\w.-]/g, '_');
     const backupDir = path.join(destDir, `${safeReason}-${safeVer}-${stamp()}`);
 
+    let created = false;
     try {
-      await fsp.mkdir(backupDir, { recursive: true });
+      await fsp.mkdir(destDir, { recursive: true });
+      // Exclusive: what fails below removes only a folder this call made.
+      await fsp.mkdir(backupDir);
+      created = true;
       const dbDest = path.join(backupDir, DB_FILE_NAME);
       await this.db.backup(dbDest);
 
@@ -244,6 +248,17 @@ export class ConfigBackupService {
       });
       return { backupDir, manifest, sizeBytes };
     } catch (err) {
+      // A snapshot cut short (the install-time one runs under a time limit
+      // that closes the DB) left a partial DB without a manifest — listed as
+      // the newest restorable backup and never pruned. It goes.
+      if (created) {
+        await fsp.rm(backupDir, { recursive: true, force: true }).catch((rmErr: unknown) => {
+          this.logger.warn('Could not remove an incomplete config backup', {
+            backupDir,
+            error: rmErr instanceof Error ? rmErr.message : String(rmErr),
+          });
+        });
+      }
       throw new ConfigBackupError('create', err instanceof Error ? err.message : String(err));
     }
   }
