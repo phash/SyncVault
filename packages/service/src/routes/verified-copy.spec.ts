@@ -68,6 +68,61 @@ describe('copyIntoAllowedFolder', () => {
     expect(fs.readdirSync(outside)).toEqual([]);
   });
 
+  // Fix run 5 (HIGH): the temp file swapped for a link after the write. The
+  // cleanup used to unlink `realpath(temp)` — the link's TARGET — and the
+  // placement moved whatever the link pointed at.
+  const swapTempForLink = (target: string) => (temp: string) => {
+    fs.unlinkSync(temp);
+    fs.symlinkSync(target, temp);
+  };
+
+  it('never deletes the target when the temp file is swapped for a link to an outside file', async () => {
+    const victim = path.join(outside, 'victim.txt');
+    fs.writeFileSync(victim, 'keep me');
+    const dest = path.join(allowed, 'dest', 'a.jpg');
+    await expect(
+      copyIntoAllowedFolder(
+        path.join(allowed, 'a.jpg'),
+        dest,
+        opts({ beforeVerify: swapTempForLink(victim) }),
+      ),
+    ).rejects.toMatchObject({ code: 'PATH_MOVED' });
+    expect(fs.readFileSync(victim, 'utf8')).toBe('keep me');
+    expect(fs.existsSync(dest)).toBe(false);
+    // The planted link itself is gone — nothing of ours is left behind.
+    expect(fs.readdirSync(path.join(allowed, 'dest'))).toEqual([]);
+  });
+
+  it('never moves or deletes a neighbour the swapped temp link points at', async () => {
+    const neighbour = path.join(allowed, 'dest', 'other.txt');
+    fs.writeFileSync(neighbour, 'neighbour');
+    const dest = path.join(allowed, 'dest', 'a.jpg');
+    for (const overwrite of [false, true]) {
+      await expect(
+        copyIntoAllowedFolder(
+          path.join(allowed, 'a.jpg'),
+          dest,
+          opts({ overwrite, beforeVerify: swapTempForLink(neighbour) }),
+        ),
+      ).rejects.toMatchObject({ code: 'PATH_MOVED' });
+      expect(fs.readFileSync(neighbour, 'utf8')).toBe('neighbour');
+      expect(fs.existsSync(dest)).toBe(false);
+      expect(fs.readdirSync(path.join(allowed, 'dest'))).toEqual(['other.txt']);
+    }
+  });
+
+  it('refuses a temp file replaced by a different regular file', async () => {
+    const dest = path.join(allowed, 'dest', 'a.jpg');
+    const replace = (temp: string): void => {
+      fs.unlinkSync(temp);
+      fs.writeFileSync(temp, 'planted');
+    };
+    await expect(
+      copyIntoAllowedFolder(path.join(allowed, 'a.jpg'), dest, opts({ beforeVerify: replace })),
+    ).rejects.toMatchObject({ code: 'PATH_MOVED' });
+    expect(fs.existsSync(dest)).toBe(false);
+  });
+
   it('refuses a source that is a link', async () => {
     fs.writeFileSync(path.join(outside, 'secret.txt'), 'secret');
     fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(allowed, 'link.jpg'));

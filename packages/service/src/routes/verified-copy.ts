@@ -12,9 +12,11 @@
 // - the copy goes into an exclusive temp file (random name, `wx`), so a
 //   redirected write can only CREATE a file nobody else knows about —
 //   never overwrite one;
-// - that temp file is resolved again after the write and must still sit in
-//   the destination's canonical folder inside the allowlist — else it is
-//   removed (at the place it really landed) and the copy fails;
+// - after the write, the temp name must still be the very file the handle
+//   wrote (lstat: regular file, no link, dev/ino of the handle) and must
+//   still resolve into the destination's canonical folder inside the
+//   allowlist — else the temp NAME is removed (never a path derived from
+//   realpath: for a swapped link that is the target) and the copy fails;
 // - only then is it put in place (link for "no overwrite", rename otherwise).
 //
 // A swap between the verification and the final rename stays possible; it
@@ -32,6 +34,8 @@ export interface VerifiedCopyOptions {
   overwrite: boolean;
   /** Test seam: runs after the source is open, before the temp file is created. */
   beforeWrite?: () => void | Promise<void>;
+  /** Test seam: runs after the write, before the temp file is verified. */
+  beforeVerify?: (temp: string) => void | Promise<void>;
 }
 
 /** Thrown when the destination folder resolved elsewhere after the write. */
@@ -63,10 +67,15 @@ export async function copyIntoAllowedFolder(
   const temp = path.join(parent, `.syncvault-${crypto.randomBytes(8).toString('hex')}.part`);
   // Reading changes nothing through a second hard link — accept one.
   const source = await openPlainFile(src, fsConstants.O_RDONLY, { allowHardLinks: true });
-  let landed: string | null = null;
+  // Only ever `temp` itself is unlinked or placed — never a path derived from
+  // realpath: if `temp` was swapped for a link, realpath names the link's
+  // TARGET (any file, as LocalSystem), and unlinking that deletes it.
+  let created = false;
   try {
     await options.beforeWrite?.();
     const out = await fs.open(temp, 'wx');
+    created = true;
+    let written: { dev: bigint; ino: bigint };
     try {
       // Written through the handle (not a stream that closes it), so the
       // timestamps below are set on the very file we wrote.
@@ -78,8 +87,23 @@ export async function copyIntoAllowedFolder(
       }
       // Keep the capture date: CopyFileW carried the last-write time over.
       await out.utimes(source.stat.atime, source.stat.mtime);
+      const st = await out.stat({ bigint: true });
+      written = { dev: st.dev, ino: st.ino };
     } finally {
       await out.close().catch(() => undefined);
+    }
+    await options.beforeVerify?.(temp);
+    // `temp` must still be the very file the handle wrote: a regular file
+    // (no link, no reparse point) with the handle's identity.
+    const now = await fs.lstat(temp, { bigint: true }).catch(() => null);
+    if (
+      now === null ||
+      now.isSymbolicLink() ||
+      !now.isFile() ||
+      now.dev !== written.dev ||
+      now.ino !== written.ino
+    ) {
+      throw new PathMovedError();
     }
     // Re-resolve through the policy, not raw realpath: on a mapped network
     // drive realpath answers in UNC form while `dest` (from the policy) keeps
@@ -91,15 +115,12 @@ export async function copyIntoAllowedFolder(
       safe = null;
     }
     if (safe === null || !samePath(path.dirname(safe), parent)) {
-      landed = await fs.realpath(temp).catch(() => null);
       throw new PathMovedError();
     }
-    landed = safe;
   } catch (err) {
-    // Remove our own temp file where it really is — the random name was
-    // created exclusively by us, so this deletes nothing of anyone else's.
-    if (landed !== null) await fs.unlink(landed).catch(() => undefined);
-    else await fs.unlink(temp).catch(() => undefined);
+    // Removes our temp file, or — when it was swapped — the planted link
+    // itself (unlink never follows a link at the name).
+    if (created) await fs.unlink(temp).catch(() => undefined);
     throw err;
   } finally {
     await source.handle.close().catch(() => undefined);
@@ -107,17 +128,17 @@ export async function copyIntoAllowedFolder(
 
   try {
     if (options.overwrite) {
-      await fs.rename(landed, dest);
+      await fs.rename(temp, dest);
       return 'copied';
     }
     try {
-      await fs.link(landed, dest);
+      await fs.link(temp, dest);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code ?? '';
       if (code === 'EEXIST') return 'exists';
       if (!LINK_UNSUPPORTED.has(code)) throw err;
       try {
-        await fs.copyFile(landed, dest, fsConstants.COPYFILE_EXCL);
+        await fs.copyFile(temp, dest, fsConstants.COPYFILE_EXCL);
       } catch (copyErr) {
         if ((copyErr as NodeJS.ErrnoException).code === 'EEXIST') return 'exists';
         throw copyErr;
@@ -125,6 +146,6 @@ export async function copyIntoAllowedFolder(
     }
     return 'copied';
   } finally {
-    await fs.unlink(landed).catch(() => undefined);
+    await fs.unlink(temp).catch(() => undefined);
   }
 }
