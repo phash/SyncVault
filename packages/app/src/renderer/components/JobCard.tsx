@@ -26,6 +26,7 @@ import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgre
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
 import { formatBytes, formatCount, formatDate, formatRunDuration } from '../utils/format.js';
+import { jobTypeLabelKey } from '../utils/job-type-label.js';
 import { stepLogCodeKey } from './step-log-codes.js';
 import { describeJob } from '../utils/job-summary.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
@@ -249,11 +250,6 @@ function SyncLiveStrip({
  * Review 2026-11-12 #161: the job types with a hyphen have camel-case keys —
  * `jobs.sync-two` is no key, so the card showed the raw type.
  */
-const TYPE_LABEL_KEY: Readonly<Record<string, string>> = {
-  'sync-one': 'jobs.syncOne',
-  'sync-two': 'jobs.syncTwo',
-};
-
 function JobCardImpl({
   job,
   lastRun,
@@ -653,9 +649,7 @@ function JobCardImpl({
           only shown while no What line says what the job does. */}
       {(showTypeLabel || lastRun || !job.enabled) && (
         <div className="sv-job-card__meta">
-          {showTypeLabel && (
-            <span>{t(TYPE_LABEL_KEY[job.type] ?? `jobs.${job.type}`, job.type)}</span>
-          )}
+          {showTypeLabel && <span>{t(jobTypeLabelKey(String(job.type)), String(job.type))}</span>}
           {lastRun && (
             <span>
               {t('jobs.cardLastRun')}: {formatDate(lastRun.startedAt)}

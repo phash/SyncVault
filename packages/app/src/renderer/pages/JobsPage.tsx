@@ -30,6 +30,7 @@ import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
 import { lastRunOf } from '../utils/run-utils.js';
+import { jobTypeLabelKey } from '../utils/job-type-label.js';
 import { scrollBehavior } from '../utils/reduced-motion.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
@@ -49,6 +50,25 @@ const AiJobChatPanel = lazy(() =>
 // ---------------------------------------------------------------------------
 
 type SortKey = 'name' | 'type' | 'status' | 'lastRun' | 'schedule';
+
+/**
+ * Review 2026-11-12 #132: "Status" ascending lists what needs attention first.
+ * A job that never ran sorts last.
+ */
+const STATUS_SORT_RANK: Readonly<Record<RunStatus, number>> = {
+  [RunStatus.Error]: 0,
+  [RunStatus.Warning]: 1,
+  [RunStatus.Running]: 2,
+  [RunStatus.Paused]: 3,
+  [RunStatus.Cancelled]: 4,
+  [RunStatus.Skipped]: 5,
+  [RunStatus.Success]: 6,
+};
+const NEVER_RUN_RANK = 7;
+
+function statusSortRank(run: Run | undefined): number {
+  return run === undefined ? NEVER_RUN_RANK : STATUS_SORT_RANK[run.status];
+}
 type SortDir = 'asc' | 'desc';
 
 function workflowToDisplay(w: Workflow): DisplayJob {
@@ -138,7 +158,7 @@ function getTriggersFromDisplay(dj: DisplayJob): Job['triggers'] {
 type FilterMode = 'all' | 'active' | 'disabled';
 
 export function JobsPage(): React.JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
   const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
@@ -374,15 +394,17 @@ export function JobsPage(): React.JSX.Element {
         case 'name':
           cmp = a.name.localeCompare(b.name);
           break;
+        // Review 2026-11-12 #132: by the label the card shows, in the UI
+        // language, and by meaning — not by English tokens.
         case 'type':
-          cmp = String(a.type).localeCompare(String(b.type));
+          cmp = t(jobTypeLabelKey(String(a.type)), String(a.type)).localeCompare(
+            t(jobTypeLabelKey(String(b.type)), String(b.type)),
+            i18n.language,
+          );
           break;
-        case 'status': {
-          const sA = lastRunByJob.get(a.id)?.status ?? '';
-          const sB = lastRunByJob.get(b.id)?.status ?? '';
-          cmp = sA.localeCompare(sB);
+        case 'status':
+          cmp = statusSortRank(lastRunByJob.get(a.id)) - statusSortRank(lastRunByJob.get(b.id));
           break;
-        }
         case 'lastRun': {
           const tA = lastRunByJob.get(a.id)?.startedAt ?? 0;
           const tB = lastRunByJob.get(b.id)?.startedAt ?? 0;
@@ -390,11 +412,13 @@ export function JobsPage(): React.JSX.Element {
           break;
         }
       }
+      // Equal keys keep a stable, readable order: by name.
+      if (cmp === 0 && sortKey !== 'name') cmp = a.name.localeCompare(b.name);
       return sortDir === 'asc' ? cmp : -cmp;
     });
 
     return result;
-  }, [jobs, workflows, searchQuery, filter, sortKey, sortDir, lastRunByJob]);
+  }, [jobs, workflows, searchQuery, filter, sortKey, sortDir, lastRunByJob, t, i18n.language]);
 
   // -- Schedule grouping (for "Nach Zeit" sort) ------------------------------
 

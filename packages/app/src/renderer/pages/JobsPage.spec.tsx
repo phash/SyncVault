@@ -996,6 +996,67 @@ describe('JobsPage — empty filter result (#121)', () => {
   });
 });
 
+// Review 2026-11-12 #132: "Status" sorts by meaning (problems first), "Typ"
+// by the label the card shows, not by English tokens.
+describe('JobsPage — sorting by status and type (#132)', () => {
+  beforeEach(() => vi.restoreAllMocks());
+  afterEach(() => vi.unstubAllGlobals());
+
+  function job(id: string, name: string, type: string): Record<string, unknown> {
+    return { ...sampleJobs[0], id, name, type, enabled: true };
+  }
+  function run(jobId: string, status: string): Record<string, unknown> {
+    return { ...sampleRuns[0], id: `run-${jobId}`, jobId, status };
+  }
+  function stub(jobs: unknown[], runs: unknown[]): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const payload = url.includes('/api/workflows')
+          ? { data: [] }
+          : url.includes('/api/runs/latest')
+            ? []
+            : url.includes('/api/runs')
+              ? runs
+              : url.includes('/api/jobs')
+                ? jobs
+                : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+  function cardNames(): string[] {
+    return Array.from(document.querySelectorAll('.sv-job-card__name')).map(
+      (n) => n.textContent ?? '',
+    );
+  }
+
+  it('Status puts errors first, then warnings, then successes, then never-run jobs', async () => {
+    stub(
+      [
+        job('a', 'A ok', 'backup'),
+        job('b', 'B never', 'backup'),
+        job('c', 'C warn', 'backup'),
+        job('d', 'D err', 'backup'),
+      ],
+      [run('a', 'success'), run('c', 'warning'), run('d', 'error')],
+    );
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('A ok');
+    fireEvent.click(screen.getByRole('button', { name: 'Status' }));
+    expect(cardNames()).toEqual(['D err', 'C warn', 'A ok', 'B never']);
+  });
+
+  it('Typ sorts by the German type label', async () => {
+    stub([job('a', 'A', 'backup'), job('b', 'B', 'sync-one'), job('c', 'C', 'sync-two')], []);
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('A');
+    fireEvent.click(screen.getByRole('button', { name: 'Typ' }));
+    // Abgleichen, In eine Richtung kopieren, Kopieren
+    expect(cardNames()).toEqual(['C', 'B', 'A']);
+  });
+});
+
 // Final review I-5 (and the A6 follow-up: the list/latest merge had no spec).
 // A trigger that lands during a long run writes a skipped row with a NEWER
 // startedAt; the card must still show the run's own outcome.
