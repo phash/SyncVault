@@ -33,7 +33,6 @@ import {
   findUnreachableAfterConnect,
   isServiceRegistered,
   QUICK_COMMAND_TIMEOUT_MS,
-  ElevationUnavailableError,
   isMappedNetworkDrive,
   runElevatedCli,
   ServiceCheckUndecidedError,
@@ -223,29 +222,6 @@ describe('service-mode imports', () => {
     const src = readFileSync(path.join(__dirname, 'service-pairing-deps.ts'), 'utf8');
     expect(src).not.toMatch(/import\('@syncvault\/service'\)/);
     expect(src).toMatch(/import\('@syncvault\/service\/client'\)/);
-  });
-});
-
-// Review 2026-11-12 #114: the portable build runs from a %TEMP% folder the
-// user (and any malware of the user) can write — its syncvault.cmd must
-// never be started elevated.
-describe('runElevatedCli in the portable build', () => {
-  beforeEach(() => {
-    execFile.mockReset();
-    const platform = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    process.env['PORTABLE_EXECUTABLE_FILE'] = 'C:\\Users\\u\\SyncVault-Portable.exe';
-    return () => {
-      Object.defineProperty(process, 'platform', { value: platform });
-      delete process.env['PORTABLE_EXECUTABLE_FILE'];
-    };
-  });
-
-  it('refuses before any process is started', async () => {
-    await expect(runElevatedCli(['service', 'reconfigure'])).rejects.toBeInstanceOf(
-      ElevationUnavailableError,
-    );
-    expect(execFile).not.toHaveBeenCalled();
   });
 });
 

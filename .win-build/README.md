@@ -33,8 +33,8 @@ Flow: Windows installs → `oem/install.bat` (once) installs Node/Python/Git/VS
 Build Tools via Chocolatey, drops a launcher into Startup, reboots → `build.bat`
 (every boot) copies the source from the share, `npm install`, builds, and runs
 `electron-builder dist` (rebuilds native for Electron + signs via `CSC_LINK`).
-Artifacts land in `.win-build/share/out/` (`SyncVault Setup <v>.exe`, portable,
-`latest.yml`) and `build-log.txt` ends with `BUILD_RESULT=SUCCESS`.
+Artifacts land in `.win-build/share/out/` (`SyncVault Setup <v>.exe`, its
+`.blockmap`, `latest.yml`) and `build-log.txt` ends with `BUILD_RESULT=SUCCESS`.
 
 ## Iterate (no Windows reinstall)
 

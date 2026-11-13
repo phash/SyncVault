@@ -840,10 +840,7 @@
     "trustCertificate": "Installer le certificat (guide)",
     "manualDownloadHint": "Un problème avec la mise à jour automatique ?",
     "availableBadge": "Mise à jour {{version}} disponible",
-    "backupFailedNotice": "La sauvegarde de la configuration avant la mise à jour a échoué : {{message}}. La mise à jour continue quand même — créez une sauvegarde manuellement dans Paramètres › Sauvegarde.",
-    "portableTitle": "Version portable",
-    "portableDesc": "La version portable ne se met pas à jour toute seule. Téléchargez la nouvelle version sur la page de téléchargement et remplacez l’ancien fichier par celle-ci.",
-    "portableDownload": "Ouvrir la page de téléchargement"
+    "backupFailedNotice": "La sauvegarde de la configuration avant la mise à jour a échoué : {{message}}. La mise à jour continue quand même — créez une sauvegarde manuellement dans Paramètres › Sauvegarde."
   },
   "pipeline": {
     "toolbar": "Barre d’outils du pipeline",
@@ -1434,7 +1431,6 @@
     "cancelled": "L'autorisation a été annulée. Sans la confirmation d'un administrateur, l'application ne peut pas contrôler le service.",
     "failed": "La connexion au service a échoué. Vérifiez que le service est en cours d'exécution et réessayez.",
     "pairRefused": "Un administrateur a approuvé la connexion, mais elle a échoué dans le service. Réessayer n’aide généralement pas. Un administrateur voit la raison en exécutant « syncvault service pair --user-sid <SID> » dans une console administrateur.",
-    "needsInstalledApp": "Cette action nécessite la version installée de SyncVault. La version portable ne peut pas demander l'accord d'un administrateur – ouvrez pour cela l'application installée.",
     "foreign": "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. L'application ne peut pas démarrer son service. Fermez l'autre programme et redémarrez SyncVault.",
     "unreachableTitle_one": "Le service n'atteint pas {{count}} dossier de vos sauvegardes",
     "unreachableTitle_other": "Le service n'atteint pas {{count}} dossiers de vos sauvegardes",
@@ -1466,7 +1462,6 @@
       "cancelled": "La confirmation de l'administrateur a été annulée. Le service continue sans changement.",
       "failed": "Le changement a échoué. Le service continue sans changement avec le compte système.",
       "grant-failed": "Au moins un dossier n'a pas pu être autorisé.",
-      "needs-installed-app": "Cette action nécessite la version installée de SyncVault. La version portable ne peut pas demander l'accord d'un administrateur – ouvrez pour cela l'application installée.",
       "grant-cancelled": "L'autorisation a été annulée. Le service n'a toujours pas accès aux dossiers sélectionnés.",
       "grant-refused": "Autorisation refusée : SyncVault n'autorise pas automatiquement au moins un des dossiers pour le service, par exemple parce que le chemin passe par un lien ou que d'autres utilisateurs peuvent remplacer le dossier. Réessayer ne servira à rien. Un administrateur voit la raison avec « syncvault service grant <dossier> » dans une console.",
       "grant-mapped-drive": "Au moins un dossier se trouve sur un lecteur connecté uniquement dans votre session. Le service ne le voit pas et une autorisation n'y change rien."

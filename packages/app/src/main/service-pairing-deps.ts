@@ -15,7 +15,6 @@ import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access
 import { verifiedServiceToken } from './service-identity.js';
 import { hardeningStatus, type HardeningStatus } from './service-hardening.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
-import { isPortableBuild } from './portable.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
 function system32(name: string): string {
@@ -168,10 +167,6 @@ export async function createPairingDeps(): Promise<PairingDeps> {
  * elevatedArgumentLine for the backslashes.
  */
 export async function runElevatedCli(args: readonly string[]): Promise<number> {
-  // Review 2026-11-12 #114: the portable build runs from a folder below
-  // %TEMP% that the user — and any program of the user — can write. Its
-  // syncvault.cmd / SyncVault.exe are never started with administrator rights.
-  if (isPortableBuild()) throw new ElevationUnavailableError();
   assertSafeElevatedArgs(args);
   const shim = path.join(path.dirname(process.execPath), 'syncvault.cmd');
   const argumentLine = elevatedArgumentLine(args);
@@ -242,14 +237,6 @@ export async function isMappedNetworkDrive(
     return /^(\\\\|\/\/)/.test(await resolve(`${drive}:\\`));
   } catch {
     return false;
-  }
-}
-
-/** No elevation from this build (portable): it needs the installed app. */
-export class ElevationUnavailableError extends Error {
-  constructor() {
-    super('administrator actions need the installed SyncVault');
-    this.name = 'ElevationUnavailableError';
   }
 }
 

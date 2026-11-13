@@ -31,8 +31,7 @@ type Problem =
   | 'grant-failed'
   | 'grant-cancelled'
   | 'grant-refused'
-  | 'grant-mapped-drive'
-  | 'needs-installed-app';
+  | 'grant-mapped-drive';
 
 /**
  * Folder states the elevated switch refuses whatever is granted (#79): the
@@ -45,8 +44,6 @@ const BLOCKING_STATES: ReadonlySet<FolderState> = new Set(['missing', 'network',
 /** A refused grant → what to say (#79; the same answers as the job builder's). */
 function grantProblem(error: string | undefined): Problem {
   switch (error) {
-    case 'needs-installed-app':
-      return 'needs-installed-app';
     case 'cancelled':
       return 'grant-cancelled';
     case 'refused':

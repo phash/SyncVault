@@ -25,5 +25,5 @@
 | CLI          | commander + chalk + cli-table3                         |
 | i18n         | react-i18next                                          |
 | Renderer bdl | Vite 8 + manualChunks + React.lazy                     |
-| Installer    | electron-builder 26 (NSIS + portable)                  |
+| Installer    | electron-builder 26 (NSIS, AppImage, deb)              |
 | Auto-Update  | electron-updater                                       |

@@ -5,7 +5,9 @@
 #
 # Build targets:
 #   - NSIS installer (full install/uninstall experience)
-#   - Portable (single EXE, no installation required)
+#   - No portable exe (review 2026-11-12 #12/#113/#114): it ran from a %TEMP%
+#     folder its wrapper deletes, which broke autostart, deep links, relaunch,
+#     auto-update and elevation. repo-tooling.spec.ts keeps it out.
 #
 # Run `npm run dist` from packages/app (or root) to build.
 # ============================================================================
@@ -107,14 +109,11 @@ files:
 icon: build/icon.ico
 
 # ============================================================================
-# Windows targets: NSIS installer + Portable
+# Windows target: NSIS installer
 # ============================================================================
 win:
   target:
     - target: nsis
-      arch:
-        - x64
-    - target: portable
       arch:
         - x64
   icon: build/icon.ico
@@ -177,12 +176,6 @@ nsis:
   installerSidebar: build/installerSidebar.bmp
   # Include custom NSIS script: DB backup on uninstall + opt-in data removal
   include: build/installer.nsh
-
-# ----------------------------------------------------------------------------
-# Portable configuration
-# ----------------------------------------------------------------------------
-portable:
-  artifactName: 'SyncVault-Portable-${version}.exe'
 
 # ============================================================================
 # Linux targets: AppImage (self-contained) + deb (Debian/Ubuntu)

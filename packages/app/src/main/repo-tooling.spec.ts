@@ -75,9 +75,52 @@ describe('dist scripts all run predist', () => {
     expect(predist).toContain('fetch-7zip.mjs');
     expect(predist).toContain('copy-workspace-deps.mjs');
 
-    for (const name of ['dist:nsis', 'dist:portable']) {
+    for (const name of ['dist:nsis']) {
       expect(all[`pre${name}`]).toContain('predist');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// No portable build (review 2026-11-12 #12/#113/#114, owner decision)
+// ---------------------------------------------------------------------------
+// The portable exe ran from a %TEMP% folder its wrapper deletes on exit:
+// autostart, the syncvault:// handler and relaunch pointed into it, a second
+// double-click deleted files from under the running instance, auto-update
+// ran the per-machine setup, and elevation started scripts from a
+// user-writable folder. The owner dropped the target instead of patching
+// each path; nothing may bring it back by accident.
+describe('no portable build (#12/#113/#114)', () => {
+  it('electron-builder.yml builds no portable target and has no portable block', () => {
+    const cfg = parseYaml(readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8')) as {
+      win?: { target?: Array<string | { target?: string }> };
+      portable?: unknown;
+    };
+    const targets = (cfg.win?.target ?? []).map((t) => (typeof t === 'string' ? t : t.target));
+    expect(targets).toContain('nsis');
+    expect(targets).not.toContain('portable');
+    expect(cfg.portable).toBeUndefined();
+  });
+
+  it('has no dist:portable script', () => {
+    const all = scripts();
+    expect(Object.keys(all).filter((k) => /portable/i.test(k))).toEqual([]);
+  });
+
+  it('leaves no portable detection in the main process', () => {
+    const mainDir = path.join(APP_DIR, 'src', 'main');
+    expect(existsSync(path.join(mainDir, 'portable.ts'))).toBe(false);
+    const offenders = readdirSync(mainDir)
+      .filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts'))
+      .filter((f) =>
+        /PORTABLE_EXECUTABLE|isPortableBuild/.test(readFileSync(path.join(mainDir, f), 'utf8')),
+      );
+    expect(offenders).toEqual([]);
+  });
+
+  it('the Windows build harness collects no portable artifact', () => {
+    const bat = readFileSync(path.join(REPO_ROOT, '.win-build', 'build.bat'), 'utf8');
+    expect(bat).not.toMatch(/portable/i);
   });
 });
 

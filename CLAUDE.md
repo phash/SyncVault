@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1341 keys per locale).
+i18n: German (default), English, Italian, French, Spanish (1336 keys per locale).
 
 ## Monorepo Structure
 
@@ -150,8 +150,8 @@ npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```
 
-Outputs `SyncVault Setup <version>.exe` + portable +
-`.AppImage` + `.deb`. Windows builds MUST run on Windows — cross-
+Outputs `SyncVault Setup <version>.exe` (+ `.blockmap`) + `.AppImage` +
+`.deb` — no portable exe (owner decision, review 2026-11-12 #12/#113/#114). Windows builds MUST run on Windows — cross-
 building from Linux ships ELF `.node` files and breaks at load. To
 build (and **sign**) a Windows installer from a Linux host without a
 Windows machine, use the `.win-build/` dockur harness (real Windows 11

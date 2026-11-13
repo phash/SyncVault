@@ -1,19 +1,15 @@
 import { app } from 'electron';
 import path from 'node:path';
-import { isPortableBuild } from './portable.js';
 
 const PROTOCOL = 'syncvault';
 
 /**
  * Register this executable for syncvault:// links.
  *
- * Review 2026-11-12 #126: never from the portable build — its executable
- * lives in a temp folder deleted on exit, so the registry would point at
- * nothing afterwards. And an existing registration of this very executable
+ * Review 2026-11-12 #126: an existing registration of this very executable
  * is not rewritten on every start.
  */
 export function setupDeepLinks(): void {
-  if (isPortableBuild()) return;
   if (process.defaultApp) {
     if (process.argv.length >= 2) {
       const scriptPath = process.argv[1];

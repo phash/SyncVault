@@ -1,15 +1,5 @@
 export interface UpdateStatusResult {
-  kind:
-    | 'idle'
-    | 'checking'
-    | 'not-available'
-    | 'available'
-    | 'downloading'
-    | 'ready'
-    | 'error'
-    | 'unsupported';
-  /** With kind 'unsupported': why (review 2026-11-12 #113). */
-  reason?: 'portable';
+  kind: 'idle' | 'checking' | 'not-available' | 'available' | 'downloading' | 'ready' | 'error';
   version?: string;
   releaseDate?: string;
   percent?: number;
@@ -36,19 +26,12 @@ export interface SyncVaultAPI {
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
     pair: () => Promise<{
       state: string;
-      error?: 'cancelled' | 'refused' | 'needs-installed-app' | 'failed';
+      error?: 'cancelled' | 'refused' | 'failed';
     }>;
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (folders: string[]) => Promise<{
       ok: boolean;
-      error?:
-        | 'invalid'
-        | 'cancelled'
-        | 'refused'
-        | 'failed'
-        | 'unsupported-name'
-        | 'needs-installed-app'
-        | 'mapped-drive';
+      error?: 'invalid' | 'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive';
     }>;
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: () => Promise<string[]>;
@@ -62,7 +45,7 @@ export interface SyncVaultAPI {
     }>;
     /** Switch the service to its virtual account (UAC). */
     harden: () => Promise<{
-      result: 'done' | 'not-ready' | 'cancelled' | 'needs-installed-app' | 'failed';
+      result: 'done' | 'not-ready' | 'cancelled' | 'failed';
     }>;
     /**
      * Resolves when the service start finished. `getAuthToken()` waits for the

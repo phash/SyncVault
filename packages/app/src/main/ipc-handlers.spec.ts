@@ -68,7 +68,6 @@ vi.mock('./service-pairing-deps.js', () => ({
   grantServiceAccess: vi.fn().mockResolvedValue(0),
   findUnreachableAfterConnect: vi.fn().mockResolvedValue([]),
   UnsafeElevatedArgumentError: class extends Error {},
-  ElevationUnavailableError: class extends Error {},
   isMappedNetworkDrive: vi.fn().mockResolvedValue(false),
 }));
 
@@ -420,27 +419,6 @@ describe('registerIpcHandlers', () => {
     } finally {
       vi.mocked(deps.isMappedNetworkDrive).mockResolvedValue(false);
     }
-  });
-
-  // Review 2026-11-12 #114: no UAC prompt from the portable build.
-  it('grant, harden and pair say the installed app is needed in the portable build', async () => {
-    const deps = await import('./service-pairing-deps.js');
-    const unavailable = new deps.ElevationUnavailableError();
-    vi.mocked(deps.grantServiceAccess).mockRejectedValueOnce(unavailable);
-    vi.mocked(deps.runElevatedCli).mockRejectedValueOnce(unavailable);
-    pairing.pairWithService.mockRejectedValueOnce(unavailable);
-    const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-    expect(await (await getHandler('service:grant'))(undefined, ['D:\\Daten'])).toEqual({
-      ok: false,
-      error: 'needs-installed-app',
-    });
-    expect(await (await getHandler('service:harden'))()).toEqual({
-      result: 'needs-installed-app',
-    });
-    expect(await (await getHandler('service:pair'))()).toMatchObject({
-      error: 'needs-installed-app',
-    });
   });
 
   it('service:grant refuses anything but absolute local folder paths', async () => {

@@ -26,8 +26,6 @@
     "dist": "electron-builder --config electron-builder.yml",
     "predist:nsis": "npm run predist",
     "dist:nsis": "electron-builder --config electron-builder.yml --win nsis",
-    "predist:portable": "npm run predist",
-    "dist:portable": "electron-builder --config electron-builder.yml --win portable",
     "setup-signing": "node scripts/setup-signing.mjs",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",

@@ -83,17 +83,6 @@ describe('ServicePairingNotice', () => {
     expect(alert).toHaveTextContent(/syncvault service pair/);
   });
 
-  // Review 2026-11-12 #114
-  it('says the portable build cannot ask for an administrator', async () => {
-    stubBridge(
-      'needs-pairing',
-      vi.fn().mockResolvedValue({ state: 'needs-pairing', error: 'needs-installed-app' }),
-    );
-    render(<ServicePairingNotice onPaired={reload} />);
-    await userEvent.click(await screen.findByRole('button', { name: /Mit Dienst verbinden/ }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/installierte SyncVault-Version/);
-  });
-
   it('says the installed service is down instead of silently using another database', async () => {
     stubBridge('unreachable');
     render(<ServicePairingNotice onPaired={reload} />);

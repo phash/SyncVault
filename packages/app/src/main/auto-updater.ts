@@ -12,7 +12,6 @@ import {
   markUpdateInstallStarted,
   setAutoInstallOnAppQuit,
 } from './update-state.js';
-import { isPortableBuild } from './portable.js';
 
 // Review 2026-11-12 #123: electron-main and the IPC handlers load this module
 // only when the updater is used; the quit path reads update-state.ts.
@@ -82,9 +81,7 @@ export type UpdateStatus =
       bytesPerSecond: number;
     }
   | { kind: 'ready'; version: string }
-  | { kind: 'error'; message: string; category: UpdateErrorCategory }
-  /** Review 2026-11-12 #113: this build does not update itself. */
-  | { kind: 'unsupported'; reason: 'portable' };
+  | { kind: 'error'; message: string; category: UpdateErrorCategory };
 
 /**
  * Classify an electron-updater error so the UI can show actionable guidance.
@@ -189,7 +186,6 @@ async function runCheck(): Promise<void> {
 }
 
 export async function triggerUpdateCheck(): Promise<void> {
-  if (_status.kind === 'unsupported') return;
   _status = { kind: 'checking' };
   await runCheck();
 }
@@ -340,7 +336,6 @@ export function awaitPreUpdateBackup(): Promise<void> {
 }
 
 export function triggerInstall(): void {
-  if (_status.kind === 'unsupported') return;
   // Set first: the quit that follows must not relaunch the app (a second
   // launch during the drain asks for that) under the running installer.
   markUpdateInstallStarted();
@@ -348,7 +343,6 @@ export function triggerInstall(): void {
 }
 
 export async function triggerUpdateDownload(): Promise<void> {
-  if (_status.kind === 'unsupported') return;
   await autoUpdater.downloadUpdate();
 }
 
@@ -363,17 +357,6 @@ export function setupAutoUpdater(
   // ensures electron-updater rejects unsigned installers — but does not replace
   // the user-consent layer.
   autoUpdater.autoDownload = false;
-  // Review 2026-11-12 #113: the portable build runs from a temp folder; its
-  // "update" was the per-machine NSIS setup, installed silently on quit next
-  // to the portable exe, which stayed old. It never checks or installs.
-  if (isPortableBuild()) {
-    autoUpdater.autoInstallOnAppQuit = false;
-    setAutoInstallOnAppQuit(false);
-    _status = { kind: 'unsupported', reason: 'portable' };
-    _window = mainWindow;
-    logger.info('Auto-update is off in the portable build');
-    return;
-  }
   autoUpdater.autoInstallOnAppQuit = true; // OK — user already consented when they clicked Download
   setAutoInstallOnAppQuit(true);
 

@@ -103,18 +103,6 @@ describe('UpdatePage', () => {
 
   // ── States from getStatus ─────────────────────────────────────────────────
 
-  // Review 2026-11-12 #113: the portable build does not update itself.
-  it('tells the portable build where the new version is, with no download button', async () => {
-    const mock = makeSyncvaultMock({ kind: 'unsupported', reason: 'portable' });
-    vi.stubGlobal('syncvault', mock);
-    render(<UpdatePage />, { wrapper: Wrapper });
-    expect(await screen.findByText('Portable Version')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Jetzt prüfen/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /herunterladen/i })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Download-Seite öffnen/i }));
-    expect(mock.shell.openExternal).toHaveBeenCalledWith(WEBSITE_DOWNLOAD_URL);
-  });
-
   it('should show up-to-date state when getStatus returns not-available', async () => {
     vi.stubGlobal('syncvault', makeSyncvaultMock({ kind: 'not-available' }));
     render(<UpdatePage />, { wrapper: Wrapper });

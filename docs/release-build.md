@@ -26,9 +26,10 @@ cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
   server: electron-updater diffs the installed version's blockmap against the
   new one and downloads only the changed blocks. Without both files every
   update downloads the full installer (review 2026-11-12 #116). `.win-build`
-  collects it into `share/out/`. The Linux AppImage embeds its blockmap; the
-  portable exe does not auto-update.
-- `packages/app/dist/installer/SyncVault-Portable-<version>.exe`
+  collects it into `share/out/`. The Linux AppImage embeds its blockmap.
+- No portable exe since review 2026-11-12 (#12/#113/#114): it ran from a
+  `%TEMP%` folder its wrapper deletes, which broke autostart, deep links,
+  relaunch, auto-update and elevation.
 
 **Linux:**
 

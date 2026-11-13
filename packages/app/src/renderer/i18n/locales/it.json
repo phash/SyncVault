@@ -840,10 +840,7 @@
     "trustCertificate": "Configura il certificato (guida)",
     "manualDownloadHint": "Problemi con l'aggiornamento automatico?",
     "availableBadge": "Aggiornamento {{version}} disponibile",
-    "backupFailedNotice": "Il backup della configurazione prima dell’aggiornamento non è riuscito: {{message}}. L’aggiornamento prosegue comunque: creare un backup manualmente in Impostazioni › Backup.",
-    "portableTitle": "Versione portatile",
-    "portableDesc": "La versione portatile non si aggiorna da sola. Scarica la nuova versione dalla pagina di download e sostituisci con essa il file precedente.",
-    "portableDownload": "Apri la pagina di download"
+    "backupFailedNotice": "Il backup della configurazione prima dell’aggiornamento non è riuscito: {{message}}. L’aggiornamento prosegue comunque: creare un backup manualmente in Impostazioni › Backup."
   },
   "pipeline": {
     "toolbar": "Barra degli strumenti pipeline",
@@ -1434,7 +1431,6 @@
     "cancelled": "L'autorizzazione è stata annullata. Senza la conferma di un amministratore l'app non può controllare il servizio.",
     "failed": "Connessione al servizio non riuscita. Verifica che il servizio sia in esecuzione e riprova.",
     "pairRefused": "Un amministratore ha confermato la connessione, ma nel servizio non è riuscita. Riprovare di solito non serve. Un amministratore vede il motivo eseguendo “syncvault service pair --user-sid <SID>” in una console di amministratore.",
-    "needsInstalledApp": "Questa azione richiede la versione installata di SyncVault. La versione portatile non può chiedere l'approvazione di un amministratore: apri l'app installata.",
     "foreign": "La porta 7432 è occupata da un altro programma o da un'altra istanza di SyncVault. L'app non può avviare il suo servizio. Chiudi l'altro programma e riavvia SyncVault.",
     "unreachableTitle_one": "Il servizio non raggiunge {{count}} cartella dei tuoi backup",
     "unreachableTitle_other": "Il servizio non raggiunge {{count}} cartelle dei tuoi backup",
@@ -1466,7 +1462,6 @@
       "cancelled": "La conferma dell'amministratore è stata annullata. Il servizio continua invariato.",
       "failed": "Il passaggio non è riuscito. Il servizio continua invariato con l'account di sistema.",
       "grant-failed": "Non è stato possibile autorizzare almeno una cartella.",
-      "needs-installed-app": "Questa azione richiede la versione installata di SyncVault. La versione portatile non può chiedere l'approvazione di un amministratore: apri l'app installata.",
       "grant-cancelled": "La concessione è stata annullata. Il servizio continua a non avere accesso alle cartelle selezionate.",
       "grant-refused": "Concessione rifiutata: SyncVault non concede automaticamente al servizio almeno una delle cartelle, ad esempio perché il percorso passa per un collegamento o altri utenti possono sostituire la cartella. Riprovare non serve. Un amministratore vede il motivo con “syncvault service grant <cartella>” in una console.",
       "grant-mapped-drive": "Almeno una cartella si trova su un'unità collegata solo nella propria sessione. Il servizio non la vede e una concessione non aiuta."

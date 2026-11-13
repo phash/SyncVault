@@ -34,13 +34,7 @@ export function ServicePairingNotice({
   const previousLink = useRef<ServiceLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<
-    | 'cancelled'
-    | 'refused'
-    | 'failed'
-    | 'unsupported-name'
-    | 'needs-installed-app'
-    | 'mapped-drive'
-    | null
+    'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive' | null
   >(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
   // Opt-in per folder, nothing preselected: the list comes from jobs any
@@ -160,8 +154,8 @@ export function ServicePairingNotice({
                 ? 'refused'
                 : result?.error === 'unsupported-name'
                   ? 'unsupported-name'
-                  : result?.error === 'needs-installed-app' || result?.error === 'mapped-drive'
-                    ? result.error
+                  : result?.error === 'mapped-drive'
+                    ? 'mapped-drive'
                     : 'failed',
           );
       } catch {
@@ -219,11 +213,9 @@ export function ServicePairingNotice({
                   ? 'servicePairing.grantRefused'
                   : problem === 'unsupported-name'
                     ? 'servicePairing.grantUnsupportedName'
-                    : problem === 'needs-installed-app'
-                      ? 'servicePairing.needsInstalledApp'
-                      : problem === 'mapped-drive'
-                        ? 'simpleJob.access.serviceCannotSeeDrive'
-                        : 'servicePairing.failed',
+                    : problem === 'mapped-drive'
+                      ? 'simpleJob.access.serviceCannotSeeDrive'
+                      : 'servicePairing.failed',
             )}
           </p>
         )}
@@ -251,11 +243,7 @@ export function ServicePairingNotice({
         return;
       }
       setProblem(
-        result?.error === 'cancelled' ||
-          result?.error === 'refused' ||
-          result?.error === 'needs-installed-app'
-          ? result.error
-          : 'failed',
+        result?.error === 'cancelled' || result?.error === 'refused' ? result.error : 'failed',
       );
     } catch {
       setProblem('failed');
@@ -282,9 +270,7 @@ export function ServicePairingNotice({
               ? 'servicePairing.cancelled'
               : problem === 'refused'
                 ? 'servicePairing.pairRefused'
-                : problem === 'needs-installed-app'
-                  ? 'servicePairing.needsInstalledApp'
-                  : 'servicePairing.failed',
+                : 'servicePairing.failed',
           )}
         </p>
       )}

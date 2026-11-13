@@ -150,38 +150,6 @@ describe('auto-updater', () => {
 
   // ── setupAutoUpdater ──────────────────────────────────────────────────────
 
-  // Review 2026-11-12 #113: the portable build downloaded the per-machine
-  // NSIS setup and ran it silently on quit — a second, unrequested install.
-  describe('portable build', () => {
-    const platform = process.platform;
-    beforeEach(() => {
-      Object.defineProperty(process, 'platform', { value: 'win32' });
-      process.env['PORTABLE_EXECUTABLE_FILE'] = 'C:\\Users\\u\\SyncVault-Portable.exe';
-    });
-    afterEach(() => {
-      Object.defineProperty(process, 'platform', { value: platform });
-      delete process.env['PORTABLE_EXECUTABLE_FILE'];
-    });
-
-    it('never checks, downloads or installs, and says why', async () => {
-      vi.useFakeTimers();
-      const updater = await import('./auto-updater.js');
-      updater.setupAutoUpdater(mockWindow as never, quietLogger());
-      expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(false);
-      expect(mockAutoUpdater.on).not.toHaveBeenCalled();
-      expect(updater.getUpdateStatus()).toEqual({ kind: 'unsupported', reason: 'portable' });
-      await vi.advanceTimersByTimeAsync(60_000);
-      await updater.triggerUpdateCheck();
-      await updater.triggerUpdateDownload();
-      updater.triggerInstall();
-      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
-      expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
-      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
-      expect(updater.isUpdateInstallInProgress()).toBe(false);
-      mockAutoUpdater.autoInstallOnAppQuit = true;
-    });
-  });
-
   // Review 2026-11-12 #150: a feed claiming 99.0.0 that points at a genuine,
   // signed OLD installer passed the signature check and rolled the machine
   // back to a release with known security holes.

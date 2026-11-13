@@ -103,10 +103,9 @@ npm run build        # compiles all packages to dist/
 ```bash
 cd packages/app
 npm run dist           # Auto-detects platform:
-                       #   • Windows → NSIS installer + portable EXE
+                       #   • Windows → NSIS installer
                        #   • Linux   → AppImage + .deb
 npm run dist:nsis      # NSIS installer only (Windows)
-npm run dist:portable  # portable EXE only (Windows)
 ```
 
 Output lands in `packages/app/dist/installer/`. See
@@ -313,7 +312,7 @@ for the full change history.
 
 **Distribution:**
 
-- NSIS installer + portable EXE via electron-builder (Windows)
+- NSIS installer via electron-builder (Windows)
 - AppImage + Debian package (Linux, beta)
 - SHA-256 checksums published with every release
 - Code signing support (configurable via `.env.signing.local`)
