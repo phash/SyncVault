@@ -2518,3 +2518,42 @@ describe('stale dist files', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// scripts/check-bundle-size.mjs — a budget that matches nothing is a failure
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #143: if the vendor chunk config stops applying (a
+// deprecated Vite/Rolldown option dropped), react/i18n/xyflow fold into other
+// chunks and the gate only printed a yellow MISSING.
+describe('scripts/check-bundle-size.mjs', () => {
+  const load = () => import('../../../../scripts/check-bundle-size.mjs');
+  const asset = (file: string, gzipBytes = 1024) => ({
+    file,
+    normalised: file,
+    rawBytes: gzipBytes * 3,
+    gzipBytes,
+  });
+
+  it('fails when a required chunk is missing', async () => {
+    const { evaluateBudgets, BUDGETS } = await load();
+    const assets = BUDGETS.map((b) => asset(b.sample)).filter((a) => a.file !== 'xyflow.js');
+    const { violations } = evaluateBudgets(assets, BUDGETS);
+    expect(violations.map((v) => `${v.budget.name}:${v.kind}`)).toEqual(['xyflow:missing']);
+  });
+
+  it('passes when every budget is matched and under its limit', async () => {
+    const { evaluateBudgets, BUDGETS } = await load();
+    const { violations } = evaluateBudgets(
+      BUDGETS.map((b) => asset(b.sample)),
+      BUDGETS,
+    );
+    expect(violations).toEqual([]);
+  });
+
+  it('builds the vendor chunks with Rolldown’s codeSplitting, not deprecated options', () => {
+    const vite = readFileSync(path.join(APP_DIR, 'vite.config.ts'), 'utf8');
+    expect(vite).toContain('rolldownOptions');
+    expect(vite).toContain('codeSplitting');
+    expect(vite).not.toMatch(/^\s*(rollupOptions|manualChunks)\s*[:(]/m);
+  });
+});

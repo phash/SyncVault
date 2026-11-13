@@ -21,12 +21,17 @@
 //
 // To bump a budget: edit BUDGETS below and add a note to the commit message.
 // Anyone removing a budget row must explain why.
+//
+// Every row is required: a budget that matches no asset is a violation, not
+// a yellow MISSING (review 2026-11-12 #143). When the vendor-chunk config in
+// vite.config.ts stops applying, react / i18n / xyflow fold into other chunks
+// and this is where it shows. `sample` is a filename the row must match.
 // ---------------------------------------------------------------------------
 
 import { readFileSync, statSync, readdirSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { join, dirname, basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, '..');
@@ -43,7 +48,7 @@ const ASSETS_DIR = join(REPO_ROOT, 'packages/app/dist/renderer/assets');
 // hash does not invalidate the mapping.
 // ---------------------------------------------------------------------------
 
-const BUDGETS = [
+export const BUDGETS = [
   // Main entry bundle — everything that loads on first paint
   // v0.8.0: 115 -> 116 — the SimpleJobBuilder page added ~0.83 KB gzip to the
   // main entry (115.83 KB). Eagerly bundled with the rest of the renderer;
@@ -84,7 +89,7 @@ const BUDGETS = [
   // every counted German text (_one/_other), the titlebar's maximized
   // state, one term each for Freigabe/Sicherung/Abgleichen, and the
   // locale-aware size formatter (1309 -> 1324 keys). 132.04 KB.
-  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 133 },
+  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 133 },
 
   // Lazy locale chunks — one per non-default language, loaded only when the
   // user actually selects that language. German is NOT here: it is bundled
@@ -107,31 +112,44 @@ const BUDGETS = [
   // 25 -> 27. 1309 keys: the same review's settings, undo, help and AI
   // assistant texts (relay without login, restore questions, service-mode
   // help). fr 26.31 KB, es 25.32, it 24.97, en 23.22.
-  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 27 },
-  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 27 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 27 },
-  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 27 },
+  { name: 'locale (en)', pattern: /^en\.js$/, sample: 'en.js', maxKbGzip: 27 },
+  { name: 'locale (it)', pattern: /^it\.js$/, sample: 'it.js', maxKbGzip: 27 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, sample: 'fr.js', maxKbGzip: 27 },
+  { name: 'locale (es)', pattern: /^es\.js$/, sample: 'es.js', maxKbGzip: 27 },
 
-  // React runtime — separate chunk via manualChunks
-  { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
+  // React runtime — separate chunk via codeSplitting (vite.config.ts)
+  { name: 'react runtime', pattern: /^react\.js$/, sample: 'react.js', maxKbGzip: 65 },
 
   // i18n runtime (i18next + react-i18next, no locale data — that's in index)
-  { name: 'i18n runtime', pattern: /^i18n\.js$/, maxKbGzip: 22 },
+  { name: 'i18n runtime', pattern: /^i18n\.js$/, sample: 'i18n.js', maxKbGzip: 22 },
 
   // Pipeline editor — lazy-loaded chunk
-  { name: 'pipeline editor', pattern: /^PipelineEditorPage\.js$/, maxKbGzip: 20 },
+  {
+    name: 'pipeline editor',
+    pattern: /^PipelineEditorPage\.js$/,
+    sample: 'PipelineEditorPage.js',
+    maxKbGzip: 20,
+  },
 
   // xyflow — react flow graph library, lazy-loaded with the pipeline editor
-  { name: 'xyflow', pattern: /^xyflow\.js$/, maxKbGzip: 80 },
+  { name: 'xyflow', pattern: /^xyflow\.js$/, sample: 'xyflow.js', maxKbGzip: 80 },
 
   // AI job chat panel — lazy-loaded premium feature
-  { name: 'AI chat panel', pattern: /^AiJobChatPanel\.js$/, maxKbGzip: 4 },
+  {
+    name: 'AI chat panel',
+    pattern: /^AiJobChatPanel\.js$/,
+    sample: 'AiJobChatPanel.js',
+    maxKbGzip: 4,
+  },
 
   // Main CSS bundle — all Tailwind + component styles
-  { name: 'main CSS', pattern: /^index\.css$/, maxKbGzip: 20 },
+  { name: 'main CSS', pattern: /^index\.css$/, sample: 'index.css', maxKbGzip: 20 },
 
   // Pipeline editor CSS — xyflow theme + pipeline-specific styles
-  { name: 'pipeline CSS', pattern: /^PipelineEditorPage\.css$/, maxKbGzip: 4 },
+  // The xyflow theme lands in the xyflow chunk's CSS; the old
+  // PipelineEditorPage.css row had matched nothing since the vendor split
+  // (review 2026-11-12 #143). 2.51 KB.
+  { name: 'pipeline CSS', pattern: /^xyflow\.css$/, sample: 'xyflow.css', maxKbGzip: 4 },
 ];
 
 // ---------------------------------------------------------------------------
@@ -177,96 +195,117 @@ function readAssetSizes() {
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
-
-const assets = readAssetSizes();
-
-if (assets.length === 0) {
-  console.error(`\x1b[31mERROR\x1b[0m No assets found in ${ASSETS_DIR}.`);
-  process.exit(2);
+/**
+ * Checks `assets` ({file, normalised, rawBytes, gzipBytes}) against `budgets`.
+ * Returns one row per budget (`hit` undefined when nothing matched), the
+ * assets no budget matched, and the violations: `over` or `missing`.
+ */
+export function evaluateBudgets(assets, budgets) {
+  const rows = [];
+  const violations = [];
+  const matched = new Set();
+  for (const budget of budgets) {
+    const hit = assets.find((a) => budget.pattern.test(a.normalised));
+    rows.push({ budget, hit });
+    if (!hit) {
+      violations.push({ budget, kind: 'missing' });
+      continue;
+    }
+    matched.add(hit.file);
+    const gzipKb = hit.gzipBytes / 1024;
+    if (gzipKb > budget.maxKbGzip) {
+      violations.push({
+        budget,
+        kind: 'over',
+        actual: hit,
+        overByKb: (gzipKb - budget.maxKbGzip).toFixed(2),
+      });
+    }
+  }
+  return { rows, violations, unmatched: assets.filter((a) => !matched.has(a.file)) };
 }
 
-console.log('');
-console.log('\x1b[1mSyncVault bundle-size report\x1b[0m');
-console.log(`  Assets dir: ${ASSETS_DIR}`);
-console.log(`  Total assets: ${assets.length}`);
-console.log('');
+function main() {
+  const assets = readAssetSizes();
 
-// Column headers
-console.log(
-  `  \x1b[2m${'Budget'.padEnd(24)} ${'File'.padEnd(32)} ${'raw KB'.padStart(10)} ${'gzip KB'.padStart(10)} ${'limit KB'.padStart(10)}  status\x1b[0m`,
-);
-console.log(`  \x1b[2m${'─'.repeat(100)}\x1b[0m`);
-
-const violations = [];
-const matched = new Set();
-
-for (const budget of BUDGETS) {
-  const hit = assets.find((a) => budget.pattern.test(a.normalised));
-  if (!hit) {
-    console.log(
-      `  ${budget.name.padEnd(24)} ${'(not found)'.padEnd(32)} ${'-'.padStart(10)} ${'-'.padStart(10)} ${String(budget.maxKbGzip).padStart(10)}  \x1b[33mMISSING\x1b[0m`,
-    );
-    continue;
+  if (assets.length === 0) {
+    console.error(`\x1b[31mERROR\x1b[0m No assets found in ${ASSETS_DIR}.`);
+    process.exit(2);
   }
-  matched.add(hit.file);
-  const gzipKb = hit.gzipBytes / 1024;
-  const over = gzipKb > budget.maxKbGzip;
-  const statusColor = over ? '\x1b[31m' : '\x1b[32m';
-  const statusText = over ? 'OVER BUDGET' : 'ok';
-  console.log(
-    `  ${budget.name.padEnd(24)} ${hit.file.padEnd(32)} ${kb(hit.rawBytes).padStart(10)} ${kb(hit.gzipBytes).padStart(10)} ${String(budget.maxKbGzip).padStart(10)}  ${statusColor}${statusText}\x1b[0m`,
-  );
-  if (over) {
-    violations.push({
-      budget,
-      actual: hit,
-      overByKb: (gzipKb - budget.maxKbGzip).toFixed(2),
-    });
-  }
-}
 
-// Unmatched assets — not an error but worth noting
-const unmatched = assets.filter((a) => !matched.has(a.file));
-if (unmatched.length > 0) {
   console.log('');
+  console.log('\x1b[1mSyncVault bundle-size report\x1b[0m');
+  console.log(`  Assets dir: ${ASSETS_DIR}`);
+  console.log(`  Total assets: ${assets.length}`);
+  console.log('');
+
   console.log(
-    `  \x1b[2m${'Unbudgeted asset'.padEnd(24)} ${'File'.padEnd(32)} ${'raw KB'.padStart(10)} ${'gzip KB'.padStart(10)}\x1b[0m`,
+    `  \x1b[2m${'Budget'.padEnd(24)} ${'File'.padEnd(32)} ${'raw KB'.padStart(10)} ${'gzip KB'.padStart(10)} ${'limit KB'.padStart(10)}  status\x1b[0m`,
   );
   console.log(`  \x1b[2m${'─'.repeat(100)}\x1b[0m`);
-  for (const u of unmatched) {
+
+  const { rows, violations, unmatched } = evaluateBudgets(assets, BUDGETS);
+  for (const { budget, hit } of rows) {
+    if (!hit) {
+      console.log(
+        `  ${budget.name.padEnd(24)} ${'(not found)'.padEnd(32)} ${'-'.padStart(10)} ${'-'.padStart(10)} ${String(budget.maxKbGzip).padStart(10)}  \x1b[31mMISSING\x1b[0m`,
+      );
+      continue;
+    }
+    const over = hit.gzipBytes / 1024 > budget.maxKbGzip;
+    const statusColor = over ? '\x1b[31m' : '\x1b[32m';
+    const statusText = over ? 'OVER BUDGET' : 'ok';
     console.log(
-      `  ${'(unbudgeted)'.padEnd(24)} ${u.file.padEnd(32)} ${kb(u.rawBytes).padStart(10)} ${kb(u.gzipBytes).padStart(10)}`,
+      `  ${budget.name.padEnd(24)} ${hit.file.padEnd(32)} ${kb(hit.rawBytes).padStart(10)} ${kb(hit.gzipBytes).padStart(10)} ${String(budget.maxKbGzip).padStart(10)}  ${statusColor}${statusText}\x1b[0m`,
     );
   }
-  console.log(
-    `  \x1b[2mConsider adding a budget row for each of the above if they should be guarded.\x1b[0m`,
-  );
-}
 
-// Total payload
-const totalRaw = assets.reduce((s, a) => s + a.rawBytes, 0);
-const totalGzip = assets.reduce((s, a) => s + a.gzipBytes, 0);
-console.log('');
-console.log(`  Total: \x1b[1m${kb(totalRaw)} KB raw / ${kb(totalGzip)} KB gzip\x1b[0m`);
-console.log('');
-
-// Exit status
-if (violations.length > 0) {
-  console.error(`\x1b[31m${violations.length} bundle-size budget violation(s):\x1b[0m`);
-  for (const v of violations) {
-    console.error(
-      `  • ${v.budget.name} (${v.actual.file}): ${kb(v.actual.gzipBytes)} KB gzip > ${v.budget.maxKbGzip} KB budget (+${v.overByKb} KB)`,
+  if (unmatched.length > 0) {
+    console.log('');
+    console.log(
+      `  \x1b[2m${'Unbudgeted asset'.padEnd(24)} ${'File'.padEnd(32)} ${'raw KB'.padStart(10)} ${'gzip KB'.padStart(10)}\x1b[0m`,
+    );
+    console.log(`  \x1b[2m${'─'.repeat(100)}\x1b[0m`);
+    for (const u of unmatched) {
+      console.log(
+        `  ${'(unbudgeted)'.padEnd(24)} ${u.file.padEnd(32)} ${kb(u.rawBytes).padStart(10)} ${kb(u.gzipBytes).padStart(10)}`,
+      );
+    }
+    console.log(
+      `  \x1b[2mConsider adding a budget row for each of the above if they should be guarded.\x1b[0m`,
     );
   }
-  console.error('');
-  console.error('  Either trim the change that caused the regression or bump the budget in');
-  console.error('  scripts/check-bundle-size.mjs with a justification in the commit message.');
-  console.error('');
-  process.exit(1);
+
+  const totalRaw = assets.reduce((sum, a) => sum + a.rawBytes, 0);
+  const totalGzip = assets.reduce((sum, a) => sum + a.gzipBytes, 0);
+  console.log('');
+  console.log(`  Total: \x1b[1m${kb(totalRaw)} KB raw / ${kb(totalGzip)} KB gzip\x1b[0m`);
+  console.log('');
+
+  if (violations.length > 0) {
+    console.error(`\x1b[31m${violations.length} bundle-size budget violation(s):\x1b[0m`);
+    for (const v of violations) {
+      if (v.kind === 'missing') {
+        console.error(
+          `  • ${v.budget.name}: no asset matches ${v.budget.pattern} — check the codeSplitting groups in packages/app/vite.config.ts`,
+        );
+      } else {
+        console.error(
+          `  • ${v.budget.name} (${v.actual.file}): ${kb(v.actual.gzipBytes)} KB gzip > ${v.budget.maxKbGzip} KB budget (+${v.overByKb} KB)`,
+        );
+      }
+    }
+    console.error('');
+    console.error('  Either trim the change that caused the regression or bump the budget in');
+    console.error('  scripts/check-bundle-size.mjs with a justification in the commit message.');
+    console.error('');
+    process.exit(1);
+  }
+
+  console.log('\x1b[32mAll bundle-size budgets passed.\x1b[0m');
+  process.exit(0);
 }
 
-console.log('\x1b[32mAll bundle-size budgets passed.\x1b[0m');
-process.exit(0);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
