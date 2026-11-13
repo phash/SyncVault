@@ -5,6 +5,11 @@ import { LogLevel } from '@syncvault/core';
 import type { LogEntry } from '@syncvault/core';
 import { RunLogModal, RUN_LOG_PAGE_SIZE } from './RunLogModal.js';
 import { formatCount } from '../utils/format.js';
+import {
+  createFakeWebSocket,
+  FakeWebSocketProvider,
+  type FakeWebSocket,
+} from '../test-utils/fake-web-socket.js';
 
 // Mock useServiceApi. The REAL hook returns a STABLE (useMemo) reference, so
 // the modal's fetch effect (deps: [runId, api]) runs once per run. The mock
@@ -550,5 +555,172 @@ describe('RunLogModal — problems first (#59)', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByText('info-0')).toBeNull();
     expect(box).toBeChecked();
+  });
+});
+
+// Review 2026-11-12 #129: a warning or error row is named in words, not by
+// colour alone; a failed "load more" says so.
+describe('RunLogModal — levels in words, a failed "load more" (#129)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function row(id: number, level: LogLevel): LogEntry {
+    return {
+      id,
+      runId: 'run-1',
+      level,
+      message: `${level}-${id}`,
+      filePath: null,
+      timestamp: 1709380392000 + id,
+    };
+  }
+
+  it('marks warning and error rows with a glyph and a word', async () => {
+    mockFetchRunDetails.mockResolvedValue({
+      id: 'run-1',
+      status: 'error',
+      total: 3,
+      logs: [row(1, LogLevel.Info), row(2, LogLevel.Warn), row(3, LogLevel.Error)],
+    });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
+    const info = (await screen.findByText('info-1')).closest('li');
+    const warn = screen.getByText('warn-2').closest('li');
+    const error = screen.getByText('error-3').closest('li');
+    expect(warn).toHaveTextContent('jobs.warning');
+    expect(warn).toHaveTextContent('⚠');
+    expect(error).toHaveTextContent('jobs.error');
+    expect(error).toHaveTextContent('✗');
+    expect(info).not.toHaveTextContent('jobs.warning');
+    expect(info).not.toHaveTextContent('jobs.error');
+  });
+
+  it('a failed "load more" shows an alert and can be retried', async () => {
+    const page = (start: number) =>
+      Array.from({ length: RUN_LOG_PAGE_SIZE }, (_u, i) => row(start + i, LogLevel.Info));
+    mockFetchRunDetails
+      .mockResolvedValueOnce({ id: 'run-1', status: 'success', total: 400, logs: page(0) })
+      .mockRejectedValueOnce(new Error('429'))
+      .mockResolvedValueOnce({ id: 'run-1', status: 'success', total: 400, logs: page(200) });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
+    const more = await screen.findByRole('button', { name: 'Weitere Einträge laden' });
+    await userEvent.click(more);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Log konnte nicht geladen werden');
+    const again = screen.getByRole('button', { name: 'Weitere Einträge laden' });
+    expect(again).toBeEnabled();
+    await userEvent.click(again);
+    expect(await screen.findByText('info-399')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+// Review 2026-11-12 #87: a log opened on a running run follows the run's end.
+describe('RunLogModal — a running run (#87)', () => {
+  let socket: FakeWebSocket;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    socket = createFakeWebSocket();
+  });
+
+  function rows(start: number, count: number, level = LogLevel.Info): LogEntry[] {
+    return Array.from({ length: count }, (_u, i) => ({
+      id: start + i,
+      runId: 'run-1',
+      level,
+      message: `${level}-${start + i}`,
+      filePath: null,
+      timestamp: 1709380392000 + start + i,
+    }));
+  }
+
+  function renderModal(): void {
+    render(
+      <FakeWebSocketProvider socket={socket}>
+        <RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />
+      </FakeWebSocketProvider>,
+    );
+  }
+
+  it('updates status, count and filter when the run ends', async () => {
+    mockFetchRunDetails
+      .mockResolvedValueOnce({ id: 'run-1', status: 'running', total: 5, logs: rows(0, 5) })
+      .mockResolvedValue({
+        id: 'run-1',
+        status: 'error',
+        total: 8,
+        problemCount: 2,
+        logs: [...rows(0, 6), ...rows(6, 2, LogLevel.Error)],
+      });
+    renderModal();
+    await screen.findByText('info-4');
+    expect(document.querySelector('.sv-modal__subtitle')).toHaveTextContent('jobs.running');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    socket.emit({ type: 'job:error', payload: { runId: 'run-1', jobId: 'job-1' } });
+    expect(await screen.findByText('error-7')).toBeInTheDocument();
+    expect(mockFetchRunDetails).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('.sv-modal__subtitle')).toHaveTextContent('jobs.error');
+    expect(screen.getByTestId('run-log-count')).toHaveTextContent('runLog.showing(8|8)');
+    expect(screen.getByRole('checkbox', { name: /runLog.onlyProblems/ })).toBeInTheDocument();
+  });
+
+  it('an event for another run does not reload', async () => {
+    mockFetchRunDetails.mockResolvedValue({
+      id: 'run-1',
+      status: 'running',
+      total: 5,
+      logs: rows(0, 5),
+    });
+    renderModal();
+    await screen.findByText('info-4');
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'run-other', jobId: 'job-2', status: 'success' },
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(mockFetchRunDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it('rows loaded with "load more" survive the refresh', async () => {
+    mockFetchRunDetails
+      .mockResolvedValueOnce({
+        id: 'run-1',
+        status: 'running',
+        total: 300,
+        logs: rows(0, RUN_LOG_PAGE_SIZE),
+      })
+      .mockResolvedValueOnce({ id: 'run-1', status: 'running', total: 300, logs: rows(200, 100) })
+      .mockResolvedValue({
+        id: 'run-1',
+        status: 'success',
+        total: 310,
+        logs: rows(0, RUN_LOG_PAGE_SIZE),
+      });
+    renderModal();
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Einträge laden' }));
+    await screen.findByText('info-299');
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'run-1', jobId: 'job-1', status: 'success' },
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.sv-modal__subtitle')).toHaveTextContent('jobs.success'),
+    );
+    expect(screen.getByText('info-299')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Weitere Einträge laden' })).toBeInTheDocument();
+  });
+
+  it('a finished run never reloads on events', async () => {
+    mockFetchRunDetails.mockResolvedValue({
+      id: 'run-1',
+      status: 'success',
+      total: 5,
+      logs: rows(0, 5),
+    });
+    renderModal();
+    await screen.findByText('info-4');
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'run-1', jobId: 'job-1', status: 'success' },
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(mockFetchRunDetails).toHaveBeenCalledTimes(1);
   });
 });

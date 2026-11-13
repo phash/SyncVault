@@ -8,6 +8,8 @@ import { useDialogFocus } from './ui/useDialogFocus.js';
 import { stepLogCodeKey } from './step-log-codes.js';
 import { runLogLineText } from '../utils/run-log-line.js';
 import { formatCount } from '../utils/format.js';
+import { useEventRefresh } from '../hooks/useEventRefresh.js';
+import type { ServiceEvent } from '../hooks/useWebSocket.js';
 
 // Review 2026-11-12 #95: the host locale like every other date in the app
 // (utils/format.ts), not a pinned de-DE. Built once — construction is the cost.
@@ -21,6 +23,14 @@ const RUN_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
   timeStyle: 'short',
 });
+
+/** Review 2026-11-12 #87: the events that end a run (one each per kind of run). */
+const RUN_END_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
+  'job:finished',
+  'job:error',
+  'job:paused',
+  'workflow:finished',
+]);
 
 /** Review 2026-11-12 #59: the rows "Nur Warnungen und Fehler" keeps. */
 const PROBLEM_LEVELS: readonly LogLevel[] = [LogLevel.Warn, LogLevel.Error];
@@ -72,6 +82,8 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
   const [switching, setSwitching] = useState(false);
   /** #59: only the warnings and errors (a long run's problems sat at its end). */
   const [onlyProblems, setOnlyProblems] = useState(false);
+  /** #129: the last "load more" failed — said in words, the button retries. */
+  const [loadMoreError, setLoadMoreError] = useState(false);
 
   const fetchIdRef = useRef(0);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -161,6 +173,7 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
       setLogs([]);
       setHasMore(false);
       setError(false);
+      setLoadMoreError(false);
       loadFirstPage(next, false);
     },
     [loadFirstPage],
@@ -169,6 +182,7 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
   const handleLoadMore = useCallback(() => {
     const fetchId = fetchIdRef.current;
     setLoadingMore(true);
+    setLoadMoreError(false);
     const offset = logs.length;
     api
       .fetchRunDetails(runId, pageOptions(offset, onlyProblems))
@@ -184,9 +198,62 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
         setLoadingMore(false);
       })
       .catch(() => {
-        if (fetchId === fetchIdRef.current) setLoadingMore(false);
+        if (fetchId !== fetchIdRef.current) return;
+        setLoadingMore(false);
+        setLoadMoreError(true);
       });
   }, [api, runId, logs.length, onlyProblems, run?.total]);
+
+  /**
+   * Review 2026-11-12 #87: a log opened on a running run was a snapshot — it
+   * kept "Läuft" and "50 von 50" after the run ended with errors. When this
+   * run ends, the first page (and the run's status, total and problem count)
+   * is fetched again. Rows the user already loaded with "load more" stay;
+   * only the figures are updated then. Its own fetch id: it must not drop an
+   * in-flight "load more", and a filter switch meanwhile drops it.
+   */
+  const refreshFetchIdRef = useRef(0);
+  const refreshAfterEnd = async (): Promise<boolean> => {
+    const filterFetchId = fetchIdRef.current;
+    const refreshId = ++refreshFetchIdRef.current;
+    const keepRows = logs.length > RUN_LOG_PAGE_SIZE || loadingMore;
+    try {
+      const data = await api.fetchRunDetails(runId, pageOptions(0, onlyProblems));
+      if (refreshId !== refreshFetchIdRef.current || filterFetchId !== fetchIdRef.current) {
+        return true;
+      }
+      setRun({
+        id: data.id,
+        startedAt: data.startedAt,
+        status: data.status,
+        total: data.total,
+        problemCount: data.problemCount,
+      });
+      if (keepRows) {
+        setHasMore(data.total !== undefined ? logs.length < data.total : true);
+      } else {
+        setLogs(data.logs);
+        setHasMore(
+          data.total !== undefined
+            ? data.logs.length < data.total
+            : data.logs.length === RUN_LOG_PAGE_SIZE,
+        );
+      }
+      setError(false);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  useEventRefresh(
+    refreshAfterEnd,
+    (event) =>
+      run?.status === RunStatus.Running &&
+      RUN_END_EVENTS.has(event.type) &&
+      'payload' in event &&
+      'runId' in event.payload &&
+      event.payload.runId === runId,
+  );
 
   const handleBackdropClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -214,6 +281,24 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
               {LOG_TIME_FORMAT.format(new Date(entry.timestamp))}
             </span>
             <span className="sv-run-log__message">
+              {/* #129: a problem row says what it is — glyph and word, never
+                  colour alone; the word is for screen readers. */}
+              {entry.level === LogLevel.Warn && (
+                <>
+                  <span className="sv-run-log__level" aria-hidden="true">
+                    {'\u26A0 '}
+                  </span>
+                  <span className="sv-sr-only">{t('jobs.warning')}: </span>
+                </>
+              )}
+              {entry.level === LogLevel.Error && (
+                <>
+                  <span className="sv-run-log__level" aria-hidden="true">
+                    {'\u2717 '}
+                  </span>
+                  <span className="sv-sr-only">{t('jobs.error')}: </span>
+                </>
+              )}
               {localized === null ? entry.message : <span title={entry.message}>{localized}</span>}
               {/* #53: the sentence the live log shows, now also here. */}
               {explainKey !== null && (
@@ -323,6 +408,11 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
                 >
                   {loadingMore ? t('runLog.loading') : t('runLog.loadMore')}
                 </button>
+              )}
+              {loadMoreError && (
+                <p role="alert" className="sv-run-log__empty">
+                  {t('runLog.error')}
+                </p>
               )}
             </>
           )}
