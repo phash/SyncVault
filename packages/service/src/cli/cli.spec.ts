@@ -2693,13 +2693,13 @@ describe('CLI', () => {
     beforeEach(async () => {
       tmp = mkdtempSync(join(tmpdir(), 'sv-cli-restore-'));
       snapshot = join(tmp, 'snapshot.db');
-      const { default: Database } = await import('better-sqlite3');
-      const db = new Database(snapshot);
-      db.exec(
-        'CREATE TABLE schema_version (version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES (7);' +
-          'CREATE TABLE jobs (id TEXT PRIMARY KEY);' +
-          "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); INSERT INTO settings VALUES ('theme','dark');",
-      );
+      // A real SyncVault snapshot: the restore rebuilds the DB from its own
+      // schema and migrates the snapshot first, so a hand-made minimal
+      // schema is refused (security follow-up to #45/#97).
+      const { createDatabase } = await import('@syncvault/core');
+      const db = createDatabase(snapshot);
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('theme', 'dark');
+      db.pragma('journal_mode = DELETE');
       db.close();
       mockFetch.mockRejectedValue(new TypeError('fetch failed')); // nothing running
     });
