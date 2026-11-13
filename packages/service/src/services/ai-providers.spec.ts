@@ -54,7 +54,7 @@ describe('custom provider through the pinned dispatcher (#39)', () => {
       'fetch',
       vi.fn(() => Promise.reject(new TypeError('global fetch got an undici@8 dispatcher'))),
     );
-    const dispatcher = createPinnedDispatcher({
+    const dispatcher = await createPinnedDispatcher({
       url: new URL(`http://127.0.0.1:${port}`),
       addresses: [{ address: '127.0.0.1', family: 4 }],
     });
@@ -76,7 +76,9 @@ describe('custom provider through the pinned dispatcher (#39)', () => {
 
   it('ai-providers imports fetch from undici next to its Dispatcher', () => {
     const src = readFileSync(new URL('./ai-providers.ts', import.meta.url), 'utf8');
-    expect(src).toMatch(/import\s*\{[^}]*\bfetch as undiciFetch\b[^}]*\}\s*from 'undici'/);
+    // #16: loaded on demand — still undici's own fetch, never the global one.
+    expect(src).toMatch(/\{\s*fetch:\s*undiciFetch\s*\}\s*=\s*await import\('undici'\)/);
+    expect(src).toMatch(/undiciFetch\(url, \{ \.\.\.init, dispatcher \}\)/);
   });
 });
 

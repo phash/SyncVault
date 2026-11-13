@@ -10,7 +10,6 @@
 //   custom      — Any OpenAI-compatible endpoint
 // ---------------------------------------------------------------------------
 
-import { fetch as undiciFetch } from 'undici';
 import type { Dispatcher } from 'undici';
 import { assertFetchOk } from './fetch-guard.js';
 
@@ -178,7 +177,14 @@ export async function openAiCompatibleChat(
   // packaged app (Electron's Node 24, undici 7 inside) drives a dispatcher
   // with legacy handlers that undici 8 refuses — every custom-provider call
   // failed there, while the dev host (Node 26) never showed it.
-  const res = dispatcher ? await undiciFetch(url, { ...init, dispatcher }) : await fetch(url, init);
+  // Review 2026-11-12 #16: undici is loaded only for such a call.
+  let res: Response;
+  if (dispatcher) {
+    const { fetch: undiciFetch } = await import('undici');
+    res = await undiciFetch(url, { ...init, dispatcher });
+  } else {
+    res = await fetch(url, init);
+  }
 
   await assertFetchOk(res, {
     readBody: true,

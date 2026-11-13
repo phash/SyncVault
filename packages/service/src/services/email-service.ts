@@ -2,7 +2,6 @@
 // SyncVault — Email Notification Service
 // ---------------------------------------------------------------------------
 
-import nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
 import os from 'node:os';
@@ -419,8 +418,12 @@ export class EmailService {
    * man in the middle stripping the STARTTLS capability) that does not offer
    * the upgrade received the password in cleartext (SEC-12).
    */
-  private createTransport(config: EmailConfig): Transporter<SMTPTransport.SentMessageInfo> {
+  private async createTransport(
+    config: EmailConfig,
+  ): Promise<Transporter<SMTPTransport.SentMessageInfo>> {
     const secure = config.smtp_secure ?? config.smtp_port === 465;
+    // Review 2026-11-12 #16: loaded when a mail is sent, not at every start.
+    const { default: nodemailer } = await import('nodemailer');
 
     return nodemailer.createTransport({
       host: config.smtp_host,
@@ -451,7 +454,7 @@ export class EmailService {
     }
 
     const ctx = this.mailContext(data.host);
-    const transport = this.createTransport(config);
+    const transport = await this.createTransport(config);
     const subjectValues = {
       host: ctx.host,
       noun: ctx.text.kinds[data.kind ?? 'job'].noun,
@@ -485,7 +488,7 @@ export class EmailService {
     }
 
     const ctx = this.mailContext(data.host);
-    const transport = this.createTransport(config);
+    const transport = await this.createTransport(config);
 
     try {
       await transport.sendMail({
@@ -515,7 +518,7 @@ export class EmailService {
     }
 
     const ctx = this.mailContext();
-    const transport = this.createTransport(config);
+    const transport = await this.createTransport(config);
 
     try {
       await transport.sendMail({

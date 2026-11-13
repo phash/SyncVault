@@ -786,7 +786,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (backend === 'custom' && cfg.customUrl) {
         try {
           const safe = await assertSafeExternalUrl(cfg.customUrl);
-          customDispatcher = createPinnedDispatcher(safe);
+          customDispatcher = await createPinnedDispatcher(safe);
         } catch (err) {
           return reply.status(400).send(urlRefusal(err, 'Invalid custom URL'));
         }
@@ -839,7 +839,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (provider === 'custom' && baseUrl) {
         try {
           const safe = await assertSafeExternalUrl(baseUrl);
-          customDispatcher = createPinnedDispatcher(safe);
+          customDispatcher = await createPinnedDispatcher(safe);
         } catch (err) {
           return reply.status(400).send(urlRefusal(err, 'Invalid URL'));
         }
