@@ -122,7 +122,7 @@
       "tooLarge": "La copia de seguridad es demasiado grande para este formato de archivo comprimido. Elige 7z o incluye menos carpetas en esta copia.",
       "configIncomplete": "A esta copia de seguridad le falta la carpeta de destino o el patrón de nombre. Abre la tarea, rellena ambos y guarda de nuevo.",
       "partialLeftBehind": "No se pudo eliminar una carpeta de copia de seguridad incompleta y sigue en la carpeta de destino. NO es una copia de seguridad válida: elimínala a mano.",
-      "pathNotAllowed": "SyncVault no tiene acceso a esta carpeta. Puede autorizarla en Configuración › Carpetas y acceso.",
+      "pathNotAllowed": "SyncVault no tiene acceso a esta carpeta. Puedes autorizarla en Configuración › Carpetas y acceso.",
       "pathChanged": "La carpeta de destino cambió mientras se preparaba: no se escribió nada. Comprueba si la ruta apunta a un enlace y vuelve a iniciar la ejecución.",
       "multiSourceBackupOnly": "Varias carpetas solo son posibles en una copia de seguridad. Quita las carpetas adicionales o elige «hacer copia de seguridad».",
       "copyFailed": "Algunos archivos no se pudieron copiar (ver la línea anterior). Comprueba el espacio libre y los permisos de escritura en el destino y vuelve a ejecutar.",
@@ -684,7 +684,7 @@
     },
     "error": {
       "rootUnreachable": "Una unidad de este trabajo no responde. Comprueba que la unidad de red esté conectada y el dispositivo encendido, y vuelve a intentarlo.",
-      "pathNotAllowed": "SyncVault no puede usar una carpeta de este trabajo. Puede autorizarla en Configuración › Carpetas y acceso.",
+      "pathNotAllowed": "SyncVault no puede usar una carpeta de este trabajo. Puedes autorizarla en Configuración › Carpetas y acceso.",
       "scanFailed": "No se pudo leer una carpeta de este trabajo. Comprueba que el origen exista y que SyncVault pueda acceder a él.",
       "timeout": "La vista previa tardó demasiado y se detuvo. Con carpetas muy grandes o una unidad de red lenta también puedes iniciar el trabajo directamente.",
       "jobNotFound": "Este trabajo ya no existe. Vuelve a la lista de trabajos.",
@@ -1206,7 +1206,7 @@
         "caption": "Panel — resumen de trabajos y actividad"
       },
       "jobs": {
-        "p1": "La página Trabajos muestra cada trabajo como una tarjeta. Puede buscar, filtrar por activo/desactivado y ordenar. Un clic en el nombre despliega los detalles y el registro en vivo.",
+        "p1": "La página Trabajos muestra cada trabajo como una tarjeta. Puedes buscar, filtrar por activo/desactivado y ordenar. Un clic en el nombre despliega los detalles y el registro en vivo.",
         "p2": "Acciones por trabajo: Iniciar, Detener/Pausar durante la ejecución, Vista previa (muestra de antemano qué copiaría o eliminaría una ejecución), Editar y Eliminar.",
         "alt": "Página Trabajos con tarjetas e indicadores de estado",
         "caption": "Trabajos — gestionar e iniciar"
@@ -1237,7 +1237,7 @@
       },
       "logs": {
         "p1": "El historial muestra cada ejecución con su estado, hora de inicio y fin y número de archivos. Un clic en una fila muestra los detalles; el icono de la derecha, el registro completo.",
-        "p2": "Puede filtrar por trabajo, estado y fecha y exportar la vista como CSV.",
+        "p2": "Puedes filtrar por trabajo, estado y fecha y exportar la vista como CSV.",
         "alt": "Historial con ejecuciones e indicadores de estado",
         "caption": "Historial — cada ejecución registrada"
       },
@@ -1262,7 +1262,7 @@
       },
       "ai": {
         "p1": "El asistente de IA crea trabajos a partir de una descripción en lenguaje natural. Funciona en local con Ollama o con el proveedor en la nube que elija.",
-        "p2": "Configúrelo en Configuración › Asistente de IA y ábralo desde la página Trabajos. Ejemplo: «Haz cada noche a las 2 una copia de mi carpeta Documentos en D:\\Backup». La propuesta se muestra antes de guardar.",
+        "p2": "Configúralo en Configuración › Asistente de IA y ábrelo desde la página Trabajos. Ejemplo: «Haz cada noche a las 2 una copia de mi carpeta Documentos en D:\\Backup». La propuesta se muestra antes de guardar.",
         "alt": "Asistente de IA con una conversación y un trabajo propuesto",
         "caption": "Asistente de IA — crear trabajos en lenguaje natural"
       },
@@ -1296,7 +1296,7 @@
   "ai": {
     "title": "Asistente de trabajos con IA",
     "welcome": "¡Hola! Respondo preguntas sobre SyncVault y te ayudo a diseñar trabajos de copia de seguridad. Describe qué quieres proteger — el trabajo lo guardas tú mismo en el editor.",
-    "you": "Usted",
+    "you": "Tú",
     "bot": "IA",
     "inputPlaceholder": "p. ej. Haz una copia de seguridad de mi carpeta Documentos en D:\\Backup a diario…",
     "inputLabel": "Escribe un mensaje",

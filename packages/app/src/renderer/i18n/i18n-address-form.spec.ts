@@ -66,12 +66,44 @@ function offenders(table: unknown, form: RegExp): string[] {
 
 /** Infinitive used as an instruction: at the start of a sentence or after "quindi"/"e". */
 const IT_INFINITIVE_IMPERATIVE =
-  /(^|[.:!?—–]\s*|\(\s*)(Verificare|Aprire|Creare|Inserire|Fornire|Scegliere|Rimuovere|Chiudere|Controllare|Selezionare|Riprovare(?! non| di solito)|Attendere|Installare|Correggere|Indicare|Collegare|Avviare|Riavviare|Usare|Utilizzare|Impostare|Aggiungere|Concedere)\b|\b(quindi|poi|e) (avviare|riavviare|riprovare)\b/;
+  /(^|[.:!?—–]\s*|\(\s*)(Verificare|Aprire|Creare|Inserire|Fornire|Scegliere|Rimuovere|Chiudere|Controllare|Selezionare|Riprovare(?! non| di solito)|Attendere|Installare|Correggere|Indicare|Collegare|Avviare|Riavviare|Usare|Utilizzare|Impostare|Aggiungere|Concedere|Fare clic|Stabilire|Salvare|Copiare|Cambiare|Spostare)\b|\b(quindi|poi|e) (avviare|riavviare|riprovare)\b|[:–]\s*(creare|cambiare|copiare|correggere|spostare|salvare|stabilire|fare clic)\b|\bse si desidera\b/;
 
 const ES_USTED =
-  /\b(Compruebe|Seleccione|Introduzca|Elija|Elimine|Corrija|Revise|Espere|Inténtelo|vuelva|Cree|Abra|Inicie|Haga|Autorícela|Cámbiele|muévalo|cierre|Cierre|Conecte|Instale|Indique|Use|Utilice|Añada|Asegúrese|Configure|Reinicie|Pruebe|Escriba|Guarde|Introduce su|Pulse|Haga clic|Controle|instale|cree|corrija|cambie (?:la|a)|Corríjala|se entera)\b|\b(su|sus) (primer|primera|archivos|clave|entrada|equipo|datos|carpetas?|copias?|trabajos?|cuenta|contraseña|bandeja|navegador|sesión|ajustes|dispositivo|fotos)\b|\busted\b/;
+  /\b(Compruebe|Seleccione|Introduzca|Elija|Elimine|Corrija|Revise|Espere|Inténtelo|vuelva|Cree|Abra|Inicie|Haga|Autorícela|Cámbiele|muévalo|cierre|Cierre|Conecte|Instale|Indique|Use|Utilice|Añada|Asegúrese|Configure|Reinicie|Pruebe|Escriba|Guarde|Introduce su|Pulse|Haga clic|Controle|instale|cree|corrija|cambie (?:la|a)|Corríjala|se entera)\b|\b(su|sus) (primer|primera|archivos|clave|entrada|equipo|datos|carpetas?|copias?|trabajos?|cuenta|contraseña|bandeja|navegador|sesión|ajustes|dispositivo|fotos)\b|\b[Uu]sted\b|\b(Puede|Configúrelo|ábralo|Ábralo)\b|\bsi desea\b/;
 
 describe('Italian and Spanish address form', () => {
+  // Review 2026-11-12 #141: the guard missed these, so the fix of #175 left
+  // them in the impersonal infinitive / "usted".
+  const leaf = (table: unknown, key: string): string =>
+    values(table).find(([k]) => k === key)?.[1] ?? '';
+
+  it.each([
+    'help.body.createJob.s1',
+    'help.body.createJob.s4',
+    'help.body.createJob.s5',
+    'undo.confirmReversedByJob',
+    'undo.restoreSuccessInDest',
+    'serviceHardening.blocked',
+    'update.backupFailedNotice',
+  ])('Italian %s says "tu"', (key) => {
+    const text = leaf(itLocale, key);
+    expect(text).not.toBe('');
+    expect(IT_INFINITIVE_IMPERATIVE.test(text)).toBe(false);
+  });
+
+  it.each([
+    'simpleJob.error.pathNotAllowed',
+    'compareView.error.pathNotAllowed',
+    'help.body.jobs.p1',
+    'help.body.logs.p2',
+    'help.body.ai.p2',
+    'ai.you',
+  ])('Spanish %s says "tú"', (key) => {
+    const text = leaf(es, key);
+    expect(text).not.toBe('');
+    expect(ES_USTED.test(text)).toBe(false);
+  });
+
   it('Italian says "tu", not the impersonal infinitive', () => {
     expect(offenders(itLocale, IT_INFINITIVE_IMPERATIVE)).toEqual([]);
   });

@@ -745,8 +745,8 @@
     "confirmSingleOverwriteMessage": "Il file attuale {{name}} ({{path}}) viene sostituito dalla versione precedente. La versione attuale non potrà poi essere ripristinata.",
     "confirmReplace": "Sostituisci",
     "confirmSingleTitle": "Ripristinare il file?",
-    "confirmReversedByJob": "Il file torna nella cartella di destinazione del lavoro “{{job}}” ({{path}}). La prossima esecuzione di quel lavoro lo eliminerà o sostituirà di nuovo – se si desidera conservarlo, copiarlo poi altrove, ad es. nella cartella di origine.",
-    "restoreSuccessInDest": "Ripristinato: {{path}}. La prossima esecuzione del lavoro lo annullerà – copiare il file altrove, ad es. nella cartella di origine, se si desidera conservarlo.",
+    "confirmReversedByJob": "Il file torna nella cartella di destinazione del lavoro “{{job}}” ({{path}}). La prossima esecuzione di quel lavoro lo eliminerà o sostituirà di nuovo – se vuoi conservarlo, copialo poi altrove, ad es. nella cartella di origine.",
+    "restoreSuccessInDest": "Ripristinato: {{path}}. La prossima esecuzione del lavoro lo annullerà – copia il file altrove, ad es. nella cartella di origine, se vuoi conservarlo.",
     "confirmBatchReversed_one": "{{count}} file finisce nella destinazione di un lavoro la cui prossima esecuzione lo eliminerà o sostituirà di nuovo.",
     "confirmBatchReversed_other": "{{count}} file finiscono nella destinazione di un lavoro la cui prossima esecuzione li eliminerà o sostituirà di nuovo.",
     "confirmBatchReversed_many": "{{count}} file finiscono nella destinazione di un lavoro la cui prossima esecuzione li eliminerà o sostituirà di nuovo.",
@@ -876,7 +876,7 @@
     "autoCheck": "Cerca aggiornamenti automaticamente",
     "autoCheckHint": "SyncVault cerca una nuova versione circa ogni 6 ore. Senza accesso a Internet puoi disattivarlo e controllare qui manualmente.",
     "availableBadge": "Aggiornamento {{version}} disponibile",
-    "backupFailedNotice": "Il backup della configurazione prima dell’aggiornamento non è riuscito: {{message}}. L’aggiornamento prosegue comunque: creare un backup manualmente in Impostazioni › Backup."
+    "backupFailedNotice": "Il backup della configurazione prima dell’aggiornamento non è riuscito: {{message}}. L’aggiornamento prosegue comunque: crea un backup manualmente in Impostazioni › Backup."
   },
   "pipeline": {
     "toolbar": "Barra degli strumenti pipeline",
@@ -1213,11 +1213,11 @@
       },
       "createJob": {
         "intro": "Per creare un nuovo job:",
-        "s1": "Fare clic su “Nuovo job” nella pagina Job.",
+        "s1": "Fai clic su “Nuovo job” nella pagina Job.",
         "s2": "Inserisci un nome e scegli le cartelle da proteggere.",
         "s3": "Scegli cosa deve succedere (es. Backup o Sincronizzazione) e la destinazione.",
-        "s4": "Stabilire quando eseguire il job: alle modifiche, secondo una pianificazione o solo manualmente.",
-        "s5": "Salvare. Una nota sotto ogni campo cartella indica subito se SyncVault può usare la cartella.",
+        "s4": "Stabilisci quando eseguire il job: alle modifiche, secondo una pianificazione o solo manualmente.",
+        "s5": "Salva. Una nota sotto ogni campo cartella indica subito se SyncVault può usare la cartella.",
         "figEmpty": {
           "alt": "Editor avanzato con area vuota",
           "caption": "Editor avanzato — area vuota"
@@ -1495,7 +1495,7 @@
       "grant-mapped-drive": "Almeno una cartella si trova su un'unità collegata solo nella propria sessione. Il servizio non la vede e una concessione non aiuta."
     },
     "done": "Fatto: il servizio ora usa l'account di servizio limitato e accede solo alle cartelle autorizzate.",
-    "blocked": "Da risolvere prima: creare le cartelle mancanti o correggere il lavoro. Percorsi di rete e unità collegate solo nella propria sessione impediscono il passaggio – cambiare il lavoro su una cartella locale. Solo allora il servizio può essere protetto."
+    "blocked": "Da risolvere prima: crea le cartelle mancanti o correggi il lavoro. Percorsi di rete e unità collegate solo nella tua sessione impediscono il passaggio – sposta il lavoro su una cartella locale. Solo allora il servizio può essere protetto."
   },
   "errorBoundary": {
     "appTitle": "L'interfaccia ha riscontrato un errore",
