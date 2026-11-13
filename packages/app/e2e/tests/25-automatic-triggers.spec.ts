@@ -22,6 +22,7 @@ import {
   launchRealApp,
   cleanupRealSync,
   createBackupWorkflowViaApi,
+  createJobViaApi,
   waitForTerminalRuns,
   listRunsForJobViaApi,
   collectRelativePaths,
@@ -144,6 +145,54 @@ test.describe('Real sync — a Sicherung with the system-start trigger runs when
       expect(names).toEqual(['befund.pdf', 'kartei.txt']);
     } finally {
       await secondLaunch.app.close();
+    }
+  });
+});
+
+// Review 2026-11-12 #33: a job's watcher ignored only staging trees. A write
+// into `.git` or to a file the job excludes started a full run that copied
+// nothing. Now only a change the job would sync starts a run — and that run
+// really copies it.
+test.describe('Real sync — a job on change ignores what it does not sync', () => {
+  test.setTimeout(120_000);
+
+  let dirs: RealSyncDirs;
+
+  test.beforeAll(() => {
+    dirs = makeRealSyncDirs('sv-watch-ignore');
+    writeFileRel(dirs.sourceDir, 'kartei.txt', 'Kartei');
+    mkdirSync(path.join(dirs.sourceDir, '.git'), { recursive: true });
+  });
+
+  test.afterAll(async () => {
+    await cleanupRealSync(dirs);
+  });
+
+  test('no run for .git or an excluded file; one run for a real change', async () => {
+    const { app, page } = await launchRealApp(dirs.userDataDir);
+    try {
+      const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
+        name: 'Automatisch mit Ausschluss',
+        filters: { exclude: ['*.tmp'] },
+        triggers: [
+          { type: 'file-watcher', debounceMs: 500 },
+          { type: 'file-added', debounceMs: 500 },
+        ],
+      });
+      await wait(2_000);
+
+      writeFileRel(dirs.sourceDir, '.git/index', 'git');
+      writeFileRel(dirs.sourceDir, 'notiz.tmp', 'Zwischenstand');
+      await wait(4_000);
+      expect(await listRunsForJobViaApi(page, jobId)).toEqual([]);
+      expect(collectRelativePaths(dirs.destDir)).toEqual([]);
+
+      writeFileRel(dirs.sourceDir, 'befund.pdf', 'neuer Befund');
+      const runs = await waitForTerminalRuns(page, jobId, { timeoutMs: 30_000 });
+      expect(runs.map((r) => r.status)).toEqual(['success']);
+      expect(collectRelativePaths(dirs.destDir).sort()).toEqual(['befund.pdf', 'kartei.txt']);
+    } finally {
+      await app.close();
     }
   });
 });
