@@ -720,7 +720,7 @@ export function DashboardPage(): React.JSX.Element {
               </>
             ) : undefined
           }
-          onClick={lastRun ? () => openLogForRun(lastRun.id) : undefined}
+          onClick={lastRun ? (): void => openLogForRun(lastRun.id) : undefined}
           iconColor="green"
           icon={
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
