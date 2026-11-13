@@ -593,7 +593,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.undoDir = options.undoDir;
     this.serviceMode = options.serviceMode === true;
     this.scheduler = new JobScheduler();
-    this.scanner = new FileScanner();
+    // Review 2026-11-12 #102: the scanner's one summary line per scan goes
+    // to the app's file log (looked up per call: the file logger is set up
+    // after the engine is built), not to the console.
+    this.scanner = new FileScanner({
+      info: (msg, meta) => getFileLogger().info(msg, meta),
+      warn: (msg, meta) => getFileLogger().warn(msg, meta),
+      error: (msg, meta) => getFileLogger().error(msg, meta),
+    });
     this.diffCalc = new DiffCalculator();
     this.runningJobs = new Map();
     this.workflowCronTasks = new Map();

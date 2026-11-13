@@ -209,7 +209,32 @@ export class FileScanner {
     // The last word: whatever the walk did with an abort, a tree is only
     // ever handed out complete.
     options.signal?.throwIfAborted();
+    this.logSummary(rootPath, result);
     return result;
+  }
+
+  /**
+   * Review 2026-11-12 #102: ONE line per scan for what was skipped, not one
+   * per entry. A source with 20 000 junctions or access-denied files wrote
+   * 20 000 lines on every scan of both trees, which in service mode pushed
+   * the start/stop lines out of the rotated winsw logs. Each entry is still
+   * on the tree (`scanErrors`, `skippedLinks`), goes to `onError`, and is
+   * named in the run log (STABILITY-C1: nothing is swallowed).
+   */
+  private logSummary(rootPath: string, result: ScannedFileTree): void {
+    const links = result.skippedLinks.length;
+    const errors = result.scanErrors.length;
+    if (links === 0 && errors === 0) return;
+    const firstError = result.scanErrors[0];
+    const meta = {
+      root: rootPath,
+      links,
+      errors,
+      first: firstError?.path ?? result.skippedLinks[0],
+      ...(firstError ? { firstKind: firstError.kind, firstError: firstError.message } : {}),
+    };
+    if (errors > 0) this.logger.warn('Scan finished with entries it could not read', meta);
+    else this.logger.info('Scan finished; links and junctions were not followed', meta);
   }
 
   // ---------------------------------------------------------------------------
@@ -235,15 +260,10 @@ export class FileScanner {
       // An error while the scan is being cancelled is the cancel (#47).
       options.signal?.throwIfAborted();
       // STABILITY-C1: permission denied or other read error. Must NOT be
-      // silently swallowed. Route through the structured logger and surface
-      // to the optional per-scan error callback so the caller can bubble
-      // the error to the runs table.
+      // silently swallowed: recorded on the tree, surfaced to the optional
+      // per-scan error callback so the caller can bubble it to the runs
+      // table, and counted in the scan's log summary (#102).
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn('Skipping directory — cannot read', {
-        path: dir,
-        kind: 'readdir',
-        error: message,
-      });
       this.recordError(result, rootPath, { path: dir, kind: 'readdir', message }, options);
       return;
     }
@@ -328,11 +348,6 @@ export class FileScanner {
     } catch (err) {
       options.signal?.throwIfAborted();
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn('Skipping entry — cannot lstat', {
-        path: fullPath,
-        kind: 'stat',
-        error: message,
-      });
       this.recordError(result, rootPath, { path: fullPath, kind: 'stat', message }, options);
       return;
     }
@@ -349,11 +364,9 @@ export class FileScanner {
       const relativePath = relative(rootPath, fullPath).split('\\').join('/');
       result.skippedLinks.push(relativePath);
       result.unscannedPaths.push(relativePath);
-      this.logger.info('Not following link', { path: fullPath });
       return;
     }
     const message = 'not a regular file, folder or link (FIFO, socket or device) — not copied';
-    this.logger.warn('Skipping entry — unsupported type', { path: fullPath, kind: 'unsupported' });
     this.recordError(result, rootPath, { path: fullPath, kind: 'unsupported', message }, options);
   }
 
@@ -385,13 +398,9 @@ export class FileScanner {
       options.signal?.throwIfAborted();
       // STABILITY-C1: file exists in readdir() but we can't stat it —
       // likely permission-denied or the file was removed between the
-      // readdir and the stat. Log structured and surface to the callback.
+      // readdir and the stat. Recorded, surfaced to the callback and
+      // counted in the scan's log summary (#102).
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn('Skipping file — cannot stat', {
-        path: filePath,
-        kind: 'stat',
-        error: message,
-      });
       this.recordError(result, rootPath, { path: filePath, kind: 'stat', message }, options);
       return;
     }
@@ -421,13 +430,8 @@ export class FileScanner {
         signal?.throwIfAborted();
         // STABILITY-C1: hash computation failed. The file IS still added
         // to the result map (without a hash) — this is a degraded-mode
-        // behaviour for backup-verification, not a skip. Log + surface.
+        // behaviour for backup-verification, not a skip. Recorded + surfaced.
         const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn('Hash computation failed — file added without hash', {
-          path: filePath,
-          kind: 'hash',
-          error: message,
-        });
         // A hash failure does not hide the file (it is in the tree), so it
         // is an error to report but NOT an unscanned path.
         const error: ScanError = { path: filePath, relativePath: relPath, kind: 'hash', message };
