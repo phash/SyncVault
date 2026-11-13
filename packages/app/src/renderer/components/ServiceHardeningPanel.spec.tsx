@@ -124,7 +124,10 @@ describe('ServiceHardeningPanel — what a failed switch left behind (#58)', () 
     render(<ServiceHardeningPanel />);
     await userEvent.click(await screen.findByRole('button', { name: /jetzt härten/i }));
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(/syncvault service reconfigure/);
+    // Review of fix run 4: reconfigure is no diagnosis — it switches again.
+    // A read-only look at the account comes first, and the retry says so.
+    expect(alert).toHaveTextContent(/sc\.exe qc syncvault\.exe/);
+    expect(alert).toHaveTextContent(/syncvault service reconfigure.*wiederholt/);
     expect(alert).not.toHaveTextContent(/unverändert/);
   });
 
