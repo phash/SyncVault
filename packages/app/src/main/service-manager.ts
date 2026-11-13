@@ -46,6 +46,8 @@ export class ServiceManager {
    */
   private generation = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** True after disconnect() until the next explicit connectWebSocket(). */
+  private stopped = false;
   private mainWindow: BrowserWindow | null = null;
   // FUNC-S-58/59: a consumer for the forwarded job events. Wired to the tray
   // in electron-main so the tray icon + "Status" line actually update during
@@ -172,7 +174,20 @@ export class ServiceManager {
     }
   }
 
+  /**
+   * Review 2026-11-12 #93: the service just became ready. A socket waiting
+   * out a token backoff (up to 5 s) connects now. An existing socket —
+   * connecting or open — is left alone: replacing it would report a lost
+   * connection. Nothing happens after disconnect() (quit, restore).
+   */
+  reconnectNow(): void {
+    if (this.stopped || this.ws !== null) return;
+    this.tokenRetries = 0;
+    this.connectWebSocket();
+  }
+
   connectWebSocket(): void {
+    this.stopped = false;
     this.clearReconnectTimer();
     const gen = ++this.generation;
     if (this.ws) {
@@ -446,6 +461,7 @@ export class ServiceManager {
   }
 
   disconnect(): void {
+    this.stopped = true;
     this.generation++;
     this.clearReconnectTimer();
     if (this.ws) {

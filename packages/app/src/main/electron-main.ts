@@ -501,6 +501,9 @@ onServiceLinkStateChange((state) => {
  */
 function onServiceStartSettled(result: StartResult): void {
   serviceStartFailed = !result.success;
+  // Review 2026-11-12 #93: the main-process socket may sit in a token
+  // backoff of several seconds; the tray and the failed-run seed need it now.
+  if (result.success) serviceManager.reconnectNow();
   refreshTray();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('service:ready', result);

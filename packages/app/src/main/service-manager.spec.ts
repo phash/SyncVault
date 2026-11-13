@@ -345,6 +345,47 @@ describe('ServiceManager', () => {
       idle.disconnect();
     });
 
+    // Review 2026-11-12 #93: the embedded service became ready while the
+    // socket sat in a token backoff — connect now, not seconds later.
+    it('reconnectNow connects at once from a token backoff', async () => {
+      let ready = false;
+      const provider = vi.fn(() => (ready ? 'tok' : null));
+      const waiting = new ServiceManager('http://127.0.0.1:7432', provider);
+      WsSpy.mockClear();
+      waiting.connectWebSocket();
+      await vi.advanceTimersByTimeAsync(6_400);
+      expect(WsSpy).not.toHaveBeenCalled();
+      // The next backoff attempt is due at about 11.3 s.
+      ready = true;
+      waiting.reconnectNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+      expect(WsSpy).toHaveBeenCalledWith('ws://127.0.0.1:7432/ws?token=tok');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+      waiting.disconnect();
+    });
+
+    it('reconnectNow leaves an existing socket alone', () => {
+      const lost = vi.fn();
+      tokenManager.setDisconnectListener(lost);
+      tokenManager.connectWebSocket();
+      mockWs.emit('open');
+      WsSpy.mockClear();
+      tokenManager.reconnectNow();
+      expect(WsSpy).not.toHaveBeenCalled();
+      expect(mockWs.close).not.toHaveBeenCalled();
+      expect(lost).not.toHaveBeenCalled();
+    });
+
+    it('reconnectNow does nothing after disconnect (quit)', async () => {
+      tokenManager.disconnect();
+      WsSpy.mockClear();
+      tokenManager.reconnectNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(WsSpy).not.toHaveBeenCalled();
+    });
+
     it('schedules reconnect after close', async () => {
       tokenManager.connectWebSocket();
       expect(WsSpy).toHaveBeenCalledTimes(1);
