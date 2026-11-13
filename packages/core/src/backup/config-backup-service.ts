@@ -19,7 +19,7 @@ import { pipeline } from 'node:stream/promises';
 import Database from 'better-sqlite3';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ConfigBackupError, ConfigRestoreRefusedError } from '../models/errors.js';
-import { LATEST_SCHEMA_VERSION } from '../db/database.js';
+import { LATEST_SCHEMA_VERSION, createDatabase } from '../db/database.js';
 
 const DB_FILE_NAME = 'syncvault.db';
 const SIDECARS = ['-wal', '-shm'] as const;
@@ -107,6 +107,56 @@ function assertRestorable(probe: Database.Database): void {
   const version = row?.ver ?? null;
   if (version === null) throw new ConfigRestoreRefusedError('not-a-syncvault-db');
   if (version > LATEST_SCHEMA_VERSION) throw new ConfigRestoreRefusedError('schema-too-new');
+}
+
+/** A trigger or view as `sqlite_master` lists it. */
+interface SchemaObject {
+  type: string;
+  name: string;
+  sql: string | null;
+}
+
+function triggersAndViews(db: Database.Database): SchemaObject[] {
+  return db
+    .prepare(`SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'view')`)
+    .all() as SchemaObject[];
+}
+
+let ownTriggersAndViews: ReadonlySet<string> | undefined;
+
+/**
+ * The triggers and views SyncVault's own migrations create, read from a
+ * freshly migrated in-memory database — never a hand-written list that drifts
+ * from the schema. Today there are none. Keyed by type, name and exact SQL.
+ */
+function ownSchemaObjects(): ReadonlySet<string> {
+  if (ownTriggersAndViews === undefined) {
+    const fresh = createDatabase(':memory:');
+    try {
+      ownTriggersAndViews = new Set(triggersAndViews(fresh).map(schemaKey));
+    } finally {
+      fresh.close();
+    }
+  }
+  return ownTriggersAndViews;
+}
+
+function schemaKey(o: SchemaObject): string {
+  return `${o.type}\u0000${o.name}\u0000${o.sql ?? ''}`;
+}
+
+/**
+ * Security follow-up to #45: a crafted snapshot can carry its own trigger
+ * (`BEFORE DELETE ON settings … RAISE(IGNORE)` keeps the token through the
+ * scrub; an `AFTER INSERT ON jobs` one plants a known token later) or view.
+ * SyncVault writes neither beyond what its migrations create, so any other
+ * one means the file is not a SyncVault database as SyncVault writes it.
+ */
+function assertNoForeignSchemaObjects(db: Database.Database): void {
+  const own = ownSchemaObjects();
+  if (triggersAndViews(db).some((o) => !own.has(schemaKey(o)))) {
+    throw new ConfigRestoreRefusedError('not-a-syncvault-db');
+  }
 }
 
 /**
@@ -307,8 +357,9 @@ export class ConfigBackupService {
    * Every check runs before anything is moved (#97): a refused source leaves
    * the live DB as it was. The snapshot is written through SQLite's backup
    * API into a temp file beside `dbPath` — so a `-wal` beside the source is
-   * included — the service token and paired clients are removed from it
-   * (#45), the current DB (+ -wal/-shm) is renamed aside, and the temp file is
+   * included — a copy holding a trigger or view SyncVault does not create is
+   * refused, the service token and paired clients are removed from it (#45)
+   * and proved gone, the current DB (+ -wal/-shm) is renamed aside, and the temp file is
    * renamed into place.
    */
   static async restoreBackup(opts: {
@@ -350,10 +401,20 @@ export class ConfigBackupService {
       try {
         // One self-contained file: no -wal beside the temp to be left behind.
         copy.pragma('journal_mode = DELETE');
+        // Checked on the private copy that is scrubbed and moved into place,
+        // so nothing can change between the check and the DELETE.
+        assertNoForeignSchemaObjects(copy);
         const del = copy.prepare('DELETE FROM settings WHERE key = ?');
+        const left = copy.prepare('SELECT COUNT(*) AS n FROM settings WHERE key = ?');
         copy.transaction(() => {
           for (const key of RESTORE_RESET_SETTINGS) del.run(key);
         })();
+        // Whatever the snapshot holds, a reset key that survived the scrub
+        // must never go live.
+        for (const key of RESTORE_RESET_SETTINGS) {
+          const row = left.get(key) as { n: number } | undefined;
+          if ((row?.n ?? 0) !== 0) throw new ConfigRestoreRefusedError('not-a-syncvault-db');
+        }
       } finally {
         copy.close();
       }

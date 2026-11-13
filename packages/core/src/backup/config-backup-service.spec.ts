@@ -20,7 +20,7 @@ import {
   sha256File,
 } from './config-backup-service.js';
 import { ConfigRestoreRefusedError } from '../models/errors.js';
-import { LATEST_SCHEMA_VERSION } from '../db/database.js';
+import { LATEST_SCHEMA_VERSION, createDatabase } from '../db/database.js';
 
 // Review 2026-11-12 #193: hashing read the whole database into memory (and
 // failed for good past 2 GiB with ERR_FS_FILE_TOO_LARGE).
@@ -465,6 +465,61 @@ describe('ConfigBackupService.restoreBackup', () => {
     expect(job.name).toBe('Documents');
     // The snapshot itself is left as it was.
     expect(readSetting(snap, 'auth_token')).toBe('OLD-TOKEN');
+  });
+
+  // Security follow-up to #45: a crafted snapshot carried its own
+  // `BEFORE DELETE ON settings … RAISE(IGNORE)` trigger, so the scrub deleted
+  // nothing, the old token stayed live and the trigger moved into the live DB.
+  it.each([
+    [
+      'a BEFORE DELETE trigger that ignores the scrub',
+      `CREATE TRIGGER keep_token BEFORE DELETE ON settings BEGIN SELECT RAISE(IGNORE); END`,
+    ],
+    [
+      'a trigger on another table',
+      `CREATE TRIGGER plant AFTER INSERT ON jobs BEGIN INSERT OR REPLACE INTO settings (key, value) VALUES ('auth_token', 'KNOWN'); END`,
+    ],
+    ['a view', `CREATE VIEW v_settings AS SELECT * FROM settings`],
+  ])('refuses a snapshot with %s; the live DB stays as it was', async (_label, ddl) => {
+    const snap = join(tempDir, 'crafted.db');
+    seedDb(snap, 'CRAFTED');
+    const d = new Database(snap);
+    d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('auth_token', 'OLD-TOKEN');
+    d.exec(ddl);
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+    const before = readFileSync(dbPath);
+
+    const err = await refusal(snap, dbPath);
+
+    expect(err.reason).toBe('not-a-syncvault-db');
+    expect(readFileSync(dbPath).equals(before)).toBe(true);
+    expect(readSetting(dbPath, 'auth_token')).toBeUndefined();
+    const live = new Database(dbPath, { readonly: true });
+    const objects = live
+      .prepare(`SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')`)
+      .all();
+    live.close();
+    expect(objects).toEqual([]);
+    expect(leftovers()).toEqual([]);
+  });
+
+  it('restores a real SyncVault database (every object its migrations create is accepted)', async () => {
+    const snap = join(tempDir, 'real.db');
+    const real = createDatabase(snap);
+    real.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('theme', 'REAL');
+    real.pragma('wal_checkpoint(TRUNCATE)');
+    real.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+
+    await ConfigBackupService.restoreBackup({
+      source: snap,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+    expect(readSetting(dbPath, 'theme')).toBe('REAL');
   });
 
   it('restores from a backup folder, moving the current DB aside', async () => {
