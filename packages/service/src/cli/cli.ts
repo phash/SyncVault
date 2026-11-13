@@ -1679,7 +1679,7 @@ async function reconfigureService(
       chalk.red(
         `Refusing: ${dataDir} is owned by ${owner ?? 'an unreadable owner'}, not by SYSTEM or ` +
           'Administrators. Delete it if it is not yours, or take ownership first ' +
-          `(icacls "${dataDir}" /setowner *S-1-5-32-544 /T).`,
+          `(icacls "${dataDir}" /setowner *S-1-5-32-544 /T /C /L).`,
       ),
     );
     process.exit(EXIT_ERROR);

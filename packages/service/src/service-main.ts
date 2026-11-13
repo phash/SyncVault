@@ -86,7 +86,7 @@ export class UntrustedDataDirError extends SyncVaultError {
         'backup tool may do quietly. Fix it by taking ownership of the directory (on Windows: ' +
         // By SID: icacls resolves `Administrators` through the language pack
         // (`Administratoren` on a German Windows) and the command would fail.
-        `icacls "${dir}" /setowner *S-1-5-32-544 /T), by deleting it if it is not yours, or ` +
+        `icacls "${dir}" /setowner *S-1-5-32-544 /T /C /L), by deleting it if it is not yours, or ` +
         'by pointing SYNCVAULT_DATA_DIR somewhere you control. Set SYNCVAULT_TRUST_DATA_DIR=1 ' +
         'only if you are certain the directory and the database in it are yours.',
       'DATA_DIR_UNTRUSTED',

@@ -459,7 +459,9 @@ describe('CLI', () => {
       function fakeWindowsTools(
         scm: string | (() => string),
         opts: {
-          account?: string;
+          account?: string | (() => string);
+          /** Owner SID of every Get-Acl target (default Administrators). */
+          owner?: string;
           onSc?: (args: string[]) => void;
           onNet?: (args: string[]) => void;
         } = {},
@@ -488,10 +490,13 @@ describe('CLI', () => {
             return '';
           }
           if (list.some((a) => a.includes('Get-Acl'))) {
-            return 'OWNER S-1-5-32-544\r\nPROTECTED True\r\n';
+            return `OWNER ${opts.owner ?? 'S-1-5-32-544'}\r\nPROTECTED True\r\n`;
           }
-          if (list.some((a) => a.includes('.StartName')))
-            return `${opts.account ?? 'LocalSystem'}\r\n`;
+          if (list.some((a) => a.includes('.StartName'))) {
+            const account =
+              typeof opts.account === 'function' ? opts.account() : (opts.account ?? 'LocalSystem');
+            return `${account}\r\n`;
+          }
           return `${typeof scm === 'function' ? scm() : state}\r\n`;
         };
       }
@@ -856,6 +861,21 @@ describe('CLI', () => {
         expect(mockExit).toHaveBeenCalledWith(1);
         expect(consoleErrors.join('\n')).toMatch(/not the one the installed service uses/);
         expect(execCalls().some((c) => c.args.includes('obj='))).toBe(false);
+      });
+
+      // Review 2026-11-12 #189: the remedy for a user-owned data dir is pasted
+      // into an elevated prompt — its recursive walk must not follow links.
+      it('reconfigure prints an ownership remedy that does not follow junctions', async () => {
+        const dataDir = await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Running', { owner: 'S-1-5-21-1-2-3-1001' }),
+        );
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        const text = consoleErrors.join('\n');
+        expect(text).toContain(`icacls "${dataDir}" /setowner *S-1-5-32-544 /T /C /L`);
       });
 
       // F2: the registration names <data>\logs\winsw as winsw's logpath; on

@@ -390,7 +390,10 @@ describe('UntrustedDataDirError message (read back from a real winsw log)', () =
     expect(msg).not.toContain('<dir>');
     // F11: by SID — `Administrators` is `Administratoren` on a German Windows,
     // and icacls resolves names through the language pack.
-    expect(msg).toContain(`icacls "${DIR}" /setowner *S-1-5-32-544 /T`);
+    // Review 2026-11-12 #189: a recursive walk an administrator pastes into an
+    // elevated prompt must not follow junctions a standard user planted.
+    expect(msg).toContain(`icacls "${DIR}" /setowner *S-1-5-32-544 /T /C /L`);
+    if (msg.includes('/T')) expect(msg).toContain('/L');
   });
 
   it('is pure ASCII — winsw logs are read in the console codepage', () => {
