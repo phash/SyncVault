@@ -16,6 +16,44 @@ interface WsMessage {
 }
 
 // ---------------------------------------------------------------------------
+// Backpressure (review 2026-11-12 #201)
+// ---------------------------------------------------------------------------
+// A client that stops reading (renderer hung, paused in DevTools) used to
+// make `ws` queue every frame in this process for the life of the socket —
+// tens to hundreds of MB over a long run. Above a soft cap the frames that
+// only animate (progress, live log lines) are dropped for that client; the
+// run log keeps every line and the pages reload over REST on the terminal
+// events, which are always sent. Above a hard cap the socket is closed; the
+// renderer reconnects and gets a `service:status` snapshot.
+
+export const WS_SOFT_BUFFER_CAP = 1024 * 1024;
+export const WS_HARD_BUFFER_CAP = 16 * 1024 * 1024;
+const DROPPABLE = new Set(['job:progress', 'step:progress', 'step:log']);
+
+/** The part of a `ws` socket the delivery decision needs. */
+interface FrameTarget {
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  send(data: string): void;
+  close(code: number, reason: string): void;
+}
+
+export function deliverFrame(
+  client: FrameTarget,
+  type: string,
+  data: string,
+): 'sent' | 'dropped' | 'closed' | 'skipped' {
+  if (client.readyState !== 1 /* WebSocket.OPEN */) return 'skipped';
+  if (client.bufferedAmount > WS_HARD_BUFFER_CAP) {
+    client.close(1013, 'Slow consumer');
+    return 'closed';
+  }
+  if (client.bufferedAmount > WS_SOFT_BUFFER_CAP && DROPPABLE.has(type)) return 'dropped';
+  client.send(data);
+  return 'sent';
+}
+
+// ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
 
@@ -42,8 +80,10 @@ export default function wsRoutes(app: FastifyInstance): void {
   function broadcast(message: WsMessage): void {
     const data = JSON.stringify(message);
     for (const client of clients) {
-      if (client.readyState === 1 /* WebSocket.OPEN */) {
-        client.send(data);
+      if (deliverFrame(client, message.type, data) === 'closed') {
+        clients.delete(client);
+        socketClients.delete(client);
+        app.log.warn('WebSocket client closed: it stopped reading (slow consumer)');
       }
     }
   }
