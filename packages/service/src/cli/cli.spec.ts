@@ -82,6 +82,10 @@ const nodeWindowsLifecycle = vi.hoisted(() => [] as string[]);
 // What each successive `uninstall()` emits ('none': nothing, the winsw-stderr
 // path in node-windows' daemon.js).
 const nodeWindowsUninstallEvents = vi.hoisted(() => [] as string[]);
+// Review 2026-11-12 #63: in a re-registration (`install` answered
+// 'alreadyinstalled'), the uninstall really removes the service from the SCM
+// until the next install — unless a test keeps it `markedForDeletion`.
+const scmRegistration = vi.hoisted(() => ({ removed: false, markedForDeletion: false }));
 // Review 2026-11-12 #92 follow-up: the Linux specs' temp paths are not
 // Windows paths, so the real grant vet refuses all of them as `not-absolute`.
 // A test that needs a verdict for a cli.ts-level vet sets `vetHook.verdict`;
@@ -115,13 +119,17 @@ vi.mock('node-windows', () => {
       nodeWindowsDirectoryCalls.push(dir);
       return `${dir ?? ''}/daemon`;
     }
+    private reRegistering = false;
     install(): void {
       nodeWindowsLifecycle.push('install');
       const event = nodeWindowsInstallEvents.shift() ?? 'install';
+      if (event === 'alreadyinstalled') this.reRegistering = true;
+      else scmRegistration.removed = false;
       for (const cb of this.handlers.get(event) ?? []) cb();
     }
     uninstall(): void {
       nodeWindowsLifecycle.push('uninstall');
+      if (this.reRegistering && !scmRegistration.markedForDeletion) scmRegistration.removed = true;
       const event = nodeWindowsUninstallEvents.shift() ?? 'uninstall';
       for (const cb of this.handlers.get(event) ?? []) cb();
     }
@@ -180,6 +188,8 @@ describe('CLI', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockExit.mockClear();
+    scmRegistration.removed = false;
+    scmRegistration.markedForDeletion = false;
     consoleLogs.length = 0;
     consoleErrors.length = 0;
     console.log = (...args: unknown[]) => consoleLogs.push(args.map(String).join(' '));
@@ -547,6 +557,7 @@ describe('CLI', () => {
               typeof opts.account === 'function' ? opts.account() : (opts.account ?? 'LocalSystem');
             return `${account}\r\n`;
           }
+          if (scmRegistration.removed) return '\r\n';
           return `${typeof scm === 'function' ? scm() : state}\r\n`;
         };
       }
@@ -600,6 +611,8 @@ describe('CLI', () => {
         nodeWindowsServiceCalls.length = 0;
         nodeWindowsDirectoryCalls.length = 0;
         nodeWindowsCjs.elevate = originalElevate;
+        scmRegistration.removed = false;
+        scmRegistration.markedForDeletion = false;
       });
 
       afterEach(() => {
@@ -1262,6 +1275,31 @@ describe('CLI', () => {
           netStarts: () => netStarts,
         };
       }
+
+      // Review 2026-11-12 #63: with services.msc open, DeleteService only
+      // MARKS the old registration; the re-install then failed (1072), was
+      // reported as "Service installed.", and the service vanished once the
+      // console closed.
+      it('install refuses to re-register while the old service is only marked for deletion', async () => {
+        await emptyServiceDb();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Stopped', { account: 'LocalSystem' }),
+        );
+        nodeWindowsLifecycle.length = 0;
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+        scmRegistration.markedForDeletion = true;
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(nodeWindowsLifecycle).toEqual(['install', 'uninstall']);
+        const errors = consoleErrors.join('\n');
+        expect(errors).toMatch(/marked for deletion/);
+        expect(errors).toMatch(/services\.msc/);
+        expect(consoleLogs.join('\n')).not.toMatch(/Service installed\./);
+        nodeWindowsInstallEvents.length = 0;
+      });
 
       function lastAccountCall(): string[] | undefined {
         return execCalls()

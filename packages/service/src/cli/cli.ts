@@ -1095,6 +1095,21 @@ export function parseScmState(out: string): ScmState {
   return 'unknown';
 }
 
+/**
+ * Whether the SCM no longer knows `name` — polled for the stop timeout, as a
+ * deletion completes only once nothing holds the service (#63). An
+ * unreadable state is not "gone".
+ */
+async function waitForServiceGone(name: string): Promise<boolean> {
+  let state = await readScmState(name);
+  const deadline = Date.now() + serviceTiming.stopTimeoutMs;
+  while (state !== 'not-installed' && Date.now() < deadline) {
+    await new Promise<void>((r) => setTimeout(r, serviceTiming.intervalMs));
+    state = await readScmState(name);
+  }
+  return state === 'not-installed';
+}
+
 /** Ask the SCM for the state of `name`. Never throws. */
 function readScmState(name: string): Promise<ScmState> {
   const raw = readScmRawState(name);
@@ -1279,16 +1294,30 @@ async function installWindowsService(force = false): Promise<void> {
     console.log(
       chalk.yellow('Service was already installed — re-registering it so its paths are current.'),
     );
-    try {
-      await runServiceAction(svc, 'uninstall', ['uninstall']);
-      await runServiceAction(svc, 'install', ['install']);
-    } catch (err) {
+    const reRegisterFailed = (err: unknown): never => {
       console.error(
         chalk.red(`Re-registering failed: ${err instanceof Error ? err.message : String(err)}`),
       );
       console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
       process.exit(EXIT_ERROR);
+    };
+    await runServiceAction(svc, 'uninstall', ['uninstall']).catch(reRegisterFailed);
+    // Review 2026-11-12 #63: with services.msc (or a monitoring tool) holding
+    // the service, DeleteService only MARKS it. winsw's install then fails
+    // (1072), node-windows still says 'install', and the service disappears
+    // for good once that handle closes. Wait until it is really gone.
+    if (!(await waitForServiceGone(scmKey))) {
+      console.error(
+        chalk.red(
+          `Install failed: the old "${scmKey}" service is still registered — it is marked for ` +
+            'deletion while another program holds it. Close Services (services.msc), Task ' +
+            'Manager and any monitoring tool (or restart Windows), then run ' +
+            '"syncvault service install" again.',
+        ),
+      );
+      process.exit(EXIT_ERROR);
     }
+    await runServiceAction(svc, 'install', ['install']).catch(reRegisterFailed);
   }
 
   // node-windows emits `install` whether or not the SCM registration actually
