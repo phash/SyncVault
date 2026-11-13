@@ -11,7 +11,7 @@ import {
   removeIpcHandlers,
   ALLOWED_EXTERNAL_SCHEMES,
 } from './ipc-handlers.js';
-import { isUpdateInstallInProgress, setupAutoUpdater } from './auto-updater.js';
+import { isUpdateInstallInProgress } from './update-state.js';
 import {
   createStartupBreadcrumbs,
   createStartupTimer,
@@ -688,15 +688,21 @@ function createWindow(startHidden = false): void {
   // process, so it gets one that forwards to the file logger once the
   // embedded server created it (service mode: service-error.log). The
   // `getFileLogger()` handed over here before was a silent logger.
+  // #123: electron-updater is loaded here, after the window exists — never
+  // at module load, where a second instance paid for it before quitting.
   if (!runMode.dev && !runMode.e2e) {
-    setupAutoUpdater(mainWindow, updaterLogger, async (version: string) => {
-      const server = embeddedServer;
-      if (!server) return;
-      const { ConfigBackupService } = await import('@syncvault/core');
-      const svc = new ConfigBackupService(server.db, updaterLogger);
-      const dir = path.join(app.getPath('userData'), 'backups');
-      await svc.createBackup({ destDir: dir, reason: 'pre-update', appVersion: version });
-      svc.pruneBackups(dir, 5);
+    const win = mainWindow;
+    void import('./auto-updater.js').then(({ setupAutoUpdater }) => {
+      if (win.isDestroyed()) return;
+      setupAutoUpdater(win, updaterLogger, async (version: string) => {
+        const server = embeddedServer;
+        if (!server) return;
+        const { ConfigBackupService } = await import('@syncvault/core');
+        const svc = new ConfigBackupService(server.db, updaterLogger);
+        const dir = path.join(app.getPath('userData'), 'backups');
+        await svc.createBackup({ destDir: dir, reason: 'pre-update', appVersion: version });
+        svc.pruneBackups(dir, 5);
+      });
     });
   }
 

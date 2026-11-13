@@ -34,8 +34,11 @@ vi.mock('electron', () => ({
   },
 }));
 
-vi.mock('./auto-updater.js', () => ({
+vi.mock('./update-state.js', () => ({
   isUpdateInstallInProgress: vi.fn().mockReturnValue(false),
+}));
+
+vi.mock('./auto-updater.js', () => ({
   getUpdateStatus: vi.fn().mockReturnValue({ kind: 'idle' }),
   triggerUpdateCheck: vi.fn().mockResolvedValue(undefined),
   triggerUpdateDownload: vi.fn().mockResolvedValue(undefined),
@@ -200,14 +203,15 @@ describe('registerIpcHandlers', () => {
   // installer; a relaunch next to it started the app under the installer.
   describe('service:restart with a downloaded update', () => {
     afterEach(async () => {
-      const updater = await import('./auto-updater.js');
-      vi.mocked(updater.isUpdateInstallInProgress).mockReturnValue(false);
+      const state = await import('./update-state.js');
+      vi.mocked(state.isUpdateInstallInProgress).mockReturnValue(false);
     });
 
     it('installs the update instead of relaunching', async () => {
       const { app } = await import('electron');
       const updater = await import('./auto-updater.js');
-      vi.mocked(updater.isUpdateInstallInProgress).mockReturnValue(true);
+      const state = await import('./update-state.js');
+      vi.mocked(state.isUpdateInstallInProgress).mockReturnValue(true);
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       await (
@@ -221,7 +225,8 @@ describe('registerIpcHandlers', () => {
     it('does nothing when the user declines while syncs run', async () => {
       const { app } = await import('electron');
       const updater = await import('./auto-updater.js');
-      vi.mocked(updater.isUpdateInstallInProgress).mockReturnValue(true);
+      const state = await import('./update-state.js');
+      vi.mocked(state.isUpdateInstallInProgress).mockReturnValue(true);
       stubHooks.confirmInstall.mockResolvedValue(false);
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);

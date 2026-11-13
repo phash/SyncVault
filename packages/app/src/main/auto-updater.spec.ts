@@ -49,6 +49,11 @@ vi.mock('electron', () => ({
 // Shared mock window
 // ---------------------------------------------------------------------------
 
+/** #123: the logger is required now (no core import for a default). */
+function quietLogger(): { info: () => void; warn: () => void; error: () => void } {
+  return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+}
+
 const mockWindow = {
   isDestroyed: vi.fn().mockReturnValue(false),
   webContents: { send: vi.fn() },
@@ -123,15 +128,17 @@ describe('auto-updater', () => {
   it('counts a downloaded update as an install on quit', async () => {
     vi.resetModules();
     const updater = await import('./auto-updater.js');
-    updater.setupAutoUpdater(mockWindow as never);
+    updater.setupAutoUpdater(mockWindow as never, quietLogger());
     expect(updater.isUpdateInstallInProgress()).toBe(false);
     mockAutoUpdater.emit('update-downloaded', { version: '2.0.0' });
     // Synchronously: electron-updater's quit handler can install as soon as
     // the event fired, before any pre-install work has finished.
     expect(updater.isUpdateInstallInProgress()).toBe(true);
-    mockAutoUpdater.autoInstallOnAppQuit = false;
+    // #123: the flag is mirrored in update-state.ts (no electron-updater there).
+    const state = await import('./update-state.js');
+    state.setAutoInstallOnAppQuit(false);
     expect(updater.isUpdateInstallInProgress()).toBe(false);
-    mockAutoUpdater.autoInstallOnAppQuit = true;
+    state.setAutoInstallOnAppQuit(true);
   });
 
   it('triggerUpdateDownload calls autoUpdater.downloadUpdate', async () => {
@@ -145,14 +152,14 @@ describe('auto-updater', () => {
   describe('setupAutoUpdater', () => {
     it('keeps autoDownload = false (user-consent gate, SEC-C7) and sets autoInstallOnAppQuit = true', async () => {
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       expect(mockAutoUpdater.autoDownload).toBe(false);
       expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(true);
     });
 
     it('registers all 6 event handlers', async () => {
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       expect(mockAutoUpdater.on).toHaveBeenCalledWith('checking-for-update', expect.any(Function));
       expect(mockAutoUpdater.on).toHaveBeenCalledWith('update-not-available', expect.any(Function));
       expect(mockAutoUpdater.on).toHaveBeenCalledWith('update-available', expect.any(Function));
@@ -164,7 +171,7 @@ describe('auto-updater', () => {
     it('calls checkForUpdates after 30 s startup delay (debounced)', async () => {
       vi.useFakeTimers();
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       // Not called immediately
       expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
       // Advance past the 30-second delay — last-check file throws ENOENT so
@@ -177,7 +184,7 @@ describe('auto-updater', () => {
 
     it('checking-for-update sets status to checking', async () => {
       const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       mockAutoUpdater.emit('checking-for-update');
       expect(getUpdateStatus()).toEqual({ kind: 'checking' });
     });
@@ -186,7 +193,7 @@ describe('auto-updater', () => {
 
     it('update-not-available sets status and sends IPC', async () => {
       const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       mockAutoUpdater.emit('update-not-available');
       expect(getUpdateStatus()).toEqual({ kind: 'not-available' });
       expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:not-available');
@@ -196,7 +203,7 @@ describe('auto-updater', () => {
 
     it('update-available sets status and sends IPC', async () => {
       const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       mockAutoUpdater.emit('update-available', { version: '2.0.0', releaseDate: '2026-01-01' });
       expect(getUpdateStatus()).toEqual({
         kind: 'available',
@@ -213,7 +220,7 @@ describe('auto-updater', () => {
 
     it('download-progress sets status and sends IPC', async () => {
       const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       const progress = {
         percent: 50,
         transferred: 5_000_000,
@@ -232,7 +239,7 @@ describe('auto-updater', () => {
 
     it('update-downloaded sets status and sends IPC', async () => {
       const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       mockAutoUpdater.emit('update-downloaded', { version: '2.0.0' });
       await Promise.resolve(); // handler is an async IIFE — let it settle
       expect(getUpdateStatus()).toEqual({ kind: 'ready', version: '2.0.0' });
@@ -263,7 +270,7 @@ describe('auto-updater', () => {
 
     it('error handler sets status and sends a structured IPC payload (message + category)', async () => {
       const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       mockAutoUpdater.emit('error', new Error('Network failure'));
       expect(getUpdateStatus()).toEqual({
         kind: 'error',
@@ -352,7 +359,7 @@ describe('auto-updater', () => {
 
       it.each(cases)('classifies $name as $expected', async ({ error, expected }) => {
         const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
-        setupAutoUpdater(mockWindow as never);
+        setupAutoUpdater(mockWindow as never, quietLogger());
         mockAutoUpdater.emit('error', error);
         const status = getUpdateStatus();
         expect(status.kind).toBe('error');
@@ -369,7 +376,7 @@ describe('auto-updater', () => {
     it('does not send IPC when window is destroyed', async () => {
       const { setupAutoUpdater } = await import('./auto-updater.js');
       mockWindow.isDestroyed.mockReturnValue(true);
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
 
       mockAutoUpdater.emit('update-not-available');
       mockAutoUpdater.emit('update-available', { version: '1.0.0', releaseDate: '2026-01-01' });
@@ -403,7 +410,7 @@ describe('auto-updater', () => {
     it('checks again every 6 h while the app keeps running', async () => {
       vi.useFakeTimers();
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       await vi.advanceTimersByTimeAsync(30_001);
       expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000);
@@ -418,7 +425,7 @@ describe('auto-updater', () => {
         new Error('net::ERR_INTERNET_DISCONNECTED'),
       );
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       await vi.advanceTimersByTimeAsync(30_001);
       expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
       expect(lastCheckFile()).toBeUndefined();
@@ -431,7 +438,7 @@ describe('auto-updater', () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2026-11-01T10:00:00Z'));
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       await vi.advanceTimersByTimeAsync(30_001);
       const stamped = JSON.parse(lastCheckFile() ?? '{}') as { lastCheck?: number };
       expect(stamped.lastCheck).toBeGreaterThanOrEqual(new Date('2026-11-01T10:00:30Z').getTime());
@@ -445,7 +452,7 @@ describe('auto-updater', () => {
         JSON.stringify({ lastCheck: Date.now() - 60 * 60 * 1000 }), // 1 h ago
       );
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       await vi.advanceTimersByTimeAsync(30_001);
       expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
       // due 5 h after the recorded check — must fire without an app restart
@@ -461,7 +468,7 @@ describe('auto-updater', () => {
         JSON.stringify({ lastCheck: Date.now() + 30 * 24 * 60 * 60 * 1000 }),
       );
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       await vi.advanceTimersByTimeAsync(30_001);
       expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
     });
@@ -469,7 +476,7 @@ describe('auto-updater', () => {
     it('does not re-check while an update is downloading or ready to install', async () => {
       vi.useFakeTimers();
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       await vi.advanceTimersByTimeAsync(30_001);
       expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
       mockAutoUpdater.emit('update-downloaded', { version: '9.9.9' });
@@ -481,8 +488,8 @@ describe('auto-updater', () => {
     it('a second setupAutoUpdater call replaces the schedule instead of doubling it', async () => {
       vi.useFakeTimers();
       const { setupAutoUpdater } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
+      setupAutoUpdater(mockWindow as never, quietLogger());
       await vi.advanceTimersByTimeAsync(30_001);
       expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
     });
@@ -494,7 +501,7 @@ describe('auto-updater', () => {
       mockAutoUpdater.checkForUpdates.mockReturnValueOnce(new Promise(() => {}));
       const { setupAutoUpdater, triggerUpdateCheck, getUpdateStatus } =
         await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       const result = triggerUpdateCheck().then(
         () => 'resolved',
         (e: unknown) => (e as { code?: string }).code,
@@ -510,7 +517,7 @@ describe('auto-updater', () => {
 
     it('a successful manual check stamps the debounce', async () => {
       const { setupAutoUpdater, triggerUpdateCheck } = await import('./auto-updater.js');
-      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never, quietLogger());
       await triggerUpdateCheck();
       expect(readStamp()).toBeDefined();
     });

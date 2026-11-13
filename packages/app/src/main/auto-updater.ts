@@ -4,7 +4,17 @@ import path from 'node:path';
 import { app } from 'electron';
 import type { BrowserWindow } from 'electron';
 import type { UpdateInfo, ProgressInfo } from 'electron-updater';
-import { createConsoleLogger, type StructuredLogger } from '@syncvault/core';
+import type { StructuredLogger } from '@syncvault/core';
+import {
+  isUpdateInstallInProgress,
+  markUpdateDownloaded,
+  markUpdateInstallStarted,
+  setAutoInstallOnAppQuit,
+} from './update-state.js';
+
+// Review 2026-11-12 #123: electron-main and the IPC handlers load this module
+// only when the updater is used; the quit path reads update-state.ts.
+export { isUpdateInstallInProgress };
 
 // ---------------------------------------------------------------------------
 // Check schedule
@@ -179,24 +189,10 @@ export async function triggerUpdateCheck(): Promise<void> {
   await runCheck();
 }
 
-let updateInstallInProgress = false;
-let updateDownloaded = false;
-
-/**
- * True when quitting this process runs the update installer: after an
- * explicit "install now", and also once an update is downloaded while
- * `autoInstallOnAppQuit` is on — electron-updater's own quit handler then
- * starts the silent installer on ANY quit. Either way, the quit must not be
- * followed by a relaunch (it would start the app under the running installer).
- */
-export function isUpdateInstallInProgress(): boolean {
-  return updateInstallInProgress || (updateDownloaded && autoUpdater.autoInstallOnAppQuit);
-}
-
 export function triggerInstall(): void {
   // Set first: the quit that follows must not relaunch the app (a second
   // launch during the drain asks for that) under the running installer.
-  updateInstallInProgress = true;
+  markUpdateInstallStarted();
   autoUpdater.quitAndInstall();
 }
 
@@ -206,7 +202,7 @@ export async function triggerUpdateDownload(): Promise<void> {
 
 export function setupAutoUpdater(
   mainWindow: BrowserWindow,
-  logger: StructuredLogger = createConsoleLogger('auto-updater'),
+  logger: StructuredLogger,
   onBeforeInstall?: (version: string) => Promise<void>,
 ): void {
   // Intentional: renderer gates downloads behind a user-visible Download button
@@ -216,6 +212,7 @@ export function setupAutoUpdater(
   // the user-consent layer.
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true; // OK — user already consented when they clicked Download
+  setAutoInstallOnAppQuit(true);
 
   autoUpdater.on('checking-for-update', () => {
     _status = { kind: 'checking' };
@@ -258,7 +255,7 @@ export function setupAutoUpdater(
 
   autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
     // Set synchronously: from this event on, a quit installs the update.
-    updateDownloaded = true;
+    markUpdateDownloaded();
     void (async () => {
       if (onBeforeInstall) {
         try {

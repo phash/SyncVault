@@ -40,13 +40,10 @@ import {
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 import { PRODUCTION_RUN_MODE } from './run-mode.js';
 import type { RunMode } from './run-mode.js';
-import {
-  getUpdateStatus,
-  isUpdateInstallInProgress,
-  triggerUpdateCheck,
-  triggerInstall,
-  triggerUpdateDownload,
-} from './auto-updater.js';
+import { isUpdateInstallInProgress } from './update-state.js';
+
+/** Review 2026-11-12 #123: electron-updater is loaded on first use only. */
+const updater = (): Promise<typeof import('./auto-updater.js')> => import('./auto-updater.js');
 
 // Allowlist for shell.openExternal — only safe URL schemes are permitted.
 //
@@ -353,7 +350,7 @@ export function registerIpcHandlers(
   ipcMainHandle('service:restart', async () => {
     if (isUpdateInstallInProgress()) {
       if (hooks.confirmInstall && !(await hooks.confirmInstall())) return;
-      triggerInstall();
+      (await updater()).triggerInstall();
       return;
     }
     app.relaunch({ args: relaunchArgs(process.argv) });
@@ -364,16 +361,16 @@ export function registerIpcHandlers(
     return app.getVersion();
   });
 
-  ipcMainHandle('update:getStatus', () => {
-    return getUpdateStatus();
+  ipcMainHandle('update:getStatus', async () => {
+    return (await updater()).getUpdateStatus();
   });
 
   ipcMainHandle('update:check', async () => {
-    await triggerUpdateCheck();
+    await (await updater()).triggerUpdateCheck();
   });
 
   ipcMainHandle('update:download', async () => {
-    await triggerUpdateDownload();
+    await (await updater()).triggerUpdateDownload();
   });
 
   ipcMainHandle('update:install', async () => {
@@ -381,7 +378,7 @@ export function registerIpcHandlers(
     if (hooks.confirmInstall && !(await hooks.confirmInstall())) {
       return { installed: false };
     }
-    triggerInstall();
+    (await updater()).triggerInstall();
     return { installed: true };
   });
 
