@@ -198,7 +198,19 @@ export interface SyncExecutorOptions {
   runStartedAt?: number;
   /** Test seam — see {@link SyncExecutorFsOps}. */
   fsOps?: Partial<SyncExecutorFsOps>;
+  /**
+   * Review 2026-11-12 #199: waits between the attempts of a rename that
+   * Windows refused with EPERM / EACCES / EBUSY (antivirus or the indexer
+   * holding a freshly closed file). Test seam; defaults to
+   * {@link RENAME_RETRY_DELAYS_MS}.
+   */
+  renameRetryDelaysMs?: readonly number[];
 }
+
+/** #199: about 1.9 s in all — bounded, so a cancel is never held up long. */
+export const RENAME_RETRY_DELAYS_MS: readonly number[] = [50, 100, 250, 500, 1000];
+
+const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 // ---------------------------------------------------------------------------
 // SyncExecutor
@@ -231,6 +243,7 @@ export const BIG_FILE_BYTES = 64 * 1024 * 1024;
 export class SyncExecutor extends EventEmitter {
   private readonly fs: SyncExecutorFsOps;
   private readonly fold: (p: string) => string;
+  private readonly platform: NodeJS.Platform;
   /** Backup paths handed out by this executor (folded on win32). */
   private readonly reservedBackups = new Set<string>();
 
@@ -238,6 +251,7 @@ export class SyncExecutor extends EventEmitter {
     super();
     this.fs = { ...defaultExecutorFs, ...options.fsOps };
     const platform = options.platform ?? process.platform;
+    this.platform = platform;
     this.fold =
       platform === 'win32' ? (p: string): string => p.toLowerCase() : (p: string): string => p;
   }
@@ -341,7 +355,13 @@ export class SyncExecutor extends EventEmitter {
         }
         try {
           // #103: the bytes actually copied, not the scan-time size.
-          const { source, dest, size } = await this.copyOne(action, sourceRoot, destRoot, runId);
+          const { source, dest, size } = await this.copyOne(
+            action,
+            sourceRoot,
+            destRoot,
+            runId,
+            signal,
+          );
           filesCopied++;
           bytesCopied += size;
           this.emit('file-copied', { source, dest, size });
@@ -518,6 +538,7 @@ export class SyncExecutor extends EventEmitter {
     sourceRoot: string,
     destRoot: string,
     runId: string,
+    signal?: AbortSignal,
   ): Promise<{ source: string; dest: string; size: number }> {
     const relPath = action.fileInfo.relativePath;
 
@@ -651,9 +672,9 @@ export class SyncExecutor extends EventEmitter {
         await this.assertTargetUnchanged(writePath, action.expectedTarget, relPath);
       }
       if (this.options.undoDir) {
-        backup = await this.backupIfExists(writePath, relPath, runId, 'overwrite');
+        backup = await this.backupIfExists(writePath, relPath, runId, 'overwrite', signal);
       }
-      await this.fs.rename(tmpPath, writePath);
+      await this.renameWithRetry(tmpPath, writePath, signal);
     } catch (err) {
       // The new content never committed. Clean up the temp file and, if the
       // original was already moved into the trash, restore it so the
@@ -661,7 +682,7 @@ export class SyncExecutor extends EventEmitter {
       await rm(tmpPath, { force: true }).catch(() => undefined);
       if (backup) {
         try {
-          await this.moveFile(backup.backupPath, writePath);
+          await this.moveFile(backup.backupPath, writePath, signal);
           // ENG-6: the trash copy is back in place — its row is void.
           this.emit('undo-backup-restored', { backupPath: backup.backupPath });
         } catch (restoreErr) {
@@ -787,6 +808,7 @@ export class SyncExecutor extends EventEmitter {
     relativePath: string,
     runId: string,
     action: 'overwrite' | 'delete',
+    signal?: AbortSignal,
   ): Promise<{ backupPath: string; originalPath: string; size: number } | undefined> {
     let fileStat: Stats;
     try {
@@ -806,7 +828,7 @@ export class SyncExecutor extends EventEmitter {
       join(this.options.undoDir!, runId, relativePath),
     );
     await mkdir(dirname(backupPath), { recursive: true });
-    await this.moveFile(filePath, backupPath);
+    await this.moveFile(filePath, backupPath, signal);
     // ENG-6: announced synchronously, the moment the file is in the trash —
     // not later, when the operation commits. The service persists the undo
     // row in this listener, so no crash can leave a trashed file unlisted.
@@ -884,9 +906,9 @@ export class SyncExecutor extends EventEmitter {
    * never loses the original: it is unlinked only after the copy exists with
    * the same size, and a short copy is removed again and reported.
    */
-  private async moveFile(from: string, to: string): Promise<void> {
+  private async moveFile(from: string, to: string, signal?: AbortSignal): Promise<void> {
     try {
-      await this.fs.rename(from, to);
+      await this.renameWithRetry(from, to, signal);
       return;
     } catch (err) {
       if (errorCode(err) !== 'EXDEV') throw err;
@@ -912,6 +934,38 @@ export class SyncExecutor extends EventEmitter {
       // the caller does not proceed as if the move happened.
       await rm(to, { force: true }).catch(() => undefined);
       throw err;
+    }
+  }
+
+  /**
+   * Review 2026-11-12 #199: `rename`, retried a few times on Windows when it
+   * fails with EPERM / EACCES / EBUSY. Antivirus and the search indexer open
+   * a freshly closed file without delete sharing for a moment; a single
+   * attempt turned that into a failed file, after the old version had already
+   * made a (cross-volume) round trip through the undo trash. Any other error
+   * (ENOENT, EXDEV, EEXIST …) and every error off Windows is thrown at once,
+   * and no retry starts once the run is cancelled.
+   */
+  private async renameWithRetry(from: string, to: string, signal?: AbortSignal): Promise<void> {
+    const delays = this.options.renameRetryDelaysMs ?? RENAME_RETRY_DELAYS_MS;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.fs.rename(from, to);
+        return;
+      } catch (err) {
+        const code = errorCode(err);
+        const delay = delays[attempt];
+        if (
+          this.platform !== 'win32' ||
+          code === undefined ||
+          !TRANSIENT_RENAME_CODES.has(code) ||
+          delay === undefined ||
+          signal?.aborted
+        ) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, delay));
+      }
     }
   }
 

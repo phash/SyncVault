@@ -348,3 +348,111 @@ describe('#198 — a file with a very long name is copied', () => {
     expect(await leftovers(src)).toEqual([]);
   });
 });
+
+// ── #199 ────────────────────────────────────────────────────────────────────
+// Windows antivirus opens a freshly closed file without delete sharing; the
+// single rename then failed with EPERM, the old version made a round trip
+// through the undo trash and the file failed for this run.
+describe('#199 — a transient rename lock on Windows is retried', () => {
+  const eperm = (): Error =>
+    Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+
+  function lockedRename(
+    times: number,
+    code = 'EPERM',
+  ): {
+    rename: (from: string, to: string) => Promise<void>;
+    tempCalls: () => number;
+  } {
+    let tempCalls = 0;
+    return {
+      rename: async (from, to) => {
+        if (from.includes('.svtmp-')) {
+          tempCalls++;
+          if (tempCalls <= times) {
+            throw code === 'EPERM' ? eperm() : Object.assign(new Error(code), { code });
+          }
+        }
+        await fsRename(from, to);
+      },
+      tempCalls: () => tempCalls,
+    };
+  }
+
+  async function runWith(
+    rename: (from: string, to: string) => Promise<void>,
+    platform: NodeJS.Platform,
+    signal?: AbortSignal,
+  ): Promise<{ result: Awaited<ReturnType<SyncExecutor['execute']>>; events: string[] }> {
+    await put(src, 'a.txt', 'new bytes');
+    await put(dst, 'a.txt', 'old');
+    const events: string[] = [];
+    const exec = new SyncExecutor({
+      undoDir: join(root, 'undo'),
+      platform,
+      renameRetryDelaysMs: [0, 0, 0, 0, 0],
+      fsOps: { rename },
+    });
+    exec.on('undo-backup-created', () => events.push('created'));
+    exec.on('undo-backup-restored', () => events.push('restored'));
+    const result = await exec.execute(
+      plan(copyAction('a.txt', 9)),
+      src,
+      dst,
+      'run-av',
+      undefined,
+      signal,
+    );
+    return { result, events };
+  }
+
+  it('commits after two EPERM answers (win32)', async () => {
+    const lock = lockedRename(2);
+    const { result, events } = await runWith(lock.rename, 'win32');
+    expect(result.errors).toEqual([]);
+    expect(result.filesCopied).toBe(1);
+    expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('new bytes');
+    expect(events).toEqual(['created']);
+    expect(lock.tempCalls()).toBe(3);
+  });
+
+  it('gives up after the last retry and rolls back as before', async () => {
+    const lock = lockedRename(99);
+    const { result, events } = await runWith(lock.rename, 'win32');
+    expect(result.errors).toHaveLength(1);
+    expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('old');
+    expect(events).toEqual(['restored']);
+    expect(lock.tempCalls()).toBe(6);
+  });
+
+  it('does not retry off Windows', async () => {
+    const lock = lockedRename(1);
+    const { result } = await runWith(lock.rename, 'linux');
+    expect(result.errors).toHaveLength(1);
+    expect(lock.tempCalls()).toBe(1);
+  });
+
+  it('does not retry ENOENT', async () => {
+    const lock = lockedRename(1, 'ENOENT');
+    const { result } = await runWith(lock.rename, 'win32');
+    expect(result.errors).toHaveLength(1);
+    expect(lock.tempCalls()).toBe(1);
+  });
+
+  it('stops retrying once the run is cancelled', async () => {
+    const ctrl = new AbortController();
+    let tempCalls = 0;
+    const rename = async (from: string, to: string): Promise<void> => {
+      if (from.includes('.svtmp-')) {
+        tempCalls++;
+        ctrl.abort();
+        throw eperm();
+      }
+      await fsRename(from, to);
+    };
+    const { result } = await runWith(rename, 'win32', ctrl.signal);
+    expect(tempCalls).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('old');
+  });
+});
