@@ -12,6 +12,7 @@ import {
   LANGUAGE_SETTING_KEY,
   emailLanguage,
   fill,
+  formatMailCount,
   formatMailDuration,
   formatMailTime,
 } from './email-strings.js';
@@ -42,6 +43,16 @@ export class SmtpSendError extends EmailError {
     this.smtpCode = typeof code === 'string' ? code : undefined;
     this.name = 'SmtpSendError';
   }
+}
+
+/**
+ * Review 2026-11-12 #16: nodemailer is imported on the first send, once —
+ * concurrent sends share the one import.
+ */
+let nodemailerImport: Promise<typeof import('nodemailer')> | undefined;
+function loadNodemailer(): Promise<typeof import('nodemailer')> {
+  nodemailerImport ??= import('nodemailer');
+  return nodemailerImport;
 }
 
 // ---------------------------------------------------------------------------
@@ -148,6 +159,7 @@ function jobCompletedTemplate(data: JobCompletedData, ctx: MailContext): string 
   const kind = text.kinds[data.kind ?? 'job'];
   const name = `<strong>${escapeHtml(data.jobName)}</strong>`;
   const sentence = fill(warning ? kind.warning : kind.success, { name });
+  const count = (n: number): string => formatMailCount(ctx.lang, n);
   const rows = [
     row(text.computer, escapeHtml(ctx.host)),
     row(
@@ -156,12 +168,12 @@ function jobCompletedTemplate(data: JobCompletedData, ctx: MailContext): string 
       warning ? 'status-warning' : 'status-success',
     ),
     warning && data.reason ? row(text.reason, escapeHtml(data.reason)) : '',
-    row(text.scanned, String(data.filesScanned)),
-    row(text.copied, String(data.filesCopied)),
+    row(text.scanned, count(data.filesScanned)),
+    row(text.copied, count(data.filesCopied)),
     // Review 2026-11-12 #63: a Sicherung has no deleted counter — no row
     // rather than a misleading 0.
-    data.filesDeleted === undefined ? '' : row(text.deleted, String(data.filesDeleted)),
-    row(text.skipped, String(data.filesSkipped)),
+    data.filesDeleted === undefined ? '' : row(text.deleted, count(data.filesDeleted)),
+    row(text.skipped, count(data.filesSkipped)),
     row(text.duration, data.durationMs === null ? '—' : formatMailDuration(data.durationMs)),
     data.finishedAt === undefined
       ? ''
@@ -217,7 +229,7 @@ function escapeHtml(str: string): string {
 // ---------------------------------------------------------------------------
 
 export interface JobCompletedData {
-  /** A job, or a workflow (a Sicherung). Default: job. */
+  /** A job, a Sicherung (`workflow`) or another workflow. Default: job. */
   kind?: RunKind;
   jobId: string;
   jobName: string;
@@ -423,7 +435,7 @@ export class EmailService {
   ): Promise<Transporter<SMTPTransport.SentMessageInfo>> {
     const secure = config.smtp_secure ?? config.smtp_port === 465;
     // Review 2026-11-12 #16: loaded when a mail is sent, not at every start.
-    const { default: nodemailer } = await import('nodemailer');
+    const { default: nodemailer } = await loadNodemailer();
 
     return nodemailer.createTransport({
       host: config.smtp_host,

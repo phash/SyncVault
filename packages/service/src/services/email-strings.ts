@@ -14,8 +14,12 @@
 export const EMAIL_LANGUAGES = ['de', 'en', 'it', 'fr', 'es'] as const;
 export type EmailLanguage = (typeof EMAIL_LANGUAGES)[number];
 
-/** What finished: a job (copy, mirror, two-way) or a workflow (a Sicherung). */
-export type RunKind = 'job' | 'workflow';
+/**
+ * What finished: a job (copy, mirror, two-way), a workflow that writes a
+ * backup (a Sicherung), or any other workflow (review 2026-11-12 #130: a
+ * source → move workflow is not a Sicherung — the app calls it "Workflow").
+ */
+export type RunKind = 'job' | 'workflow' | 'pipeline';
 
 /** The settings key the app stores the UI language under. */
 export const LANGUAGE_SETTING_KEY = 'language';
@@ -88,6 +92,12 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
         warning: 'Die Sicherung {name} ist beendet, konnte aber nicht alles verarbeiten.',
         failed: 'Die Sicherung {name} ist fehlgeschlagen.',
       },
+      pipeline: {
+        noun: 'Workflow',
+        success: 'Der Workflow {name} wurde erfolgreich abgeschlossen.',
+        warning: 'Der Workflow {name} ist beendet, konnte aber nicht alles verarbeiten.',
+        failed: 'Der Workflow {name} ist fehlgeschlagen.',
+      },
     },
     subjectSuccess: '[SyncVault] {host}: {noun} „{name}“ abgeschlossen',
     subjectWarning: '[SyncVault] {host}: {noun} „{name}“ mit Warnungen beendet',
@@ -102,7 +112,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     statusFailed: 'Fehlgeschlagen',
     reason: 'Grund',
     error: 'Fehler',
-    scanned: 'Geprüft',
+    scanned: 'Gefunden',
     copied: 'Kopiert',
     deleted: 'Gelöscht',
     skipped: 'Übersprungen',
@@ -131,6 +141,12 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
         warning: 'The backup {name} finished, but not everything could be processed.',
         failed: 'The backup {name} has failed.',
       },
+      pipeline: {
+        noun: 'Workflow',
+        success: 'The workflow {name} completed successfully.',
+        warning: 'The workflow {name} finished, but not everything could be processed.',
+        failed: 'The workflow {name} has failed.',
+      },
     },
     subjectSuccess: '[SyncVault] {host}: {noun} "{name}" completed',
     subjectWarning: '[SyncVault] {host}: {noun} "{name}" finished with warnings',
@@ -145,7 +161,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     statusFailed: 'Failed',
     reason: 'Reason',
     error: 'Error',
-    scanned: 'Scanned',
+    scanned: 'Found',
     copied: 'Copied',
     deleted: 'Deleted',
     skipped: 'Skipped',
@@ -174,6 +190,12 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
         warning: 'Il backup {name} è terminato, ma non è stato possibile elaborare tutto.',
         failed: 'Il backup {name} non è riuscito.',
       },
+      pipeline: {
+        noun: 'Workflow',
+        success: 'Il workflow {name} è stato completato correttamente.',
+        warning: 'Il workflow {name} è terminato, ma non è stato possibile elaborare tutto.',
+        failed: 'Il workflow {name} non è riuscito.',
+      },
     },
     subjectSuccess: '[SyncVault] {host}: {noun} «{name}» completato',
     subjectWarning: '[SyncVault] {host}: {noun} «{name}» terminato con avvisi',
@@ -188,7 +210,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     statusFailed: 'Non riuscito',
     reason: 'Motivo',
     error: 'Errore',
-    scanned: 'Controllati',
+    scanned: 'Trovati',
     copied: 'Copiati',
     deleted: 'Eliminati',
     skipped: 'Saltati',
@@ -217,6 +239,12 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
         warning: 'La sauvegarde {name} est terminée, mais tout n’a pas pu être traité.',
         failed: 'La sauvegarde {name} a échoué.',
       },
+      pipeline: {
+        noun: 'Workflow',
+        success: 'Le workflow {name} s’est terminé avec succès.',
+        warning: 'Le workflow {name} est terminé, mais tout n’a pas pu être traité.',
+        failed: 'Le workflow {name} a échoué.',
+      },
     },
     subjectSuccess: '[SyncVault] {host} : {noun} « {name} » terminée',
     subjectWarning: '[SyncVault] {host} : {noun} « {name} » terminée avec des avertissements',
@@ -231,7 +259,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     statusFailed: 'Échec',
     reason: 'Motif',
     error: 'Erreur',
-    scanned: 'Analysés',
+    scanned: 'Trouvés',
     copied: 'Copiés',
     deleted: 'Supprimés',
     skipped: 'Ignorés',
@@ -260,6 +288,12 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
         warning: 'La copia de seguridad {name} terminó, pero no se pudo procesar todo.',
         failed: 'La copia de seguridad {name} ha fallado.',
       },
+      pipeline: {
+        noun: 'Workflow',
+        success: 'El workflow {name} se completó correctamente.',
+        warning: 'El workflow {name} terminó, pero no se pudo procesar todo.',
+        failed: 'El workflow {name} ha fallado.',
+      },
     },
     // No participle: "Trabajo" is masculine, "Copia de seguridad" feminine.
     subjectSuccess: '[SyncVault] {host}: {noun} «{name}»: sin errores',
@@ -275,7 +309,7 @@ export const EMAIL_TEXT: Record<EmailLanguage, EmailTexts> = {
     statusFailed: 'Error',
     reason: 'Motivo',
     error: 'Error',
-    scanned: 'Revisados',
+    scanned: 'Encontrados',
     copied: 'Copiados',
     deleted: 'Eliminados',
     skipped: 'Omitidos',
@@ -315,6 +349,18 @@ export function formatMailTime(lang: EmailLanguage, epochMs: number): string {
     TIME_FORMATS.set(lang, format);
   }
   return format.format(epochMs);
+}
+
+const COUNT_FORMATS = new Map<EmailLanguage, Intl.NumberFormat>();
+
+/** Review 2026-11-12 #130: "48.213" / "48,213" — a count in the mail's language. */
+export function formatMailCount(lang: EmailLanguage, n: number): string {
+  let format = COUNT_FORMATS.get(lang);
+  if (!format) {
+    format = new Intl.NumberFormat(lang);
+    COUNT_FORMATS.set(lang, format);
+  }
+  return format.format(n);
 }
 
 /** "45 s", "5 min 3 s", "2 h 5 min" — units shared by every shipped language. */

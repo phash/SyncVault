@@ -9,10 +9,25 @@
 // ---------------------------------------------------------------------------
 
 import { RunStatus } from '@syncvault/core';
+import type { Workflow } from '@syncvault/core';
+import type { RunKind } from './email-strings.js';
 import type { Repositories } from '../server.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import { EmailService } from './email-service.js';
 import { getFileLogger } from '../logger.js';
+
+/**
+ * Review 2026-11-12 #130: a workflow that writes a backup — a `backup` step,
+ * or the legacy `pack` + `destination` pair — is a Sicherung; any other
+ * workflow is mailed as a "Workflow", as the app labels it.
+ */
+export function workflowMailKind(workflow: Pick<Workflow, 'steps'> | null): RunKind {
+  if (workflow === null) return 'workflow';
+  const types = new Set(workflow.steps.map((s) => s.type));
+  return types.has('backup') || (types.has('pack') && types.has('destination'))
+    ? 'workflow'
+    : 'pipeline';
+}
 
 /**
  * Subscribe to the engine's terminal events and send the matching mail when
@@ -113,6 +128,7 @@ export function attachEmailNotifications(
     if (cancelled || status === RunStatus.Cancelled) return;
     const workflow = repos.workflows.findById(workflowId);
     const name = workflow?.name ?? workflowId;
+    const kind = workflowMailKind(workflow);
     const context = { workflowId, runId };
     if (status === RunStatus.Success || status === RunStatus.Warning) {
       const reason =
@@ -124,7 +140,7 @@ export function attachEmailNotifications(
         context,
         () =>
           emailService.sendJobCompleted({
-            kind: 'workflow',
+            kind,
             jobId: workflowId,
             jobName: name,
             runId,
@@ -149,7 +165,7 @@ export function attachEmailNotifications(
         context,
         () =>
           emailService.sendJobFailed({
-            kind: 'workflow',
+            kind,
             jobId: workflowId,
             jobName: name,
             runId,

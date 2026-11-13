@@ -358,6 +358,37 @@ describe('EmailService', () => {
       expect(mail.html).toContain('a &lt;b&gt; &amp; c');
     });
 
+    // Review 2026-11-12 #130: "Geprüft" read as "verified"; the files were
+    // only listed. And 48213 without grouping is hard to read.
+    it('labels the scanned count as found and groups the digits', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendJobCompleted({ ...completed, filesScanned: 48213 });
+      const de = mockSendMail.mock.calls[0]?.[0] as { html: string };
+      expect(de.html).toContain('<th>Gefunden</th>');
+      expect(de.html).not.toContain('Geprüft');
+      expect(de.html).toContain('48.213');
+
+      app.repos.settings.set('language', 'en');
+      await emailService.sendJobCompleted({ ...completed, filesScanned: 48213 });
+      const en = mockSendMail.mock.calls[1]?.[0] as { html: string };
+      expect(en.html).toContain('<th>Found</th>');
+      expect(en.html).toContain('48,213');
+    });
+
+    it('calls a workflow that is not a Sicherung a Workflow', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendJobCompleted({
+        ...completed,
+        kind: 'pipeline',
+        jobName: 'Scans verschieben',
+        filesDeleted: undefined,
+      });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe(`[SyncVault] ${HOST}: Workflow „Scans verschieben“ abgeschlossen`);
+      expect(mail.html).toContain('Der Workflow');
+      expect(mail.html).not.toContain('Die Sicherung');
+    });
+
     it('escapes the job name and the host name', async () => {
       emailService.updateConfig(testConfig);
       await emailService.sendJobCompleted({ ...completed, jobName: '<i>x</i>', host: 'pc<1>' });

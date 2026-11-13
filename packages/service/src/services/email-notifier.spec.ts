@@ -173,7 +173,7 @@ describe('attachEmailNotifications (SVC-5)', () => {
     expect(mockSendMail).toHaveBeenCalledOnce();
     const done = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
     expect(done.subject).toBe(
-      `[SyncVault] ${hostname()}: Sicherung „Sicherung Fotos“ abgeschlossen`,
+      `[SyncVault] ${hostname()}: Workflow „Sicherung Fotos“ abgeschlossen`,
     );
     // Review 2026-11-12 #63: names the computer; a Sicherung counts no
     // deletions, so there is no "Gelöscht: 0" row.
@@ -222,7 +222,7 @@ describe('attachEmailNotifications (SVC-5)', () => {
     expect(mockSendMail).toHaveBeenCalledOnce();
     const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
     expect(mail.subject).toBe(
-      `[SyncVault] ${hostname()}: Sicherung „Sicherung Fotos“ fehlgeschlagen`,
+      `[SyncVault] ${hostname()}: Workflow „Sicherung Fotos“ fehlgeschlagen`,
     );
     expect(mail.html).toContain('Source folder is not available');
     expect(mail.html).toContain('Verlauf von SyncVault');
@@ -255,7 +255,7 @@ describe('attachEmailNotifications (SVC-5)', () => {
     expect(mockSendMail).toHaveBeenCalledOnce();
     const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
     expect(mail.subject).toBe(
-      `[SyncVault] ${hostname()}: Sicherung „Sicherung Praxis“ fehlgeschlagen`,
+      `[SyncVault] ${hostname()}: Workflow „Sicherung Praxis“ fehlgeschlagen`,
     );
     expect(mail.html).toContain('database is locked');
   });
@@ -343,11 +343,82 @@ describe('attachEmailNotifications (SVC-5)', () => {
       expect(mockSendMail).toHaveBeenCalledOnce();
       const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
       expect(mail.subject).toBe(
-        `[SyncVault] ${hostname()}: Sicherung „Sicherung Praxis“ mit Warnungen beendet`,
+        `[SyncVault] ${hostname()}: Workflow „Sicherung Praxis“ mit Warnungen beendet`,
       );
       expect(mail.html).not.toContain('erfolgreich');
       expect(mail.html).not.toContain('Gelöscht');
       expect(mail.html).toContain('2 file(s) could not be read');
+    });
+
+    // Review 2026-11-12 #130: only a workflow that writes a backup is a
+    // Sicherung; a source → move workflow is a "Workflow", as the app says.
+    it('calls a workflow with a backup step a Sicherung, any other a Workflow', async () => {
+      new EmailService(app.repos.settings).setEnabled(true);
+      const step = (id: string, type: string, config: Record<string, unknown>) => ({
+        id,
+        type,
+        config,
+        retryCount: 0,
+        retryDelayMs: 0,
+      });
+      const backup = app.repos.workflows.create({
+        name: 'Nachts',
+        description: '',
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('backup-1', 'backup', {
+            destDir: dst,
+            nameTemplate: 'sich_%YYYY%MM%DD',
+            packed: true,
+            format: 'zip',
+          }),
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      } as never);
+      const move = app.repos.workflows.create({
+        name: 'Scans verschieben',
+        description: '',
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('move-1', 'move', { destPath: dst }),
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'move-1', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      } as never);
+      for (const wf of [backup, move]) {
+        const run = app.repos.runs.create({ workflowId: wf.id });
+        app.repos.runs.markAsFinished(run.id, RunStatus.Error, 'boom');
+        app.syncEngine.emit('workflow:finished', {
+          workflowId: wf.id,
+          runId: run.id,
+          cancelled: false,
+          status: RunStatus.Error,
+          summary: {
+            runId: run.id,
+            workflowId: wf.id,
+            success: false,
+            partial: false,
+            durationMs: 1000,
+            filesScanned: 0,
+            filesCopied: 0,
+            bytesTransferred: 0,
+            throughputBytes: 0,
+            errors: 1,
+            skipped: 0,
+            stepResults: [],
+          },
+        });
+      }
+      await notifier.pending();
+
+      const subjects = mockSendMail.mock.calls.map((c) => (c[0] as { subject: string }).subject);
+      expect(subjects).toEqual([
+        `[SyncVault] ${hostname()}: Sicherung „Nachts“ fehlgeschlagen`,
+        `[SyncVault] ${hostname()}: Workflow „Scans verschieben“ fehlgeschlagen`,
+      ]);
     });
 
     it('mails a successful workflow only in mode "all"', async () => {
