@@ -93,7 +93,15 @@ export const BUDGETS = [
   // a lazy chunk now (rows below), prefetched once the app is idle. 94.02 KB.
   // Shared code the entry imports statically (useServiceApi, useWebSocket …)
   // may sit in its own small chunk; it still loads at start.
-  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 97 },
+  // 97 -> 104 — review 2026-11-12 (3) fixes. Compared module by module with
+  // a source-mapped build of b7669b93 (94.02 KB): no library and no page was
+  // newly pulled into the entry. About 3.5 KB is the German locale (1341 -> 1365
+  // keys, inlined here for the first paint), the rest is spread over the
+  // Dashboard/Jobs code that is in the entry by design (backup history list,
+  // run log lines, job card, pairing notice, lazy-chunk retry). 101.69 KB.
+  // Known trim for later: cron-parser pulls luxon (~22 KB gzip) into the
+  // entry for the Dashboard's next-run list and the Jobs sort.
+  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 104 },
 
   // Lazy page chunks (#124). Measured + ~2 KB headroom each.
   {
@@ -150,10 +158,16 @@ export const BUDGETS = [
   // label per action and side, held-back deletions, unread paths, and one
   // error text per refusal instead of "Dienst nicht erreichbar".
   // fr 27.00 KB, es 26.00, it 25.64, en 23.88.
-  { name: 'locale (en)', pattern: /^en\.js$/, sample: 'en.js', maxKbGzip: 28 },
-  { name: 'locale (it)', pattern: /^it\.js$/, sample: 'it.js', maxKbGzip: 28 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, sample: 'fr.js', maxKbGzip: 28 },
-  { name: 'locale (es)', pattern: /^es\.js$/, sample: 'es.js', maxKbGzip: 28 },
+  // 28 -> 32. 1365 keys (fr/it/es 1386 with the CLDR `_many` plural forms
+  // i18next needs there): review 2026-11-12 (3) texts — folder check before
+  // a save, service hardening problems, harden-before-pairing, mail TLS
+  // errors, pipeline validation, the mirror question. Checked for dead
+  // keys: none of the added ones is unused. fr 30.64 KB, es 29.30,
+  // it 29.13, en 26.89.
+  { name: 'locale (en)', pattern: /^en\.js$/, sample: 'en.js', maxKbGzip: 32 },
+  { name: 'locale (it)', pattern: /^it\.js$/, sample: 'it.js', maxKbGzip: 32 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, sample: 'fr.js', maxKbGzip: 32 },
+  { name: 'locale (es)', pattern: /^es\.js$/, sample: 'es.js', maxKbGzip: 32 },
 
   // React runtime — separate chunk via codeSplitting (vite.config.ts)
   { name: 'react runtime', pattern: /^react\.js$/, sample: 'react.js', maxKbGzip: 65 },
