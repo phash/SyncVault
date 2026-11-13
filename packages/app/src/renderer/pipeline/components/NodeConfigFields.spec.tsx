@@ -613,6 +613,8 @@ describe('NodeConfigFields — number bounds (#80)', () => {
         nodeType="retention-action"
         config={{ keepCount: 3 }}
         onChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
       />,
       { wrapper: Wrapper },
     );
