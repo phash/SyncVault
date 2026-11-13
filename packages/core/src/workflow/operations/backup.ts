@@ -1991,7 +1991,15 @@ async function writeRunFolder(
         const index = next++;
         const item = work[index];
         if (item === undefined) return;
-        ctx.onFile?.(item.file, index, total);
+        // A listener that throws (an abort raised from it, a failing progress
+        // emit) is a stop reason like any other — never a rejected worker
+        // that lets Promise.all clean up while the other copies still write.
+        try {
+          ctx.onFile?.(item.file, index, total);
+        } catch (err) {
+          stop ??= { reason: err };
+          return;
+        }
         try {
           await copyFileTo(item.file, item.dest);
           copied += 1;
@@ -2046,7 +2054,9 @@ async function judgeRunFolderCopyFailure(
   ctx: BackupIoContext,
 ): Promise<unknown> {
   if (err instanceof WorkflowAbortedError) return new BackupAbortedError();
-  if (await sourceStillReadable(file)) return new BackupWriteFailedError(file, err);
+  const source = await sourceStillReadable(file, ctx.signal);
+  if (source === 'aborted') return new BackupAbortedError();
+  if (source === 'readable') return new BackupWriteFailedError(file, err);
   const skipped = new BackupSourceSkippedError(
     file,
     `it could not be read when it was copied (${err instanceof Error ? err.message : 'read error'})`,
@@ -2054,20 +2064,28 @@ async function judgeRunFolderCopyFailure(
   return ctx.onFileError(file, skipped) ? null : skipped;
 }
 
-/** Whether `file` is a regular file that can be opened and read to its end. */
-async function sourceStillReadable(file: string): Promise<boolean> {
+/**
+ * Whether `file` is a regular file that can be opened and read to its end.
+ * The read honours a Stop between chunks — a multi-GB source over a dropped
+ * share must not hold the run past the user's Stop.
+ */
+async function sourceStillReadable(
+  file: string,
+  signal?: AbortSignal,
+): Promise<'readable' | 'unreadable' | 'aborted'> {
   let handle: FileHandle | undefined;
   try {
     const st = await fsp.lstat(file);
-    if (!st.isFile()) return false;
+    if (!st.isFile()) return 'unreadable';
     handle = await fsp.open(file, 'r');
     const buffer = Buffer.alloc(64 * 1024);
     for (;;) {
+      if (signal?.aborted === true) return 'aborted';
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-      if (bytesRead === 0) return true;
+      if (bytesRead === 0) return 'readable';
     }
   } catch {
-    return false;
+    return 'unreadable';
   } finally {
     await handle?.close().catch(() => undefined);
   }

@@ -162,6 +162,75 @@ describe('unpacked Sicherung copies in parallel (review 2026-11-12 #20)', () => 
   });
 });
 
+// ── Review of fix run 4: the worker pool settles before any cleanup ───────
+describe('unpacked Sicherung: a stop reason never races copies in flight', () => {
+  it('an onFile listener that throws ends the run after the copies in flight settle', async () => {
+    const files = await makeFiles(40);
+    let inFlight = 0;
+    const real = fsp.copyFile.bind(fsp);
+    vi.spyOn(fsp, 'copyFile').mockImplementation(async (from, to, mode) => {
+      inFlight++;
+      try {
+        await sleep(20);
+        return await real(from, to, mode);
+      } finally {
+        inFlight--;
+      }
+    });
+
+    await expect(
+      createBackup(
+        files,
+        options(),
+        ctxWith({
+          onFile: (_f, index) => {
+            if (index === 5) throw new Error('listener failed');
+          },
+        }),
+      ),
+    ).rejects.toThrow('listener failed');
+
+    expect(inFlight).toBe(0);
+    await sleep(80);
+    expect(destEntries()).toEqual([]);
+  });
+
+  it('a Stop while a failed copy re-reads its source is honoured', async () => {
+    const files = await makeFiles(3);
+    const failing = files[1] ?? '';
+    const controller = new AbortController();
+    let probing = false;
+    const realCopy = fsp.copyFile.bind(fsp);
+    vi.spyOn(fsp, 'copyFile').mockImplementation(async (from, to, mode) => {
+      if (String(from) === failing) {
+        probing = true;
+        throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+      }
+      return realCopy(from, to, mode);
+    });
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (p, flags, mode) => {
+      if (probing && String(p) === failing) {
+        // An endless (multi-GB, slow) source: every read returns data.
+        return {
+          read: async (buf: Buffer) => {
+            controller.abort();
+            await sleep(1);
+            return { bytesRead: buf.length, buffer: buf };
+          },
+          close: async () => undefined,
+        } as unknown as Awaited<ReturnType<typeof fsp.open>>;
+      }
+      return realOpen(p, flags, mode);
+    });
+
+    await expect(
+      createBackup(files, options(), ctxWith({ signal: controller.signal })),
+    ).rejects.toMatchObject({ code: 'BACKUP_ABORTED' });
+    expect(destEntries()).toEqual([]);
+  }, 5000);
+});
+
 // ── #66: a source that vanishes after the pre-flight is a skip ────────────
 describe('unpacked Sicherung: a source gone after the pre-flight (review 2026-11-12 #66)', () => {
   it('is reported as skipped, and the run folder holds the other files', async () => {
