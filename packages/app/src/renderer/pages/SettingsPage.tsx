@@ -537,10 +537,25 @@ export function SettingsPage(): React.JSX.Element {
       return null;
     }
     const portOk = Number.isInteger(port) && port >= 1 && port <= 65535;
+    const complete = smtpAuth
+      ? Boolean(host && user && recipient && portOk && (smtpPassStored || smtpPassword))
+      : Boolean(host && recipient && from && portOk);
+    // Review 2026-11-12 #50: switching mails OFF never demands the (hidden)
+    // fields — a restore drops the password, and Save stayed refused. An
+    // incomplete config is only switched off; the stored fields stay.
+    if (!enableEmail && !complete) {
+      try {
+        await api.disableEmail();
+      } catch {
+        return t('settings.emailSaveError');
+      }
+      setEmailDirty(false);
+      return null;
+    }
     if (!smtpAuth) {
       // #75: a relay without login sends From a named address.
-      if (!host || !recipient || !from || !portOk) return t('settings.emailIncompleteRelay');
-    } else if (!host || !user || !recipient || !portOk || (!smtpPassStored && !smtpPassword)) {
+      if (!complete) return t('settings.emailIncompleteRelay');
+    } else if (!complete) {
       return t('settings.emailIncomplete');
     }
     const common = {

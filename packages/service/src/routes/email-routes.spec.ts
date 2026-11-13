@@ -4,7 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { createTestServer } from '../test-helpers.js';
+import { createAuthTestServer, createTestServer } from '../test-helpers.js';
 
 // ---------------------------------------------------------------------------
 // Mock nodemailer
@@ -346,6 +346,75 @@ describe('Email Routes', () => {
         data: Record<string, unknown>;
       }>().data;
       expect(data).toMatchObject({ smtp_pass: '***', passwordMissing: false, complete: true });
+    });
+  });
+
+  // ── Review 2026-11-12 #50: switching mails off needs no complete config ─
+  describe('PUT /api/settings/email/enabled (#50)', () => {
+    function seedWithoutPassword(): void {
+      const s = app.repos.settings;
+      s.set('smtp_host', 'mail.example.com');
+      s.set('smtp_port', '587');
+      s.set('smtp_user', 'user@example.com');
+      s.set('notification_email', 'admin@example.com');
+      s.set('notification_email_enabled', 'true');
+    }
+
+    it('switches mails off and leaves every stored field as it was', async () => {
+      seedWithoutPassword();
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email/enabled',
+        payload: { enabled: false },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json<{ data: Record<string, unknown> }>().data).toMatchObject({
+        enabled: false,
+        smtp_host: 'mail.example.com',
+        smtp_user: 'user@example.com',
+        notification_email: 'admin@example.com',
+      });
+      const s = app.repos.settings;
+      expect(s.get('smtp_host')).toBe('mail.example.com');
+      expect(s.get('smtp_user')).toBe('user@example.com');
+      expect(s.get('smtp_port')).toBe('587');
+    });
+
+    it('cannot switch an incomplete config on', async () => {
+      seedWithoutPassword();
+      app.repos.settings.set('notification_email_enabled', 'false');
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email/enabled',
+        payload: { enabled: true },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(app.repos.settings.get('notification_email_enabled')).toBe('false');
+    });
+
+    it('refuses any other key', async () => {
+      seedWithoutPassword();
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email/enabled',
+        payload: { enabled: false, smtp_host: 'evil.example.com' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(app.repos.settings.get('smtp_host')).toBe('mail.example.com');
+    });
+
+    it('requires the token', async () => {
+      const authed = await createAuthTestServer();
+      try {
+        const res = await authed.inject({
+          method: 'PUT',
+          url: '/api/settings/email/enabled',
+          payload: { enabled: false },
+        });
+        expect(res.statusCode).toBe(401);
+      } finally {
+        await authed.close();
+      }
     });
   });
 

@@ -88,6 +88,9 @@ const UpdateEmailConfigSchema = z
 
 type UpdateEmailConfigBody = z.infer<typeof UpdateEmailConfigSchema>;
 
+/** #50: the body of PUT /settings/email/enabled — switching off only. */
+const DisableEmailSchema = z.object({ enabled: z.literal(false) }).strict();
+
 // ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
@@ -167,6 +170,23 @@ export default function emailRoutes(app: FastifyInstance): void {
       return reply.send({ data: redactedWithFlag() });
     },
   );
+
+  // ── PUT /settings/email/enabled ─────────────────────────────────────
+  // Review 2026-11-12 #50: switching mails OFF needs no complete config — a
+  // restore that dropped the password left a form whose Save demanded the
+  // hidden password fields. Only `false` is accepted: switching on goes
+  // through the full schema above. No credential is involved (SEC-11).
+  app.put('/settings/email/enabled', async (request: FastifyRequest, reply: FastifyReply) => {
+    const parsed = DisableEmailSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: 'Validation failed',
+        details: parsed.error.issues,
+      });
+    }
+    emailService.setEnabled(false);
+    return reply.send({ data: redactedWithFlag() });
+  });
 
   // ── POST /settings/test-email ───────────────────────────────────────
   // Strict rate limit (RATE_LIMIT_TEST_CONNECTION_MAX): each call opens a

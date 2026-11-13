@@ -454,6 +454,8 @@ export interface ServiceApi {
   fetchEmailConfig: () => Promise<EmailConfigView | null>;
   /** APP-9: save the e-mail config via its dedicated route (secret-safe). */
   saveEmailConfig: (config: EmailConfigInput) => Promise<void>;
+  /** Review 2026-11-12 #50: switch mails off; the stored fields stay. */
+  disableEmail: () => Promise<void>;
   /** APP-9: send a test e-mail with the stored config. */
   testEmail: () => Promise<{ success: boolean; error?: string; code?: string }>;
   /** The folders SyncVault is allowed to read and write (effective list). */
@@ -760,6 +762,13 @@ export function useServiceApi(): ServiceApi {
     await request<unknown>('/api/settings/email', {
       method: 'PUT',
       body: JSON.stringify(config),
+    });
+  }, []);
+
+  const disableEmail = useCallback(async (): Promise<void> => {
+    await request<unknown>('/api/settings/email/enabled', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled: false }),
     });
   }, []);
 
@@ -1215,6 +1224,7 @@ export function useServiceApi(): ServiceApi {
       updateSettings,
       fetchEmailConfig,
       saveEmailConfig,
+      disableEmail,
       testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,
@@ -1269,6 +1279,7 @@ export function useServiceApi(): ServiceApi {
       updateSettings,
       fetchEmailConfig,
       saveEmailConfig,
+      disableEmail,
       testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,

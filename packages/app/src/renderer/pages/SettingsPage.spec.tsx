@@ -1383,6 +1383,68 @@ describe('SettingsPage', () => {
       expect(body).not.toHaveProperty('smtp_pass');
     });
 
+    // Review 2026-11-12 #50: switching off demanded the hidden password.
+    it.each([
+      [
+        'a login config without the password',
+        {
+          enabled: true,
+          smtp_host: 'mail.x.de',
+          smtp_port: 587,
+          smtp_user: 'u@x.de',
+          smtp_pass: '',
+          notification_email: 'a@x.de',
+          smtp_auth: true,
+          passwordMissing: true,
+        },
+      ],
+      [
+        'a relay without a From address',
+        {
+          enabled: true,
+          smtp_host: 'relay.local',
+          smtp_port: 25,
+          notification_email: 'a@x.de',
+          smtp_auth: false,
+          smtp_from_stored: false,
+        },
+      ],
+    ])('switches off %s without asking for the hidden fields', async (_l, stored) => {
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings/email') ? { data: stored } : {},
+      );
+      const unsaved = vi.fn();
+      function Probe(): null {
+        unsaved(useUnsavedWork().unsavedWork);
+        return null;
+      }
+      render(
+        <I18nextProvider i18n={i18n}>
+          <FakeWebSocketProvider socket={socket}>
+            <NavigationProvider>
+              <Probe />
+              <SettingsPage />
+            </NavigationProvider>
+          </FakeWebSocketProvider>
+        </I18nextProvider>,
+      );
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      const box = await screen.findByRole('checkbox', { name: /E-Mail-Benachrichtigungen/i });
+      await waitFor(() => expect(box).toBeChecked());
+      fireEvent.click(box);
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email/enabled', 'PUT')).toHaveLength(1),
+      );
+      const put = callsTo(fetchMock, '/api/settings/email/enabled', 'PUT')[0]![1] as RequestInit;
+      expect(JSON.parse(bodyText(put.body))).toEqual({ enabled: false });
+      expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(0);
+      expect(await screen.findByText('Einstellungen gespeichert.')).toBeInTheDocument();
+      expect(screen.queryByText(/bitte Server, Port/)).toBeNull();
+      await waitFor(() => expect(unsaved).toHaveBeenLastCalledWith(false));
+    });
+
     it('a relay without a From address is incomplete', async () => {
       const fetchMock = stubRoutes(() => ({}));
       await openNotifications();
