@@ -1694,9 +1694,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // its own (unreadableDirs) and keeps nothing queued — it will not
         // become listable by walking it again at the next start.
         if (result.truncated || result.skipped > 0 || result.errors.length > 0) {
+          // Only a walk that could not finish counts towards giving up; a
+          // staging file merely too young finishes by itself once old enough.
+          const counts = result.truncated || result.errors.length > 0;
           for (const id of rootJobs.get(root) ?? []) {
             deferred.add(id);
-            rewalk.add(id);
+            if (counts) rewalk.add(id);
           }
         }
         if (result.removed.length > 0) {

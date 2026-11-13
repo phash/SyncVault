@@ -210,27 +210,66 @@ describe('SyncEngineService — scoped temp-file sweep (#13)', () => {
     },
   );
 
-  it('drops a job that stays queued start after start, with a note', async () => {
+  // A staging file that cannot be removed (its folder is read-only): the
+  // job would stay queued forever.
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)(
+    'drops a job that stays queued start after start, with a note',
+    async () => {
+      const a = folders('a');
+      const idA = job('A', 'sync-one', a);
+      repos.settings.set('temp_sweep_full_done', '1');
+      repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([idA]));
+      const sub = join(a.dst, 'sub');
+      mkdirSync(sub);
+      stale(sub);
+      chmodSync(sub, 0o555);
+      const attempts = (): unknown =>
+        (JSON.parse(repos.settings.get('temp_sweep_attempts') ?? '{}') as Record<string, unknown>)[
+          idA
+        ];
+      try {
+        for (let start = 1; start < TEMP_SWEEP_MAX_ATTEMPTS; start++) {
+          syncEngine.start();
+          await vi.waitFor(() => expect(attempts()).toBe(start));
+          expect(pending()).toEqual([idA]);
+          syncEngine.stop();
+        }
+        syncEngine.start();
+        await vi.waitFor(() => expect(pending()).toEqual([]));
+        expect(attempts()).toBeUndefined();
+        expect(pending()).toEqual([]);
+      } finally {
+        chmodSync(sub, 0o755);
+      }
+    },
+  );
+
+  // Review of fix run 4: a staging file too young to remove (a crash
+  // mid-copy, restarted within the hour) finishes by itself once it is old
+  // enough. Counting those starts gave the job up during a crash loop and
+  // left the file in the destination for good.
+  it('a staging file too young to remove keeps the job queued without counting a start', async () => {
     const a = folders('a');
     const idA = job('A', 'sync-one', a);
     repos.settings.set('temp_sweep_full_done', '1');
     repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([idA]));
-    // A staging file that is always too young: the job would stay forever.
     writeFileSync(join(a.dst, `big.iso.svtmp-${DEAD_RUN}`), 'cut off');
     const attempts = (): unknown =>
       (JSON.parse(repos.settings.get('temp_sweep_attempts') ?? '{}') as Record<string, unknown>)[
         idA
       ];
-    for (let start = 1; start < TEMP_SWEEP_MAX_ATTEMPTS; start++) {
+    const sweep = vi.spyOn(
+      syncEngine as unknown as { sweepStaleTempFiles(): Promise<void> },
+      'sweepStaleTempFiles',
+    );
+    for (let start = 1; start <= TEMP_SWEEP_MAX_ATTEMPTS + 1; start++) {
       syncEngine.start();
-      await vi.waitFor(() => expect(attempts()).toBe(start));
-      expect(pending()).toEqual([idA]);
+      await vi.waitFor(() => expect(sweep).toHaveBeenCalledTimes(start));
+      await sweep.mock.results.at(-1)?.value;
       syncEngine.stop();
     }
-    syncEngine.start();
-    await vi.waitFor(() => expect(pending()).toEqual([]));
     expect(attempts()).toBeUndefined();
-    expect(pending()).toEqual([]);
+    expect(pending()).toEqual([idA]);
   });
 
   // ── fix-up of run 3 ──────────────────────────────────────────────────────
