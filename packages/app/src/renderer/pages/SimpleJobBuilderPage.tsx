@@ -304,7 +304,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // Review 2026-11-12 (2) #49: what the loaded entity did, so a save asks
   // only when it turns on deletion in a destination (a new mirror, a job
   // switched to mirror, a mirror moved to another folder).
-  const loadedRef = useRef<Pick<SimpleJobForm, 'mode' | 'destination'> | null>(null);
+  const loadedRef = useRef<Pick<SimpleJobForm, 'mode' | 'destination' | 'sources'> | null>(null);
+  // #164: whether the Sicherung format is the user's choice — set when a
+  // stored Sicherung loads, or when the user picks one.
+  const formatTouchedRef = useRef(false);
   // A question a save waits for (#49 / #51), answered in a ConfirmDialog.
   const [question, setQuestion] = useState<SaveQuestion | null>(null);
   const answerRef = useRef<((ok: boolean) => void) | null>(null);
@@ -362,7 +365,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         if (editable) {
           const f = editable.form;
           preservedRef.current = editable.preserved;
-          loadedRef.current = { mode: f.mode, destination: f.destination };
+          loadedRef.current = { mode: f.mode, destination: f.destination, sources: f.sources };
+          // #164: only a STORED Sicherung's format is the user's choice; a
+          // job turned into one carries the new-job default.
+          formatTouchedRef.current = f.mode === 'backup';
           setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
           // Only now — the fetch succeeded AND the result rendered into
           // `form` — is it true that the user has actually seen this
@@ -391,7 +397,6 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // Asked once a Sicherung is on screen. null = not known (the question
   // failed): nothing changes then, the run still decides.
   const [sevenZip, setSevenZip] = useState<boolean | null>(null);
-  const formatTouchedRef = useRef(isEditing);
   const showsBackup = form.mode === 'backup' && step === 'form';
   useEffect(() => {
     if (!showsBackup || sevenZip !== null) return;
@@ -635,9 +640,19 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       // have — files SyncVault never wrote, too. Asked whenever a save
       // turns that on for a folder.
       const loaded = loadedRef.current;
+      // A mirror whose SOURCE changes deletes from the unchanged destination
+      // everything the new source lacks — asked as well.
+      const sourceList = (list: readonly string[]): string =>
+        list
+          .map((x) => x.trim())
+          .filter((x) => x !== '')
+          .join('\n');
       if (
         form.mode === 'mirror' &&
-        (loaded === null || loaded.mode !== 'mirror' || loaded.destination.trim() !== dest)
+        (loaded === null ||
+          loaded.mode !== 'mirror' ||
+          loaded.destination.trim() !== dest ||
+          sourceList(loaded.sources) !== sourceList(form.sources))
       ) {
         if (!(await ask({ kind: 'mirror', dest }))) return;
       }

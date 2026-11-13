@@ -1746,6 +1746,21 @@ describe('A save that deletes something asks first', () => {
     expect(await screen.findByRole('alertdialog')).toHaveTextContent('M:\\Anders');
   });
 
+  // The next run deletes from the unchanged destination everything the NEW
+  // source lacks — the same mass deletion the question warns about.
+  it('a mirror whose source changes asks', async () => {
+    const fetchMock = saveFetch({ '/api/jobs/j-1': MIRROR_JOB });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    const source = await screen.findByTestId('simple-source-0');
+    await user.clear(source);
+    await user.type(source, 'C:\\Anders');
+    await user.click(screen.getByTestId('simple-save'));
+    await screen.findByRole('alertdialog');
+    expect(calls(fetchMock, 'PATCH', '/api/jobs/j-1')).toBe(0);
+  });
+
   it('a copy job switched to mirror asks', async () => {
     const fetchMock = saveFetch({ '/api/jobs/j-1': jobFixture('j-1') });
     vi.stubGlobal('fetch', fetchMock);
@@ -2117,6 +2132,17 @@ describe('A Sicherung where 7-Zip is missing', () => {
     );
     expect(screen.getByTestId('simple-backup-format')).toHaveValue('7z');
     expect(screen.queryByText(i18n.t('simpleJob.format7zUnavailable'))).not.toBeInTheDocument();
+  });
+
+  // Editing an existing copy job into a Sicherung: the form carries the
+  // new-job default 7z, nobody chose it, and nothing protects a stored one.
+  it('an edited job turned into a Sicherung starts with ZIP too', async () => {
+    vi.stubGlobal('fetch', fetchRouter({ ...caps(false), 'GET /api/jobs/j-1': jobFixture('j-1') }));
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await user.click(await screen.findByTestId('simple-mode-backup'));
+    const select = await screen.findByTestId('simple-backup-format');
+    await waitFor(() => expect(select).toHaveValue('zip'));
   });
 
   it('never changes the format of a stored 7z Sicherung, but says why it will fail', async () => {
