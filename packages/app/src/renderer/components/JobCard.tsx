@@ -561,8 +561,9 @@ function JobCardImpl({
               type="button"
               className="sv-btn sv-btn--ghost sv-btn--sm"
               onClick={() => onShowLog(lastRun.id, job.name)}
-              aria-label={t('runLog.title')}
-              title={t('runLog.title')}
+              // Review 2026-11-12 #86: whose log it opens.
+              aria-label={t('runLog.openFor', { name: job.name })}
+              title={t('runLog.openFor', { name: job.name })}
               data-testid={`job-log-${job.id}`}
             >
               {/* The document glyph of the Dashboard's log buttons. */}

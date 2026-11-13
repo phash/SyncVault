@@ -1166,6 +1166,19 @@
   text-overflow: ellipsis;
 }
 
+/* Review 2026-11-12 #147: in the flex line the ellipsis belongs to the name;
+   the status in front of it keeps its width. */
+.sv-stats-card__detail > :not(.sv-stats-card__detail-text) {
+  flex-shrink: 0;
+}
+
+.sv-stats-card__detail-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ==========================================================================
    QUICK-RUN GRID (Dashboard)
    ========================================================================== */

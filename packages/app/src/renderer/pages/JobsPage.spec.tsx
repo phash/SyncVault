@@ -456,7 +456,7 @@ describe('JobsPage', () => {
 
     // #57: a plain sync job has nothing to expand — its header is no button.
     const card = screen.getByRole('listitem', { name: 'Daily Backup' });
-    expect(within(card).queryByRole('button', { name: /Daily Backup/i })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /^Daily Backup/i })).toBeNull();
   });
 
   // -------------------------------------------------------------------------

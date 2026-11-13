@@ -12,6 +12,7 @@ import i18n from '../i18n/index.js';
 import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { DashboardPage } from './DashboardPage.js';
 import { reduceWorkflowEvent } from '../hooks/useWorkflowProgress.js';
+import { formatDate } from '../utils/format.js';
 import {
   createFakeWebSocket,
   FakeWebSocketProvider,
@@ -799,7 +800,7 @@ describe('DashboardPage — Sicherung rows use their real last run (0.10.4)', ()
     if (!row) throw new Error('Sicherung row missing');
     expect(row.querySelector('.sv-status-dot--error')).not.toBeNull();
     expect(row.querySelector('.sv-dashboard-job__last-run')?.textContent).not.toBe('—');
-    expect(within(row).getByRole('button', { name: 'Ausführungslog' })).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: /^Ausführungslog/ })).toBeInTheDocument();
 
     // …and the failed Sicherung counts on the "Probleme heute" card.
     const errorsCard = screen.getByText('Probleme heute').closest('.sv-stats-card');
@@ -2235,7 +2236,7 @@ describe('DashboardPage — run display (review 2026-11-12)', () => {
     );
     await screen.findByText('Dashboard');
     const feed = screen.getByRole('list', { name: 'Letzte Aktivität' });
-    const logButton = within(feed).getByRole('button', { name: 'Ausführungslog' });
+    const logButton = within(feed).getByRole('button', { name: /^Ausführungslog/ });
     expect(fireEvent.keyDown(logButton, { key: 'Enter' })).toBe(true);
     expect(screen.getByTestId('nav-params')).toHaveTextContent(/^dashboard:/);
     expect(document.querySelector('[role="button"] button')).toBeNull();
@@ -2258,5 +2259,48 @@ describe('DashboardPage — run display (review 2026-11-12)', () => {
     const feed = screen.getByRole('list', { name: 'Letzte Aktivität' });
     fireEvent.click(within(feed).getByRole('button', { name: /Praxisdaten — Fehler/ }));
     expect(screen.getByTestId('nav-params')).toHaveTextContent('logs:{"runId":"run-7"}');
+  });
+
+  // Review 2026-11-12 #86: two runs of one job must not sound the same, and a
+  // log button says whose log it opens.
+  it('names activity rows and log buttons by job and date (#86)', async () => {
+    const day = 86_400_000;
+    const first = Date.now() - 2 * day;
+    const second = Date.now() - day;
+    stubUx({
+      jobs: [uxJob()],
+      runs: [
+        uxRun({ id: 'run-b', startedAt: second, finishedAt: second + 1000 }),
+        uxRun({ id: 'run-a', startedAt: first, finishedAt: first + 1000 }),
+      ],
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const feed = screen.getByRole('list', { name: 'Letzte Aktivität' });
+    const items = within(feed).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    const names = items.map((li) =>
+      within(li)
+        .getAllByRole('button')
+        .map((b) => b.getAttribute('aria-label') ?? ''),
+    );
+    expect(names[0]![0]).toContain(formatDate(second));
+    expect(names[1]![0]).toContain(formatDate(first));
+    expect(names[0]![1]).toBe(`Ausführungslog: Praxisdaten, ${formatDate(second)}`);
+    expect(names[1]![1]).toBe(`Ausführungslog: Praxisdaten, ${formatDate(first)}`);
+    const row = jobRow('Praxisdaten');
+    expect(within(row).getByRole('button', { name: 'Ausführungslog: Praxisdaten' })).toBeEnabled();
+  });
+
+  // Review 2026-11-12 #147: the last run's job name is cut off on the tile;
+  // its full name is a tooltip away.
+  it('the last-run tile gives the job name a tooltip (#147)', async () => {
+    const long = 'Praxisdaten → NAS M: (täglich, gespiegelt)';
+    stubUx({ jobs: [uxJob({ name: long })], runs: [uxRun()] });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const name = document.querySelector('.sv-stats-card__detail-text');
+    expect(name).toHaveTextContent(long);
+    expect(name).toHaveAttribute('title', long);
   });
 });

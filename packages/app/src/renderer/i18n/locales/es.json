@@ -440,6 +440,7 @@
   },
   "runLog": {
     "title": "Registro de ejecución",
+    "openFor": "Registro de ejecución: {{name}}",
     "noLogs": "No hay entradas de registro disponibles",
     "close": "Cerrar",
     "loading": "Cargando registro…",

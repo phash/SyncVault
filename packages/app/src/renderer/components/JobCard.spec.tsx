@@ -1219,7 +1219,8 @@ describe('JobCard — last result (#57)', () => {
       />,
     );
     const button = screen.getByTestId('job-log-j1');
-    expect(button).toHaveAccessibleName('runLog.title');
+    // Review 2026-11-12 #86: the button says whose log it opens.
+    expect(button).toHaveAccessibleName('runLog.openFor(Test Backup)');
     expect(button.closest('.sv-job-card__toggle')).toBeNull();
     await userEvent.click(button);
     expect(onShowLog).toHaveBeenCalledWith('r1', 'Test Backup');

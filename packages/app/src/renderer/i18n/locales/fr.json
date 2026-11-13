@@ -440,6 +440,7 @@
   },
   "runLog": {
     "title": "Journal d’exécution",
+    "openFor": "Journal d’exécution : {{name}}",
     "noLogs": "Aucune entrée de journal disponible",
     "close": "Fermer",
     "loading": "Chargement du journal…",

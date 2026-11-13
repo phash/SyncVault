@@ -440,6 +440,7 @@
   },
   "runLog": {
     "title": "Ausführungslog",
+    "openFor": "Ausführungslog: {{name}}",
     "noLogs": "Keine Log-Einträge vorhanden",
     "close": "Schließen",
     "loading": "Log wird geladen…",

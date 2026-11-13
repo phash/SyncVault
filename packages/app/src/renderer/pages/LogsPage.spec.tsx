@@ -10,7 +10,7 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { LogsPage } from './LogsPage.js';
-import { formatBytes } from '../utils/format.js';
+import { formatBytes, formatDate } from '../utils/format.js';
 import { createFakeWebSocket, FakeWebSocketProvider } from '../test-utils/fake-web-socket.js';
 import { axe } from 'jest-axe';
 
@@ -782,6 +782,25 @@ describe('LogsPage — run display (review 2026-11-12)', () => {
       within(region).getByRole('heading', { name: 'Details zum Lauf' }),
     );
     expect(screen.queryByRole('heading', { name: 'Log-Einträge' })).toBeNull();
+  });
+
+  // Review 2026-11-12 #86: two runs of one job have log buttons that differ.
+  it('log buttons name the job and the run date (#86)', async () => {
+    const now = Date.now();
+    mockFetchWith(sampleJobs, [
+      uxLogRun({ id: 'r1', startedAt: now - 60_000 }),
+      uxLogRun({ id: 'r2', startedAt: now - 86_400_000 }),
+    ]);
+    renderLogs();
+    const table = await screen.findByRole('table');
+    const rows = within(table).getAllByRole('row').slice(1);
+    const names = rows.map((r) =>
+      within(r)
+        .getByRole('button', { name: /^Ausführungslog/ })
+        .getAttribute('aria-label'),
+    );
+    expect(names[0]).toBe(`Ausführungslog: Daily Backup, ${formatDate(now - 60_000)}`);
+    expect(names[1]).toBe(`Ausführungslog: Daily Backup, ${formatDate(now - 86_400_000)}`);
   });
 
   it('the table passes axe: named log column, no ARIA on a static row (#145)', async () => {

@@ -599,8 +599,13 @@ export function LogsPage(): React.JSX.Element {
                             setLogModalRunId(run.id);
                             setLogModalJobName(runName);
                           }}
-                          aria-label={t('runLog.title')}
-                          title={t('runLog.title')}
+                          // Review 2026-11-12 #86: whose log, from when.
+                          aria-label={t('runLog.openFor', {
+                            name: `${runName}, ${formatDate(run.startedAt)}`,
+                          })}
+                          title={t('runLog.openFor', {
+                            name: `${runName}, ${formatDate(run.startedAt)}`,
+                          })}
                         >
                           <svg
                             width="14"

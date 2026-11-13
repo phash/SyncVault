@@ -742,7 +742,14 @@ export function DashboardPage(): React.JSX.Element {
             lastRun ? (
               <>
                 <RowStatus status={lastRun.status} />
-                <span>{nameMap.get(lastRun.jobId) ?? t('common.unknown')}</span>
+                {/* Review 2026-11-12 #147: cut off with an ellipsis, the full
+                    name as a tooltip. */}
+                <span
+                  className="sv-stats-card__detail-text"
+                  title={nameMap.get(lastRun.jobId) ?? t('common.unknown')}
+                >
+                  {nameMap.get(lastRun.jobId) ?? t('common.unknown')}
+                </span>
               </>
             ) : undefined
           }
@@ -936,8 +943,9 @@ export function DashboardPage(): React.JSX.Element {
                       type="button"
                       className="sv-log-icon-btn"
                       onClick={() => openLogForJob(job.id)}
-                      aria-label={t('runLog.title')}
-                      title={t('runLog.title')}
+                      // Review 2026-11-12 #86: whose log, not one name for all.
+                      aria-label={t('runLog.openFor', { name: job.name })}
+                      title={t('runLog.openFor', { name: job.name })}
                     >
                       <svg
                         width="16"
@@ -1023,8 +1031,8 @@ export function DashboardPage(): React.JSX.Element {
                       type="button"
                       className="sv-log-icon-btn"
                       onClick={() => openLogForJob(wf.id)}
-                      aria-label={t('runLog.title')}
-                      title={t('runLog.title')}
+                      aria-label={t('runLog.openFor', { name: wf.name })}
+                      title={t('runLog.openFor', { name: wf.name })}
                     >
                       <svg
                         width="16"
@@ -1089,7 +1097,9 @@ export function DashboardPage(): React.JSX.Element {
                       className="sv-activity-feed__open"
                       // #166: the Verlauf opens on this run, not on page 1.
                       onClick={() => navigate('logs', { runId: run.id })}
-                      aria-label={`${runName} — ${text}`}
+                      // Review 2026-11-12 #86: with the date — ten nights of one
+                      // job used to sound the same.
+                      aria-label={`${runName} — ${text} — ${formatDate(run.startedAt)}`}
                     >
                       <span className={`sv-activity-feed__status ${className}`} aria-hidden="true">
                         <span
@@ -1123,8 +1133,12 @@ export function DashboardPage(): React.JSX.Element {
                       type="button"
                       className="sv-log-icon-btn"
                       onClick={() => openLogForRun(run.id)}
-                      aria-label={t('runLog.title')}
-                      title={t('runLog.title')}
+                      aria-label={t('runLog.openFor', {
+                        name: `${runName}, ${formatDate(run.startedAt)}`,
+                      })}
+                      title={t('runLog.openFor', {
+                        name: `${runName}, ${formatDate(run.startedAt)}`,
+                      })}
                     >
                       <svg
                         width="14"
