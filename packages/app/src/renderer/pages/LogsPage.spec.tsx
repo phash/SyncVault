@@ -313,15 +313,13 @@ describe('LogsPage', () => {
     runsResolvers[0]!([oldRun]);
     await screen.findByRole('table');
 
-    // A WS job:finished starts the event refresh (fetch #1); a filter change
-    // while it is in flight starts a second, concurrent load (fetch #2).
-    // (Two events no longer overlap: the event refresh runs one load at a
-    // time since Review 2026-11-12 #58.)
+    // A WS job:finished starts the event refresh (fetch #1); Apply while it
+    // is in flight starts a second, concurrent load (fetch #2). (Two events
+    // no longer overlap: the event refresh runs one load at a time since
+    // Review 2026-11-12 #58; a filter change loads nothing since #131.)
     emitWs({ type: 'job:finished', payload: { runId: 'r1', jobId: 'job-1', status: 'success' } });
     await waitFor(() => expect(runsResolvers[1]).toBeDefined());
-    fireEvent.change(document.getElementById('filter-job') as HTMLSelectElement, {
-      target: { value: 'job-1' },
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'Anwenden' }));
     await waitFor(() => expect(runsResolvers[2]).toBeDefined());
 
     // Resolve the NEWER fetch (#2) first, then the STALE one (#1) last. The
@@ -381,6 +379,112 @@ describe('LogsPage — live refresh and Sicherung runs', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  // Review 2026-11-12 #131: all filtering is client-side; a filter change
+  // used to refetch jobs, workflows and 200 runs each time.
+  describe('filters without refetch (Review 2026-11-12 #131)', () => {
+    const mixed = (): unknown[] => [
+      ...makeRuns(25),
+      { ...sampleRuns[0], id: 'run-err', jobId: 'job-1', status: 'error', startedAt: Date.now() },
+      { ...sampleRuns[0], id: 'run-wf', jobId: 'wf-1', status: 'success', startedAt: Date.now() },
+    ];
+    const runsCallsOf = (fetchMock: ReturnType<typeof vi.fn>): number =>
+      fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+    const pageInfo = (): string =>
+      document.querySelector('.sv-pagination__info')?.textContent ?? '';
+
+    it('changes no request, filters the rows and goes back to page 1', async () => {
+      const socket = createFakeWebSocket();
+      const fetchMock = stub(mixed());
+      render(
+        <FakeWebSocketProvider socket={socket}>
+          <LogsPage />
+        </FakeWebSocketProvider>,
+        { wrapper: Wrapper },
+      );
+      await screen.findByRole('table');
+      fireEvent.click(screen.getByRole('button', { name: /Weiter|Nächste/i }));
+      expect(pageInfo()).toMatch(/2/);
+      const before = runsCallsOf(fetchMock);
+
+      const status = document.getElementById('filter-status') as HTMLSelectElement;
+      for (const v of ['success', 'warning', 'error', '', 'error']) {
+        fireEvent.change(status, { target: { value: v } });
+      }
+      const from = document.getElementById('filter-from') as HTMLInputElement;
+      for (const v of ['2020-01-01', '2021-01-01', '2000-01-01']) {
+        fireEvent.change(from, { target: { value: v } });
+      }
+      fireEvent.change(document.getElementById('filter-job') as HTMLSelectElement, {
+        target: { value: 'job-1' },
+      });
+      // Let any (wrongly) started load land before counting.
+      await new Promise((r) => setTimeout(r, 50));
+
+      expect(runsCallsOf(fetchMock)).toBe(before);
+      const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
+      expect(rows).toHaveLength(1);
+      fireEvent.click(rows[0]!);
+      expect(screen.getByText('run-err')).toBeInTheDocument();
+      expect(pageInfo()).toMatch(/^\D*1\D/);
+    });
+
+    it('Apply refetches once', async () => {
+      const fetchMock = stub(mixed());
+      render(<LogsPage />, { wrapper: Wrapper });
+      await screen.findByRole('table');
+      const before = runsCallsOf(fetchMock);
+      fireEvent.click(screen.getByRole('button', { name: 'Anwenden' }));
+      await waitFor(() => expect(runsCallsOf(fetchMock)).toBe(before + 1));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(runsCallsOf(fetchMock)).toBe(before + 1);
+    });
+
+    it('an event refresh applies the active filter to the new data', async () => {
+      const socket = createFakeWebSocket();
+      let runs = makeRuns(3);
+      const fetchMock = vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/jobs')
+            ? sampleJobs
+            : runs;
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      render(
+        <FakeWebSocketProvider socket={socket}>
+          <LogsPage />
+        </FakeWebSocketProvider>,
+        { wrapper: Wrapper },
+      );
+      await screen.findByRole('table');
+      fireEvent.change(document.getElementById('filter-status') as HTMLSelectElement, {
+        target: { value: 'error' },
+      });
+      expect(screen.queryByRole('table')).not.toBeInTheDocument();
+
+      runs = [
+        ...runs,
+        {
+          ...sampleRuns[0],
+          id: 'run-new-err',
+          jobId: 'job-1',
+          status: 'error',
+          startedAt: Date.now(),
+        },
+      ];
+      const before = runsCallsOf(fetchMock);
+      socket.emit({
+        type: 'job:finished',
+        payload: { runId: 'run-new-err', jobId: 'job-1', status: 'error' },
+      });
+      await waitFor(() => expect(runsCallsOf(fetchMock)).toBe(before + 1));
+      const table = await screen.findByRole('table');
+      expect(within(table).getAllByRole('row').slice(1)).toHaveLength(1);
+    });
   });
 
   it('a WebSocket-triggered refresh keeps the current page and shows no spinner (APP-14)', async () => {

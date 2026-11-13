@@ -25,6 +25,29 @@ const PAGE_SIZE = 20;
 // client-side over this window — see FETCH_LIMIT + the "latest N" notice.
 const FETCH_LIMIT = 200;
 
+interface RunFilters {
+  jobId: string;
+  status: string;
+  from: string;
+  to: string;
+}
+
+/**
+ * Client-side filtering — the backend only supports limit/offset (see
+ * FETCH_LIMIT); the "latest N" notice makes the bound explicit.
+ */
+function filterRuns(runs: Run[], f: RunFilters): Run[] {
+  let filtered = runs;
+  if (f.jobId) filtered = filtered.filter((r) => r.jobId === f.jobId);
+  if (f.status) filtered = filtered.filter((r) => String(r.status) === f.status);
+  // #86: the user's local day, not a UTC one (see utils/local-day.ts).
+  const fromTs = f.from ? localDayStart(f.from) : Number.NaN;
+  if (!Number.isNaN(fromTs)) filtered = filtered.filter((r) => r.startedAt >= fromTs);
+  const toTs = f.to ? localDayEnd(f.to) : Number.NaN;
+  if (!Number.isNaN(toTs)) filtered = filtered.filter((r) => r.startedAt < toTs);
+  return filtered;
+}
+
 function statusIcon(status: RunStatus): string {
   switch (status) {
     case RunStatus.Running:
@@ -102,7 +125,8 @@ export function LogsPage(): React.JSX.Element {
   const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
 
-  const [runs, setRuns] = useState<Run[]>([]);
+  /** Review 2026-11-12 #131: the fetched rows; `runs` is them filtered. */
+  const [allRuns, setAllRuns] = useState<Run[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -125,10 +149,33 @@ export function LogsPage(): React.JSX.Element {
   /** True once a load succeeded — later loads never show the full-page spinner. */
   const loadedRef = useRef(false);
 
+  // #131: the rows are filtered here, so a filter change refetches nothing.
+  const runs = useMemo(
+    () =>
+      filterRuns(allRuns, {
+        jobId: filterJobId,
+        status: filterStatus,
+        from: filterFrom,
+        to: filterTo,
+      }),
+    [allRuns, filterJobId, filterStatus, filterFrom, filterTo],
+  );
+  /** The filters as of the last render, for a background load's page clamp. */
+  const filtersRef = useRef<RunFilters>({ jobId: '', status: '', from: '', to: '' });
+  useEffect(() => {
+    filtersRef.current = {
+      jobId: filterJobId,
+      status: filterStatus,
+      from: filterFrom,
+      to: filterTo,
+    };
+  });
+
   /**
    * FUNC-S-50: only the newest load may land (`isCurrent`, useNewestLoad).
-   * Both the filter effect and the WebSocket effect trigger loadData(), so
-   * without it a slow earlier fetch could clobber newer filtered results.
+   * The event refresh and Apply both trigger loadData(), so without it a slow
+   * earlier fetch could clobber newer results. A filter change loads nothing
+   * (#131): the rows are filtered on the client.
    *
    * @param background  true for an event-driven refresh: keeps the current
    *   page (clamped) instead of jumping back to page 0 (APP-14).
@@ -155,27 +202,9 @@ export function LogsPage(): React.JSX.Element {
           setWorkflows(fetchedWorkflows);
           setTruncated(fetchedRuns.length >= FETCH_LIMIT);
 
-          // Client-side filtering — backend only supports limit/offset query params
-          // (see FETCH_LIMIT). The "latest N" notice below makes the bound explicit.
-          let filtered = fetchedRuns;
-          if (filterJobId) {
-            filtered = filtered.filter((r) => r.jobId === filterJobId);
-          }
-          if (filterStatus) {
-            filtered = filtered.filter((r) => String(r.status) === filterStatus);
-          }
-          // #86: the user's local day, not a UTC one (see utils/local-day.ts).
-          const fromTs = filterFrom ? localDayStart(filterFrom) : Number.NaN;
-          if (!Number.isNaN(fromTs)) {
-            filtered = filtered.filter((r) => r.startedAt >= fromTs);
-          }
-          const toTs = filterTo ? localDayEnd(filterTo) : Number.NaN;
-          if (!Number.isNaN(toTs)) {
-            filtered = filtered.filter((r) => r.startedAt < toTs);
-          }
-
-          setRuns(filtered);
+          setAllRuns(fetchedRuns);
           if (background) {
+            const filtered = filterRuns(fetchedRuns, filtersRef.current);
             const lastPage = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
             setPage((p) => Math.min(p, lastPage));
           } else {
@@ -193,7 +222,7 @@ export function LogsPage(): React.JSX.Element {
           if (isCurrent()) setLoading(false);
         }
       },
-      [api, t, filterJobId, filterStatus, filterFrom, filterTo],
+      [api, t],
     ),
   );
 
@@ -277,6 +306,7 @@ export function LogsPage(): React.JSX.Element {
     setFilterStatus('');
     setFilterFrom('');
     setFilterTo('');
+    setPage(0);
   }, []);
 
   if (loading) {
@@ -332,7 +362,10 @@ export function LogsPage(): React.JSX.Element {
             id="filter-job"
             className="sv-select"
             value={filterJobId}
-            onChange={(e) => setFilterJobId(e.target.value)}
+            onChange={(e) => {
+              setFilterJobId(e.target.value);
+              setPage(0);
+            }}
           >
             <option value="">{t('logs.allJobs')}</option>
             {jobs.map((j) => (
@@ -356,7 +389,10 @@ export function LogsPage(): React.JSX.Element {
             id="filter-status"
             className="sv-select"
             value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value)}
+            onChange={(e) => {
+              setFilterStatus(e.target.value);
+              setPage(0);
+            }}
           >
             <option value="">{t('logs.allStatuses')}</option>
             {Object.values(RunStatus).map((s) => (
@@ -376,7 +412,10 @@ export function LogsPage(): React.JSX.Element {
             type="date"
             className="sv-input"
             value={filterFrom}
-            onChange={(e) => setFilterFrom(e.target.value)}
+            onChange={(e) => {
+              setFilterFrom(e.target.value);
+              setPage(0);
+            }}
           />
         </div>
 
@@ -389,7 +428,10 @@ export function LogsPage(): React.JSX.Element {
             type="date"
             className="sv-input"
             value={filterTo}
-            onChange={(e) => setFilterTo(e.target.value)}
+            onChange={(e) => {
+              setFilterTo(e.target.value);
+              setPage(0);
+            }}
           />
         </div>
 
