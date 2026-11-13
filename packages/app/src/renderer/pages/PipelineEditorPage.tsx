@@ -845,14 +845,14 @@ function PipelineEditorInner(): React.JSX.Element {
     [screenToFlowPosition, addPaletteNode],
   );
 
-  // A clicked block goes to the right of the right-most block on the canvas.
+  // A clicked block goes to the right of the right-most node on the canvas —
+  // the '+' placeholders included, or it would cover one.
   const handlePaletteAdd = useCallback(
     (nodeType: string) => {
-      const realNodes = nodes.filter((n) => n.type !== 'addNode');
       const x =
-        realNodes.length === 0
+        nodes.length === 0
           ? NODE_START_X
-          : Math.max(...realNodes.map((n) => n.position.x)) + NODE_SPACING_X;
+          : Math.max(...nodes.map((n) => n.position.x)) + NODE_SPACING_X;
       addPaletteNode(nodeType, { x, y: NODE_Y });
     },
     [nodes, addPaletteNode],

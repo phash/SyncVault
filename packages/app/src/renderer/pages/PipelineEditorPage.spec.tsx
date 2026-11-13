@@ -519,6 +519,22 @@ describe('PipelineEditorPage — adding a block from the palette (#146)', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Rückgängig' }));
     await waitFor(() => expect(realNodeCount()).toBe(0));
   });
+
+  // Review of fix run 4: the clicked block landed exactly on the '+'
+  // placeholder and covered it — the mouse could no longer reach '+'.
+  it('never puts the block on top of the add-node placeholder', async () => {
+    renderWithProviders();
+    const palette = screen.getByRole('complementary', { name: 'Bausteine' });
+    const first = within(palette).getAllByRole('button')[0];
+    if (first === undefined) throw new Error('empty palette');
+    fireEvent.click(first);
+    await waitFor(() => expect(realNodeCount()).toBe(1));
+    const block = document.querySelector<HTMLElement>('.react-flow__node[data-id^="node-"]');
+    const plus = document.querySelector<HTMLElement>('.react-flow__node[data-id^="add-node"]');
+    expect(block?.style.transform).toBeTruthy();
+    expect(plus?.style.transform).toBeTruthy();
+    expect(block?.style.transform).not.toBe(plus?.style.transform);
+  });
 });
 
 describe('PipelineEditorPage — Run with unsaved changes (#40)', () => {
