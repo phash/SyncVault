@@ -386,6 +386,18 @@ function reduceEvent(
   now: number,
 ): Map<string, WorkflowRunProgress> {
   switch (event.type) {
+    // Review 2026-11-12 #12: running from its registration on — before the
+    // drive probe and the first step, so the card, the dot and Stop show.
+    case 'workflow:started': {
+      const e = event.payload;
+      const next = new Map(prev);
+      const run = ensureRun(next, e.runId, now, e.workflowId);
+      run.isRunning = true;
+      run.lastEventAt = now;
+      next.set(e.runId, run);
+      return next;
+    }
+
     case 'step:started': {
       const e = event.payload;
       const next = new Map(prev);

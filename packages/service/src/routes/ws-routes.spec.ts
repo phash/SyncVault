@@ -269,6 +269,26 @@ describe('WebSocket Routes', () => {
       expect(event.payload.error).toBe('Something failed');
     }, 10000);
 
+    // Review 2026-11-12 #12: a workflow run is shown before its drive probe.
+    it('should broadcast workflow:started to connected clients', async () => {
+      enableAuthToken(app);
+      const port = await startListening(app);
+      const ws = await connectWs(port);
+      await waitForMessage(ws, 'service:status');
+
+      const eventPromise = waitForMessage<{
+        type: string;
+        payload: { workflowId: string; runId: string; origin: string };
+      }>(ws, 'workflow:started');
+      app.syncEngine.emit('workflow:started', {
+        workflowId: 'wf-1',
+        runId: 'run-1',
+        origin: 'manual',
+      });
+      const event = await eventPromise;
+      expect(event.payload).toEqual({ workflowId: 'wf-1', runId: 'run-1', origin: 'manual' });
+    }, 10000);
+
     // 0.10.4: a Sicherung sends no job:* events — this is its terminal one.
     it('should broadcast workflow:finished to connected clients', async () => {
       enableAuthToken(app);

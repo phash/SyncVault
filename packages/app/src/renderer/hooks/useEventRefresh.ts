@@ -30,6 +30,8 @@ export const RUN_LIST_REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Se
   'job:paused',
   'job:resumed',
   'run:summary',
+  // Review 2026-11-12 #12: the run row exists before the drive probe.
+  'workflow:started',
   'workflow:finished',
   // Review 2026-11-12 #43: the snapshot the service sends on every connect
   // (and at engine start/stop). Whatever the page fetched before a gap is

@@ -202,3 +202,16 @@ describe('useEventRefresh (#58)', () => {
     expect(load).not.toHaveBeenCalled();
   });
 });
+
+// Review 2026-11-12 #12: a Sicherung appears in the run lists the moment the
+// service registered it, not after its drive probe.
+describe('isRunListRefreshEvent — workflow:started (#12)', () => {
+  it('reloads the run list when a workflow run starts', () => {
+    expect(
+      isRunListRefreshEvent({
+        type: 'workflow:started',
+        payload: { workflowId: 'wf', runId: 'r', origin: 'manual' },
+      }),
+    ).toBe(true);
+  });
+});

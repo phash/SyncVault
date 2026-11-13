@@ -402,6 +402,13 @@ export interface SyncEngineEvents {
    * quiet about a run the user stopped. `status` maps CORE-19: a successful
    * run with a partial step is a Warning.
    */
+  /**
+   * Review 2026-11-12 #12: a workflow run is registered and has its `runs`
+   * row — sent before anything async (the drive probe can take 30 s), so the
+   * pages and the tray show the run, and its Stop, at once. Workflows still
+   * send no `job:*` events; `workflow:finished` stays the terminal one.
+   */
+  'workflow:started': [{ workflowId: string; runId: string; origin: RunOrigin }];
   'workflow:finished': [
     {
       workflowId: string;
@@ -1711,6 +1718,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       pauseController: new PauseController(),
     };
     this.runningJobs.set(workflowId, entry);
+    // #12: announced the moment it is registered. Guarded: a throwing
+    // listener must not leave the id registered with nothing running.
+    try {
+      this.emit('workflow:started', { workflowId, runId: run.id, origin });
+    } catch (listenerError) {
+      logRouteError(this.app.log, 'workflow:started listener threw', {
+        workflowId,
+        err: listenerError,
+      });
+    }
 
     // Everything from here to `executor.execute(...)` can throw (the one
     // await — the drive probe for a stored work folder — sits in front of it): `settings.get` is a better-sqlite3 read that raises on

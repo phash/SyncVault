@@ -150,6 +150,11 @@ export default function wsRoutes(app: FastifyInstance): void {
   syncEngine.on('run:summary', (event) => {
     broadcast({ type: 'run:summary', payload: event });
   });
+  // Review 2026-11-12 #12: a workflow run is registered — shown at once,
+  // before its drive probe. Never droppable (not in DROPPABLE).
+  syncEngine.on('workflow:started', (event) => {
+    broadcast({ type: 'workflow:started', payload: event });
+  });
   // 0.10.4: a Sicherung's terminal event; its `runs` row is final by now.
   // Workflows send no job:* events, so the tray and the pages need this one.
   syncEngine.on('workflow:finished', (event) => {

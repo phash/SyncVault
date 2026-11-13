@@ -1046,3 +1046,26 @@ describe('focus step of a run joined mid-step (#44)', () => {
     expect(run?.workflowId).toBe('wf-9');
   });
 });
+
+// Review 2026-11-12 #12: a Sicherung is a running run from the moment the
+// service registered it — before its drive probe and its first step.
+describe('workflow:started (#12)', () => {
+  it('creates a running run for the workflow without any step', () => {
+    const runs = reduceAll([
+      { type: 'workflow:started', payload: { workflowId: 'wf-9', runId: 'r9', origin: 'manual' } },
+    ]);
+    const run = runs.get('r9');
+    expect(run?.isRunning).toBe(true);
+    expect(run?.workflowId).toBe('wf-9');
+    expect(run?.currentStepId).toBeNull();
+  });
+
+  it('the first step then continues the same run', () => {
+    const runs = reduceAll([
+      { type: 'workflow:started', payload: { workflowId: 'wf-1', runId: 'r1', origin: 'manual' } },
+      startedEv('r1', 'source-1'),
+    ]);
+    expect(runs.size).toBe(1);
+    expect(runs.get('r1')?.currentStepId).toBe('source-1');
+  });
+});

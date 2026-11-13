@@ -38,7 +38,13 @@ describe('deliverFrame (#201)', () => {
   });
 
   it('still sends terminal and state events above the soft cap', () => {
-    for (const type of ['workflow:finished', 'job:finished', 'service:status', 'step:completed']) {
+    for (const type of [
+      'workflow:started',
+      'workflow:finished',
+      'job:finished',
+      'service:status',
+      'step:completed',
+    ]) {
       const c = fakeClient(WS_SOFT_BUFFER_CAP + 1);
       expect(deliverFrame(c, type, 'x')).toBe('sent');
       expect(c.send).toHaveBeenCalledWith('x');

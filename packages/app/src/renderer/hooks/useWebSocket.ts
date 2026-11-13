@@ -61,6 +61,14 @@ export type ServiceEvent =
   | { type: 'run:summary'; payload: RunSummaryEvent }
   | {
       /**
+       * Review 2026-11-12 #12: a workflow (Sicherung) run is registered —
+       * sent before its drive probe, so it shows (with Stop) at once.
+       */
+      type: 'workflow:started';
+      payload: { workflowId: string; runId: string; origin: string };
+    }
+  | {
+      /**
        * A workflow (Sicherung) run ended and its `runs` row is final
        * (0.10.4). Workflows send no `job:*` events; this is their end.
        */
@@ -258,6 +266,10 @@ function useWebSocketState(enabled: boolean): WebSocketState {
           if (event.type !== 'job:started' && event.type !== 'job:resumed') {
             activeIdsRef.current = activeIdsRef.current.filter((id) => id !== event.payload.jobId);
           }
+        } else if (event.type === 'workflow:started') {
+          if (!activeIdsRef.current.includes(event.payload.workflowId)) {
+            activeIdsRef.current = [...activeIdsRef.current, event.payload.workflowId];
+          }
         } else if (event.type === 'run:summary' || event.type === 'workflow:finished') {
           activeIdsRef.current = activeIdsRef.current.filter(
             (id) => id !== event.payload.workflowId,
@@ -292,6 +304,8 @@ function useWebSocketState(enabled: boolean): WebSocketState {
         } else if (
           event.type.startsWith('step:') ||
           event.type === 'run:summary' ||
+          // #12: the run exists from its registration on.
+          event.type === 'workflow:started' ||
           // The end on every path, also when no run:summary came (#46).
           event.type === 'workflow:finished' ||
           // Sent on every connect: settles workflow runs whose summary we

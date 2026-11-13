@@ -463,6 +463,30 @@ describe('ServiceManager', () => {
       expect(tokenManager.getActiveRunCount()).toBe(0);
     });
 
+    // Review 2026-11-12 #12: busy from the moment the run is registered,
+    // not only from its first step (the drive probe can take 30 s).
+    it('workflow:started makes the tray busy before any step runs', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'workflow:started',
+          payload: { workflowId: 'wf1', runId: 'wr1', origin: 'manual' },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      expect(tokenManager.getActiveRunCount()).toBe(1);
+
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'workflow:finished',
+          payload: { workflowId: 'wf1', runId: 'wr1', status: 'success', cancelled: false },
+        }),
+      });
+      expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
+
     it('a cancelled Sicherung leaves the tray idle', () => {
       const activity = vi.fn();
       tokenManager.setActivityListener(activity);

@@ -1363,6 +1363,38 @@ describe('SyncEngineService', () => {
       await done;
     });
 
+    // Review 2026-11-12 #12: the drive probe ran before the first
+    // step:started, so a Sicherung to a sleeping NAS was invisible for up to
+    // 30 s — no running row, no Stop, and a second click got 409.
+    it('emits workflow:started before anything async, once per run', async () => {
+      const workflow = backupWorkflow('Sofort sichtbar');
+      let release: () => void = () => undefined;
+      syncEngine.useRootProber(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ unreachable: [], isReachable: () => true });
+          }),
+      );
+      const started: Array<{ workflowId: string; runId: string; origin: string }> = [];
+      const stepStarted: string[] = [];
+      syncEngine.on('workflow:started', (e) => started.push(e));
+      syncEngine.on('step:started', (e: { stepId: string }) => stepStarted.push(e.stepId));
+      const done = finished(workflow.id);
+
+      const runIdPromise = syncEngine.runWorkflow(workflow.id);
+
+      expect(started).toHaveLength(1);
+      expect(started[0]).toMatchObject({ workflowId: workflow.id, origin: 'manual' });
+      expect(stepStarted).toEqual([]);
+      // A duplicate trigger while it runs is skipped without a second event.
+      release();
+      const runId = await runIdPromise;
+      expect(started[0]?.runId).toBe(runId);
+      expect(await syncEngine.runWorkflow(workflow.id)).toBe('');
+      expect(started).toHaveLength(1);
+      await done;
+    });
+
     it('emits workflow:finished only once the row is final', async () => {
       const workflow = backupWorkflow('Reihenfolge');
       const seen = new Promise<RunStatus | undefined>((resolve) => {

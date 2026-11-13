@@ -319,6 +319,9 @@ export class ServiceManager {
           }
           break;
         }
+        case 'workflow:started':
+        // Review 2026-11-12 #12: busy from the registration on, before the
+        // drive probe. Falls through to step:started.
         case 'step:started':
           // 0.10.4: a Sicherung sends no job:* events. Its steps carry the
           // run id (its `runs` row) — the first one makes the tray busy.
