@@ -331,16 +331,34 @@ export function useNow(intervalMs: number): number {
   return now;
 }
 
+interface SyncTrackState {
+  progress: SyncProgress | undefined;
+  track: SyncTrack | null;
+}
+
+function foldSample(prev: SyncTrack | null, progress: SyncProgress | undefined): SyncTrack | null {
+  return progress === undefined ? null : nextSyncTrack(prev, progress, Date.now());
+}
+
 /**
  * The track of a live sync sample stream, folded on every new sample.
  * `undefined` progress (not running) clears it.
+ *
+ * Review 2026-11-12 #132: folded while rendering the new sample (React's
+ * "adjust state when a prop changes"), not in an effect followed by setState.
+ * That committed every running row twice per sample, and the first commit
+ * paired the new sample with the previous sample's track. The arrival time
+ * is still the renderer clock when the sample is first rendered.
  */
 export function useSyncTrack(progress: SyncProgress | undefined): SyncTrack | null {
-  const [track, setTrack] = useState<SyncTrack | null>(null);
-  useEffect(() => {
-    // Folding needs the arrival time, so it runs after render, not in it.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTrack((prev) => (progress === undefined ? null : nextSyncTrack(prev, progress, Date.now())));
-  }, [progress]);
-  return track;
+  const [state, setState] = useState<SyncTrackState>(() => ({
+    progress,
+    track: foldSample(null, progress),
+  }));
+  if (progress !== state.progress) {
+    const track = foldSample(state.track, progress);
+    setState({ progress, track });
+    return track;
+  }
+  return state.track;
 }
