@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Edge, Node } from '@xyflow/react';
 import i18n from '../i18n/index.js';
-import { buildFlowAriaLabels, withEdgeAriaLabels } from './flow-a11y.js';
+import { buildFlowAriaLabels, createEdgeLabeller, withEdgeAriaLabels } from './flow-a11y.js';
 
 const t = i18n.getFixedT('de');
 
@@ -68,5 +68,44 @@ describe('withEdgeAriaLabels', () => {
     const edges: Edge[] = [{ id: 'e1', source: 'node-1', target: 'node-2' }];
     const once = withEdgeAriaLabels(edges, nodes, t);
     expect(withEdgeAriaLabels(once, nodes, t)).toBe(once);
+  });
+});
+
+// The editor hands the labeller its UNlabelled edges state, and the nodes
+// array changes on every drag frame. A new array of new edge objects per
+// frame made React Flow rebuild and re-render every edge.
+describe('createEdgeLabeller', () => {
+  const nodes = (x: number): Node[] => [
+    { id: 'node-1', position: { x, y: 0 }, data: { label: 'pipeline.nodes.localSource' } },
+    { id: 'node-2', position: { x: 0, y: 0 }, data: { label: 'pipeline.nodes.localDest' } },
+  ];
+  const edges = [{ id: 'e1', source: 'node-1', target: 'node-2' }];
+
+  it('gives the same array back while no label changes, nodes moving or not', () => {
+    const label = createEdgeLabeller();
+    const first = label(edges, nodes(0), t);
+    const second = label(edges, nodes(10), t);
+    expect(first[0]?.ariaLabel).toContain(t('pipeline.nodes.localSource'));
+    expect(second).toBe(first);
+  });
+
+  it('keeps an unchanged edge object when another edge is added', () => {
+    const label = createEdgeLabeller();
+    const first = label(edges, nodes(0), t);
+    const more = [...edges, { id: 'e2', source: 'node-2', target: 'node-1' }];
+    const second = label(more, nodes(0), t);
+    expect(second).not.toBe(first);
+    expect(second[0]).toBe(first[0]);
+  });
+
+  it('relabels when a step is renamed', () => {
+    const label = createEdgeLabeller();
+    const first = label(edges, nodes(0), t);
+    const renamed: Node[] = [
+      { id: 'node-1', position: { x: 0, y: 0 }, data: { label: 'pipeline.nodes.filter' } },
+      nodes(0)[1]!,
+    ];
+    const second = label(edges, renamed, t);
+    expect(second[0]?.ariaLabel).not.toBe(first[0]?.ariaLabel);
   });
 });

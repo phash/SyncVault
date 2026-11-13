@@ -56,3 +56,33 @@ export function withEdgeAriaLabels(edges: Edge[], nodes: Node[], t: TFunction): 
   });
   return changed ? labelled : edges;
 }
+
+/**
+ * {@link withEdgeAriaLabels} for an editor that keeps its edges unlabelled
+ * and whose nodes array changes on every drag frame. Remembers, per edge
+ * object, the label and labelled copy it made, and gives the previous
+ * result array back while every edge is the same — so React Flow does not
+ * rebuild and re-render every edge per frame.
+ */
+export function createEdgeLabeller(): (edges: Edge[], nodes: Node[], t: TFunction) => Edge[] {
+  const made = new WeakMap<Edge, { ariaLabel: string; edge: Edge }>();
+  let previous: Edge[] = [];
+  return (edges, nodes, t) => {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const next = edges.map((e) => {
+      const ariaLabel = t('pipeline.a11y.edgeLabel', {
+        from: stepName(byId.get(e.source), t),
+        to: stepName(byId.get(e.target), t),
+      });
+      if (e.ariaLabel === ariaLabel) return e;
+      const hit = made.get(e);
+      if (hit !== undefined && hit.ariaLabel === ariaLabel) return hit.edge;
+      const edge = { ...e, ariaLabel };
+      made.set(e, { ariaLabel, edge });
+      return edge;
+    });
+    const same = next.length === previous.length && next.every((e, i) => e === previous[i]);
+    if (!same) previous = next;
+    return previous;
+  };
+}

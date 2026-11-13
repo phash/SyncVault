@@ -50,7 +50,7 @@ import {
   validatePipeline,
 } from '../pipeline/compiler.js';
 import { getNodeDefinition } from '../pipeline/node-registry.js';
-import { buildFlowAriaLabels, withEdgeAriaLabels } from '../pipeline/flow-a11y.js';
+import { buildFlowAriaLabels, createEdgeLabeller } from '../pipeline/flow-a11y.js';
 import { computeLayout } from '../pipeline/auto-layout.js';
 import { useUndoRedo } from '../hooks/useUndoRedo.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
@@ -852,7 +852,10 @@ function PipelineEditorInner(): React.JSX.Element {
   // Review 2026-11-12 (2) #176: React Flow's screen-reader texts in the UI
   // language, and edges named by the steps they connect.
   const flowAriaLabels = useMemo(() => buildFlowAriaLabels(t), [t]);
-  const flowEdges = useMemo(() => withEdgeAriaLabels(edges, nodes, t), [edges, nodes, t]);
+  // One labeller per editor: unchanged edges keep their objects, and the
+  // array stays the same while a node is dragged (nodes change every frame).
+  const [edgeLabeller] = useState(createEdgeLabeller);
+  const flowEdges = useMemo(() => edgeLabeller(edges, nodes, t), [edgeLabeller, edges, nodes, t]);
 
   // Context value for child node components
   const editorContextValue = useMemo(
