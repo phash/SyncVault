@@ -928,6 +928,34 @@ describe('CLI', () => {
         expect(consoleErrors.join('\n')).toMatch(/runs again as LocalSystem/);
       });
 
+      // Review 2026-11-12 #160: a stop SyncVault asks for itself is marked as
+      // planned BEFORE `net stop`, so the service skips its shutdown jobs.
+      it('service stop marks the stop as planned before net stop (#160)', async () => {
+        const dataDir = join(tmp, 'data');
+        mkdirSync(dataDir, { recursive: true });
+        const markerAtStop: boolean[] = [];
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Running', {
+            onNet: (args) => {
+              if (args[0] === 'stop') markerAtStop.push(existsSync(join(dataDir, 'planned-stop')));
+            },
+          }),
+        );
+
+        await runCommand(['service', 'stop']);
+
+        expect(markerAtStop).toEqual([true]);
+      });
+
+      it('service planned-stop writes the marker for the installer (#160)', async () => {
+        const dataDir = join(tmp, 'data');
+        mkdirSync(dataDir, { recursive: true });
+
+        await runCommand(['service', 'planned-stop']);
+
+        expect(existsSync(join(dataDir, 'planned-stop'))).toBe(true);
+      });
+
       // Review 2026-11-12 #64: the re-own + reset walks over the whole data
       // dir (undo trash included) ran on every "Jetzt härten", also after a
       // 'not ready' — minutes each on a large trash. A tree the service (or an

@@ -629,6 +629,24 @@ Var SvUpdated
     ${If} $0 == 0
       StrCpy $SvServiceWasRunning "1"
     ${EndIf}
+    ; Review 2026-11-12 #160: this stop is no machine shutdown — the
+    ; installed CLI leaves the planned-stop marker in the data dir (exclusive
+    ; create, never through a link), so the service skips its "beim
+    ; Herunterfahren" jobs. Its exit code is only logged: an older installed
+    ; CLI does not know the action, and the stop goes on regardless.
+    ${If} ${FileExists} "$INSTDIR\SyncVault.exe"
+    ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+      !insertmacro svMachineDataDir $SvMachineDir
+      !insertmacro svRestoreShellContext
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
+      nsExec::Exec `"$INSTDIR\SyncVault.exe" "$INSTDIR\resources\app.asar\node_modules\@syncvault\service\dist\cli\cli.js" service planned-stop`
+      Pop $1
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)i'
+      !insertmacro svLog "planned-stop marker exit $1"
+    ${EndIf}
     DetailPrint "Stopping the SyncVault service"
     ; net stop waits for STOPPED. Exit 0 also proves it was running — the
     ; fallback when PowerShell is unavailable.

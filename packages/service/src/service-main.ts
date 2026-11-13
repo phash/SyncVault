@@ -56,6 +56,7 @@ import {
 } from './windows-acl.js';
 import { TREE_HARDENED_MARKER, vetDataDirAncestors, type GrantVetDeps } from './service-account.js';
 import { getFileLogger, initFileLogger } from './logger.js';
+import { consumePlannedStopMarker } from './planned-stop.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
 import { resolveDataDir } from './paths.js';
 
@@ -963,6 +964,10 @@ export async function main(): Promise<void> {
     log.info(`Received ${reason} while starting; not starting`);
     throw new StartupAbortedError(reason);
   };
+  // #160: a marker left from a planned stop that never came must not make
+  // the next real shutdown skip its jobs.
+  consumePlannedStopMarker(dataDir);
+
   // A stop asked for while the data dir was being prepared: nothing is open yet.
   if (stopLatch.requested() !== null) {
     log.info(`Received ${stopLatch.requested()} while starting; not starting`);
@@ -1049,8 +1054,9 @@ export async function main(): Promise<void> {
 
     // An orphan (its wrapper is gone) must free the port quickly: the
     // replacement instance is already trying to bind it. SystemShutdown jobs
-    // are for a machine shutdown, not for this.
-    if (signal !== 'parent-lost') {
+    // are for a machine shutdown, not for this — nor for a stop SyncVault
+    // asked for itself (update, reconfigure, `service stop`; #160).
+    if (shouldRunShutdownJobs(signal, dataDir)) {
       try {
         await app.syncEngine.runShutdownJobsWithDeadline(13_000);
       } catch (err) {
@@ -1058,6 +1064,8 @@ export async function main(): Promise<void> {
           error: err instanceof Error ? err.message : String(err),
         });
       }
+    } else if (signal !== 'parent-lost') {
+      log.info('Planned stop (update, reconfigure or service stop): SystemShutdown jobs skipped');
     }
 
     try {
@@ -1085,6 +1093,16 @@ export async function main(): Promise<void> {
   // #56: from here on a stop runs the full shutdown — at once, when one came
   // in between the last startup check and now.
   stopLatch.arm((signal) => void shutdown(signal));
+}
+
+/**
+ * Whether a stop runs the SystemShutdown jobs (review 2026-11-12 #160): not
+ * for an orphan, and not for a stop marked as planned (the marker is
+ * consumed either way, so the next real shutdown runs them again).
+ */
+export function shouldRunShutdownJobs(signal: string, dataDir: string): boolean {
+  const planned = consumePlannedStopMarker(dataDir);
+  return signal !== 'parent-lost' && !planned;
 }
 
 /** A stop request ended the service start (review 2026-11-12 #56). */

@@ -25,6 +25,7 @@ import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
 import type { ConfigRestoreRefusal } from '@syncvault/core';
 import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
 import { SERVICE_VERSION } from '../version.js';
+import { writePlannedStopMarker } from '../planned-stop.js';
 import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
 import {
   ForeignOwnedAdminDirError,
@@ -2684,6 +2685,9 @@ async function switchToVirtualAccount(sc: string): Promise<void> {
  * code proves nothing; the SCM state does.
  */
 async function stopServiceAndWait(scmName: string): Promise<boolean> {
+  // Review 2026-11-12 #160: a stop asked for here (reconfigure, its rollback,
+  // `service stop`) is not a machine shutdown — no SystemShutdown jobs.
+  markPlannedStop();
   try {
     execFileSync(system32Binary('net.exe'), ['stop', scmName], {
       stdio: 'ignore',
@@ -2696,6 +2700,20 @@ async function stopServiceAndWait(scmName: string): Promise<boolean> {
     timeoutMs: serviceTiming.stopTimeoutMs,
     intervalMs: serviceTiming.intervalMs,
   });
+}
+
+/**
+ * Leave the planned-stop marker in the installed service's data dir (#160).
+ * Best effort: without it the service runs its shutdown jobs as before.
+ * Returns whether it was written.
+ */
+function markPlannedStop(): boolean {
+  try {
+    writePlannedStopMarker(installedServiceDataDir());
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** `net start`, then require a healthy, stable service (F1). Throws with the reason. */
@@ -3235,6 +3253,11 @@ async function manageService(
       await revokeServiceGrants();
       break;
     }
+    case 'planned-stop': {
+      // #160: run by the installer right before its own `net stop`.
+      if (!markPlannedStop()) process.exit(EXIT_ERROR);
+      break;
+    }
     case 'uninstall-backup': {
       await uninstallBackup();
       break;
@@ -3715,7 +3738,7 @@ export function createProgram(): Command {
   program
     .command('service')
     .description(
-      'Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant|revoke-grants|uninstall-backup)',
+      'Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant|revoke-grants|uninstall-backup|planned-stop)',
     )
     .argument('<action>', 'Action: install, uninstall, start, stop, status, pair, clients, unpair')
     .argument('[args...]', 'unpair: client id; grant: folders')

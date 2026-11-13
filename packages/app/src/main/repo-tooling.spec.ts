@@ -1844,6 +1844,28 @@ describe('build/installer.nsh service-mode update', () => {
       expect(text).toMatch(/svLog/);
     });
 
+    // Review 2026-11-12 #160: the installer's `net stop` ran every
+    // "beim Herunterfahren" job. The installed CLI marks the stop as planned
+    // first (judged by nothing: an old CLI without the action is harmless).
+    it('marks its own service stop as planned before net stop', () => {
+      const body = macroBody('customCheckAppRunning');
+      const mark = body.indexOf('service planned-stop`');
+      const stop = body.indexOf('net.exe" stop');
+      expect(mark).toBeGreaterThan(-1);
+      expect(mark).toBeLessThan(stop);
+      const set = body.lastIndexOf(
+        'SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")',
+        mark,
+      );
+      expect(set).toBeGreaterThan(-1);
+      expect(
+        body.indexOf('SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)', mark),
+      ).toBeLessThan(stop);
+      expect(
+        body.indexOf('SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)', mark),
+      ).toBeLessThan(stop);
+    });
+
     it('is used wherever the service data dir is needed', () => {
       for (const name of [
         'customUnInstall',

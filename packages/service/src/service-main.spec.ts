@@ -654,6 +654,29 @@ describe('installShutdownHandlers — orphan guard', () => {
   });
 });
 
+// Review 2026-11-12 #160: an update, a reconfigure or `service stop` is not a
+// machine shutdown — the "beim Herunterfahren" jobs ran (and were cut off at
+// 13 s) on every one of them.
+describe('shouldRunShutdownJobs (#160)', () => {
+  it('skips them for a planned stop and for an orphan, runs them otherwise', async () => {
+    const { shouldRunShutdownJobs } = await import('./service-main.js');
+    const { writePlannedStopMarker } = await import('./planned-stop.js');
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(path.join(tmpdir(), 'sv-shutdown-jobs-'));
+    try {
+      expect(shouldRunShutdownJobs('ipc', dir)).toBe(true);
+      expect(shouldRunShutdownJobs('parent-lost', dir)).toBe(false);
+      writePlannedStopMarker(dir);
+      expect(shouldRunShutdownJobs('ipc', dir)).toBe(false);
+      // Consumed: the next (real) shutdown runs them again.
+      expect(shouldRunShutdownJobs('ipc', dir)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // Review 2026-11-12 #62 (owner decision R3 #62): as LocalSystem the service
 // hardens its own data dir (Set-Acl, icacls /T). An explicit
 // SYNCVAULT_DATA_DIR below a folder users may rename is refused first.
