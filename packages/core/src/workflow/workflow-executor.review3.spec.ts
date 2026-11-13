@@ -7,7 +7,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fsp, { mkdtemp, rm, mkdir, writeFile, readFile, utimes } from 'node:fs/promises';
-import { existsSync, readdirSync } from 'node:fs';
+import fsSync, { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkflowExecutor } from './workflow-executor.js';
@@ -469,5 +469,83 @@ describe('a folder every branch excludes is not walked (review 2026-11-12 #5)', 
     });
     const result = await new WorkflowExecutor().execute(wf, 'run-1');
     expect(result.partial).toBe(true);
+  });
+});
+
+// ── #18: the workflow steps resolve the allowlist roots once per run ──────
+describe('workflow path checks resolve the roots once per run (review 2026-11-12 #18)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('copy step: stays well below one realpath per root per check', async () => {
+    const dest = join(tempDir, 'dest');
+    const roots = ['r1', 'r2', 'r3', 'r4', 'r5'].map((r) => join(tempDir, r));
+    for (const r of roots) await mkdir(r);
+    for (let i = 0; i < 100; i++) await aged(`sub/f${i}.txt`, 1);
+    const wf = makeWorkflow({
+      steps: [step('source-1', 'source', { path: src }), step('c-1', 'copy', { destPath: dest })],
+      edges: chain('source-1', 'c-1'),
+    });
+    const executor = new WorkflowExecutor([...roots, src, dest]);
+    const spy = vi.spyOn(fsSync.realpathSync, 'native');
+
+    const result = await executor.execute(wf, 'run-perf');
+
+    expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
+    // A handful of checks per file (read twice, write twice), one parent
+    // realpath each, plus the roots once. Before: ~10 per check.
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(100 * 6 + 60);
+    spy.mockRestore();
+    expect(treeOf(dest)).toHaveLength(100);
+    expect(await readFile(join(dest, 'sub', 'f99.txt'), 'utf8')).toBe('sub/f99.txt');
+  });
+
+  it('a destination folder swapped for a link mid-run is still refused', async () => {
+    const dest = join(tempDir, 'dest');
+    const outside = join(tempDir, 'outside');
+    await mkdir(outside);
+    await aged('a/one.txt', 1);
+    await aged('b/two.txt', 1);
+    const wf = makeWorkflow({
+      steps: [step('source-1', 'source', { path: src }), step('c-1', 'copy', { destPath: dest })],
+      edges: chain('source-1', 'c-1'),
+    });
+    const executor = new WorkflowExecutor([src, dest]);
+    let swapped = false;
+    executor.on('step:progress', () => {
+      if (swapped || !existsSync(join(dest, 'a'))) return;
+      swapped = true;
+      fsSync.mkdirSync(join(dest, 'b'), { recursive: true });
+      fsSync.rmSync(join(dest, 'b'), { recursive: true });
+      fsSync.symlinkSync(outside, join(dest, 'b'));
+    });
+
+    await executor.execute(wf, 'run-swap');
+
+    expect(readdirSync(outside)).toEqual([]);
+  });
+});
+
+describe('path validation hands the event loop back on a slow share (review 2026-11-12 #18)', () => {
+  it('yields at least every ~16 ms, not only every 500 paths', async () => {
+    const { partitionPathsYielding } = await import('./workflow-executor.js');
+    let turns = 0;
+    let running = true;
+    const tick = (): void => {
+      turns++;
+      if (running) setImmediate(tick);
+    };
+    setImmediate(tick);
+    const paths = Array.from({ length: 100 }, (_v, i) => `/x/${i}`);
+    await partitionPathsYielding(paths, (p) => {
+      const until = performance.now() + 1;
+      while (performance.now() < until) {
+        // A blocking realpath over SMB.
+      }
+      return p;
+    });
+    running = false;
+    expect(turns).toBeGreaterThanOrEqual(4);
   });
 });

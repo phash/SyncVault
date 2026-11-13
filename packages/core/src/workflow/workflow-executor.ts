@@ -47,10 +47,9 @@ import {
   isPathWithinRoot,
   PathNotAllowedError,
   PathTraversalError,
-  resolveSafePath,
-  resolveSafeReadPath,
-  resolveSafeWritePath,
+  createRunPathPolicy,
 } from '../models/file-path-policy.js';
+import type { PathPolicy } from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import {
   SyncVaultError,
@@ -653,15 +652,35 @@ export async function validatePathsYielding(
   batch: number = PATH_VALIDATION_BATCH,
 ): Promise<string[]> {
   const out: string[] = [];
-  const width = Math.max(1, batch);
+  const yieldPoint = validationYieldPoint(batch);
   for (let i = 0; i < paths.length; i++) {
-    if (i > 0 && i % width === 0) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
+    await yieldPoint();
     // `noUncheckedIndexedAccess` — the loop bound guarantees this.
     out.push(validate(paths[i] as string));
   }
   return out;
+}
+
+/**
+ * Review 2026-11-12 #18: how long one synchronous validation slice may run.
+ * 500 paths are a moment on a local disk but seconds of blocking realpaths
+ * on a share, so a slice also ends after this many milliseconds.
+ */
+const PATH_VALIDATION_SLICE_MS = 16;
+
+/** Awaited before each path: hands the event loop back every `batch` paths or slice. */
+function validationYieldPoint(batch: number): () => Promise<void> {
+  const width = Math.max(1, batch);
+  let sinceYield = 0;
+  let sliceStart = performance.now();
+  return async () => {
+    if (sinceYield >= width || performance.now() - sliceStart >= PATH_VALIDATION_SLICE_MS) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sinceYield = 0;
+      sliceStart = performance.now();
+    }
+    sinceYield++;
+  };
 }
 
 /** One input the path policy refused, with the refusal's code. */
@@ -701,11 +720,9 @@ export async function partitionPathsYielding(
 ): Promise<{ ok: string[]; refused: RefusedPath[] }> {
   const ok: string[] = [];
   const refused: RefusedPath[] = [];
-  const width = Math.max(1, batch);
+  const yieldPoint = validationYieldPoint(batch);
   for (let i = 0; i < paths.length; i++) {
-    if (i > 0 && i % width === 0) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
+    await yieldPoint();
     const p = paths[i] as string;
     try {
       ok.push(validate(p));
@@ -805,6 +822,15 @@ export class WorkflowExecutor extends EventEmitter {
   private upstreamCache: Map<string, WorkflowStep[]> = new Map();
 
   /**
+   * Review 2026-11-12 #18: the path policy of the CURRENT run (see
+   * `createRunPathPolicy`). The free `resolveSafe*` functions re-resolved
+   * every allowed root on every call — 10–45 blocking realpaths per copied
+   * file, over SMB for a NAS. Replaced at the start of every `execute`, so an
+   * allowlist change between runs takes effect.
+   */
+  private policy: PathPolicy = createRunPathPolicy();
+
+  /**
    * The allowlist of the CURRENT run: the configured one minus every root on
    * a drive that did not answer (review 2026-11-12 #0). The path policy
    * canonicalises allowlist entries one by one until one matches, so a root
@@ -866,6 +892,10 @@ export class WorkflowExecutor extends EventEmitter {
   ): Promise<WorkflowRunResult> {
     const startedAt = Date.now();
     this.upstreamCache.clear();
+    // Review 2026-11-12 #18: one path policy per run — each allowed root (and
+    // each mapped drive's share) is resolved once, the checked path's parent
+    // fresh on every call. Fails closed like the sync engine's (#28).
+    this.policy = createRunPathPolicy();
 
     // Review 2026-11-12 #0: `resolveSafePath` is synchronous and must stay so.
     // Ask every drive this run needs on the thread pool BEFORE the first
@@ -1450,7 +1480,7 @@ export class WorkflowExecutor extends EventEmitter {
     if (this.rootProbe !== undefined && !this.rootProbe.isReachable(p)) {
       throw new RootUnreachableError(volumeRootOf(p));
     }
-    return resolveSafePath(p, { allowedRoots: this.allowedRoots });
+    return this.policy.resolveSafePath(p, { allowedRoots: this.allowedRoots });
   }
 
   /**
@@ -1468,7 +1498,7 @@ export class WorkflowExecutor extends EventEmitter {
     if (this.rootProbe !== undefined && !this.rootProbe.isReachable(p)) {
       throw new RootUnreachableError(volumeRootOf(p));
     }
-    return resolveSafeReadPath(p, { allowedRoots: this.allowedRoots, root });
+    return this.policy.resolveSafeReadPath(p, { allowedRoots: this.allowedRoots, root });
   }
 
   /**
@@ -1561,7 +1591,7 @@ export class WorkflowExecutor extends EventEmitter {
    */
   private async safeDeleteTargetsYielding(paths: string[]): Promise<string[]> {
     return validatePathsYielding(paths, (p) =>
-      resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
+      this.policy.resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
     );
   }
 
@@ -1771,10 +1801,10 @@ export class WorkflowExecutor extends EventEmitter {
       // recognises this run's temps as active (security follow-up).
       ...(undo === undefined ? {} : { tempId: undo.runId }),
       resolveTarget: (target, root) =>
-        resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
+        this.policy.resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
       // #2: the read side gets the same rules, against the root it is read from.
       resolveSource: (src, root) =>
-        resolveSafeReadPath(src, { allowedRoots: this.allowedRoots, root }),
+        this.policy.resolveSafeReadPath(src, { allowedRoots: this.allowedRoots, root }),
       onTempLeftBehind: (tmp) => {
         try {
           this.emit('temp:left-behind', { stepId: step.id, path: tmp });
@@ -3090,7 +3120,7 @@ export class WorkflowExecutor extends EventEmitter {
                 // any file inside destDir, whatever its name, since the prefix
                 // guard looked at the raw ledger path. The write-path variant
                 // resolves the parent only and refuses a link leaf outright.
-                const canonicalPath = resolveSafeWritePath(artifactPath, {
+                const canonicalPath = this.policy.resolveSafeWritePath(artifactPath, {
                   allowedRoots: this.allowedRoots,
                 });
                 const rel = path.relative(canonicalDir, canonicalPath);
@@ -3193,7 +3223,7 @@ export class WorkflowExecutor extends EventEmitter {
             // to two adjacent calls — no API can close it, since nothing
             // removes a path atomically with respect to its own ancestors.
             assertPathUnchanged(canonicalPath, (p) =>
-              resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
+              this.policy.resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
             );
             await fs.rm(canonicalPath, {
               recursive: decision.artifact.kind === 'directory',
