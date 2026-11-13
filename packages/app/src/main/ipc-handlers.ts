@@ -26,6 +26,7 @@ import {
   runElevatedCli,
   findUnreachableAfterConnect,
   grantServiceAccess,
+  ElevationUnavailableError,
   UnsafeElevatedArgumentError,
 } from './service-pairing-deps.js';
 import { getStartupPhase, waitForService } from './service-state.js';
@@ -280,7 +281,12 @@ export function registerIpcHandlers(
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof UnsafeElevatedArgumentError ? 'unsupported-name' : 'failed',
+        error:
+          err instanceof UnsafeElevatedArgumentError
+            ? 'unsupported-name'
+            : err instanceof ElevationUnavailableError
+              ? 'needs-installed-app'
+              : 'failed',
       };
     }
   });
@@ -309,8 +315,11 @@ export function registerIpcHandlers(
       if (code === 3) return { result: 'not-ready' };
       if (code === 1223) return { result: 'cancelled' };
       return { result: 'failed' };
-    } catch {
-      return { result: 'failed' };
+    } catch (err) {
+      // #114: the portable build asks for no administrator.
+      return {
+        result: err instanceof ElevationUnavailableError ? 'needs-installed-app' : 'failed',
+      };
     }
   });
 
@@ -532,7 +541,8 @@ export function registerIpcHandlers(
  * the elevated `service pair` ran and failed — retrying the prompt cannot
  * change that, so it must not read "cancelled".
  */
-function pairingError(err: unknown): 'cancelled' | 'refused' | 'failed' {
+function pairingError(err: unknown): 'cancelled' | 'refused' | 'needs-installed-app' | 'failed' {
+  if (err instanceof ElevationUnavailableError) return 'needs-installed-app';
   if (!(err instanceof PairingFailedError)) return 'failed';
   if (err.exitCode === 1223) return 'cancelled';
   return err.exitCode === -1 ? 'failed' : 'refused';

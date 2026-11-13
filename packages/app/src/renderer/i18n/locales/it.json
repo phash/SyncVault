@@ -1288,6 +1288,7 @@
     "cancelled": "L'autorizzazione è stata annullata. Senza la conferma di un amministratore l'app non può controllare il servizio.",
     "failed": "Connessione al servizio non riuscita. Verifica che il servizio sia in esecuzione e riprova.",
     "pairRefused": "Un amministratore ha confermato la connessione, ma nel servizio non è riuscita. Riprovare di solito non serve. Un amministratore vede il motivo eseguendo “syncvault service pair --user-sid <SID>” in una console di amministratore.",
+    "needsInstalledApp": "Questa azione richiede la versione installata di SyncVault. La versione portatile non può chiedere l'approvazione di un amministratore: apri l'app installata.",
     "foreign": "La porta 7432 è occupata da un altro programma o da un'altra istanza di SyncVault. L'app non può avviare il suo servizio. Chiudi l'altro programma e riavvia SyncVault.",
     "unreachableTitle": "Il servizio non raggiunge {{count}} cartelle dei tuoi backup",
     "unreachableExplain": "Il servizio SyncVault usa un account con privilegi limitati e ha bisogno di un'autorizzazione per ogni cartella. Seleziona solo le cartelle che hai configurato tu per i tuoi backup.",
@@ -1316,7 +1317,8 @@
       "not-ready": "Non ancora possibile: almeno una cartella non è autorizzata, non esiste o si trova su un'unità di rete. L'elenco mostra cosa manca.",
       "cancelled": "La conferma dell'amministratore è stata annullata. Il servizio continua invariato.",
       "failed": "Il passaggio non è riuscito. Il servizio continua invariato con l'account di sistema.",
-      "grant-failed": "Non è stato possibile autorizzare almeno una cartella."
+      "grant-failed": "Non è stato possibile autorizzare almeno una cartella.",
+      "needs-installed-app": "Questa azione richiede la versione installata di SyncVault. La versione portatile non può chiedere l'approvazione di un amministratore: apri l'app installata."
     },
     "done": "Fatto: il servizio ora usa l'account di servizio limitato e accede solo alle cartelle autorizzate."
   },

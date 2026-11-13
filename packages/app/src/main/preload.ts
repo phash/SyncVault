@@ -67,13 +67,23 @@ contextBridge.exposeInMainWorld('syncvault', {
     getLink: (): Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'> =>
       ipcRenderer.invoke('service:link'),
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
-    pair: (): Promise<{ state: string; error?: 'cancelled' | 'refused' | 'failed' }> =>
-      ipcRenderer.invoke('service:pair'),
+    pair: (): Promise<{
+      state: string;
+      error?: 'cancelled' | 'refused' | 'needs-installed-app' | 'failed';
+    }> => ipcRenderer.invoke('service:pair'),
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (
       folders: string[],
-    ): Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }> =>
-      ipcRenderer.invoke('service:grant', folders),
+    ): Promise<{
+      ok: boolean;
+      error?:
+        | 'invalid'
+        | 'cancelled'
+        | 'refused'
+        | 'failed'
+        | 'unsupported-name'
+        | 'needs-installed-app';
+    }> => ipcRenderer.invoke('service:grant', folders),
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: (): Promise<string[]> =>
       ipcRenderer.invoke('service:unreachableFolders'),
@@ -83,8 +93,9 @@ contextBridge.exposeInMainWorld('syncvault', {
       folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
     }> => ipcRenderer.invoke('service:hardening'),
     /** Switch the service to its virtual account (UAC). */
-    harden: (): Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }> =>
-      ipcRenderer.invoke('service:harden'),
+    harden: (): Promise<{
+      result: 'done' | 'not-ready' | 'cancelled' | 'needs-installed-app' | 'failed';
+    }> => ipcRenderer.invoke('service:harden'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
     /**

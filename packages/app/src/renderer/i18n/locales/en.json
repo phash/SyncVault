@@ -1288,6 +1288,7 @@
     "cancelled": "The approval was cancelled. Without an administrator's confirmation the app cannot control the service.",
     "failed": "Connecting to the service failed. Check that the service is running and try again.",
     "pairRefused": "An administrator approved the connection, but it failed in the service. Trying again usually does not help. An administrator sees the reason by running “syncvault service pair --user-sid <SID>” in an administrator console.",
+    "needsInstalledApp": "This action needs the installed version of SyncVault. The portable version cannot ask for administrator approval – open the installed app for it.",
     "foreign": "Port 7432 is used by another program or another SyncVault instance. The app cannot start its service. Close the other program and restart SyncVault.",
     "unreachableTitle": "The service cannot reach {{count}} folders of your backups",
     "unreachableExplain": "The SyncVault service runs with a restricted account and needs access granted for each folder. Select only folders you set up for your own backups.",
@@ -1316,7 +1317,8 @@
       "not-ready": "Not possible yet: at least one folder is not granted, does not exist or is on a network share. The list shows what is missing.",
       "cancelled": "The administrator confirmation was cancelled. The service keeps running unchanged.",
       "failed": "The switch failed. The service keeps running unchanged as the system account.",
-      "grant-failed": "At least one folder could not be granted."
+      "grant-failed": "At least one folder could not be granted.",
+      "needs-installed-app": "This action needs the installed version of SyncVault. The portable version cannot ask for administrator approval – open the installed app for it."
     },
     "done": "Done: the service now runs with the restricted service account and only uses the folders you granted."
   },

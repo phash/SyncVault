@@ -186,7 +186,9 @@ export function AllowedRootsSettings(): React.JSX.Element {
                 ? t('simpleJob.access.serviceGrantCancelled')
                 : result?.error === 'refused'
                   ? t('simpleJob.access.serviceGrantRefused')
-                  : t('simpleJob.access.grantError'),
+                  : result?.error === 'needs-installed-app'
+                    ? t('servicePairing.needsInstalledApp')
+                    : t('simpleJob.access.grantError'),
           });
         }
       } catch {

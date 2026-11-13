@@ -34,7 +34,7 @@ export function ServicePairingNotice({
   const previousLink = useRef<ServiceLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<
-    'cancelled' | 'refused' | 'failed' | 'unsupported-name' | null
+    'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'needs-installed-app' | null
   >(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
   // Opt-in per folder, nothing preselected: the list comes from jobs any
@@ -154,7 +154,9 @@ export function ServicePairingNotice({
                 ? 'refused'
                 : result?.error === 'unsupported-name'
                   ? 'unsupported-name'
-                  : 'failed',
+                  : result?.error === 'needs-installed-app'
+                    ? 'needs-installed-app'
+                    : 'failed',
           );
       } catch {
         setProblem('failed');
@@ -211,7 +213,9 @@ export function ServicePairingNotice({
                   ? 'servicePairing.grantRefused'
                   : problem === 'unsupported-name'
                     ? 'servicePairing.grantUnsupportedName'
-                    : 'servicePairing.failed',
+                    : problem === 'needs-installed-app'
+                      ? 'servicePairing.needsInstalledApp'
+                      : 'servicePairing.failed',
             )}
           </p>
         )}
@@ -239,7 +243,11 @@ export function ServicePairingNotice({
         return;
       }
       setProblem(
-        result?.error === 'cancelled' || result?.error === 'refused' ? result.error : 'failed',
+        result?.error === 'cancelled' ||
+          result?.error === 'refused' ||
+          result?.error === 'needs-installed-app'
+          ? result.error
+          : 'failed',
       );
     } catch {
       setProblem('failed');
@@ -266,7 +274,9 @@ export function ServicePairingNotice({
               ? 'servicePairing.cancelled'
               : problem === 'refused'
                 ? 'servicePairing.pairRefused'
-                : 'servicePairing.failed',
+                : problem === 'needs-installed-app'
+                  ? 'servicePairing.needsInstalledApp'
+                  : 'servicePairing.failed',
           )}
         </p>
       )}

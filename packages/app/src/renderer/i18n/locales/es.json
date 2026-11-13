@@ -1288,6 +1288,7 @@
     "cancelled": "Se canceló la autorización. Sin la confirmación de un administrador, la aplicación no puede controlar el servicio.",
     "failed": "No se pudo conectar con el servicio. Comprueba que el servicio esté en ejecución e inténtalo de nuevo.",
     "pairRefused": "Un administrador aprobó la conexión, pero falló en el servicio. Volver a intentarlo no suele servir. Un administrador ve el motivo ejecutando «syncvault service pair --user-sid <SID>» en una consola de administrador.",
+    "needsInstalledApp": "Esta acción necesita la versión instalada de SyncVault. La versión portátil no puede pedir la aprobación de un administrador: abre para ello la aplicación instalada.",
     "foreign": "El puerto 7432 lo usa otro programa u otra instancia de SyncVault. La aplicación no puede iniciar su servicio. Cierra el otro programa y reinicia SyncVault.",
     "unreachableTitle": "El servicio no puede acceder a {{count}} carpetas de tus copias de seguridad",
     "unreachableExplain": "El servicio SyncVault se ejecuta con una cuenta restringida y necesita una autorización para cada carpeta. Selecciona solo las carpetas que tú configuraste para tus copias de seguridad.",
@@ -1316,7 +1317,8 @@
       "not-ready": "Aún no es posible: al menos una carpeta no está autorizada, no existe o está en una unidad de red. La lista muestra lo que falta.",
       "cancelled": "Se canceló la confirmación del administrador. El servicio sigue igual.",
       "failed": "El cambio falló. El servicio sigue igual con la cuenta del sistema.",
-      "grant-failed": "No se pudo autorizar al menos una carpeta."
+      "grant-failed": "No se pudo autorizar al menos una carpeta.",
+      "needs-installed-app": "Esta acción necesita la versión instalada de SyncVault. La versión portátil no puede pedir la aprobación de un administrador: abre para ello la aplicación instalada."
     },
     "done": "Listo: el servicio ahora usa la cuenta de servicio restringida y solo accede a las carpetas autorizadas."
   },

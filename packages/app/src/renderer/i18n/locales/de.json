@@ -1288,6 +1288,7 @@
     "cancelled": "Die Freigabe wurde abgebrochen. Ohne Administrator-Bestätigung kann die App den Dienst nicht steuern.",
     "failed": "Die Verbindung mit dem Dienst ist fehlgeschlagen. Bitte prüfen Sie, ob der Dienst läuft, und versuchen Sie es erneut.",
     "pairRefused": "Ein Administrator hat die Verbindung bestätigt, sie ist aber im Dienst fehlgeschlagen. Eine Wiederholung hilft meist nicht. Ein Administrator sieht den Grund, wenn er „syncvault service pair --user-sid <SID>“ in einer Administrator-Konsole ausführt.",
+    "needsInstalledApp": "Diese Aktion braucht die installierte SyncVault-Version. Die portable Version kann keine Administrator-Freigabe anfordern – öffnen Sie dafür die installierte App.",
     "foreign": "Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Die App kann ihren Dienst nicht starten. Beenden Sie das andere Programm und starten Sie SyncVault neu.",
     "unreachableTitle": "Der Dienst erreicht {{count}} Ordner Ihrer Sicherungen nicht",
     "unreachableExplain": "Der SyncVault-Dienst läuft mit einem eingeschränkten Konto und braucht für jeden Ordner eine Freigabe. Wählen Sie nur Ordner aus, die Sie selbst für Ihre Sicherungen eingerichtet haben.",
@@ -1316,7 +1317,8 @@
       "not-ready": "Noch nicht möglich: Mindestens ein Ordner ist nicht freigegeben, existiert nicht oder liegt auf einem Netzlaufwerk. Die Liste zeigt, was fehlt.",
       "cancelled": "Die Administrator-Bestätigung wurde abgebrochen. Der Dienst läuft unverändert weiter.",
       "failed": "Die Umstellung ist fehlgeschlagen. Der Dienst läuft unverändert mit dem Systemkonto weiter.",
-      "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden."
+      "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden.",
+      "needs-installed-app": "Diese Aktion braucht die installierte SyncVault-Version. Die portable Version kann keine Administrator-Freigabe anfordern – öffnen Sie dafür die installierte App."
     },
     "done": "Geschafft: Der Dienst läuft jetzt mit dem eingeschränkten Dienstkonto und verwendet nur noch die freigegebenen Ordner."
   },

@@ -32,11 +32,20 @@ export interface SyncVaultAPI {
     /** SVC-6: how the app is connected to port 7432. */
     getLink: () => Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'>;
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
-    pair: () => Promise<{ state: string; error?: 'cancelled' | 'refused' | 'failed' }>;
+    pair: () => Promise<{
+      state: string;
+      error?: 'cancelled' | 'refused' | 'needs-installed-app' | 'failed';
+    }>;
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (folders: string[]) => Promise<{
       ok: boolean;
-      error?: 'invalid' | 'cancelled' | 'refused' | 'failed' | 'unsupported-name';
+      error?:
+        | 'invalid'
+        | 'cancelled'
+        | 'refused'
+        | 'failed'
+        | 'unsupported-name'
+        | 'needs-installed-app';
     }>;
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: () => Promise<string[]>;
@@ -46,7 +55,9 @@ export interface SyncVaultAPI {
       folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
     }>;
     /** Switch the service to its virtual account (UAC). */
-    harden: () => Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }>;
+    harden: () => Promise<{
+      result: 'done' | 'not-ready' | 'cancelled' | 'needs-installed-app' | 'failed';
+    }>;
     /**
      * Resolves when the service start finished. `getAuthToken()` waits for the
      * same start itself (bounded), so a request made earlier is held, not

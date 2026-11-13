@@ -19,7 +19,7 @@ interface Status {
   offer: boolean;
   folders: Array<{ path: string; state: FolderState }>;
 }
-type Problem = 'not-ready' | 'cancelled' | 'failed' | 'grant-failed';
+type Problem = 'not-ready' | 'cancelled' | 'failed' | 'grant-failed' | 'needs-installed-app';
 
 export function ServiceHardeningPanel(): React.JSX.Element | null {
   const { t } = useTranslation();
@@ -96,7 +96,10 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
     setProblem(null);
     try {
       const result = await window.syncvault?.service?.grant?.([...selected]);
-      if (result?.ok !== true) setProblem('grant-failed');
+      if (result?.ok !== true)
+        setProblem(
+          result?.error === 'needs-installed-app' ? 'needs-installed-app' : 'grant-failed',
+        );
       setSelected(new Set());
       await refresh();
     } catch {
