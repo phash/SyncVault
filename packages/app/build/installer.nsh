@@ -115,11 +115,14 @@ Var pid
 ; customUnInstall; left at `current`, that was HKCU, and a per-machine
 ; install stayed in "Apps & Features" with its HKLM InstallLocation.
 !macro svRestoreShellContext
-  ${If} $installMode == "all"
+  ; Decided at compile time (perMachine: true): electron-builder includes this
+  ; file before multiUser.nsh declares $installMode, so a Function here cannot
+  ; read it (warning 6000 under -WX stopped 0.11.0's first Windows build).
+  !ifdef INSTALL_MODE_PER_ALL_USERS
     SetShellVarContext all
-  ${Else}
+  !else
     SetShellVarContext current
-  ${EndIf}
+  !endif
 !macroend
 
 ; Put the daemon folder back (if the old uninstaller removed it) and start

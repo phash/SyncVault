@@ -1804,8 +1804,10 @@ describe('build/installer.nsh service-mode update', () => {
     // of a per-machine install stayed behind.
     it('restores the install mode shell context after the per-user paths are used', () => {
       const restore = macroBody('svRestoreShellContext');
-      expect(restore).toMatch(/\$installMode == "all"/);
-      expect(restore).toMatch(/SetShellVarContext all/);
+      // perMachine: true. Decided at compile time: $installMode is not yet
+      // declared where installer.nsh is compiled.
+      expect(restore).not.toMatch(/\$installMode/);
+      expect(restore).toMatch(/!ifdef INSTALL_MODE_PER_ALL_USERS\s+SetShellVarContext all/);
       expect(restore).toMatch(/SetShellVarContext current/);
       for (const name of [
         'customUnInstall',
@@ -2157,9 +2159,12 @@ describe('build/installer.nsh compiles with makensis', () => {
     '  StrCmp "" "" `${_t}` `${_f}`',
     '!macroend',
     '!define isUpdated `"" isUpdated ""`',
-    // electron-builder's multiUser.nsh declares it; our macros read it (#60).
-    'Var installMode',
+    // electron-builder includes build/installer.nsh BEFORE its template, so
+    // multiUser.nsh declares $installMode only AFTER our file: a Function in
+    // installer.nsh that reads it fails the -WX compile (0.11.0's first
+    // Windows build: "unknown variable/constant installMode").
     '!include "${INSTALLER_NSH}"',
+    'Var installMode',
     '!include "allowOnlyOneInstallerInstance.nsh"',
     'OutFile "${OUTFILE}"',
     'RequestExecutionLevel admin',
