@@ -85,14 +85,18 @@ const MODE_TO_TYPE: Record<'copy' | 'mirror' | 'two-way', JobType> = {
 
 /**
  * Review 2026-11-12 #50: whether a NEW job of `mode` includes files and
- * folders whose name starts with a dot. Copy and two-way include them (a
- * green run used to leave out .git, .ssh and .env). A mirror skips them: on
- * both sides, so it never deletes destination-only dot-folders such as a
- * NAS's .@__thumb or .snapshot as orphans. A Sicherung always includes them
- * (its own branch). Stored jobs keep the value they were saved with.
+ * folders whose name starts with a dot. Copy includes them (a green run used
+ * to leave out .git, .ssh and .env). A mirror skips them: on both sides, so
+ * it never deletes destination-only dot-folders such as a NAS's .@__thumb or
+ * .snapshot as orphans. Two-way skips them for the same reason the other way
+ * round: it copies every destination-only path back into the source, so a
+ * NAS's thumbnail trees or a whole .snapshot history would land in the
+ * user's local folder on the first run. A Sicherung always includes them
+ * (its own branch). Stored jobs keep the value they were saved with; the
+ * user can still switch it on per job.
  */
 export function dotFilesDefaultForMode(mode: SimpleMode): boolean {
-  return mode !== 'mirror';
+  return mode === 'copy' || mode === 'backup';
 }
 
 /** Default orphan-deletion behaviour implied by a sync mode. */
@@ -822,7 +826,12 @@ export const SIMPLE_TEMPLATES: SimpleTemplate[] = [
     icon: '🔄',
     labelKey: 'simpleJob.tpl.twoWay',
     descKey: 'simpleJob.tpl.twoWayDesc',
-    apply: { mode: 'two-way', when: 'auto', events: { ...ALL_EVENTS } },
+    apply: {
+      mode: 'two-way',
+      when: 'auto',
+      events: { ...ALL_EVENTS },
+      includeHidden: dotFilesDefaultForMode('two-way'),
+    },
   },
   {
     id: 'mirror',

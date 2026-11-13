@@ -1129,7 +1129,7 @@ describe('Editing an existing Sicherung workflow', () => {
       expect(i18n.t('simpleJob.skipDotFiles')).not.toMatch(/[Vv]ersteckt/);
     });
 
-    it('a new copy job copies them; a switch to mirror leaves them out, and back', async () => {
+    it('a new copy job copies them; a switch to mirror or two-way leaves them out, and back', async () => {
       const user = userEvent.setup();
       renderBuilder();
       await gotoForm(user, 'copy-change');
@@ -1137,7 +1137,11 @@ describe('Editing an existing Sicherung workflow', () => {
       expect(screen.getByText(i18n.t('simpleJob.skipDotFilesHint'))).toBeInTheDocument();
       await user.click(screen.getByTestId('simple-mode-mirror'));
       expect(skipBox()).toBeChecked();
+      // Two-way copies destination-only NAS metadata (.snapshot, .@__thumb)
+      // back into the source: it skips dot names by default too.
       await user.click(screen.getByTestId('simple-mode-two-way'));
+      expect(skipBox()).toBeChecked();
+      await user.click(screen.getByTestId('simple-mode-copy'));
       expect(skipBox()).not.toBeChecked();
     });
 

@@ -320,13 +320,13 @@ describe('SIMPLE_TEMPLATES / applyTemplate', () => {
   });
 });
 
-// Review 2026-11-12 #50: copy and two-way jobs skipped every name that
-// starts with a dot (.git, .ssh, .env) on a green run. A new copy or two-way
-// job now includes them; a mirror keeps skipping them, because including
+// Review 2026-11-12 #50: copy jobs skipped every name that starts with a
+// dot (.git, .ssh, .env) on a green run. A new copy job now includes them;
+// a mirror and a two-way job keep skipping them, because including
 // them would delete destination-only dot-folders (NAS metadata such as
 // .@__thumb or .snapshot) as orphans. Stored jobs keep their value.
 describe('dot-files by mode (#50)', () => {
-  it.each(['copy-change', 'copy-schedule', 'two-way', 'custom'])(
+  it.each(['copy-change', 'copy-schedule', 'custom'])(
     'a new %s job includes names starting with a dot',
     (id) => {
       const built = buildJobPayload({
@@ -340,6 +340,22 @@ describe('dot-files by mode (#50)', () => {
       expect(built.payload.filters.includeHidden).toBe(true);
     },
   );
+
+  // Follow-up: two-way copies every destination-only path back into the
+  // source — a NAS's .@__thumb trees or a whole .snapshot history would land
+  // in the user's local folder on the first run. Only copy is one-way.
+  it('a new two-way job skips them too', () => {
+    expect(dotFilesDefaultForMode('two-way')).toBe(false);
+    const built = buildJobPayload({
+      ...applyTemplate('two-way'),
+      name: 'N',
+      sources: ['C:\\a'],
+      destination: 'D:\\b',
+    });
+    expect(built.kind).toBe('job');
+    if (built.kind !== 'job') return;
+    expect(built.payload.filters.includeHidden ?? false).toBe(false);
+  });
 
   it('a new mirror job keeps skipping them, and stores no flag', () => {
     expect(dotFilesDefaultForMode('mirror')).toBe(false);
