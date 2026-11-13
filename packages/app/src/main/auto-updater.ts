@@ -305,7 +305,7 @@ function signatureHookOf(
   const target = updater as { verifyUpdateCodeSignature: VerifyCodeSignature };
   return {
     get: () => target.verifyUpdateCodeSignature,
-    set: (v) => {
+    set: (v): void => {
       target.verifyUpdateCodeSignature = v;
     },
   };
@@ -422,7 +422,7 @@ export function setupAutoUpdater(
   autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
     // Set synchronously: from this event on, a quit installs the update.
     markUpdateDownloaded();
-    pendingPreUpdateBackup = (async () => {
+    pendingPreUpdateBackup = (async (): Promise<void> => {
       if (onBeforeInstall) {
         try {
           await onBeforeInstall(info.version);
