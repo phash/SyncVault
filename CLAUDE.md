@@ -341,7 +341,7 @@ the user first. The re-enable commands are documented in
 
 ### Logging
 
-- Winston for production logging to `%APPDATA%\SyncVault\logs\`
+- Winston for production logging to `%APPDATA%\@syncvault\app\logs\` (embedded) or `%ProgramData%\SyncVault\logs\` (service)
 - Structured logs with context (jobId, runId, filePath)
 - Log levels: debug, info, warn, error
 - Pino in the Fastify dev service (`packages/service/src/start.ts`) with

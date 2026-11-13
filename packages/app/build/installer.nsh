@@ -14,7 +14,9 @@
 ; Notes:
 ; - `SetShellVarContext current` pins $APPDATA + $DESKTOP to the CURRENT user
 ;   (not the all-users/common locations) — that is where the embedded app
-;   stores its data (app.getPath('userData') = %APPDATA%\SyncVault).
+;   stores its data (app.getPath('userData') = %APPDATA%\@syncvault\app,
+;   named after package.json's `name`; %APPDATA%\SyncVault is the legacy
+;   folder older docs named, still backed up and purged).
 ; - There is NO NSIS `$PROGRAMDATA` constant. The service-mode data dir is
 ;   CSIDL_COMMON_APPDATA, read through `SetShellVarContext all` (svMachineDataDir)
 ;   - NOT the ProgramData environment variable, which the elevated process
@@ -874,12 +876,21 @@ FunctionEnd
     ${GetTime} "" "L" $R1 $R2 $R3 $R4 $R5 $R6 $R7
     StrCpy $R0 "$DESKTOP\SyncVault-Backup-$R3-$R2-$R1_$R5-$R6"
 
-    ; Per-user embedded DB (default install).
-    ${If} ${FileExists} "$APPDATA\SyncVault\syncvault.db"
+    ; Per-user embedded DB (default install). Electron names userData after
+    ; package.json's `name`: %APPDATA%\@syncvault\app (review 2026-11-12 #100).
+    ${If} ${FileExists} "$APPDATA\@syncvault\app\syncvault.db"
       CreateDirectory "$R0"
-      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db" "$R0"
-      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-wal" "$R0"
-      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-shm" "$R0"
+      CopyFiles /SILENT "$APPDATA\@syncvault\app\syncvault.db" "$R0"
+      CopyFiles /SILENT "$APPDATA\@syncvault\app\syncvault.db-wal" "$R0"
+      CopyFiles /SILENT "$APPDATA\@syncvault\app\syncvault.db-shm" "$R0"
+    ${EndIf}
+    ; The folder older docs and tools named. Kept apart, so the two copies
+    ; cannot overwrite each other.
+    ${If} ${FileExists} "$APPDATA\SyncVault\syncvault.db"
+      CreateDirectory "$R0\legacy-SyncVault"
+      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db" "$R0\legacy-SyncVault"
+      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-wal" "$R0\legacy-SyncVault"
+      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-shm" "$R0\legacy-SyncVault"
     ${EndIf}
 
     ; Per-machine service-mode DB (if service mode was used). NOT to the
@@ -910,6 +921,9 @@ FunctionEnd
   ; Unchecked by default (/o). When checked, remove ALL config data.
   Section /o "un.Auch alle Einstellungen und Daten entfernen" SEC_PURGE
     !insertmacro svMachineDataDir $0
+    RMDir /r "$APPDATA\@syncvault\app"
+    ; Only when empty: other @syncvault tools may live there.
+    RMDir "$APPDATA\@syncvault"
     RMDir /r "$APPDATA\SyncVault"
     RMDir /r "$0\SyncVault"
   SectionEnd

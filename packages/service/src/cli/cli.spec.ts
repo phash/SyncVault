@@ -2002,6 +2002,21 @@ describe('CLI', () => {
       expect(existsSync(join(tmp, 'service-data-must-stay-untouched'))).toBe(false);
     });
 
+    // Review 2026-11-12 #100: the packaged app keeps its database where
+    // Electron's userData points — `@syncvault/app` (package.json's name).
+    it('restores into the folder the packaged app really uses', async () => {
+      const appDir = join(tmp, 'appdata');
+      process.env['XDG_CONFIG_HOME'] = appDir;
+      process.env['APPDATA'] = appDir;
+      const userDir = join(appDir, '@syncvault', 'app');
+      mkdirSync(userDir, { recursive: true });
+
+      await runCommand(['restore', snapshot]);
+
+      expect(existsSync(join(userDir, 'syncvault.db'))).toBe(true);
+      expect(existsSync(join(appDir, 'SyncVault'))).toBe(false);
+    });
+
     it('--service targets the service database', async () => {
       const svcDir = join(tmp, 'service-data');
       mkdirSync(svcDir);

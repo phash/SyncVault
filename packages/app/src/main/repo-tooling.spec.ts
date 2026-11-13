@@ -1551,6 +1551,41 @@ describe('build/installer.nsh service-mode update', () => {
     expect(macroBody('svRestoreDaemonAndService')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
   });
 
+  // Review 2026-11-12 #100: Electron's userData is named after package.json's
+  // `name` — %APPDATA%\@syncvault\app — so the uninstall backup and the purge
+  // looked at %APPDATA%\SyncVault and missed the app's real database.
+  describe('per-user app data folder (#100)', () => {
+    it('backs up the database Electron really uses, and the legacy one apart from it', () => {
+      const body = macroBody('customUnInstall');
+      expect(body).toMatch(/\$\{If\} \$\{FileExists\} "\$APPDATA\\@syncvault\\app\\syncvault\.db"/);
+      for (const ext of ['', '-wal', '-shm']) {
+        expect(body).toContain(
+          `CopyFiles /SILENT "$APPDATA\\@syncvault\\app\\syncvault.db${ext}" "$R0"`,
+        );
+        expect(body).toContain(
+          `CopyFiles /SILENT "$APPDATA\\SyncVault\\syncvault.db${ext}" "$R0\\legacy-SyncVault"`,
+        );
+      }
+    });
+
+    it('removes the app data folder on purge', () => {
+      const body = macroBody('customUnInstallSection');
+      expect(body).toContain('RMDir /r "$APPDATA\\@syncvault\\app"');
+      // The scope folder only when it is empty — never /r.
+      expect(body).toMatch(/RMDir "\$APPDATA\\@syncvault"\s*\n/);
+      expect(body).toContain('RMDir /r "$APPDATA\\SyncVault"');
+    });
+
+    it('names the folder the app package really gets', () => {
+      const pkg = JSON.parse(readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')) as {
+        name?: string;
+        productName?: string;
+      };
+      expect(pkg.name).toBe('@syncvault/app');
+      expect(pkg.productName).toBeUndefined();
+    });
+  });
+
   // Review 2026-11-12 #207: the elevated (un)installer inherits the user's
   // environment — HKCU\Environment can set ProgramData to a folder the user
   // chose, and the purge then deleted THAT while the real data dir stayed.

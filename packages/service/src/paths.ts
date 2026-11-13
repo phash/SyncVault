@@ -9,6 +9,7 @@
 
 import path from 'node:path';
 import os from 'node:os';
+import { existsSync } from 'node:fs';
 
 /**
  * Resolve SyncVault's persistent service data directory.
@@ -43,26 +44,51 @@ export function getDbPath(): string {
 }
 
 /**
- * The desktop app's per-user data directory — Electron's `userData` for the
- * `SyncVault` product name. This is where the app keeps ITS database, which
- * is a different file from the service's (SVC-13).
- *
- * - Windows: `%APPDATA%\SyncVault`.
- * - macOS:   `~/Library/Application Support/SyncVault`.
- * - Linux:   `$XDG_CONFIG_HOME/SyncVault` or `~/.config/SyncVault`.
+ * Electron names the app's `userData` folder after package.json's `name`
+ * (`@syncvault/app` — there is no `productName` there), so the packaged app
+ * keeps its data in `<base>/@syncvault/app` (review 2026-11-12 #100).
+ * `paths.spec.ts` pins this to packages/app/package.json.
  */
-export function resolveAppUserDataDir(): string {
+export const APP_USER_DATA_SEGMENTS = ['@syncvault', 'app'] as const;
+
+/** The folder the CLI looked in before #100; still read for older installs. */
+const LEGACY_APP_USER_DATA_NAME = 'SyncVault';
+
+/** Where the per-user config folders live on this platform. */
+function appUserDataBase(): string {
   if (process.platform === 'win32') {
-    const appData = process.env['APPDATA'] ?? path.join(os.homedir(), 'AppData', 'Roaming');
-    return path.join(appData, 'SyncVault');
+    return process.env['APPDATA'] ?? path.join(os.homedir(), 'AppData', 'Roaming');
   }
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'SyncVault');
+    return path.join(os.homedir(), 'Library', 'Application Support');
   }
   const xdgConfig = process.env['XDG_CONFIG_HOME'];
-  const base =
-    xdgConfig && path.isAbsolute(xdgConfig) ? xdgConfig : path.join(os.homedir(), '.config');
-  return path.join(base, 'SyncVault');
+  return xdgConfig && path.isAbsolute(xdgConfig) ? xdgConfig : path.join(os.homedir(), '.config');
+}
+
+/**
+ * The desktop app's per-user data directory — Electron's `userData`. This is
+ * where the app keeps ITS database, which is a different file from the
+ * service's (SVC-13).
+ *
+ * - Windows: `%APPDATA%\@syncvault\app`.
+ * - macOS:   `~/Library/Application Support/@syncvault/app`.
+ * - Linux:   `$XDG_CONFIG_HOME/@syncvault/app` or `~/.config/@syncvault/app`.
+ *
+ * The legacy `<base>/SyncVault` is still read: the folder holding a database
+ * wins, then a folder that exists, then the one Electron uses. Nothing is
+ * moved — this only follows where the data really is.
+ */
+export function resolveAppUserDataDir(): string {
+  const base = appUserDataBase();
+  const candidates = [
+    path.join(base, ...APP_USER_DATA_SEGMENTS),
+    path.join(base, LEGACY_APP_USER_DATA_NAME),
+  ];
+  const withDb = candidates.find((dir) => existsSync(path.join(dir, 'syncvault.db')));
+  if (withDb !== undefined) return withDb;
+  const existing = candidates.find((dir) => existsSync(dir));
+  return existing ?? path.join(base, ...APP_USER_DATA_SEGMENTS);
 }
 
 /** Absolute path to the desktop app's per-user SQLite database. */
