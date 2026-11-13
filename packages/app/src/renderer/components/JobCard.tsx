@@ -4,6 +4,7 @@ import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
 import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
 import { LivePipelineGraph } from './LivePipelineGraph.js';
 import { LiveLog } from './LiveLog.js';
+import type { LogEntry } from './LiveLog.js';
 import { RunSummary } from './RunSummary.js';
 import {
   ANNOUNCE_INTERVAL_MS,
@@ -102,6 +103,9 @@ const STATUS_ICONS: Record<string, string> = {
 
 /** Summary lines in display order (see `describeJob`). */
 const SUMMARY_LINES = ['what', 'when', 'details'] as const;
+
+/** The log of a card that shows none — one shared empty array. */
+const NO_LOGS: LogEntry[] = [];
 
 /**
  * 0.10.4 §A.4: every run status has its own class. Warning, cancelled and
@@ -301,18 +305,6 @@ function JobCardImpl({
           lastRun.finishedAt ?? lastRun.startedAt,
         );
 
-  // UI-05: collect all logs from all steps for the live log view — memoized
-  // so it only recomputes when the run progress object changes.
-  const allLogs = useMemo(
-    () =>
-      runProgress
-        ? Array.from(runProgress.steps.values())
-            .flatMap((s) => s.logs)
-            .sort((a, b) => a.timestamp - b.timestamp)
-        : [],
-    [runProgress],
-  );
-
   // UI-05: build the step-status map once per runProgress change instead of
   // on every render (it was previously rebuilt inline in the JSX, handing
   // LivePipelineGraph a brand-new Map each render and defeating its memo).
@@ -327,8 +319,26 @@ function JobCardImpl({
   // #57: a plain sync job has no step graph, and its live log / summary
   // come only from a Sicherung's step events — nothing to expand. A toggle
   // that opens an empty body is a dead click.
-  const hasBody = workflow !== undefined || allLogs.length > 0 || Boolean(runProgress?.summary);
+  // #26: whether there are logs is cheap to know; building and sorting them is
+  // not, and a collapsed card does not show them.
+  const hasLogs = runProgress
+    ? Array.from(runProgress.steps.values()).some((s) => s.logs.length > 0)
+    : false;
+  const hasBody = workflow !== undefined || hasLogs || Boolean(runProgress?.summary);
   const showExpanded = hasBody && (expanded || isRunning);
+
+  // UI-05: collect all logs from all steps for the live log view — memoized
+  // so it only recomputes when the run progress object changes, and only for
+  // a card that shows its body (Review 2026-11-12 #26).
+  const allLogs = useMemo(
+    () =>
+      showExpanded && runProgress
+        ? Array.from(runProgress.steps.values())
+            .flatMap((s) => s.logs)
+            .sort((a, b) => a.timestamp - b.timestamp)
+        : NO_LOGS,
+    [runProgress, showExpanded],
+  );
 
   // #57: why the last run failed or warned, in one line under the meta row.
   // A known code is said in the user's language (as in Verlauf); the stored
@@ -626,8 +636,9 @@ function JobCardImpl({
         />
       )}
 
-      {/* Expanded body */}
-      {hasBody && (
+      {/* Expanded body — mounted only while shown (#26): the collapsed
+          state used to keep the whole log and step graph under display:none. */}
+      {showExpanded && (
         <div className="sv-job-card__body">
           {/* Live pipeline graph */}
           {workflow && (

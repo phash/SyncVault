@@ -633,7 +633,7 @@ describe('JobCard — running Sicherung (0.10.4 §B.2)', () => {
   });
 
   // Review 2026-11-12 #45: the body said "Fehlgeschlagen" for a user cancel.
-  it('the summary of a cancelled Sicherung says cancelled, not failed', () => {
+  it('the summary of a cancelled Sicherung says cancelled, not failed', async () => {
     const { container } = render(
       <JobCard
         job={workflowJob}
@@ -660,8 +660,103 @@ describe('JobCard — running Sicherung (0.10.4 §B.2)', () => {
         onDelete={noop}
       />,
     );
+    // #26: the body of a finished card is mounted once it is opened.
+    await userEvent.click(screen.getByRole('button', { name: /Test Backup/ }));
     expect(container.querySelector('.sv-run-summary--cancelled')).not.toBeNull();
     expect(screen.queryByText('liveLog.failed')).not.toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #26: a collapsed card built, sorted and mounted its whole
+  // live log and step graph, hidden only by CSS.
+  describe('collapsed body (Review 2026-11-12 #26)', () => {
+    const withLogs = (isRunning: boolean): WorkflowRunProgress =>
+      progress({
+        isRunning,
+        steps: new Map([
+          [
+            's1',
+            {
+              stepId: 's1',
+              stepType: 'source',
+              status: isRunning ? 'running' : 'success',
+              filesCopied: 0,
+              filesTotal: 0,
+              currentFile: '',
+              durationMs: 0,
+              logs: Array.from({ length: 300 }, (_, i) => ({
+                timestamp: T0 + i,
+                message: `line ${i}`,
+                level: 'warn' as const,
+              })),
+            },
+          ],
+        ]),
+      });
+
+    it('mounts neither the log nor the step graph while collapsed', () => {
+      const { container } = render(
+        <JobCard
+          job={workflowJob}
+          workflow={sampleWorkflow}
+          runProgress={withLogs(false)}
+          onStart={noop}
+          onEdit={noop}
+          onDelete={noop}
+        />,
+      );
+      expect(container.querySelector('.sv-job-card__body')).toBeNull();
+      expect(container.querySelector('.sv-live-log')).toBeNull();
+      // The toggle is still offered.
+      expect(screen.getByRole('button', { name: /Test Backup/ })).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
+    });
+
+    it('shows every log row once expanded', async () => {
+      const { container } = render(
+        <JobCard
+          job={workflowJob}
+          workflow={sampleWorkflow}
+          runProgress={withLogs(false)}
+          onStart={noop}
+          onEdit={noop}
+          onDelete={noop}
+        />,
+      );
+      await userEvent.click(screen.getByRole('button', { name: /Test Backup/ }));
+      expect(container.querySelectorAll('.sv-live-log__entry')).toHaveLength(300);
+    });
+
+    it('a card with logs but no workflow still offers the toggle', () => {
+      render(
+        <JobCard
+          job={workflowJob}
+          runProgress={withLogs(false)}
+          onStart={noop}
+          onEdit={noop}
+          onDelete={noop}
+        />,
+      );
+      expect(screen.getByRole('button', { name: /Test Backup/ })).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
+    });
+
+    it('a running card shows its body without a click', () => {
+      const { container } = render(
+        <JobCard
+          job={workflowJob}
+          workflow={sampleWorkflow}
+          runProgress={withLogs(true)}
+          onStart={noop}
+          onEdit={noop}
+          onDelete={noop}
+        />,
+      );
+      expect(container.querySelectorAll('.sv-live-log__entry')).toHaveLength(300);
+    });
   });
 
   it('offers no Pause for a running Sicherung — it cannot pause', () => {
