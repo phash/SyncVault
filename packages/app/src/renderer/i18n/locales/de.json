@@ -1437,7 +1437,7 @@
       "needsGrant": "Freigabe nötig",
       "missing": "existiert nicht",
       "network": "Netzwerkpfad – verhindert die Umstellung",
-      "mappedDrive": "Zugeordnetes Netzlaufwerk – der Dienst sieht die Laufwerksbuchstaben Ihrer Anmeldung nicht. Verwenden Sie im Job den Netzwerkpfad (\\\\server\\freigabe)."
+      "mappedDrive": "Zugeordnetes Netzlaufwerk – der Dienst sieht die Laufwerksbuchstaben Ihrer Anmeldung nicht. Wählen Sie im Job einen Ordner auf einem lokalen Laufwerk oder lassen Sie das Netzlaufwerk vom Administrator für den Dienst einrichten."
     },
     "grant": "Ausgewählte freigeben ({{count}})",
     "harden": "Jetzt härten",

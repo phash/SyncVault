@@ -1437,7 +1437,7 @@
       "needsGrant": "necesita autorización",
       "missing": "no existe",
       "network": "Ruta de red – impide el cambio",
-      "mappedDrive": "Unidad de red asignada – el servicio no ve las letras de unidad de tu sesión. Usa en el trabajo la ruta de red (\\\\servidor\\recurso)."
+      "mappedDrive": "Unidad de red asignada – el servicio no ve las letras de unidad de tu sesión. Elige en el trabajo una carpeta en una unidad local o pide a un administrador que configure la unidad de red para el servicio."
     },
     "grant": "Autorizar seleccionadas ({{count}})",
     "harden": "Reforzar ahora",

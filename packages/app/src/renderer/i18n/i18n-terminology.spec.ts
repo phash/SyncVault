@@ -126,3 +126,16 @@ describe('first-run terms (#161)', () => {
     expect(text).not.toMatch(word);
   });
 });
+
+// The path policy refuses every UNC path ("UNC/device paths are not allowed"),
+// so no text may tell the user to put one into a job — the hardening panel's
+// mapped-drive hint did, in every language, and ended in a job that could
+// not be saved.
+describe('no text recommends a UNC path the path policy refuses', () => {
+  it.each(['de', 'en', 'it', 'fr', 'es'] as const)('%s', async (lng) => {
+    const table = ((await import(`./locales/${lng}.json`)) as { default: Tree }).default;
+    const text = new Map(leaves(table)).get('serviceHardening.state.mappedDrive') ?? '';
+    expect(text).not.toBe('');
+    expect(text).not.toMatch(/\\\\/);
+  });
+});

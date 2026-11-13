@@ -1437,7 +1437,7 @@
       "needsGrant": "autorisation nécessaire",
       "missing": "n'existe pas",
       "network": "Chemin réseau – empêche le changement",
-      "mappedDrive": "Lecteur réseau mappé – le service ne voit pas les lettres de lecteur de votre session. Utilisez le chemin réseau (\\\\serveur\\partage) dans la tâche."
+      "mappedDrive": "Lecteur réseau mappé – le service ne voit pas les lettres de lecteur de votre session. Choisissez dans la tâche un dossier sur un lecteur local ou demandez à un administrateur de configurer le lecteur réseau pour le service."
     },
     "grant": "Autoriser la sélection ({{count}})",
     "harden": "Renforcer maintenant",

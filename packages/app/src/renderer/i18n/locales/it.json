@@ -1437,7 +1437,7 @@
       "needsGrant": "serve l'autorizzazione",
       "missing": "non esiste",
       "network": "Percorso di rete – impedisce il passaggio",
-      "mappedDrive": "Unità di rete mappata – il servizio non vede le lettere di unità del tuo accesso. Usa nel job il percorso di rete (\\\\server\\condivisione)."
+      "mappedDrive": "Unità di rete mappata – il servizio non vede le lettere di unità del tuo accesso. Scegli nel job una cartella su un’unità locale o chiedi a un amministratore di configurare l’unità di rete per il servizio."
     },
     "grant": "Autorizza le selezionate ({{count}})",
     "harden": "Proteggi ora",

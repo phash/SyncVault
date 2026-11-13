@@ -1437,7 +1437,7 @@
       "needsGrant": "needs access",
       "missing": "does not exist",
       "network": "Network path – prevents the switch",
-      "mappedDrive": "Mapped network drive – the service does not see the drive letters of your sign-in. Use the network path (\\\\server\\share) in the job."
+      "mappedDrive": "Mapped network drive – the service does not see the drive letters of your sign-in. Choose a folder on a local drive in the job or ask an administrator to set up the network drive for the service."
     },
     "grant": "Grant selected ({{count}})",
     "harden": "Harden now",
