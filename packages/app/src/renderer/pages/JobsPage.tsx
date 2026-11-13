@@ -23,6 +23,7 @@ import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { JobCard } from '../components/JobCard.js';
 import type { DisplayJob } from '../components/JobCard.js';
+import type { BackupHistoryApi } from '../components/BackupHistoryList.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { RunLogModal } from '../components/RunLogModal.js';
 import { PageSkeleton } from '../components/PageSkeleton.js';
@@ -140,6 +141,11 @@ export function JobsPage(): React.JSX.Element {
   // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
   const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
+  // Review 2026-11-12 (2) #168: one stable object, so the cards stay memoized.
+  const backupHistoryApi = useMemo<BackupHistoryApi>(
+    () => ({ listBackups: (id: string) => api.fetchWorkflowBackups(id) }),
+    [api],
+  );
   const { navigate, params } = useNavigation();
   // v0.3.0: pull jobProgress from the WebSocket hook so every JobCard
   // gets live byte / speed / current-file updates, not just the
@@ -797,6 +803,7 @@ export function JobsPage(): React.JSX.Element {
                       job={job}
                       lastRun={lastRun}
                       workflow={job._workflow}
+                      backupHistoryApi={backupHistoryApi}
                       runProgress={runProgress}
                       liveProgress={liveProgress}
                       starting={startingIds.has(job.id)}
@@ -830,6 +837,7 @@ export function JobsPage(): React.JSX.Element {
                 job={job}
                 lastRun={lastRun}
                 workflow={job._workflow}
+                backupHistoryApi={backupHistoryApi}
                 runProgress={runProgress}
                 liveProgress={liveProgress}
                 starting={startingIds.has(job.id)}

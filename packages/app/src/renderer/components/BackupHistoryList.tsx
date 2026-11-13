@@ -62,6 +62,15 @@ function basename(p: string): string {
   return parts[parts.length - 1] ?? p;
 }
 
+/** The folder part of `p`, split on both separators as `basename` is. */
+function dirname(p: string): string {
+  const cut = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+  if (cut < 0) return '';
+  const dir = p.slice(0, cut);
+  // A drive root keeps its separator: "M:\\", not "M:".
+  return /^[A-Za-z]:$/.test(dir) || dir === '' ? p.slice(0, cut + 1) : dir;
+}
+
 type RetentionMark = 'keep' | 'prune-file' | 'prune-entry';
 
 /**
@@ -193,7 +202,13 @@ export function BackupHistoryList({
             return (
               <tr key={entry.id} data-testid={`row-${entry.id}`}>
                 <td>{formatDate(entry.createdAt)}</td>
-                <td>{basename(entry.path)}</td>
+                {/* Review 2026-11-12 (2) #168: where it is, too — a
+                    Sicherung left in an older destination is not one in
+                    the current folder. */}
+                <td title={entry.path}>
+                  {basename(entry.path)}
+                  <span className="sv-backup-history__folder">{dirname(entry.path)}</span>
+                </td>
                 <td>{formatBytes(entry.size)}</td>
                 <td>
                   {/* Status is icon + text, never colour alone (A11y rule).

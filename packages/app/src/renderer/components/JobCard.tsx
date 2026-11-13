@@ -29,6 +29,8 @@ import { formatBytes, formatDate, formatRunDuration } from '../utils/format.js';
 import { stepLogCodeKey } from './step-log-codes.js';
 import { describeJob } from '../utils/job-summary.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
+import { BackupHistoryList, type BackupHistoryApi } from './BackupHistoryList.js';
+import { workflowToSimpleForm } from '../pages/simple-job-mapping.js';
 
 export interface DisplayJob {
   id: string;
@@ -44,6 +46,11 @@ interface JobCardProps {
   job: DisplayJob;
   lastRun?: Run;
   workflow?: Workflow;
+  /**
+   * Review 2026-11-12 (2) #168: lists a Sicherung's archives in the opened
+   * card. Stable per page (memoized), so it does not defeat React.memo.
+   */
+  backupHistoryApi?: BackupHistoryApi;
   runProgress?: WorkflowRunProgress;
   /** v0.3.0: live sync progress from the WebSocket jobProgress stream.
    *  Set only when this job is currently running. Renders a compact
@@ -242,6 +249,7 @@ function JobCardImpl({
   job,
   lastRun,
   workflow,
+  backupHistoryApi,
   runProgress,
   liveProgress,
   onStart,
@@ -274,6 +282,16 @@ function JobCardImpl({
         lastRun?.id === runProgress.runId &&
         lastRun.status === RunStatus.Cancelled));
   const [expanded, setExpanded] = useState(false);
+  // The saved keep count of a simple Sicherung, or null for anything else.
+  const backupKeepCount = useMemo((): number | null => {
+    if (!workflow) return null;
+    try {
+      const f = workflowToSimpleForm(workflow);
+      return f?.mode === 'backup' ? f.keepCount : null;
+    } catch {
+      return null;
+    }
+  }, [workflow]);
   /**
    * Review 2026-11-12 #64: restarting or discarding a paused run throws its
    * progress away — the card asks first. Over RDP the glyph-only buttons sat
@@ -713,6 +731,16 @@ function JobCardImpl({
           {/* Run summary */}
           {runProgress?.summary && (
             <RunSummary summary={runProgress.summary} cancelled={runProgress.cancelled} />
+          )}
+
+          {/* #168: the archives — only once the user opened the card, so the
+              Jobs page does not ask every NAS on load. */}
+          {expanded && workflow && backupKeepCount !== null && backupHistoryApi && (
+            <BackupHistoryList
+              workflowId={workflow.id}
+              keepCount={backupKeepCount}
+              api={backupHistoryApi}
+            />
           )}
         </div>
       )}

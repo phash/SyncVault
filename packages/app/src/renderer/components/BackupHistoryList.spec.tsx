@@ -12,7 +12,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BackupHistoryList } from './BackupHistoryList.js';
 import de from '../i18n/locales/de.json';
 import en from '../i18n/locales/en.json';
@@ -336,5 +336,28 @@ describe('BackupHistoryList', () => {
     render(<BackupHistoryList workflowId="wf1" keepCount={0} api={mockApi(unknownRows)} />);
     await screen.findByTestId('row-u1');
     expect(screen.queryByTestId('state-prune-entry-u1')).not.toBeInTheDocument();
+  });
+});
+
+// Review 2026-11-12 (2) #168: the rows named only the file, so archives left
+// in an older destination looked as if they were in the current one.
+describe('BackupHistoryList — where each Sicherung is', () => {
+  it('shows the folder of each row and the full path on hover', async () => {
+    const data = [
+      { id: 'n', path: 'M:\\Praxis_2.7z', kind: 'archive', size: 1, createdAt: 2, exists: true },
+      {
+        id: 'o',
+        path: 'D:\\Backup\\Praxis_1.7z',
+        kind: 'archive',
+        size: 1,
+        createdAt: 1,
+        exists: true,
+      },
+    ];
+    render(<BackupHistoryList workflowId="wf1" keepCount={0} api={mockApi(data)} />);
+    const oldRow = await screen.findByTestId('row-o');
+    expect(oldRow).toHaveTextContent('D:\\Backup');
+    expect(within(oldRow).getByTitle('D:\\Backup\\Praxis_1.7z')).toHaveTextContent('Praxis_1.7z');
+    expect(screen.getByTestId('row-n')).toHaveTextContent('M:\\');
   });
 });

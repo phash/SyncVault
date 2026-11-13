@@ -4904,6 +4904,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   color: var(--sv-text-muted);
 }
 
+/* Review 2026-11-12 (2) #168: the folder under a Sicherung's file name. */
+.sv-backup-history__folder {
+  display: block;
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-muted);
+  overflow-wrap: anywhere;
+}
+
 .sv-simple-job__folders {
   list-style: none;
   margin: 0;

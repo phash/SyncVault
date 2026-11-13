@@ -6,7 +6,14 @@ import { JobCard } from './JobCard.js';
 import type { DisplayJob } from './JobCard.js';
 import type { Job, Run, SyncProgress, Workflow, WorkflowStep } from '@syncvault/core';
 import { formatBytes } from '../utils/format.js';
-import { ConflictStrategy, JobType, RunStatus, TriggerType } from '@syncvault/core';
+import {
+  ConflictStrategy,
+  JobType,
+  RunStatus,
+  TriggerType,
+  WorkflowStepSchema,
+} from '@syncvault/core';
+import { buildJobPayload, defaultSimpleForm } from '../pages/simple-job-mapping.js';
 
 // Returns the key; interpolation values are appended as `key(a|b)` so a test
 // can see that the job's real paths reach the DOM. A string second argument
@@ -1484,5 +1491,89 @@ describe('JobCard — what the last run did (#170)', () => {
       />,
     );
     expect(screen.getByTestId('job-run-counts-j1')).toHaveTextContent('jobs.cardCopied');
+  });
+});
+
+// Review 2026-11-12 (2) #168: "Letzte Sicherungen" was reachable only from
+// the job editor.
+describe('JobCard — the Sicherungen of a Sicherung', () => {
+  function backupWorkflow(): Workflow {
+    const built = buildJobPayload({
+      ...defaultSimpleForm(),
+      name: 'Praxis',
+      sources: ['C:\\a'],
+      destination: 'M:\\Sicherung',
+      mode: 'backup',
+      when: 'schedule',
+      cron: '0 3 * * *',
+      nameTemplate: 'Praxis_%YYYY%MM%DD',
+      keepCount: 1,
+    });
+    if (built.kind !== 'workflow') throw new Error('expected a workflow payload');
+    return {
+      id: 'wf-1',
+      createdAt: 0,
+      updatedAt: 0,
+      ...built.payload,
+      description: '',
+      enabled: true,
+      // The real schema, so the fixture is what the service stores.
+      steps: built.payload.steps.map((st) => WorkflowStepSchema.parse(st)),
+    };
+  }
+
+  const rows = [
+    {
+      id: 'n',
+      path: 'M:\\Sicherung\\Praxis_2.7z',
+      kind: 'archive' as const,
+      size: 1,
+      createdAt: 2,
+      exists: true,
+    },
+    {
+      id: 'o',
+      path: 'M:\\Sicherung\\Praxis_1.7z',
+      kind: 'archive' as const,
+      size: 1,
+      createdAt: 1,
+      exists: true,
+    },
+  ];
+
+  it('lists them once the card is opened, marked with the saved keep count', async () => {
+    const listBackups = vi.fn().mockResolvedValue(rows);
+    render(
+      <JobCard
+        job={{ ...baseJob, id: 'wf-1', name: 'Praxis', type: 'workflow' }}
+        workflow={backupWorkflow()}
+        backupHistoryApi={{ listBackups }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(listBackups).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: /Praxis/ }));
+    expect(await screen.findByTestId('backup-history-table')).toBeInTheDocument();
+    expect(listBackups).toHaveBeenCalledWith('wf-1');
+    expect(screen.getByTestId('state-prune-file-o')).toBeInTheDocument();
+  });
+
+  it('a workflow that is no Sicherung lists nothing', async () => {
+    const listBackups = vi.fn().mockResolvedValue(rows);
+    render(
+      <JobCard
+        job={{ ...baseJob, type: 'workflow' }}
+        workflow={sampleWorkflow}
+        backupHistoryApi={{ listBackups }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Test Backup/ }));
+    expect(screen.queryByTestId('backup-history-table')).not.toBeInTheDocument();
+    expect(listBackups).not.toHaveBeenCalled();
   });
 });
