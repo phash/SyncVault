@@ -139,7 +139,7 @@
       "stagingNotPrivate": "Non è stato possibile limitare la cartella di lavoro di questo archivio a te e agli amministratori. Non è stato scritto nulla. Scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",
       "tooManyEntries": "Troppi file per il formato ZIP (massimo 65.535). Scegli 7z o esegui il backup di meno file alla volta.",
       "folderNotGranted": "SyncVault non ha ancora accesso a questa cartella. Autorizzala con «Autorizza cartella» e poi salva di nuovo.",
-      "driveUnreachable": "Un’unità di questo job al momento non risponde – non è stato salvato nulla. Controlla che l’unità di rete sia collegata e il dispositivo acceso, poi salva di nuovo.",
+      "driveUnreachable": "Un’unità delle cartelle scelte al momento non risponde – non è stato salvato nulla. Controlla che l’unità di rete sia collegata e il dispositivo acceso, poi salva di nuovo.",
       "folderDenied": "Questa è una cartella di sistema e non può essere usata. Scegli un’altra cartella.",
       "networkPath": "Collega la cartella di rete come unità di rete (ad es. M:) e scegli lì la cartella.",
       "pathRejected": "Una cartella di origine o di destinazione non può essere usata. Indica una cartella di rete come unità di rete (ad es. M:); le cartelle di sistema sono bloccate."

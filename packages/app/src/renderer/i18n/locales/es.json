@@ -139,7 +139,7 @@
       "stagingNotPrivate": "No se pudo restringir la carpeta de trabajo de este archivo a ti y a los administradores. No se escribió nada. Elige otra carpeta de trabajo en Configuración › Carpetas y acceso.",
       "tooManyEntries": "Demasiados archivos para el formato ZIP (máximo 65.535). Elige 7z o haz la copia de menos archivos a la vez.",
       "folderNotGranted": "SyncVault aún no tiene acceso a esta carpeta. Autorízala con «Autorizar carpeta» y vuelve a guardar.",
-      "driveUnreachable": "Una unidad de este trabajo no responde en este momento: no se ha guardado nada. Comprueba que la unidad de red esté conectada y el dispositivo encendido, y vuelve a guardar.",
+      "driveUnreachable": "Una unidad de las carpetas elegidas no responde en este momento: no se ha guardado nada. Comprueba que la unidad de red esté conectada y el dispositivo encendido, y vuelve a guardar.",
       "folderDenied": "Esta es una carpeta del sistema y no se puede usar. Elige otra carpeta.",
       "networkPath": "Conecta la carpeta de red como unidad de red (p. ej., M:) y elige la carpeta allí.",
       "pathRejected": "No se puede usar una carpeta de origen o de destino. Indica una carpeta de red como unidad de red (p. ej., M:); las carpetas del sistema están bloqueadas."

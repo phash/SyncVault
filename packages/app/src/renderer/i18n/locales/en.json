@@ -136,7 +136,7 @@
       "stagingNotPrivate": "The work folder for this archive could not be restricted to you and administrators. Nothing was written. Please choose another work folder under Settings › Folders & access.",
       "tooManyEntries": "Too many files for the ZIP format (at most 65,535). Please choose 7z or back up less at a time.",
       "folderNotGranted": "SyncVault does not have access to this folder yet. Grant it with “Grant access”, then save again.",
-      "driveUnreachable": "A drive of this job is not answering right now – nothing was saved. Please check that the network drive is connected and the device is switched on, then save again.",
+      "driveUnreachable": "A drive of the chosen folders is not answering right now – nothing was saved. Please check that the network drive is connected and the device is switched on, then save again.",
       "folderDenied": "This is a system folder and cannot be used. Please choose another folder.",
       "networkPath": "Please connect a network folder as a network drive (e.g. M:) and choose the folder there.",
       "pathRejected": "A source or destination folder cannot be used. Give a network folder as a network drive (e.g. M:); system folders are locked."

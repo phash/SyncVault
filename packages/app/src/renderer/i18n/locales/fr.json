@@ -139,7 +139,7 @@
       "stagingNotPrivate": "Le dossier de travail de cette archive n’a pas pu être réservé à vous et aux administrateurs. Rien n’a été écrit. Choisissez un autre dossier de travail dans Paramètres › Dossiers et accès.",
       "tooManyEntries": "Trop de fichiers pour le format ZIP (65 535 au maximum). Choisissez 7z ou sauvegardez moins de fichiers à la fois.",
       "folderNotGranted": "SyncVault n’a pas encore accès à ce dossier. Autorisez-le avec « Autoriser le dossier », puis enregistrez à nouveau.",
-      "driveUnreachable": "Un lecteur de cette tâche ne répond pas pour le moment – rien n’a été enregistré. Vérifiez que le lecteur réseau est connecté et que l’appareil est allumé, puis enregistrez à nouveau.",
+      "driveUnreachable": "Un lecteur des dossiers choisis ne répond pas pour le moment – rien n’a été enregistré. Vérifiez que le lecteur réseau est connecté et que l’appareil est allumé, puis enregistrez à nouveau.",
       "folderDenied": "Ce dossier est un dossier système et ne peut pas être utilisé. Choisissez un autre dossier.",
       "networkPath": "Connectez le dossier réseau comme lecteur réseau (par ex. M:) et choisissez-y le dossier.",
       "pathRejected": "Un dossier source ou de destination ne peut pas être utilisé. Indiquez un dossier réseau comme lecteur réseau (par ex. M:) ; les dossiers système sont verrouillés."

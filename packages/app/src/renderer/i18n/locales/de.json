@@ -136,7 +136,7 @@
       "stagingNotPrivate": "Der Arbeitsordner für dieses Archiv ließ sich nicht so schützen, dass nur Sie und Administratoren darauf zugreifen. Es wurde nichts geschrieben. Bitte unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
       "tooManyEntries": "Zu viele Dateien für das ZIP-Format (höchstens 65.535). Bitte 7z als Format wählen oder weniger auf einmal sichern.",
       "folderNotGranted": "SyncVault darf diesen Ordner noch nicht verwenden. Klicken Sie unter dem Feld auf „Zugriff erlauben“ und speichern Sie dann erneut.",
-      "driveUnreachable": "Ein Laufwerk dieses Jobs antwortet gerade nicht – es wurde nichts gespeichert. Bitte prüfen Sie, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und speichern Sie dann erneut.",
+      "driveUnreachable": "Ein Laufwerk der gewählten Ordner antwortet gerade nicht – es wurde nichts gespeichert. Bitte prüfen Sie, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und speichern Sie dann erneut.",
       "folderDenied": "Dieser Ordner ist ein Systemordner und kann nicht verwendet werden. Bitte wählen Sie einen anderen Ordner.",
       "networkPath": "Netzwerkordner bitte als Netzlaufwerk verbinden (z. B. M:) und den Ordner dort auswählen.",
       "pathRejected": "Ein Quell- oder Zielordner kann nicht verwendet werden. Netzwerkordner bitte als Netzlaufwerk (z. B. M:) angeben; Systemordner sind gesperrt."
