@@ -1288,13 +1288,20 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                 // the job for new and deleted files — shown as included. A
                 // copy never deletes anything, so a deletion alone has
                 // nothing to do there (a stored tick can still be removed).
+                // Review 2026-11-12 #33: "abgleichen" does not pass a
+                // deletion on either (the file comes back from the other
+                // side), so a deletion alone has nothing to do there too.
                 const covered = key !== 'changed' && form.events.changed;
-                const copyIgnoresDeletes =
-                  key === 'deleted' && form.mode === 'copy' && !form.events.deleted;
+                const deletesIgnored =
+                  key === 'deleted' &&
+                  (form.mode === 'copy' || form.mode === 'two-way') &&
+                  !form.events.deleted;
                 const hintId = covered
                   ? 'simple-event-covered-hint'
-                  : copyIgnoresDeletes
-                    ? 'simple-event-deleted-copy-hint'
+                  : deletesIgnored
+                    ? form.mode === 'two-way'
+                      ? 'simple-event-deleted-two-way-hint'
+                      : 'simple-event-deleted-copy-hint'
                     : undefined;
                 return (
                   <label key={key} className="sv-checkbox-label">
@@ -1302,7 +1309,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                       type="checkbox"
                       data-testid={`simple-event-${key}`}
                       checked={form.events[key] || covered}
-                      disabled={covered || copyIgnoresDeletes}
+                      disabled={covered || deletesIgnored}
                       aria-describedby={describedBy(hintId, errors.events && 'simple-events-error')}
                       onChange={(e) => setEvent(key, e.target.checked)}
                     />
@@ -1318,6 +1325,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               {!form.events.changed && form.mode === 'copy' && !form.events.deleted && (
                 <p id="simple-event-deleted-copy-hint" className="sv-simple-job__hint">
                   {t('simpleJob.eventDeletedCopyHint')}
+                </p>
+              )}
+              {form.mode === 'two-way' && (
+                <p id="simple-event-deleted-two-way-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.eventDeletedTwoWayHint')}
                 </p>
               )}
               {errors.events && (

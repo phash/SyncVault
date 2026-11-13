@@ -305,6 +305,13 @@ describe('SIMPLE_TEMPLATES / applyTemplate', () => {
     expect(f.when).toBe('auto');
   });
 
+  // Review 2026-11-12 #33: a two-way job does not pass deletions on, so the
+  // template does not store a deletion trigger of its own.
+  it('applyTemplate("two-way") stores no deletion trigger of its own', () => {
+    const f = applyTemplate('two-way');
+    expect(f.events).toEqual({ changed: true, added: true, deleted: false });
+  });
+
   it('applyTemplate("backup") selects the backup mode', () => {
     expect(applyTemplate('backup').mode).toBe('backup');
   });

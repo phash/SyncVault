@@ -2183,6 +2183,29 @@ describe('Which file changes start a job', () => {
     expect(screen.getByTestId('simple-event-deleted')).toBeEnabled();
   });
 
+  // Review 2026-11-12 #33: "abgleichen" never passes a deletion on — the
+  // file comes back from the other side. The builder says so, and a
+  // deletion alone cannot start a two-way job.
+  it('a two-way job says that deletions are not carried over, and is not started by them alone', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    expect(screen.getByText(i18n.t('simpleJob.modeTwoWayHint'))).toBeInTheDocument();
+    expect(i18n.t('simpleJob.modeTwoWayHint')).toMatch(/Löschungen werden nicht übertragen/);
+    await user.click(screen.getByTestId('simple-mode-two-way'));
+    await user.click(screen.getByTestId('simple-when-auto'));
+    expect(screen.getByText(i18n.t('simpleJob.eventDeletedTwoWayHint'))).toBeInTheDocument();
+    await user.click(screen.getByTestId('simple-event-changed'));
+    const deleted = screen.getByTestId('simple-event-deleted');
+    expect(deleted).not.toBeChecked();
+    expect(deleted).toBeDisabled();
+    expect(deleted).toHaveAccessibleDescription(i18n.t('simpleJob.eventDeletedTwoWayHint'));
+
+    await user.click(screen.getByTestId('simple-mode-mirror'));
+    expect(screen.getByTestId('simple-event-deleted')).toBeEnabled();
+    expect(screen.queryByText(i18n.t('simpleJob.eventDeletedTwoWayHint'))).not.toBeInTheDocument();
+  });
+
   it('the WENN sentence does not claim only changes and additions', async () => {
     const user = userEvent.setup();
     renderBuilder();

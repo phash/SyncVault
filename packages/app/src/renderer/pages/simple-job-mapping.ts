@@ -829,7 +829,10 @@ export const SIMPLE_TEMPLATES: SimpleTemplate[] = [
     apply: {
       mode: 'two-way',
       when: 'auto',
-      events: { ...ALL_EVENTS },
+      // #33: two-way does not pass a deletion on — no deletion trigger of its
+      // own ("jede Änderung" still wakes it, and the builder says what then
+      // happens).
+      events: { ...CHANGE_EVENTS },
       includeHidden: dotFilesDefaultForMode('two-way'),
     },
   },
