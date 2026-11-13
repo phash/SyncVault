@@ -609,6 +609,7 @@
     "loadError": "Impossibile caricare le impostazioni. Il salvataggio è bloccato per non sovrascrivere nulla.",
     "emailLoadError": "Impossibile caricare le impostazioni e-mail.",
     "emailIncomplete": "Per le notifiche e-mail compilare server, porta, utente, password e destinatario.",
+    "emailOffFieldsNotSaved": "Le notifiche e-mail sono disattivate. Le modifiche ai campi e-mail non sono state salvate perché i dati sono incompleti (server, porta, utente, password, destinatario).",
     "emailSaveError": "Impossibile salvare le impostazioni e-mail.",
     "smtpPasswordRequired": "Inserisci di nuovo la password SMTP per cambiare server, porta o account.",
     "smtpPasswordStored": "Una password è memorizzata. Lasciare vuoto per mantenerla.",

@@ -599,6 +599,7 @@
     "loadError": "Die Einstellungen konnten nicht geladen werden. Speichern ist gesperrt, damit nichts überschrieben wird.",
     "emailLoadError": "Die E-Mail-Einstellungen konnten nicht geladen werden.",
     "emailIncomplete": "Für E-Mail-Benachrichtigungen bitte Server, Port, Benutzer, Passwort und Empfänger ausfüllen.",
+    "emailOffFieldsNotSaved": "Die E-Mail-Benachrichtigungen sind ausgeschaltet. Ihre Änderungen an den E-Mail-Feldern wurden nicht gespeichert, weil die Angaben unvollständig sind (Server, Port, Benutzer, Passwort, Empfänger).",
     "emailSaveError": "Die E-Mail-Einstellungen konnten nicht gespeichert werden.",
     "smtpPasswordRequired": "Bitte das SMTP-Passwort erneut eingeben, um Server, Port oder Konto zu ändern.",
     "smtpPasswordStored": "Ein Passwort ist gespeichert. Leer lassen, um es beizubehalten.",

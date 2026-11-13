@@ -609,6 +609,7 @@
     "loadError": "Impossible de charger les paramètres. L’enregistrement est bloqué pour ne rien écraser.",
     "emailLoadError": "Impossible de charger les paramètres e-mail.",
     "emailIncomplete": "Pour les notifications e-mail, renseignez serveur, port, utilisateur, mot de passe et destinataire.",
+    "emailOffFieldsNotSaved": "Les notifications par e-mail sont désactivées. Vos modifications des champs e-mail n’ont pas été enregistrées, car les informations sont incomplètes (serveur, port, utilisateur, mot de passe, destinataire).",
     "emailSaveError": "Impossible d’enregistrer les paramètres e-mail.",
     "smtpPasswordRequired": "Saisissez à nouveau le mot de passe SMTP pour changer de serveur, de port ou de compte.",
     "smtpPasswordStored": "Un mot de passe est enregistré. Laissez vide pour le conserver.",

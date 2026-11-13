@@ -599,6 +599,7 @@
     "loadError": "The settings could not be loaded. Saving is locked so nothing gets overwritten.",
     "emailLoadError": "The e-mail settings could not be loaded.",
     "emailIncomplete": "For e-mail notifications, please fill in server, port, user, password and recipient.",
+    "emailOffFieldsNotSaved": "E-mail notifications are switched off. Your changes to the e-mail fields were not saved because the details are incomplete (server, port, user, password, recipient).",
     "emailSaveError": "The e-mail settings could not be saved.",
     "smtpPasswordRequired": "Please enter the SMTP password again to change the server, port or account.",
     "smtpPasswordStored": "A password is stored. Leave empty to keep it.",

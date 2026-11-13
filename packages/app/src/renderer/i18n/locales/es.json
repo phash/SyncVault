@@ -609,6 +609,7 @@
     "loadError": "No se pudo cargar la configuración. Guardar está bloqueado para no sobrescribir nada.",
     "emailLoadError": "No se pudo cargar la configuración de correo.",
     "emailIncomplete": "Para las notificaciones por correo, rellene servidor, puerto, usuario, contraseña y destinatario.",
+    "emailOffFieldsNotSaved": "Las notificaciones por correo están desactivadas. Tus cambios en los campos de correo no se han guardado porque los datos están incompletos (servidor, puerto, usuario, contraseña, destinatario).",
     "emailSaveError": "No se pudo guardar la configuración de correo.",
     "smtpPasswordRequired": "Vuelva a introducir la contraseña SMTP para cambiar el servidor, el puerto o la cuenta.",
     "smtpPasswordStored": "Hay una contraseña guardada. Déjelo vacío para mantenerla.",

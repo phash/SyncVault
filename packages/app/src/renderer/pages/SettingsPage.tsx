@@ -137,6 +137,27 @@ type EmailTestState =
 // Component
 // ---------------------------------------------------------------------------
 
+/** The e-mail fields compared to what is stored (#50). */
+function emailFieldsKey(fields: {
+  host: string;
+  port: string;
+  user: string;
+  from: string;
+  recipient: string;
+  auth: boolean;
+  mode: string;
+}): string {
+  return JSON.stringify([
+    fields.host.trim(),
+    fields.port.trim(),
+    fields.user.trim(),
+    fields.from.trim(),
+    fields.recipient.trim(),
+    fields.auth,
+    fields.mode,
+  ]);
+}
+
 export function SettingsPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const api = useServiceApi();
@@ -180,6 +201,8 @@ export function SettingsPage(): React.JSX.Element {
   const [emailLanguage, setEmailLanguage] = useState('de');
   /** The mail language as loaded or last saved — written only when changed. */
   const savedEmailLanguageRef = useRef('de');
+  /** The e-mail fields as stored — the switch-off route stores none of them. */
+  const storedEmailFieldsRef = useRef('');
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus>('unknown');
   const [autostart, setAutostart] = useState(false);
   const [startInTray, setStartInTray] = useState(true);
@@ -430,6 +453,16 @@ export function SettingsPage(): React.JSX.Element {
           setSmtpAuth(email.smtp_auth !== false);
           setSmtpFrom(email.smtp_from_stored === true ? (email.smtp_from ?? '') : '');
           setEmailRecipient(email.notification_email ?? '');
+          storedEmailFieldsRef.current = emailFieldsKey({
+            host: email.smtp_host ?? '',
+            // The field keeps its default when nothing is stored.
+            port: typeof email.smtp_port === 'number' ? String(email.smtp_port) : '587',
+            user: email.smtp_user ?? '',
+            from: email.smtp_from_stored === true ? (email.smtp_from ?? '') : '',
+            recipient: email.notification_email ?? '',
+            auth: email.smtp_auth !== false,
+            mode: email.mode === 'all' ? 'all' : 'failures',
+          });
           setEmailExtra(
             typeof email.smtp_secure === 'boolean' ? { smtp_secure: email.smtp_secure } : {},
           );
@@ -612,6 +645,19 @@ export function SettingsPage(): React.JSX.Element {
       } catch {
         return t('settings.emailSaveError');
       }
+      // Only the switch is stored. Fields the user edited stay unsaved (and
+      // dirty) — never a "gespeichert" over input that was dropped.
+      const edited =
+        emailFieldsKey({
+          host,
+          port: smtpPort.trim(),
+          user,
+          from,
+          recipient,
+          auth: smtpAuth,
+          mode: emailMode,
+        }) !== storedEmailFieldsRef.current || smtpPassword !== '';
+      if (edited) return t('settings.emailOffFieldsNotSaved');
       setEmailDirty(false);
       return null;
     }

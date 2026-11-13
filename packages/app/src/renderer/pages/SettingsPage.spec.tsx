@@ -1603,6 +1603,44 @@ describe('SettingsPage', () => {
       await waitFor(() => expect(unsaved).toHaveBeenLastCalledWith(false));
     });
 
+    // Review of fix run 4: the switch-off route stores only the switch. Fields
+    // the user edited in an incomplete config were dropped while the bar said
+    // "gespeichert".
+    it('switching off an incomplete config with edited fields says they were not stored', async () => {
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings/email')
+          ? {
+              data: {
+                enabled: true,
+                smtp_host: 'mail.x.de',
+                smtp_port: 587,
+                smtp_user: 'u@x.de',
+                smtp_pass: '',
+                notification_email: 'a@x.de',
+                smtp_auth: true,
+                passwordMissing: true,
+              },
+            }
+          : {},
+      );
+      await openNotifications();
+      const box = await screen.findByRole('checkbox', { name: /E-Mail-Benachrichtigungen/i });
+      await waitFor(() => expect(box).toBeChecked());
+      fireEvent.change(screen.getByLabelText(/SMTP-Host/i), { target: { value: 'smtp.neu.de' } });
+      fireEvent.click(box);
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email/enabled', 'PUT')).toHaveLength(1),
+      );
+      expect(
+        await screen.findByText(i18n.t('settings.emailOffFieldsNotSaved'), {
+          selector: '[role="status"]',
+        }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Einstellungen gespeichert.')).toBeNull();
+      expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(0);
+    });
+
     it('a relay without a From address is incomplete', async () => {
       const fetchMock = stubRoutes(() => ({}));
       await openNotifications();
