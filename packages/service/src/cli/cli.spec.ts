@@ -12,6 +12,7 @@ import {
   rmSync,
   existsSync,
   symlinkSync,
+  renameSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1050,6 +1051,90 @@ describe('CLI', () => {
             c.args.some((a) => /Set-Acl|CreateDirectory/.test(a)),
         );
         expect(privileged).toEqual([]);
+      });
+
+      // Fix run 5: a missing ancestor is created by the elevated caller — or
+      // first, as a junction, by any user who may create folders in the
+      // nearest existing one.
+      describe('missing and re-planted data-dir ancestors (fix run 5)', () => {
+        const privilegedCalls = () =>
+          execCalls().filter(
+            (c) =>
+              /icacls/i.test(c.file) ||
+              /net\.exe$/i.test(c.file) ||
+              c.args.some((a) => /Set-Acl|CreateDirectory/.test(a)),
+          );
+
+        it('refuses a missing ancestor below a folder users may create in, before any write', async () => {
+          const dataDir = join(tmp, 'neu', 'data');
+          process.env['SYNCVAULT_DATA_DIR'] = dataDir;
+          packagedLayout(dataDir);
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              account: 'LocalSystem',
+              acl: (target) =>
+                target === tmp
+                  ? 'OWNER S-1-5-32-544\r\nPROTECTED False\r\nACE S-1-5-11 Allow 4 0 3\r\n'
+                  : undefined,
+            }),
+          );
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(privilegedCalls()).toEqual([]);
+          expect(existsSync(join(tmp, 'neu'))).toBe(false);
+        });
+
+        it('creates a missing ancestor below a protected folder', async () => {
+          const dataDir = join(tmp, 'neu', 'data');
+          process.env['SYNCVAULT_DATA_DIR'] = dataDir;
+          packagedLayout(dataDir);
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', { account: 'LocalSystem' }),
+          );
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+
+          expect(existsSync(dataDir)).toBe(true);
+          expect(execCalls().some((c) => c.args.some((a) => /Set-Acl/.test(a)))).toBe(true);
+        });
+
+        it('refuses at the re-vet when an ancestor became a link after the creation', async () => {
+          const { default: Database } = await import('better-sqlite3');
+          const parent = join(tmp, 'a');
+          const dataDir = join(parent, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          new Database(join(dataDir, 'syncvault.db')).close();
+          process.env['SYNCVAULT_DATA_DIR'] = dataDir;
+          packagedLayout(dataDir);
+          let swapped = false;
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              account: 'LocalSystem',
+              acl: (target) => {
+                // The owner read of the data dir: after the vet and the
+                // creation, before the first ACL write — swap the parent.
+                if (target === dataDir && !swapped) {
+                  swapped = true;
+                  renameSync(parent, `${parent}-real`);
+                  symlinkSync(`${parent}-real`, parent, 'dir');
+                }
+                return undefined;
+              },
+            }),
+          );
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(swapped).toBe(true);
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(execCalls().filter((c) => c.args.some((a) => /Set-Acl/.test(a)))).toEqual([]);
+          expect(execCalls().filter((c) => /icacls/i.test(c.file))).toEqual([]);
+        });
       });
 
       it('service install refuses a SYNCVAULT_DATA_DIR below an exposed parent (#62)', async () => {

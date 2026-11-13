@@ -273,6 +273,23 @@ export function grantsReplace(ace: AclReport['aces'][number]): boolean {
   );
 }
 
+/** WriteData/CreateFiles | AppendData/CreateDirectories | GenericAll | GenericWrite. */
+const CREATE_CHILD_RIGHTS = 0x2 | 0x4 | 0x10000000 | 0x40000000;
+/** InheritanceFlags.ContainerInherit — the ACE reaches new subfolders. */
+const CONTAINER_INHERIT = 1;
+
+/**
+ * Whether `ace` lets its holder create a file or folder in the object — or
+ * will, in a subfolder created there later (a container-inheriting ACE, even
+ * an inherit-only one). An inherit-only ACE whose inheritance flags were not
+ * reported counts: no proof is no pass (fix run 5).
+ */
+export function grantsCreateChild(ace: AclReport['aces'][number]): boolean {
+  if (ace.type !== 'Allow' || ((ace.rights ?? 0) & CREATE_CHILD_RIGHTS) === 0) return false;
+  if (ace.inheritOnly !== true) return true;
+  return ace.inheritance === undefined || (ace.inheritance & CONTAINER_INHERIT) !== 0;
+}
+
 /** FileSystemRights.Modify — what `grantServiceAccessArgs`' `M` grants. */
 const MODIFY_RIGHTS = 0x301bf;
 const GENERIC_ALL = 0x10000000;

@@ -16,6 +16,7 @@
 import path from 'node:path';
 import {
   grantsModify,
+  grantsCreateChild,
   grantsReplace,
   grantServiceAccessArgs,
   protectedDirectoryAclScript,
@@ -472,6 +473,17 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
   return null;
 }
 
+/** CREATOR OWNER: becomes the creating (privileged) account on a new child. */
+const SID_CREATOR_OWNER = 'S-1-3-0';
+
+export interface DataDirVetOptions {
+  /**
+   * The re-vet right before a privileged write (fix run 5): the chain was
+   * created by then, so a missing ancestor is a refusal on its own.
+   */
+  requireExisting?: boolean;
+}
+
 /**
  * Review 2026-11-12 #62 (owner decision R3 #62): whether the data dir's
  * ANCESTORS may carry a privileged ACL write. Preparing the data dir runs
@@ -481,28 +493,61 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
  * a data volume's root — lets them swap in a junction between the checks and
  * the writes and re-own `C:\Program Files\SyncVault`. The chain rule of
  * {@link vetFolderForGrant}, from the parent up; the data dir itself is
- * excluded (it is about to be hardened). An ancestor that does not exist
- * yet is skipped: it is created by the elevated caller and inherits from the
- * next one, which is checked.
+ * excluded (it is about to be hardened). Every existing ancestor must also
+ * be its own canonical path (no junction anywhere above).
+ *
+ * Fix run 5: an ancestor that does not exist yet is created by the elevated
+ * caller — unless a standard user creates it first, as a junction. So it
+ * passes only when the nearest EXISTING ancestor gives no one but the
+ * privileged principals the right to create a file or folder there (or, via
+ * an inheriting ACE, in the new folder); otherwise it is `missing`. With
+ * `requireExisting` (the re-vet before each privileged write) any missing
+ * ancestor is `missing`.
  */
-export function vetDataDirAncestors(dataDir: string, deps: GrantVetDeps): GrantRefusal | null {
+export function vetDataDirAncestors(
+  dataDir: string,
+  deps: GrantVetDeps,
+  options: DataDirVetOptions = {},
+): GrantRefusal | null {
   const p = pathFlavor(dataDir);
+  const fold = (s: string): string => (p === path.win32 ? s.toLowerCase() : s);
   const target = p.resolve(dataDir);
+  let missingBelow = false;
   for (let current = p.dirname(target); ; ) {
     const stat = deps.lstat(current);
-    if (stat !== null) {
+    if (stat === null) {
+      if (options.requireExisting === true) return 'missing';
+      missingBelow = true;
+    } else {
       if (stat.isSymbolicLink()) return 'link';
+      const real = deps.realpath(current);
+      if (real === null || fold(p.resolve(real)) !== fold(current)) return 'link-in-path';
       const security = deps.securityOf(current);
       if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
       if (security.aces.some((ace) => grantsReplace(ace) && !PRIVILEGED_OWNERS.has(ace.sid))) {
         return 'user-owned';
       }
+      // The nearest existing ancestor of a missing one: nobody else may
+      // create entries in it (or in the folder the caller creates there).
+      if (
+        missingBelow &&
+        security.aces.some(
+          (ace) =>
+            grantsCreateChild(ace) &&
+            !PRIVILEGED_OWNERS.has(ace.sid) &&
+            ace.sid !== SID_CREATOR_OWNER,
+        )
+      ) {
+        return 'missing';
+      }
+      missingBelow = false;
     }
     const parent = p.dirname(current);
     if (parent === current) break;
     current = parent;
   }
-  return null;
+  // No existing ancestor at all (a drive that is not there): nothing vetted.
+  return missingBelow ? 'missing' : null;
 }
 
 /**

@@ -209,7 +209,7 @@ describe('vetDataDirAncestors (#62)', () => {
     expect(vetDataDirAncestors('C:\\ProgramData\\SyncVault', deps)).toBeNull();
   });
 
-  it('refuses an ancestor that is a link, and skips ancestors that do not exist yet', () => {
+  it('refuses an ancestor that is a link', () => {
     expect(
       vetDataDirAncestors('D:\\Daten\\SyncVault', {
         ...chain(() => ({ owner: 'S-1-5-32-544', protected: false, aces: [] })),
@@ -217,14 +217,94 @@ describe('vetDataDirAncestors (#62)', () => {
           p === 'D:\\Daten' ? { isSymbolicLink: () => true, isDirectory: () => false } : dir,
       }),
     ).toBe('link');
-    expect(
-      vetDataDirAncestors('D:\\Neu\\SyncVault', {
-        ...chain((p) =>
-          p === 'D:\\Neu' ? null : { owner: 'S-1-5-32-544', protected: false, aces: [] },
+  });
+
+  // Fix run 5: a missing ancestor is created by the elevated caller. If a
+  // standard user may create entries in the nearest EXISTING one, they create
+  // that ancestor first — as a junction — between the vet and the write.
+  describe('missing ancestors (fix run 5)', () => {
+    const ADMIN_CHAIN = { owner: 'S-1-5-32-544', protected: false, aces: [] };
+    const missingBelow = (aces: AclReport['aces']) => ({
+      ...chain((p) =>
+        p === 'D:\\' ? { ...ADMIN_CHAIN, aces } : p === 'D:\\Neu' ? null : ADMIN_CHAIN,
+      ),
+      lstat: (p: string) => (p === 'D:\\Neu' ? null : dir),
+    });
+
+    it('refuses a missing ancestor below a folder where users may create subfolders', () => {
+      // A data volume root: Authenticated Users may create folders (0x4).
+      expect(
+        vetDataDirAncestors(
+          'D:\\Neu\\SyncVault',
+          missingBelow([{ sid: 'S-1-5-11', type: 'Allow', rights: 0x4, inheritance: 0 }]),
         ),
-        lstat: (p: string) => (p === 'D:\\Neu' ? null : dir),
-      }),
-    ).toBeNull();
+      ).toBe('missing');
+    });
+
+    it('refuses a missing ancestor below a folder where users may add files', () => {
+      expect(
+        vetDataDirAncestors(
+          'D:\\Neu\\SyncVault',
+          missingBelow([{ sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2 }]),
+        ),
+      ).toBe('missing');
+    });
+
+    it('refuses when an inherit-only ACE would let users create inside the new ancestor', () => {
+      expect(
+        vetDataDirAncestors(
+          'D:\\Neu\\SyncVault',
+          missingBelow([
+            { sid: 'S-1-5-11', type: 'Allow', rights: 0x6, inheritOnly: true, inheritance: 1 },
+          ]),
+        ),
+      ).toBe('missing');
+    });
+
+    it('lets a missing ancestor pass below a protected folder', () => {
+      expect(
+        vetDataDirAncestors(
+          'D:\\Neu\\SyncVault',
+          missingBelow([
+            { sid: 'S-1-5-32-545', type: 'Allow', rights: 0x1200a9, inheritance: 3 },
+            // CREATOR OWNER becomes the (privileged) creator on the new folder.
+            { sid: 'S-1-3-0', type: 'Allow', rights: 0x1f01ff, inheritOnly: true, inheritance: 3 },
+            { sid: 'S-1-5-11', type: 'Deny', rights: 0x6 },
+          ]),
+        ),
+      ).toBeNull();
+    });
+
+    it('refuses a missing ancestor when nothing above it can be read', () => {
+      expect(
+        vetDataDirAncestors('D:\\Neu\\SyncVault', {
+          ...chain((p) => (p === 'D:\\' ? null : ADMIN_CHAIN)),
+          lstat: (p: string) => (p === 'D:\\Neu' ? null : dir),
+        }),
+      ).not.toBeNull();
+    });
+
+    it('refuses any missing ancestor at the re-vet before a privileged write', () => {
+      expect(
+        vetDataDirAncestors('D:\\Neu\\SyncVault', missingBelow([]), { requireExisting: true }),
+      ).toBe('missing');
+    });
+  });
+
+  it('refuses an ancestor whose canonical path is not its path (junction planted higher up)', () => {
+    // The chain was created; then `D:\Neu` was swapped for a junction whose
+    // lstat the attacker controls — realpath tells.
+    expect(
+      vetDataDirAncestors(
+        'D:\\Neu\\SyncVault',
+        {
+          ...chain(() => ({ owner: 'S-1-5-32-544', protected: false, aces: [] })),
+          realpath: (p: string) =>
+            p.toLowerCase().startsWith('d:\\neu') ? `C:\\Program Files${p.slice(2)}` : p,
+        },
+        { requireExisting: true },
+      ),
+    ).toBe('link-in-path');
   });
 });
 

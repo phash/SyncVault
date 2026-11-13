@@ -65,6 +65,7 @@ import {
   pointWinswLogs,
   vetFolderForGrant,
   vetDataDirAncestors,
+  type DataDirVetOptions,
   VIRTUAL_TREE_RESET_MARKER,
   type FolderReadiness,
   type GrantRefusal,
@@ -688,15 +689,17 @@ export function resourcesDirVetDeps(): GrantVetDeps {
  * be ones no standard user can rename or re-permission. Prints the refusal
  * and returns false when they are not.
  */
-function dataDirAncestorsSafe(dataDir: string): boolean {
-  const verdict = vetDataDirAncestors(dataDir, resourcesDirVetDeps());
+function dataDirAncestorsSafe(dataDir: string, options: DataDirVetOptions = {}): boolean {
+  const verdict = vetDataDirAncestors(dataDir, resourcesDirVetDeps(), options);
   if (verdict === null) return true;
   console.error(
     chalk.red(
       `Refusing: a folder above the data directory ${dataDir} ` +
-        (verdict === 'link'
-          ? 'is a symbolic link or junction'
-          : 'can be renamed or re-permissioned by a standard user') +
+        (verdict === 'link' || verdict === 'link-in-path'
+          ? 'is, or passes through, a symbolic link or junction'
+          : verdict === 'missing'
+            ? 'does not exist yet, and a standard user may create it first (as a junction)'
+            : 'can be renamed or re-permissioned by a standard user') +
         ', so the administrator permissions written to it could be redirected. Move the data ' +
         'directory below an administrator-only folder (the default is %ProgramData%\\SyncVault), ' +
         'or remove the Modify / Full control rights of Users and Authenticated Users on that folder.',
@@ -2154,16 +2157,23 @@ async function reconfigureService(
     // The Set-Acl below runs as an administrator. A directory that is a link,
     // passes through one, or was created (and can therefore be swapped) by a
     // standard user would let that user aim it at any directory on the volume.
-    const real = realpathSync.native(dataDir);
-    if (
-      lstatSync(dataDir).isSymbolicLink() ||
-      real.toLowerCase() !== path.resolve(dataDir).toLowerCase()
-    ) {
-      console.error(
-        chalk.red(`Refusing: ${dataDir} is, or passes through, a symbolic link or junction.`),
-      );
-      throw new ReconfigureStop();
-    }
+    // Fix run 5: re-vetted right before EVERY privileged write below — the
+    // chain exists now, so a missing ancestor, a link anywhere above, an
+    // ancestor a user could replace, or a data dir that is a link refuses.
+    const assertChainUnchanged = (): void => {
+      if (!dataDirAncestorsSafe(dataDir, { requireExisting: true })) throw new ReconfigureStop();
+      const real = realpathSync.native(dataDir);
+      if (
+        lstatSync(dataDir).isSymbolicLink() ||
+        real.toLowerCase() !== path.resolve(dataDir).toLowerCase()
+      ) {
+        console.error(
+          chalk.red(`Refusing: ${dataDir} is, or passes through, a symbolic link or junction.`),
+        );
+        throw new ReconfigureStop();
+      }
+    };
+    assertChainUnchanged();
     const owner = readOwnerSid(dataDir);
     if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
       console.error(
@@ -2209,8 +2219,12 @@ async function reconfigureService(
       powershell: windowsPowerShell(),
     });
     try {
-      for (const cmd of lockPlan) await runPlanned(cmd);
+      for (const cmd of lockPlan) {
+        assertChainUnchanged();
+        await runPlanned(cmd);
+      }
       if (dataDirHasChildren && !markerTrusted) {
+        assertChainUnchanged();
         // Like service-main: never through an existing entry — a link is
         // refused, a stale (untrusted) marker replaced, ours created exclusively.
         let stale = false;
@@ -2226,6 +2240,7 @@ async function reconfigureService(
         writeFileSyncImmediate(marker, `${new Date().toISOString()}\n`, { flag: 'wx' });
       }
     } catch (err) {
+      if (err instanceof ReconfigureStop) throw err;
       console.error(
         chalk.red(`Reconfigure failed: ${err instanceof Error ? err.message : String(err)}`),
       );

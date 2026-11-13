@@ -615,7 +615,11 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   chain rule, from the parent up) runs in `reconfigure` before the dir is
   created or locked, in `service install` for an explicit
   `SYNCVAULT_DATA_DIR`, and in service-main (LocalSystem, explicit dir only;
-  `SYNCVAULT_TRUST_DATA_DIR=1` skips it).
+  `SYNCVAULT_TRUST_DATA_DIR=1` skips it). A MISSING ancestor is refused
+  (`missing`) unless the nearest existing one lets no unprivileged SID create
+  entries (0x2/0x4, container-inheriting ACEs included); every existing
+  ancestor must be its own realpath. `reconfigure` re-vets the chain
+  (`requireExisting`) before each privileged write on the data dir.
 - **icacls:** never `/T` on a command that grants `(OI)(CI)` — on a file the
   grant fails after `/inheritance:r` already stripped it (the empty DACL that
   killed 0.10.0). Every walk and grant carries `/L`. A data dir that is, sits
