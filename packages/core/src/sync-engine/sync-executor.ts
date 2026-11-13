@@ -84,6 +84,13 @@ const defaultExecutorFs: SyncExecutorFsOps = {
  */
 export interface SyncExecutorResult extends SyncResult {
   conflicts: string[];
+  /**
+   * Review 2026-11-12 #172: copies whose modification time the destination
+   * refused (a CIFS / FUSE mount on Linux). The bytes are right, but every
+   * such file looks modified to the next run and is copied again — so the
+   * run says so. Absent when every copy kept its time.
+   */
+  timestampsNotKept?: { count: number; firstPath: string; code: string };
 }
 
 function errorCode(err: unknown): string | undefined {
@@ -283,6 +290,9 @@ export class SyncExecutor extends EventEmitter {
     // empty-directory cleanup once the delete phase finishes.
     const emptiedDirs = new Set<string>();
 
+    // #172: copies whose modification time the destination refused.
+    let timestampsNotKept: SyncExecutorResult['timestampsNotKept'];
+
     // -- Copy actions: bounded-concurrency pool -----------------------------
     // Files are dispatched strictly in index order, so the un-dispatched tail
     // is always a clean suffix slice for the remaining-plan / cancel
@@ -328,7 +338,7 @@ export class SyncExecutor extends EventEmitter {
         }
         try {
           // #103: the bytes actually copied, not the scan-time size.
-          const { source, dest, size } = await this.copyOne(
+          const { source, dest, size, mtimeError } = await this.copyOne(
             action,
             sourceRoot,
             destRoot,
@@ -338,6 +348,10 @@ export class SyncExecutor extends EventEmitter {
           );
           filesCopied++;
           bytesCopied += size;
+          if (mtimeError !== undefined) {
+            if (timestampsNotKept) timestampsNotKept.count++;
+            else timestampsNotKept = { count: 1, firstPath: relPath, code: mtimeError };
+          }
           this.emit('file-copied', { source, dest, size });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -480,6 +494,7 @@ export class SyncExecutor extends EventEmitter {
       finishedAt,
       paused,
       cancelled: cancelledMidRun,
+      ...(timestampsNotKept ? { timestampsNotKept } : {}),
       remainingPlan:
         paused || cancelledMidRun
           ? {
@@ -514,7 +529,7 @@ export class SyncExecutor extends EventEmitter {
     runId: string,
     policy: PathPolicy,
     signal?: AbortSignal,
-  ): Promise<{ source: string; dest: string; size: number }> {
+  ): Promise<{ source: string; dest: string; size: number; mtimeError?: string }> {
     const relPath = action.fileInfo.relativePath;
 
     // ENGINE-B1: a 'reverse' action reads from the destination root and
@@ -576,6 +591,7 @@ export class SyncExecutor extends EventEmitter {
     // — on a NAS each one is a network round trip on the main thread.
     const tmpPath = executorTempPath(writePath, runId);
     let copiedBytes = 0;
+    let mtimeError: string | undefined;
     try {
       // CORE-15: stat the source BEFORE copying so its mtime can be carried
       // over. `copyFile` does not preserve mtime on Linux; without this every
@@ -614,9 +630,12 @@ export class SyncExecutor extends EventEmitter {
       copiedBytes = srcStat.size;
       try {
         await this.fs.utimes(tmpPath, srcStat.atime, srcStat.mtime);
-      } catch {
-        // Best-effort (same posture as workflow copy.ts): the bytes are
-        // staged correctly; a lost mtime costs one needless recopy next run.
+      } catch (err) {
+        // The bytes are staged correctly, so the file is not failed. But a
+        // destination that refuses timestamps refuses them every time: each
+        // such file looks modified to every later run and is copied again.
+        // Counted and reported once per run (review 2026-11-12 #172).
+        mtimeError = errorCode(err) ?? 'UNKNOWN';
       }
       // TST-26 / REL-03: verify the STAGED bytes before they replace anything.
       // Verifying only after the rename meant a short copy had already pushed
@@ -728,7 +747,12 @@ export class SyncExecutor extends EventEmitter {
       }
     }
 
-    return { source: readPath, dest: writePath, size: copiedBytes };
+    return {
+      source: readPath,
+      dest: writePath,
+      size: copiedBytes,
+      ...(mtimeError !== undefined ? { mtimeError } : {}),
+    };
   }
 
   /**

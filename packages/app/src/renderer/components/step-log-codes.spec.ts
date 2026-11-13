@@ -19,3 +19,11 @@ describe('step-log codes — a drive that does not answer (review 2026-11-12 #0)
     expect(stepLogCodeKey('root-unreachable')).toBe('simpleJob.error.rootUnreachable');
   });
 });
+
+// Review 2026-11-12 #172: the destination refused modification times, so the
+// files are copied again on every run.
+describe('step-log codes — modification times not kept (review 2026-11-12 #172)', () => {
+  it('explains RUN_TIMESTAMPS_NOT_KEPT', () => {
+    expect(stepLogCodeKey('RUN_TIMESTAMPS_NOT_KEPT')).toBe('runReason.timestampsNotKept');
+  });
+});

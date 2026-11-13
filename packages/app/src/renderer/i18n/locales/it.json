@@ -1498,6 +1498,7 @@
     "serviceStopped": "Annullato perché SyncVault è stato chiuso.",
     "destinationUnreachable": "La destinazione non è raggiungibile. Verifica che l’unità o la condivisione sia collegata.",
     "nestedRoots": "Origine e destinazione sono una dentro l’altra. Scegli due cartelle separate per il processo.",
-    "pauseLifted": "La pausa è terminata da sola dopo 24 ore; poi il job è stato di nuovo eseguito automaticamente."
+    "pauseLifted": "La pausa è terminata da sola dopo 24 ore; poi il job è stato di nuovo eseguito automaticamente.",
+    "timestampsNotKept": "I file sono stati copiati, ma la destinazione non mantiene le date di modifica, quindi vengono copiati di nuovo a ogni esecuzione. Controlla le impostazioni della condivisione o come è montata l'unità."
   }
 }

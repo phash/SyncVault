@@ -1498,6 +1498,7 @@
     "serviceStopped": "Annulé parce que SyncVault a été fermé.",
     "destinationUnreachable": "La destination est inaccessible. Vérifiez que le lecteur ou le partage est connecté.",
     "nestedRoots": "La source et la destination sont imbriquées. Choisissez deux dossiers distincts pour la tâche.",
-    "pauseLifted": "La pause s'est terminée d'elle-même après 24 heures ; la tâche s'est ensuite exécutée automatiquement."
+    "pauseLifted": "La pause s'est terminée d'elle-même après 24 heures ; la tâche s'est ensuite exécutée automatiquement.",
+    "timestampsNotKept": "Les fichiers ont été copiés, mais la destination ne conserve pas les dates de modification : ils sont donc recopiés à chaque exécution. Vérifiez les paramètres du partage ou la façon dont le lecteur est monté."
   }
 }

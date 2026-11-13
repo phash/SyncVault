@@ -303,6 +303,8 @@ export const RUN_REASON_CODES = {
   destinationUnreachable: 'RUN_DESTINATION_UNREACHABLE',
   // Review 2026-11-12 #15: a pause ended by itself after 24 h.
   pauseLifted: 'RUN_PAUSE_LIFTED',
+  // Review 2026-11-12 #172: the destination refused modification times.
+  timestampsNotKept: 'RUN_TIMESTAMPS_NOT_KEPT',
 } as const;
 
 /**
@@ -3182,6 +3184,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // return without logging any of it, so the errors of the pass before a
       // pause existed nowhere but in the WebSocket payload.
       const conflicts = result.conflicts ?? [];
+      // #172: the copies are right, but each of these files looks modified
+      // to the next run and is copied again.
+      const mtimeLost = result.timestampsNotKept;
+      const mtimeLostText = mtimeLost
+        ? `${mtimeLost.count} file(s) were copied, but the destination did not keep their modification time (${mtimeLost.code}, first: ${mtimeLost.firstPath}) — they will be compared and copied again on the next run`
+        : undefined;
       const passDetail = (now: number): Array<(typeof fileLogBuffer)[number]> => [
         ...result.errors.slice(0, MAX_FILE_ERROR_LOG_ROWS).map((e) => ({
           runId: run.id,
@@ -3237,6 +3245,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
               },
             ]
           : []),
+        ...(mtimeLostText
+          ? [
+              {
+                runId: run.id,
+                level: LogLevel.Warn,
+                message: mtimeLostText,
+                filePath: null,
+                timestamp: now,
+                code: RUN_REASON_CODES.timestampsNotKept,
+              },
+            ]
+          : []),
       ];
 
       if (result.paused && result.remainingPlan) {
@@ -3282,6 +3302,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           `Source folder is empty — ${plan.withheldDeletes} deletion(s) on the destination were withheld`,
         );
       }
+      if (mtimeLostText) {
+        problems.push(mtimeLostText);
+        getFileLogger().warn(`Job "${job.name}": ${mtimeLostText}`, {
+          jobId: job.id,
+          runId: run.id,
+        });
+      }
       // Review 2026-11-12 #19: a run that had work to do and did none of it
       // is not "finished with warnings". A destination that became read-only,
       // full, or dropped out right after the checks above fails every single
@@ -3314,7 +3341,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
               ? RUN_REASON_CODES.scanErrors
               : conflicts.length > 0
                 ? RUN_REASON_CODES.conflicts
-                : undefined;
+                : mtimeLost
+                  ? RUN_REASON_CODES.timestampsNotKept
+                  : undefined;
       this.repos.runs.markAsFinished(run.id, finalStatus, finalMessage, finalCode);
 
       const now = Date.now();

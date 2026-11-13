@@ -14,7 +14,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { RunStatus } from '@syncvault/core';
+import { RunStatus, SyncExecutor } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import type { Repositories } from '../server.js';
 
@@ -148,6 +148,32 @@ describe('SyncEngineService — reason codes of plain job runs (#58)', () => {
       expect(row?.errorMessage).toBe('No file could be processed: 1 file(s) had errors');
     },
   );
+
+  // Review 2026-11-12 #172: a destination that refuses modification times
+  // (CIFS / FUSE on Linux) makes every later run copy the files again. The
+  // copy is right, so the run is not failed — but it says so.
+  it('copies whose modification time was refused: RUN_TIMESTAMPS_NOT_KEPT', async () => {
+    writeFileSync(join(src, 'a.txt'), 'a');
+    writeFileSync(join(src, 'b.txt'), 'b');
+    const real = SyncExecutor.prototype.execute;
+    vi.spyOn(SyncExecutor.prototype, 'execute').mockImplementation(async function (
+      this: SyncExecutor,
+      ...args: Parameters<SyncExecutor['execute']>
+    ) {
+      const result = await real.apply(this, args);
+      return { ...result, timestampsNotKept: { count: 2, firstPath: 'a.txt', code: 'EPERM' } };
+    });
+    const runId = await run(job(src, dst));
+
+    const row = repos.runs.findById(runId);
+    expect(row?.status).toBe(RunStatus.Warning);
+    expect(row?.errorCode).toBe('RUN_TIMESTAMPS_NOT_KEPT');
+    expect(row?.errorMessage).toMatch(/^2 file\(s\) were copied, but the destination did not keep/);
+    const logs = repos.logs.findByRunId(runId, { limit: 200, offset: 0 });
+    const line = logs.find((l) => l.code === 'RUN_TIMESTAMPS_NOT_KEPT');
+    expect(line?.message).toContain('a.txt');
+    expect(line?.message).toContain('EPERM');
+  });
 
   it('the engine stopped during a run: RUN_SERVICE_STOPPED', async () => {
     app.syncEngine.useRootProber(() => new Promise(() => undefined));

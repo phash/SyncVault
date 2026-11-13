@@ -660,6 +660,46 @@ describe('#25 (review 2026-11-12) — four blocking path checks per copied file'
   });
 });
 
+// ── Review 2026-11-12 #172 ──────────────────────────────────────────────────
+// A destination that refuses timestamps (a CIFS or FUSE mount on Linux): the
+// failed utimes was swallowed, every copy landed with mtime = now, and every
+// later run copied the whole tree again — green, without a word.
+describe('#172 (review 2026-11-12) — a destination that does not keep modification times', () => {
+  it('copies every file, and says once how many kept no modification time', async () => {
+    for (const rel of ['a.txt', 'b.txt', 'c.txt']) await put(src, rel, rel);
+    const eperm = Object.assign(new Error('EPERM: operation not permitted, utime'), {
+      code: 'EPERM',
+    });
+    const result = await new SyncExecutor({
+      fsOps: { utimes: () => Promise.reject(eperm) },
+    }).execute(
+      plan(copyAction('a.txt', 5), copyAction('b.txt', 5), copyAction('c.txt', 5)),
+      src,
+      dst,
+      'run-utimes',
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.filesCopied).toBe(3);
+    for (const rel of ['a.txt', 'b.txt', 'c.txt']) {
+      expect(await readFile(join(dst, rel), 'utf-8')).toBe(rel);
+    }
+    expect(result.timestampsNotKept).toMatchObject({ count: 3, code: 'EPERM' });
+    expect(['a.txt', 'b.txt', 'c.txt']).toContain(result.timestampsNotKept?.firstPath);
+  });
+
+  it('reports nothing when the destination keeps them', async () => {
+    await put(src, 'a.txt', 'a');
+    const result = await new SyncExecutor().execute(
+      plan(copyAction('a.txt', 1)),
+      src,
+      dst,
+      'run-ok',
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.timestampsNotKept).toBeUndefined();
+  });
+});
+
 // ── #9 (executor safety net) ────────────────────────────────────────────────
 describe('#9 — two copies onto one Windows name in one run', () => {
   it('runs the first and refuses the second', async () => {

@@ -136,6 +136,8 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   RUN_DESTINATION_UNREACHABLE: 'runReason.destinationUnreachable',
   // Review 2026-11-12 #15: a pause that lifted itself after 24 h.
   RUN_PAUSE_LIFTED: 'runReason.pauseLifted',
+  // Review 2026-11-12 #172: the destination refused modification times.
+  RUN_TIMESTAMPS_NOT_KEPT: 'runReason.timestampsNotKept',
   // Source and destination nested (ENG-1), refused when the run starts.
   'nested-sync-roots': 'runReason.nestedRoots',
 

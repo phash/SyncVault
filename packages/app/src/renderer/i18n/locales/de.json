@@ -1498,6 +1498,7 @@
     "serviceStopped": "Abgebrochen, weil SyncVault beendet wurde.",
     "destinationUnreachable": "Das Ziel ist nicht erreichbar. Prüfen Sie, ob das Laufwerk oder die Freigabe verbunden ist.",
     "nestedRoots": "Quelle und Ziel liegen ineinander. Bitte im Job zwei getrennte Ordner wählen.",
-    "pauseLifted": "Die Pause endete nach 24 Stunden von selbst; der Job lief danach wieder automatisch."
+    "pauseLifted": "Die Pause endete nach 24 Stunden von selbst; der Job lief danach wieder automatisch.",
+    "timestampsNotKept": "Die Dateien wurden kopiert, aber das Ziel übernimmt keine Änderungszeiten. Deshalb werden sie bei jedem Lauf erneut kopiert. Prüfen Sie die Einstellungen der Freigabe bzw. wie das Laufwerk eingebunden ist."
   }
 }
