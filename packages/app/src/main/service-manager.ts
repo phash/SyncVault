@@ -234,6 +234,10 @@ export class ServiceManager {
 
       socket.addEventListener('close', () => {
         if (this.ws === socket) this.ws = null;
+        // Review 2026-11-12 #26: the token belonged to the verified listener
+        // of this socket. Until the reconnect verifies again, no lookup may
+        // send it to whatever listens on the port now.
+        if (this.connection?.gen === gen) this.connection = null;
         // Always: whichever socket closed, the listener may have changed.
         this.onDisconnect?.();
         // A socket closed by disconnect() or superseded by a newer connect

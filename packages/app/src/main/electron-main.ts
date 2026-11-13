@@ -395,7 +395,7 @@ function applyLink(link: ServiceLink): void {
   if (link.state === 'paired') {
     setPairedClient({ clientId: link.clientId, token: link.token });
     // SEC-6: background — the renderer lists what the service cannot reach.
-    void findUnreachableAfterConnect(SERVICE_BASE, link.token)
+    void findUnreachableAfterConnect(SERVICE_BASE)
       .then(setUnreachableJobFolders)
       .catch(() => undefined);
   }

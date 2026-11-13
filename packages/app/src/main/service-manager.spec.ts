@@ -868,6 +868,19 @@ describe('ServiceManager', () => {
       expect(activity).toHaveBeenLastCalledWith('idle');
     });
 
+    // Review 2026-11-12 #26: a closed socket's token is not reused for a
+    // name lookup before the reconnect verified the listener again.
+    it('sends no request with the token of a closed connection', async () => {
+      seed([], [{ id: 'A', enabled: true }]);
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('idle'));
+      fetchMock.mockClear();
+      mockWs.emit('close');
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('drops an answer that arrives after disconnect', async () => {
       let release: (r: Response) => void = () => {};
       fetchMock.mockImplementation(

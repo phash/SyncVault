@@ -7,7 +7,7 @@
 // backslashes are doubled before the closing quote.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const execFile = vi.hoisted(() => vi.fn());
 
@@ -18,8 +18,9 @@ vi.mock('electron', () => ({
 vi.mock('node:child_process', () => ({ execFile, default: { execFile } }));
 
 const handoverDir = vi.hoisted(() => ({ path: '' }));
+const folders = vi.hoisted(() => ({ list: ['D:\\Daten'] }));
 vi.mock('@syncvault/service/client', () => ({
-  collectConfiguredFolders: () => ['D:\\Daten'],
+  collectConfiguredFolders: () => folders.list,
   verifyServiceIdentity: vi.fn(),
   pairingFilePath: (sid: string) => `${handoverDir.path}/${sid}.json`,
   ownedFileReadScript: () => 'script',
@@ -37,6 +38,12 @@ import {
   runElevatedCli,
   ServiceCheckUndecidedError,
 } from './service-pairing-deps.js';
+import { verifyServiceIdentity } from '@syncvault/service/client';
+import {
+  markServiceIdentityUnverified,
+  setPairedClient,
+  VERIFICATION_TTL_MS,
+} from './service-identity.js';
 
 type ExecCallback = (err: unknown, stdout: string) => void;
 
@@ -157,16 +164,19 @@ describe('runElevatedCli timeout', () => {
 });
 
 describe('findUnreachableAfterConnect', () => {
+  afterEach(() => setPairedClient(null));
+
   it('bounds every request to the service', async () => {
     const original = process.platform;
     Object.defineProperty(process, 'platform', { value: 'win32' });
+    setPairedClient({ clientId: 'c', token: 'tok' });
     const fetchMock = vi.fn(
       async (_input: unknown, _init?: RequestInit) =>
         new Response(JSON.stringify({ data: { access: 'no-access' } }), { status: 200 }),
     );
     vi.stubGlobal('fetch', fetchMock);
     try {
-      await expect(findUnreachableAfterConnect('http://127.0.0.1:7432', 'tok')).resolves.toEqual([
+      await expect(findUnreachableAfterConnect('http://127.0.0.1:7432')).resolves.toEqual([
         'D:\\Daten',
       ]);
       expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3);
@@ -174,6 +184,67 @@ describe('findUnreachableAfterConnect', () => {
         expect(init?.signal).toBeInstanceOf(AbortSignal);
       }
     } finally {
+      vi.unstubAllGlobals();
+      Object.defineProperty(process, 'platform', { value: original });
+    }
+  });
+
+  // Review 2026-11-12 #26: the scan captured the token once and kept
+  // sending it after the connection was lost and the listener unproven.
+  for (const verdict of ['mismatch', 'unreachable'] as const) {
+    it(`sends no token after the listener is unverified and answers ${verdict}`, async () => {
+      const original = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      folders.list = ['D:\\A', 'D:\\B', 'D:\\C'];
+      setPairedClient({ clientId: 'c', token: 'T' });
+      vi.mocked(verifyServiceIdentity).mockResolvedValue(verdict);
+      const sentAfterLoss: string[] = [];
+      let lost = false;
+      const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get('authorization');
+        if (lost && auth !== null) sentAfterLoss.push(auth);
+        if (init?.method === 'POST' && !lost) {
+          lost = true;
+          markServiceIdentityUnverified();
+        }
+        return new Response(JSON.stringify({ data: { access: 'no-access' } }), { status: 200 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        const left = await findUnreachableAfterConnect('http://127.0.0.1:7432');
+        expect(sentAfterLoss).toEqual([]);
+        expect(left).toEqual(['D:\\A']);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+      } finally {
+        folders.list = ['D:\\Daten'];
+        vi.unstubAllGlobals();
+        Object.defineProperty(process, 'platform', { value: original });
+      }
+    });
+  }
+
+  it('verifies the listener again once the verification has expired mid-scan', async () => {
+    const original = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    folders.list = ['D:\\A', 'D:\\B'];
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    setPairedClient({ clientId: 'c', token: 'T' });
+    const verify = vi.mocked(verifyServiceIdentity);
+    verify.mockReset();
+    verify.mockResolvedValue('verified');
+    const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') clock += VERIFICATION_TTL_MS + 1;
+      return new Response(JSON.stringify({ data: { access: 'ok' } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await findUnreachableAfterConnect('http://127.0.0.1:7432');
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      folders.list = ['D:\\Daten'];
+      vi.restoreAllMocks();
       vi.unstubAllGlobals();
       Object.defineProperty(process, 'platform', { value: original });
     }

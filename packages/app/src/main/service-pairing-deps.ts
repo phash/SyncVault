@@ -288,17 +288,30 @@ export async function grantServiceAccess(folders: readonly string[]): Promise<nu
  * After connecting to the service: the job folders it cannot reach, for the
  * renderer to show and the user to grant explicitly (see
  * findUnreachableJobFolders for why nothing is granted silently).
+ *
+ * Review 2026-11-12 #26: the token is asked for on EVERY request, never
+ * captured once. A scan over many slow folders outlives the verification;
+ * after a lost connection the token is released again only on `verified`,
+ * and a withheld token ends the scan instead of going on to the next folder.
  */
-export async function findUnreachableAfterConnect(
-  baseUrl: string,
-  token: string,
-): Promise<string[]> {
+export async function findUnreachableAfterConnect(baseUrl: string): Promise<string[]> {
   if (process.platform !== 'win32') return [];
   const service = await import('@syncvault/service/client');
-  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  let withheld = false;
+  const authHeaders = async (): Promise<Record<string, string> | null> => {
+    const token = await currentServiceToken(baseUrl);
+    if (token === null) {
+      withheld = true;
+      return null;
+    }
+    return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  };
   return findUnreachableJobFolders({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
+    shouldContinue: () => !withheld,
     getJson: async (p) => {
+      const headers = await authHeaders();
+      if (headers === null) return null;
       try {
         const res = await fetch(`${baseUrl}${p}`, {
           headers,
@@ -311,6 +324,8 @@ export async function findUnreachableAfterConnect(
       }
     },
     checkAccess: async (folder) => {
+      const headers = await authHeaders();
+      if (headers === null) return null;
       try {
         const res = await fetch(`${baseUrl}/api/settings/allowed-roots/check`, {
           method: 'POST',

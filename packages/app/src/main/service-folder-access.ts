@@ -47,6 +47,12 @@ export interface RegrantDeps {
     workflows: readonly string[];
     allowedRoots: string | null;
   }) => string[];
+  /**
+   * Review 2026-11-12 #26: false once the scan must stop — the token is
+   * withheld because the listener is no longer verified. Checked before
+   * every folder; what was found so far is returned.
+   */
+  shouldContinue?: () => boolean;
 }
 
 /**
@@ -93,6 +99,7 @@ export async function findUnreachableJobFolders(deps: RegrantDeps): Promise<stri
   const folders = dedupeFolders(deps.collectFolders({ jobs, workflows, allowedRoots: null }));
   const unreachable: string[] = [];
   for (const folder of folders) {
+    if (deps.shouldContinue?.() === false) break;
     if ((await deps.checkAccess(folder)) === 'no-access') unreachable.push(folder);
   }
   return unreachable;

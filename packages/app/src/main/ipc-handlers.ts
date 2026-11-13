@@ -264,7 +264,7 @@ export function registerIpcHandlers(
       // ('paired') must already get the token.
       if (link.state === 'paired') {
         setPairedClient({ clientId: link.clientId, token: link.token });
-        void findUnreachableAfterConnect(SERVICE_BASE_URL, link.token)
+        void findUnreachableAfterConnect(SERVICE_BASE_URL)
           .then(setUnreachableJobFolders)
           .catch(() => undefined);
       }

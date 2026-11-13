@@ -60,3 +60,23 @@ describe('findUnreachableJobFolders — one entry per folder (F11)', () => {
     expect(checkAccess).toHaveBeenCalledTimes(2);
   });
 });
+
+// Review 2026-11-12 #26: a long scan must stop as soon as the token is
+// withheld (service restarted, listener no longer verified).
+describe('findUnreachableJobFolders — stops when told to', () => {
+  it('asks no further folder once shouldContinue turns false', async () => {
+    let go = true;
+    const checkAccess = vi.fn(async () => {
+      go = false;
+      return 'no-access';
+    });
+    const left = await findUnreachableJobFolders({
+      getJson: async () => ({ data: [] }),
+      checkAccess,
+      collectFolders: () => ['D:\\A', 'D:\\B', 'D:\\C'],
+      shouldContinue: () => go,
+    });
+    expect(checkAccess).toHaveBeenCalledTimes(1);
+    expect(left).toEqual(['D:\\A']);
+  });
+});
