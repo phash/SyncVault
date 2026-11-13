@@ -907,6 +907,80 @@ describe('CLI', () => {
         expect(consoleErrors.join('\n')).toMatch(/runs again as LocalSystem/);
       });
 
+      // Review 2026-11-12 #57: like the real net.exe — `net start` on a
+      // running service fails, and a new account applies only at a start.
+      // The switched service's wrapper stays "Running" while service-main
+      // crashes, so the rollback has to stop it before it starts it again.
+      function realisticNet(opts: { stopWorks?: (n: number) => boolean } = {}) {
+        let state = 'Running';
+        let configured = 'LocalSystem';
+        let runningAs = 'LocalSystem';
+        let stops = 0;
+        const tools = fakeWindowsTools(() => state, {
+          account: () => configured,
+          onSc: (args) => {
+            const i = args.indexOf('obj=');
+            if (i >= 0) configured = args[i + 1] ?? configured;
+          },
+          onNet: (args) => {
+            if (args[0] === 'stop') {
+              stops++;
+              if (opts.stopWorks?.(stops) ?? true) state = 'Stopped';
+            }
+            if (args[0] === 'start') {
+              if (state === 'Running') {
+                throw Object.assign(new Error('The requested service has already been started.'), {
+                  status: 2,
+                });
+              }
+              state = 'Running';
+              runningAs = configured;
+            }
+          },
+        });
+        healthAnswers(() => state === 'Running' && runningAs !== 'NT SERVICE\\syncvault.exe');
+        return tools;
+      }
+
+      it('reconfigure stops a crash-looping switched service before rolling back (#57)', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        mockExecFileSync.mockImplementation(realisticNet());
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        const steps = execCalls()
+          .filter((c) => /net\.exe$/i.test(c.file) || c.args.includes('obj='))
+          .map((c) => (c.args.includes('obj=') ? `obj ${c.args.at(-1)}` : `net ${c.args[0]}`));
+        // stop → switch → start (fails health) → stop → back → start
+        expect(steps).toEqual([
+          'net stop',
+          'obj NT SERVICE\\syncvault.exe',
+          'net start',
+          'net stop',
+          'obj LocalSystem',
+          'net start',
+        ]);
+        expect(consoleErrors.join('\n')).toMatch(/runs again as LocalSystem/);
+        expect(consoleErrors.join('\n')).not.toMatch(/STOPPED/);
+      });
+
+      it('reports a still-running service when the stop after a failed switch fails (#57)', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        mockExecFileSync.mockImplementation(realisticNet({ stopWorks: (n) => n === 1 }));
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        const errors = consoleErrors.join('\n');
+        expect(errors).not.toMatch(/STOPPED/);
+        expect(errors).toMatch(/still running/i);
+        expect(errors).toMatch(/NT SERVICE\\syncvault\.exe/);
+      });
+
       it('reconfigure treats a service that stops right after the switch as a failure', async () => {
         const dataDir = await emptyServiceDb();
         packagedLayout(dataDir);

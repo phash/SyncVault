@@ -2286,15 +2286,20 @@ async function reconfigureService(
   if (switchError !== null) {
     console.error(chalk.red(`Switch failed: ${switchError}`));
     // A start that half-worked (a wrapper restarting a crashing service) is
-    // stopped first, so the install's own start begins from a stopped service.
-    if (confirmStart && !wasRunning && !(await stopServiceAndWait(scmName))) {
+    // stopped first, so the rollback's start begins from a stopped service.
+    // Review 2026-11-12 #57: also when it was running before — `net start`
+    // on a running service fails, and the old account applies only at a start.
+    let stillRunning = false;
+    if (confirmStart && !(await stopServiceAndWait(scmName))) {
       console.error(chalk.red('  ✗ The service could not be stopped after the failed start.'));
+      stillRunning = true;
     }
     const outcome = await rollBackAccountSwitch({
       sc,
       scmName,
       previous,
       wasRunning,
+      stillRunning,
       winswLogs,
       fromInstall: opts.fromInstall === true,
     });
@@ -2421,6 +2426,11 @@ async function rollBackAccountSwitch(ctx: {
   scmName: string;
   previous: { kind: ServiceAccountKind; startName: string };
   wasRunning: boolean;
+  /**
+   * #57: the switched service could not be stopped — it still runs under the
+   * new account, and the restored one applies only at its next start.
+   */
+  stillRunning?: boolean;
   winswLogs: { restore: () => void } | null;
   fromInstall: boolean;
 }): Promise<RollbackOutcome> {
@@ -2477,7 +2487,12 @@ async function rollBackAccountSwitch(ctx: {
     }
   }
   let running = false;
-  if (ctx.wasRunning) {
+  if (ctx.stillRunning === true) {
+    problems.push(
+      `the service is still running as ${SERVICE_ACCOUNT}; ${account} applies only at its next ` +
+        'start',
+    );
+  } else if (ctx.wasRunning) {
     try {
       await startAndConfirm(ctx.scmName);
       running = true;
@@ -2487,7 +2502,15 @@ async function rollBackAccountSwitch(ctx: {
     }
   }
   for (const problem of problems) console.error(chalk.red(`  ✗ Rollback: ${problem}`));
-  if (ctx.wasRunning && !running) {
+  if (ctx.stillRunning === true) {
+    console.error(
+      chalk.red(
+        `The SyncVault service is still running as ${SERVICE_ACCOUNT}, and may keep failing. ` +
+          `Run "net stop ${ctx.scmName}" and then "syncvault service start" as administrator, ` +
+          'so it starts again with the restored account.',
+      ),
+    );
+  } else if (ctx.wasRunning && !running) {
     console.error(
       chalk.red(
         'The SyncVault service is STOPPED — scheduled backups do not run. Check the service log ' +
