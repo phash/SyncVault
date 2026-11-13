@@ -611,8 +611,11 @@ describe('cancellation (CORE-9)', () => {
     });
     const result = await new WorkflowExecutor().execute(wf, 'run-copy-cancel', controller.signal);
     expect(result.success).toBe(false);
-    expect(copies).toBe(1);
-    expect(treeOf(dest)).toHaveLength(1);
+    // Review 2026-11-12 #29: up to four files are in flight at once. Those
+    // finish whole; nothing is started after the Stop.
+    expect(copies).toBeLessThanOrEqual(4);
+    expect(copies).toBeLessThan(5);
+    expect(treeOf(dest)).toHaveLength(copies);
   });
 
   it('stops a delete step at the next file boundary', async () => {

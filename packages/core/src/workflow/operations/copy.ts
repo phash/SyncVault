@@ -101,8 +101,9 @@ export interface CopyOptions {
    */
   onFileSkipped?: (src: string) => void;
   /**
-   * Review 2026-11-12 #4: called with the canonical write target right before
-   * it is written (not for a copy onto itself). Throwing refuses the write —
+   * Review 2026-11-12 #4: called with the canonical write target once it is
+   * decided, before anything is created or written (not for a copy onto
+   * itself), in input order. Throwing refuses the write —
    * the workflow executor uses it to keep a run-wide record of which input
    * wrote which target, so two inputs of ONE run mapping to the same name
    * fail loudly instead of the second silently replacing the first.
@@ -230,22 +231,55 @@ export async function copyFiles(
 ): Promise<string[]> {
   await fs.mkdir(destDir, { recursive: true });
 
-  const results: string[] = [];
+  // Review 2026-11-12 #29: a destination folder proved link-free once is not
+  // lstat-ed again for every file below it. Only with a `resolveTarget`: its
+  // second call after the mkdir re-derives the canonical target from disk,
+  // so a folder swapped for a link after it was proved still changes the
+  // answer and nothing is written. Without a resolver the full walk stays.
+  const verifiedDirs = options.resolveTarget === undefined ? undefined : new Set<string>();
+  const total = sourcePaths.length;
+  const results = new Array<string | undefined>(total);
+  // The first reason to stop dispatching: a cancel, or (without
+  // `onFileError`) the first failure. Running files settle first.
+  const stops: { error: unknown }[] = [];
+  let next = 0;
 
-  for (const [index, src] of sourcePaths.entries()) {
-    if (options.signal?.aborted === true) {
-      throw new WorkflowAbortedError(index, sourcePaths.length);
+  const worker = async (): Promise<void> => {
+    while (stops.length === 0 && next < total) {
+      if (options.signal?.aborted === true) {
+        stops.push({ error: new WorkflowAbortedError(next, total) });
+        return;
+      }
+      const index = next++;
+      const src = sourcePaths[index] as string;
+      try {
+        results[index] = await copyOneConfined(src, destDir, sourceRoot, options, verifiedDirs);
+      } catch (err) {
+        if (options.onFileError === undefined) {
+          stops.push({ error: err });
+          return;
+        }
+        options.onFileError(src, err);
+      }
     }
-    try {
-      results.push(await copyOneConfined(src, destDir, sourceRoot, options));
-    } catch (err) {
-      if (options.onFileError === undefined) throw err;
-      options.onFileError(src, err);
-    }
-  }
+  };
 
-  return results;
+  // #29: a few files in flight, so small files on a share are bound by its
+  // bandwidth, not by one round trip after another. Dispatched in input
+  // order; results kept in input order.
+  const width = Math.max(1, Math.min(COPY_CONCURRENCY, total));
+  await Promise.all(Array.from({ length: width }, () => worker()));
+  const stop = stops[0];
+  if (stop !== undefined) throw stop.error;
+  return results.filter((r): r is string => r !== undefined);
 }
+
+/**
+ * How many files one copy / move / destination step copies at once (review
+ * 2026-11-12 #29). Small: the gain is overlapping the round trips of a
+ * network share, not saturating a local disk.
+ */
+const COPY_CONCURRENCY = 4;
 
 /**
  * Copy one file of a batch to its place under `destDir`, confined to it.
@@ -255,12 +289,17 @@ export async function copyFiles(
  * any link on the way, decide AGAIN and require the same answer, then write
  * only that canonical path. A junction planted between the first check and
  * the write changes the second answer, and nothing is written.
+ *
+ * The target is claimed (`claimTarget`) right after the first decision and
+ * before the first await, so with several files in flight the claims still
+ * happen in input order.
  */
 async function copyOneConfined(
   src: string,
   destDir: string,
   sourceRoot: string | readonly string[] | undefined,
   options: CopyOptions,
+  verifiedDirs?: Set<string>,
 ): Promise<string> {
   const relPath =
     typeof sourceRoot === 'string'
@@ -277,11 +316,11 @@ async function copyOneConfined(
   if (!isStrictlyInside(destDir, before)) {
     throw new CopyTargetOutsideDestError(src, before, 'it resolves outside the destination folder');
   }
-  await mkdirWithoutLinks(destDir, path.dirname(before), src);
+  if (path.resolve(src) !== path.resolve(before)) options.claimTarget?.(src, before);
+  await mkdirWithoutLinks(destDir, path.dirname(before), src, verifiedDirs);
   const after = resolve(before, destDir);
   if (after !== before) throw new PathChangedError(target, before, after);
-  if (path.resolve(src) !== path.resolve(after)) options.claimTarget?.(src, after);
-  return copyFileTo(src, after, options);
+  return copyFileToChecked(src, after, options, true);
 }
 
 /** True when `child` lies strictly below `root` (lexically). */
@@ -300,7 +339,12 @@ function isStrictlyInside(root: string, child: string): boolean {
  * dereference (Node reports junctions as symbolic links), so each segment is
  * judged as what it IS. `root` itself was validated by the caller.
  */
-async function mkdirWithoutLinks(root: string, dir: string, file: string): Promise<void> {
+async function mkdirWithoutLinks(
+  root: string,
+  dir: string,
+  file: string,
+  verified?: Set<string>,
+): Promise<void> {
   const rel = path.relative(path.resolve(root), path.resolve(dir));
   if (rel === '') return;
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -309,6 +353,7 @@ async function mkdirWithoutLinks(root: string, dir: string, file: string): Promi
   let current = path.resolve(root);
   for (const segment of rel.split(path.sep)) {
     current = path.join(current, segment);
+    if (verified?.has(current) === true) continue;
     let stat;
     try {
       stat = await fs.lstat(current);
@@ -332,6 +377,7 @@ async function mkdirWithoutLinks(root: string, dir: string, file: string): Promi
     if (!stat.isDirectory()) {
       throw new CopyTargetOutsideDestError(file, current, 'a path segment is not a folder');
     }
+    verified?.add(current);
   }
 }
 
@@ -351,13 +397,27 @@ export async function copyFileTo(
   dest: string,
   options: CopyOptions = {},
 ): Promise<string> {
+  return copyFileToChecked(src, dest, options, false);
+}
+
+/**
+ * {@link copyFileTo}; `parentReady` when the caller already created (and
+ * proved link-free) the parent folder — `copyOneConfined` — so the
+ * recursive mkdir per file is skipped (review 2026-11-12 #29).
+ */
+async function copyFileToChecked(
+  src: string,
+  dest: string,
+  options: CopyOptions,
+  parentReady: boolean,
+): Promise<string> {
   // A copy onto itself — a `destination` step fed by a `copy` step that
   // already wrote into the same folder. The file is exactly where it is
   // wanted; `copyFile` would either EEXIST (EXCL) or truncate it.
   if (path.resolve(src) === path.resolve(dest)) return dest;
 
   options.onFileStart?.(src);
-  await fs.mkdir(path.dirname(dest), { recursive: true });
+  if (!parentReady) await fs.mkdir(path.dirname(dest), { recursive: true });
 
   // Identical stays identical whatever the conflict setting: `overwrite`
   // re-copying every unchanged file on every run is pure cost.

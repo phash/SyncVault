@@ -18,8 +18,8 @@ import fsp, {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, realpathSync, renameSync, statSync, symlinkSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { copyFiles, copyFileTo } from './copy.js';
 import { isExecutorTempName } from '../../sync-engine/temp-files.js';
@@ -38,8 +38,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const name of await readdir(destDir).catch(() => [])) {
-    await chmod(join(destDir, name), 0o644).catch(() => undefined);
+  for (const e of await readdir(destDir, { withFileTypes: true }).catch(() => [])) {
+    if (e.isFile()) await chmod(join(destDir, e.name), 0o644).catch(() => undefined);
   }
   await rm(dir, { recursive: true, force: true });
 });
@@ -387,5 +387,136 @@ function existsSyncSafe(p: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+// ── #29: folders checked once per batch, a few files in flight ───────────
+
+describe('copyFiles throughput (review 2026-11-12 #29)', () => {
+  /** A resolver that dereferences the parent like the real write policy. */
+  const realParent = (t: string): string => {
+    const parent = realpathSyncSafe(dirname(t));
+    return join(parent, basename(t));
+  };
+
+  async function deepFiles(count: number): Promise<string[]> {
+    const deep = join(srcRoot, 'a', 'b', 'c', 'd', 'e');
+    await mkdir(deep, { recursive: true });
+    const files: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const f = join(deep, `f${i}.txt`);
+      await writeFile(f, `file ${i}`);
+      files.push(f);
+    }
+    return files;
+  }
+
+  it('checks each destination folder once per batch, not once per file', async () => {
+    const files = await deepFiles(100);
+    const lstatSpy = vi.spyOn(fsp, 'lstat');
+    const mkdirSpy = vi.spyOn(fsp, 'mkdir');
+
+    await copyFiles(files, destDir, srcRoot, { resolveTarget: realParent });
+
+    const deepDir = join(destDir, 'a', 'b', 'c', 'd', 'e');
+    const folderLstats = lstatSpy.mock.calls.filter((c) => {
+      const p = String(c[0]);
+      return p.startsWith(join(destDir, 'a')) && !p.startsWith(join(deepDir, 'f'));
+    });
+    // Five folder segments, a few concurrent first visits — never 5 × 100.
+    expect(folderLstats.length).toBeLessThan(50);
+    // No recursive mkdir of the parent per file.
+    const recursive = mkdirSpy.mock.calls.filter(
+      (c) => String(c[0]) === deepDir && (c[1] as { recursive?: boolean } | undefined)?.recursive,
+    );
+    expect(recursive.length).toBe(0);
+    for (const f of files) {
+      expect(await readFile(join(deepDir, basename(f)), 'utf8')).toBe(await readFile(f, 'utf8'));
+    }
+  });
+
+  it('keeps a few copies in flight, never more than four', async () => {
+    const files = await deepFiles(12);
+    const realCopy = fsp.copyFile.bind(fsp);
+    let inFlight = 0;
+    let max = 0;
+    vi.spyOn(fsp, 'copyFile').mockImplementation(async (from, to, mode) => {
+      inFlight++;
+      max = Math.max(max, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      try {
+        return await realCopy(from, to, mode);
+      } finally {
+        inFlight--;
+      }
+    });
+
+    const out = await copyFiles(files, destDir, srcRoot, { resolveTarget: realParent });
+
+    expect(max).toBeGreaterThan(1);
+    expect(max).toBeLessThanOrEqual(4);
+    // Results stay in input order.
+    expect(out.map((p) => basename(p))).toEqual(files.map((f) => basename(f)));
+  });
+
+  it('dispatches nothing after a cancel and lets the running files finish whole', async () => {
+    const files = await deepFiles(12);
+    const controller = new AbortController();
+    const started: string[] = [];
+    const realCopy = fsp.copyFile.bind(fsp);
+    vi.spyOn(fsp, 'copyFile').mockImplementation(async (from, to, mode) => {
+      await new Promise((r) => setTimeout(r, 10));
+      return realCopy(from, to, mode);
+    });
+
+    await expect(
+      copyFiles(files, destDir, srcRoot, {
+        signal: controller.signal,
+        onFileStart: (src) => {
+          started.push(src);
+          if (started.length === 2) controller.abort();
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+
+    expect(started.length).toBeLessThanOrEqual(4);
+    const deepDir = join(destDir, 'a', 'b', 'c', 'd', 'e');
+    const names = await readdir(deepDir).catch(() => [] as string[]);
+    expect(tempLeftovers(names)).toEqual([]);
+    for (const n of names) {
+      expect(await readFile(join(deepDir, n), 'utf8')).toBe(
+        await readFile(join(srcRoot, 'a', 'b', 'c', 'd', 'e', n), 'utf8'),
+      );
+    }
+  });
+
+  it('refuses a folder swapped for a link after an earlier file of the batch checked it', async () => {
+    const files = await deepFiles(6);
+    const outside = join(dir, 'outside');
+    await mkdir(outside);
+    let swapped = false;
+    const errors: string[] = [];
+    await copyFiles(files, destDir, srcRoot, {
+      resolveTarget: realParent,
+      onFileCopied: () => {
+        if (swapped) return;
+        swapped = true;
+        // dest/a is replaced by a link to a folder outside the destination.
+        renameSync(join(destDir, 'a'), join(dir, 'moved-a'));
+        symlinkSync(outside, join(destDir, 'a'), 'dir');
+      },
+      onFileError: (file) => errors.push(file),
+    });
+
+    expect(errors.length).toBeGreaterThan(0);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+});
+
+function realpathSyncSafe(p: string): string {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return p;
   }
 }
