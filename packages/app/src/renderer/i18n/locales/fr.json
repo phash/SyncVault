@@ -1086,7 +1086,8 @@
     "file-watcher": "Surveillance de fichiers",
     "file-added": "Fichier ajouté",
     "file-deleted": "Fichier supprimé",
-    "system-start": "Démarrage du système"
+    "system-start": "Démarrage du système",
+    "system-shutdown": "À l'arrêt du système"
   },
   "schedule": {
     "frequency": "Fréquence",

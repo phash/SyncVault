@@ -1086,7 +1086,8 @@
     "file-watcher": "File watcher",
     "file-added": "File added",
     "file-deleted": "File deleted",
-    "system-start": "System startup"
+    "system-start": "System startup",
+    "system-shutdown": "On shutdown"
   },
   "schedule": {
     "frequency": "Frequency",

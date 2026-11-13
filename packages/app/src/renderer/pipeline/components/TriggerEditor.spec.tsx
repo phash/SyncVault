@@ -58,3 +58,37 @@ describe('TriggerEditor — schedule default (#33)', () => {
     expect(onChange).toHaveBeenLastCalledWith([{ type: 'manual' }]);
   });
 });
+
+// Review 2026-11-12 (3) #78: a "Beim Herunterfahren" trigger (set over the
+// API, CLI or an import) showed as "Manuell" and was saved as manual.
+describe('TriggerEditor — a stored trigger it does not offer (#78)', () => {
+  it('shows a stored shutdown trigger as itself, also with advanced triggers hidden', async () => {
+    localStorage.setItem('syncvault.settings.showAdvancedTriggers', 'false');
+    await i18n.changeLanguage('de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TriggerEditor
+          triggers={[{ type: 'system-shutdown' }]}
+          onChange={vi.fn()}
+          actionTypes={[]}
+        />
+      </I18nextProvider>,
+    );
+    const select = screen.getByTestId('trigger-type-0');
+    if (!(select instanceof HTMLSelectElement)) throw new Error('not a select');
+    expect(select.value).toBe('system-shutdown');
+    expect(select.selectedOptions[0]?.textContent).toBe('Beim Herunterfahren');
+  });
+
+  it('does not offer the shutdown trigger in a fresh row', () => {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TriggerEditor triggers={[{ type: 'manual' }]} onChange={vi.fn()} actionTypes={[]} />
+      </I18nextProvider>,
+    );
+    const values = Array.from(screen.getByTestId('trigger-type-0').querySelectorAll('option')).map(
+      (o) => o.getAttribute('value'),
+    );
+    expect(values).not.toContain('system-shutdown');
+  });
+});

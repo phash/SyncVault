@@ -1338,3 +1338,30 @@ describe('dot-files from the advanced editor (#10)', () => {
     expect(payload.steps.find((s) => s.id === 'f1')?.config['includeHidden']).toBe(false);
   });
 });
+
+// Review 2026-11-12 (3) #78: a stored shutdown trigger came back as manual.
+describe('a shutdown trigger through the advanced editor (#78)', () => {
+  it('keeps it, alone and next to a schedule', () => {
+    for (const triggers of [
+      [{ type: TriggerType.SystemShutdown }],
+      [{ type: TriggerType.Schedule, cron: '0 2 * * *' }, { type: TriggerType.SystemShutdown }],
+    ] as const) {
+      const job: Job = {
+        id: 'j1',
+        name: 'Herunterfahren',
+        description: '',
+        type: JobType.Backup,
+        source: { type: 'local', path: 'C:\\Source' },
+        destination: { type: 'local', path: 'D:\\Backup' },
+        triggers: [...triggers],
+        filters: {},
+        options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+        enabled: true,
+        createdAt: 0,
+        updatedAt: 0,
+      };
+      const { nodes, edges, metadata } = decompilePipeline(job);
+      expect(compilePipeline(nodes, edges, metadata).triggers).toEqual(triggers);
+    }
+  });
+});

@@ -78,6 +78,10 @@ function metaTriggerToTrigger(t: { type: string; cron?: string; debounceMs?: num
     // one falls through to the manual trigger it effectively always was.
     case TriggerType.SystemStart:
       return { type: TriggerType.SystemStart };
+    // Review 2026-11-12 (3) #78: not offered in the editor, but a stored one
+    // (API, CLI, import) is kept — it used to become manual on every save.
+    case TriggerType.SystemShutdown:
+      return { type: TriggerType.SystemShutdown };
     default:
       return { type: TriggerType.Manual };
   }

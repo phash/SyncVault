@@ -27,6 +27,18 @@ const TRIGGER_TYPES: TriggerType[] = [
   TriggerType.SystemStart,
 ];
 
+/**
+ * Review 2026-11-12 (3) #78: a trigger the editor does not offer (the
+ * shutdown trigger, set over the API, the CLI or an import) still shows as
+ * itself in its own row — never as the first option, which a save then
+ * stored instead.
+ */
+function optionsForRow(visible: TriggerType[], current: string): TriggerType[] {
+  if (visible.some((tt) => String(tt) === current)) return visible;
+  const stored = Object.values(TriggerType).find((tt) => String(tt) === current);
+  return stored === undefined ? visible : [...visible, stored];
+}
+
 const ADVANCED_TRIGGERS = new Set<TriggerType>([
   TriggerType.FileAdded,
   TriggerType.FileDeleted,
@@ -122,7 +134,7 @@ export function TriggerEditor({
                   }
                   data-testid={`trigger-type-${idx}`}
                 >
-                  {visibleTriggers.map((type) => (
+                  {optionsForRow(visibleTriggers, trigger.type).map((type) => (
                     <option key={type} value={type}>
                       {t(`trigger.${type}`)}
                     </option>
