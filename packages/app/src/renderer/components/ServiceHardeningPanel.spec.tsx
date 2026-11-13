@@ -7,7 +7,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { ServiceHardeningPanel } from './ServiceHardeningPanel.js';
 
-type State = 'granted' | 'needs-grant' | 'missing' | 'network';
+type State = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
 
 function stub(
   folders: Array<{ path: string; state: State }>,
@@ -52,6 +52,15 @@ describe('ServiceHardeningPanel', () => {
     await userEvent.click(boxes[0]!);
     await userEvent.click(screen.getByRole('button', { name: /freigeben/i }));
     expect(service.grant).toHaveBeenCalledWith(['C:\\Users\\m\\Docs']);
+  });
+
+  // Review 2026-11-12 #80
+  it('shows a mapped drive without a checkbox and says why', async () => {
+    stub([{ path: 'M:\\Backup', state: 'mapped-drive' }]);
+    render(<ServiceHardeningPanel />);
+    expect(await screen.findByText('M:\\Backup')).toBeVisible();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.getByText(/Netzwerkpfad/)).toBeVisible();
   });
 
   // F10: the panel used to vanish without a word after the switch.

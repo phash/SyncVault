@@ -1308,7 +1308,8 @@
       "granted": "autorisé",
       "needsGrant": "autorisation nécessaire",
       "missing": "n'existe pas",
-      "network": "lecteur réseau – accès en tant que compte ordinateur après le changement"
+      "network": "lecteur réseau – accès en tant que compte ordinateur après le changement",
+      "mappedDrive": "Lecteur réseau mappé – le service ne voit pas les lettres de lecteur de votre session. Utilisez le chemin réseau (\\\\serveur\\partage) dans la tâche."
     },
     "grant": "Autoriser la sélection ({{count}})",
     "harden": "Renforcer maintenant",

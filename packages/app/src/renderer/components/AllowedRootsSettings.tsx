@@ -56,6 +56,7 @@ export function AllowedRootsSettings(): React.JSX.Element {
   const link = useServiceLink();
   const serviceMode = link === 'paired' || link === 'needs-pairing';
   const checkRound = useRef(0);
+  const [userSees, setUserSees] = useState<Record<string, boolean>>({});
 
   const checkRoots = useCallback(
     async (list: readonly string[]): Promise<void> => {
@@ -65,8 +66,27 @@ export function AllowedRootsSettings(): React.JSX.Element {
       );
       if (round !== checkRound.current) return;
       setAccess((current) => ({ ...current, ...Object.fromEntries(answers) }));
+      // Review 2026-11-12 #80: in service mode a folder the service does not
+      // find may be a drive letter mapped only in the user's session (M:).
+      // Only an existence hint, like FolderAccessNotice (#78).
+      if (!serviceMode) return;
+      const seen = await Promise.all(
+        answers
+          .filter(([, a]) => a.access === 'missing')
+          .map(
+            async ([root]) =>
+              [
+                root,
+                await (window.syncvault?.fs?.existsForUser?.(root) ?? Promise.resolve(false)).catch(
+                  () => false,
+                ),
+              ] as const,
+          ),
+      );
+      if (round !== checkRound.current || seen.length === 0) return;
+      setUserSees((current) => ({ ...current, ...Object.fromEntries(seen) }));
     },
-    [api],
+    [api, serviceMode],
   );
 
   useEffect(() => {
@@ -188,7 +208,9 @@ export function AllowedRootsSettings(): React.JSX.Element {
                   ? t('simpleJob.access.serviceGrantRefused')
                   : result?.error === 'needs-installed-app'
                     ? t('servicePairing.needsInstalledApp')
-                    : t('simpleJob.access.grantError'),
+                    : result?.error === 'mapped-drive'
+                      ? t('simpleJob.access.serviceCannotSeeDrive')
+                      : t('simpleJob.access.grantError'),
           });
         }
       } catch {
@@ -204,7 +226,11 @@ export function AllowedRootsSettings(): React.JSX.Element {
   const accessNote = (root: string): string | null => {
     const answer = access[root];
     if (!answer) return null;
-    if (answer.access === 'missing') return t('settings.paths.accessMissing');
+    if (answer.access === 'missing') {
+      return serviceMode && userSees[root] === true
+        ? t('simpleJob.access.serviceCannotSeeDrive')
+        : t('settings.paths.accessMissing');
+    }
     if (answer.access !== 'no-access') return null;
     if (answer.readable === true) return t('settings.paths.accessReadOnly');
     return serviceMode ? t('simpleJob.access.serviceNoAccess') : t('simpleJob.access.noPermission');

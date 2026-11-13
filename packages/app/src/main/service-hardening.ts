@@ -11,7 +11,11 @@
 
 import { dedupeFolders } from './service-folder-access.js';
 
-export type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network';
+/**
+ * `mapped-drive` (review 2026-11-12 #80): a drive letter mapped in the user's
+ * session — it does not exist for the service, and no grant can change that.
+ */
+export type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
 
 export interface HardeningStatus {
   /** True while the service runs as LocalSystem and the switch is possible. */
@@ -32,6 +36,8 @@ export interface HardeningDeps {
    * user's own rights; null when the folder does not exist.
    */
   hasServiceAce: (folder: string) => Promise<boolean | null>;
+  /** Whether `folder` is on a drive letter mapped to a share (user session). */
+  isMappedDrive?: (folder: string) => Promise<boolean>;
 }
 
 function dataArray(body: unknown): unknown[] {
@@ -63,6 +69,10 @@ export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningSta
   )) {
     if (/^(\\\\|\/\/)/.test(folder)) {
       folders.push({ path: folder, state: 'network' });
+      continue;
+    }
+    if (deps.isMappedDrive && (await deps.isMappedDrive(folder))) {
+      folders.push({ path: folder, state: 'mapped-drive' });
       continue;
     }
     const ace = await deps.hasServiceAce(folder);

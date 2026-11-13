@@ -1308,7 +1308,8 @@
       "granted": "freigegeben",
       "needsGrant": "Freigabe nötig",
       "missing": "existiert nicht",
-      "network": "Netzlaufwerk – nach der Umstellung Zugriff als Computerkonto"
+      "network": "Netzlaufwerk – nach der Umstellung Zugriff als Computerkonto",
+      "mappedDrive": "Zugeordnetes Netzlaufwerk – der Dienst sieht die Laufwerksbuchstaben Ihrer Anmeldung nicht. Verwenden Sie im Job den Netzwerkpfad (\\\\server\\freigabe)."
     },
     "grant": "Ausgewählte freigeben ({{count}})",
     "harden": "Jetzt härten",

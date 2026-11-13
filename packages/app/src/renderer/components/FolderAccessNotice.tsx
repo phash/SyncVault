@@ -181,7 +181,9 @@ export function FolderAccessNotice({
                 ? t('simpleJob.access.serviceGrantRefused')
                 : result?.error === 'needs-installed-app'
                   ? t('servicePairing.needsInstalledApp')
-                  : t('simpleJob.access.grantError'),
+                  : result?.error === 'mapped-drive'
+                    ? t('simpleJob.access.serviceCannotSeeDrive')
+                    : t('simpleJob.access.grantError'),
         });
       }
     } catch {

@@ -50,6 +50,35 @@ describe('hardeningStatus', () => {
   });
 });
 
+// Review 2026-11-12 #80: a drive letter mapped in the user's session (M:)
+// does not exist for the service; offering a grant led to UAC prompts that
+// could never help.
+describe('hardeningStatus — mapped network drives', () => {
+  it('names a mapped drive as such and never asks for its ACL', async () => {
+    const asked: string[] = [];
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return { data: [{ source: { path: 'D:\\Daten' }, destination: { path: 'M:\\Backup' } }] };
+        }
+        return { data: [] };
+      },
+      collectFolders: collect,
+      hasServiceAce: async (f) => {
+        asked.push(f);
+        return false;
+      },
+      isMappedDrive: async (f) => f.startsWith('M:'),
+    });
+    expect(status.folders).toEqual([
+      { path: 'D:\\Daten', state: 'needs-grant' },
+      { path: 'M:\\Backup', state: 'mapped-drive' },
+    ]);
+    expect(asked).toEqual(['D:\\Daten']);
+  });
+});
+
 describe('hardeningStatus — one entry per folder (F11)', () => {
   it('dedupes case-insensitively, keeping the first spelling', async () => {
     const status = await hardeningStatus({

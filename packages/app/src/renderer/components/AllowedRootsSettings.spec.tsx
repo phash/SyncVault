@@ -534,6 +534,28 @@ describe('AllowedRootsSettings — can the service reach the folder?', () => {
     expect(checked).toEqual([BACKUP, BACKUP]);
   });
 
+  // Review 2026-11-12 #80: M: exists for the user but not for the service.
+  it('says the service cannot see a drive the user has mapped', async () => {
+    const MAPPED = 'M:\\Backup';
+    const { fetchMock } = accessFetch([MAPPED], () => ({ status: 'allowed', access: 'missing' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const existsForUser = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: vi.fn().mockResolvedValue(null),
+        getLink: vi.fn().mockResolvedValue('paired'),
+        grant: vi.fn(),
+      },
+      fs: { existsForUser },
+      dialog: { openDirectory: vi.fn().mockResolvedValue(null) },
+    });
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    const note = await screen.findByTestId('allowed-root-access');
+    await waitFor(() => expect(note).toHaveTextContent(/sieht dieses Laufwerk nicht/));
+    expect(existsForUser).toHaveBeenCalledWith(MAPPED);
+  });
+
   it('names a missing folder', async () => {
     const { fetchMock } = accessFetch([PRAXIS], () => ({ status: 'allowed', access: 'missing' }));
     vi.stubGlobal('fetch', fetchMock);

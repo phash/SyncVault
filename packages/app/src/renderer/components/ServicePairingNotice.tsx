@@ -34,7 +34,13 @@ export function ServicePairingNotice({
   const previousLink = useRef<ServiceLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<
-    'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'needs-installed-app' | null
+    | 'cancelled'
+    | 'refused'
+    | 'failed'
+    | 'unsupported-name'
+    | 'needs-installed-app'
+    | 'mapped-drive'
+    | null
   >(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
   // Opt-in per folder, nothing preselected: the list comes from jobs any
@@ -154,8 +160,8 @@ export function ServicePairingNotice({
                 ? 'refused'
                 : result?.error === 'unsupported-name'
                   ? 'unsupported-name'
-                  : result?.error === 'needs-installed-app'
-                    ? 'needs-installed-app'
+                  : result?.error === 'needs-installed-app' || result?.error === 'mapped-drive'
+                    ? result.error
                     : 'failed',
           );
       } catch {
@@ -215,7 +221,9 @@ export function ServicePairingNotice({
                     ? 'servicePairing.grantUnsupportedName'
                     : problem === 'needs-installed-app'
                       ? 'servicePairing.needsInstalledApp'
-                      : 'servicePairing.failed',
+                      : problem === 'mapped-drive'
+                        ? 'simpleJob.access.serviceCannotSeeDrive'
+                        : 'servicePairing.failed',
             )}
           </p>
         )}

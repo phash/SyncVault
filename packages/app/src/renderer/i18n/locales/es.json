@@ -1308,7 +1308,8 @@
       "granted": "autorizada",
       "needsGrant": "necesita autorización",
       "missing": "no existe",
-      "network": "unidad de red – tras el cambio, acceso como cuenta del equipo"
+      "network": "unidad de red – tras el cambio, acceso como cuenta del equipo",
+      "mappedDrive": "Unidad de red asignada – el servicio no ve las letras de unidad de tu sesión. Usa en el trabajo la ruta de red (\\\\servidor\\recurso)."
     },
     "grant": "Autorizar seleccionadas ({{count}})",
     "harden": "Reforzar ahora",

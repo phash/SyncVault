@@ -34,6 +34,7 @@ import {
   isServiceRegistered,
   QUICK_COMMAND_TIMEOUT_MS,
   ElevationUnavailableError,
+  isMappedNetworkDrive,
   runElevatedCli,
   ServiceCheckUndecidedError,
 } from './service-pairing-deps.js';
@@ -223,5 +224,24 @@ describe('runElevatedCli in the portable build', () => {
       ElevationUnavailableError,
     );
     expect(execFile).not.toHaveBeenCalled();
+  });
+});
+
+// Review 2026-11-12 #80
+describe('isMappedNetworkDrive', () => {
+  it('is true when the drive root resolves to a share', async () => {
+    const realpath = vi.fn(async (p: string) => (p === 'M:\\' ? '\\\\nas\\backup' : p));
+    expect(await isMappedNetworkDrive('M:\\Backup\\2026', realpath)).toBe(true);
+    expect(realpath).toHaveBeenCalledWith('M:\\');
+  });
+
+  it('is false for a local drive, a share path and a root that cannot be resolved', async () => {
+    const realpath = vi.fn(async (p: string) => {
+      if (p === 'X:\\') throw new Error('ENOENT');
+      return p;
+    });
+    expect(await isMappedNetworkDrive('D:\\Daten', realpath)).toBe(false);
+    expect(await isMappedNetworkDrive('X:\\gone', realpath)).toBe(false);
+    expect(await isMappedNetworkDrive('\\\\nas\\share', realpath)).toBe(false);
   });
 });

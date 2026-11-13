@@ -69,6 +69,7 @@ vi.mock('./service-pairing-deps.js', () => ({
   findUnreachableAfterConnect: vi.fn().mockResolvedValue([]),
   UnsafeElevatedArgumentError: class extends Error {},
   ElevationUnavailableError: class extends Error {},
+  isMappedNetworkDrive: vi.fn().mockResolvedValue(false),
 }));
 
 vi.mock('./service-state.js', () => ({
@@ -399,6 +400,26 @@ describe('registerIpcHandlers', () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     expect(await (await getHandler('service:pair'))()).toMatchObject({ error });
+  });
+
+  // Review 2026-11-12 #80: a mapped drive letter cannot be granted to the
+  // service — no icacls, no UAC prompt, and no fake success.
+  it('service:grant refuses a mapped network drive without any prompt', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    vi.mocked(deps.isMappedNetworkDrive).mockImplementation(async (f: string) =>
+      f.startsWith('M:'),
+    );
+    try {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (
+        await getHandler('service:grant')
+      )(undefined, ['D:\\Daten', 'M:\\Backup']);
+      expect(result).toEqual({ ok: false, error: 'mapped-drive' });
+      expect(deps.grantServiceAccess).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(deps.isMappedNetworkDrive).mockResolvedValue(false);
+    }
   });
 
   // Review 2026-11-12 #114: no UAC prompt from the portable build.

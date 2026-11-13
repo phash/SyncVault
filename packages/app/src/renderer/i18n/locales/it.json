@@ -1308,7 +1308,8 @@
       "granted": "autorizzata",
       "needsGrant": "serve l'autorizzazione",
       "missing": "non esiste",
-      "network": "unità di rete – dopo il passaggio accesso come account del computer"
+      "network": "unità di rete – dopo il passaggio accesso come account del computer",
+      "mappedDrive": "Unità di rete mappata – il servizio non vede le lettere di unità del tuo accesso. Usa nel job il percorso di rete (\\\\server\\condivisione)."
     },
     "grant": "Autorizza le selezionate ({{count}})",
     "harden": "Proteggi ora",

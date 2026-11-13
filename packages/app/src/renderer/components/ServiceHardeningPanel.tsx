@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from './ui/Button.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
 
-type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network';
+type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
 interface Status {
   offer: boolean;
   folders: Array<{ path: string; state: FolderState }>;
@@ -131,6 +131,7 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
     'needs-grant': t('serviceHardening.state.needsGrant'),
     missing: t('serviceHardening.state.missing'),
     network: t('serviceHardening.state.network'),
+    'mapped-drive': t('serviceHardening.state.mappedDrive'),
   };
 
   return (

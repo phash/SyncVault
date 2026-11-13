@@ -27,6 +27,7 @@ import {
   findUnreachableAfterConnect,
   grantServiceAccess,
   ElevationUnavailableError,
+  isMappedNetworkDrive,
   UnsafeElevatedArgumentError,
 } from './service-pairing-deps.js';
 import { getStartupPhase, waitForService } from './service-state.js';
@@ -263,6 +264,11 @@ export function registerIpcHandlers(
       !folders.every((f) => typeof f === 'string' && /^[A-Za-z]:[\\/]/.test(f))
     ) {
       return { ok: false, error: 'invalid' };
+    }
+    // Review 2026-11-12 #80: a drive letter mapped in this session does not
+    // exist for the service — no icacls, no UAC prompt that cannot help.
+    for (const folder of folders as string[]) {
+      if (await isMappedNetworkDrive(folder)) return { ok: false, error: 'mapped-drive' };
     }
     try {
       const code = await grantServiceAccess(folders as string[]);

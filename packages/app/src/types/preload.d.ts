@@ -45,14 +45,18 @@ export interface SyncVaultAPI {
         | 'refused'
         | 'failed'
         | 'unsupported-name'
-        | 'needs-installed-app';
+        | 'needs-installed-app'
+        | 'mapped-drive';
     }>;
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: () => Promise<string[]>;
     /** "Dienst härten": status of every job folder for the virtual account. */
     getHardening: () => Promise<{
       offer: boolean;
-      folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
+      folders: Array<{
+        path: string;
+        state: 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
+      }>;
     }>;
     /** Switch the service to its virtual account (UAC). */
     harden: () => Promise<{

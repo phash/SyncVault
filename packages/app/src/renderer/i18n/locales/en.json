@@ -1308,7 +1308,8 @@
       "granted": "granted",
       "needsGrant": "needs access",
       "missing": "does not exist",
-      "network": "network share – accessed as the computer account after the switch"
+      "network": "network share – accessed as the computer account after the switch",
+      "mappedDrive": "Mapped network drive – the service does not see the drive letters of your sign-in. Use the network path (\\\\server\\share) in the job."
     },
     "grant": "Grant selected ({{count}})",
     "harden": "Harden now",

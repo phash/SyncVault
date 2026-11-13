@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
-import { readFile, writeFile, unlink, rm, stat } from 'node:fs/promises';
+import { readFile, writeFile, unlink, rm, stat, realpath } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
@@ -220,6 +220,25 @@ export function elevatedArgumentLine(args: readonly string[]): string {
     .join(' ');
 }
 
+/**
+ * Review 2026-11-12 #80: true when `folder` lies on a drive letter mapped to
+ * a share in this user's session (`net use M: \\nas\x`). Such a drive does
+ * not exist for the service. The drive root's real path is the share then —
+ * asked asynchronously, so a sleeping NAS never blocks the main thread.
+ */
+export async function isMappedNetworkDrive(
+  folder: string,
+  resolve: (p: string) => Promise<string> = realpath,
+): Promise<boolean> {
+  const drive = /^([A-Za-z]):[\\/]/.exec(folder)?.[1];
+  if (drive === undefined) return false;
+  try {
+    return /^(\\\\|\/\/)/.test(await resolve(`${drive}:\\`));
+  } catch {
+    return false;
+  }
+}
+
 /** No elevation from this build (portable): it needs the installed app. */
 export class ElevationUnavailableError extends Error {
   constructor() {
@@ -380,6 +399,7 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
         return null;
       }
     },
+    isMappedDrive: (folder) => isMappedNetworkDrive(folder),
     // Read with the user's own rights — no elevation needed to look.
     hasServiceAce: async (folder) => {
       const { existsSync } = await import('node:fs');
