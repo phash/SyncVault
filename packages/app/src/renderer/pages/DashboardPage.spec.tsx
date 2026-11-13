@@ -2014,7 +2014,11 @@ describe('DashboardPage — run display (review 2026-11-12)', () => {
   // #155: the schedule column says what the Jobs card says.
   it.each([
     [[{ type: 'file-watcher' }], 'Automatisch bei Änderungen'],
-    [[{ type: 'schedule', cron: '0 2 * * 1-5' }], 'Nach Zeitplan'],
+    // A quarterly cron is beyond the schedule picker: it reads as a plain
+    // "Nach Zeitplan", never the cron text.
+    [[{ type: 'schedule', cron: '0 2 1 */3 *' }], 'Nach Zeitplan'],
+    // Weekday ranges are something the picker maps (#158), so they read in words.
+    [[{ type: 'schedule', cron: '0 2 * * 1-5' }], 'Montag bis Freitag um 02:00'],
     [[], 'Nur manuell'],
   ])('schedule %j reads "%s" (#155)', async (triggers, label) => {
     stubUx({ jobs: [uxJob({ triggers })], workflows: [] });
