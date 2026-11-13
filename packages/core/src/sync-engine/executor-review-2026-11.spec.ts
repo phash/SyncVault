@@ -3,7 +3,8 @@
 // what is ON DISK afterwards, not only the counters.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'node:fs';
 import {
   mkdtemp,
   rm,
@@ -454,5 +455,37 @@ describe('#199 — a transient rename lock on Windows is retried', () => {
     expect(tempCalls).toBe(1);
     expect(result.errors).toHaveLength(1);
     expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('old');
+  });
+});
+
+// ── #28 ─────────────────────────────────────────────────────────────────────
+// Each copied file re-canonicalised every allowed root four times (plus the
+// leaf and the write root) — about forty blocking realpaths per file.
+describe('#28 — the path checks of one run resolve the roots once', () => {
+  it('stays well below one realpath per root per check', async () => {
+    const roots = ['r1', 'r2', 'r3', 'r4', 'r5'].map((r) => join(root, r));
+    for (const r of roots) await mkdir(r);
+    const actions: SyncCopyAction[] = [];
+    for (let i = 0; i < 50; i++) {
+      await put(src, `sub/f${i}.txt`, 'x');
+      actions.push(copyAction(`sub/f${i}.txt`, 1));
+    }
+    const spy = vi.spyOn(fs.realpathSync, 'native');
+    try {
+      const result = await new SyncExecutor({ allowedRoots: [...roots, src, dst] }).execute(
+        plan(...actions),
+        src,
+        dst,
+        'run-perf',
+      );
+      expect(result.errors).toEqual([]);
+      expect(result.filesCopied).toBe(50);
+      // 5 checks per file (read + 4 write), one parent realpath each, plus
+      // the roots once. Before: ~10 per check.
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(50 * 6 + 20);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await readFile(join(dst, 'sub', 'f49.txt'), 'utf-8')).toBe('x');
   });
 });

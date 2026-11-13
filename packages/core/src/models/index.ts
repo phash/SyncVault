@@ -93,6 +93,7 @@ export {
   resolveSafeWritePath,
   resolveSafeReadPath,
   createPathPolicy,
+  createRunPathPolicy,
   nodePathPolicyHost,
   getDefaultAllowedRoots,
   parseAllowedRootsFromSettings,

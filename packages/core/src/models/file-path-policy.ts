@@ -361,9 +361,41 @@ function dereferenceSymlinks(host: PathPolicyHost, absolutePath: string): string
  * real process — kept as plain functions so the many existing call sites
  * stay unchanged.
  */
-export function createPathPolicy(host: PathPolicyHost): PathPolicy {
+export function createPathPolicy(
+  host: PathPolicyHost,
+  tuning: { cacheRoots?: boolean } = {},
+): PathPolicy {
   const p = pathFor(host);
   const fold = foldFor(host);
+
+  // Review 2026-11-12 #28 — see `createRunPathPolicy`. Only ROOTS are
+  // remembered (the denylist, the canonical key of each allowed / write root,
+  // the share a drive letter maps to); the path being checked is resolved
+  // fresh on every call, so a link re-pointed mid-run still fails closed.
+  const cache = tuning.cacheRoots === true;
+  let deniedMemo: DeniedSet | undefined;
+  const deniedOf = (): DeniedSet =>
+    cache ? (deniedMemo ??= getAlwaysDenied(host)) : getAlwaysDenied(host);
+  const rootKeys = new Map<string, string>();
+  const rootKeyOf = (root: string): string => {
+    const hit = cache ? rootKeys.get(root) : undefined;
+    if (hit !== undefined) return hit;
+    const key = fold(canonicalOf(p.resolve(root)));
+    if (cache) rootKeys.set(root, key);
+    return key;
+  };
+  const driveShares = new Map<string, string | null>();
+  const shareOf = (drive: string): string | null => {
+    if (cache && driveShares.has(drive)) return driveShares.get(drive) ?? null;
+    let share: string | null;
+    try {
+      share = host.realpath(drive);
+    } catch {
+      share = null;
+    }
+    if (cache) driveShares.set(drive, share);
+    return share;
+  };
 
   /**
    * Mapped network drives (`net use M: \\nas\backup`). `realpathSync.native`
@@ -383,12 +415,10 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     if (host.platform !== 'win32' || !real.startsWith('\\\\')) return real;
     if (!/^[A-Za-z]:\\/.test(lexical)) return real;
     const drive = `${lexical.charAt(0).toUpperCase()}:\\`;
-    let share: string;
-    try {
-      share = host.realpath(drive);
-    } catch {
-      return real;
-    }
+    // Cached per run (#28): a drive re-mapped mid-run makes the fresh `real`
+    // fall outside the cached share, so it stays UNC and is refused.
+    const share = shareOf(drive);
+    if (share === null) return real;
     const shareRoot = share.replace(/\\+$/, '');
     if (!shareRoot.startsWith('\\\\')) return real;
     const key = fold(real);
@@ -403,8 +433,8 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     return keepDriveForm(lexical, dereferenceSymlinks(host, lexical));
   }
 
-  /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
-  function canonicalise(input: string): string {
+  /** Steps 1–2: structural checks only; returns the lexical absolute path. */
+  function structural(input: string): string {
     // ── 1. Structural: empty & null bytes ───────────────────────────────────
     if (!input || typeof input !== 'string') {
       throw new PathTraversalError('Path must be a non-empty string');
@@ -421,14 +451,11 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     }
     const lexical = p.resolve(input);
     if (host.platform === 'win32') assertWindowsStructure(input, lexical);
+    return lexical;
+  }
 
-    // ── 3. Canonicalise — symlink dereference (SEC-M4) ──────────────────────
-    // SEC-M4: before v0.2.2 we only did `path.resolve()` (purely lexical). A
-    // symlink at `~/Documents/evil → /etc` (Linux) or an NTFS junction
-    // pointing at `C:\Windows` passed the lexical resolve AND the allowlist
-    // check, then the scanner read the contents of the target. Realpath on
-    // the longest existing ancestor also expands 8.3 short names.
-    const resolved = canonicalOf(lexical);
+  /** A canonical result on a network share is refused like a UNC input. */
+  function refuseUncResult(input: string, resolved: string): void {
     // A local path whose link leads onto a network share: the UNC rule of
     // step 2 applies to where a path goes, not only to how it is spelt.
     // Refused here, up front, rather than by the next validation of the
@@ -438,6 +465,20 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
         `Path resolves to a network share (UNC), which is not allowed: ${input} -> ${resolved}`,
       );
     }
+  }
+
+  /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
+  function canonicalise(input: string): string {
+    const lexical = structural(input);
+
+    // ── 3. Canonicalise — symlink dereference (SEC-M4) ──────────────────────
+    // SEC-M4: before v0.2.2 we only did `path.resolve()` (purely lexical). A
+    // symlink at `~/Documents/evil → /etc` (Linux) or an NTFS junction
+    // pointing at `C:\Windows` passed the lexical resolve AND the allowlist
+    // check, then the scanner read the contents of the target. Realpath on
+    // the longest existing ancestor also expands 8.3 short names.
+    const resolved = canonicalOf(lexical);
+    refuseUncResult(input, resolved);
     return resolved;
   }
 
@@ -446,7 +487,7 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     const key = fold(resolved);
 
     // ── 4. Always-denied check ──────────────────────────────────────────────
-    const denied = getAlwaysDenied(host);
+    const denied = deniedOf();
     for (const root of denied.roots) {
       if (isWithinOrEqual(p, key, fold(root))) {
         throw new PathNotAllowedError(`Path is in a protected system location: ${resolved}`);
@@ -477,7 +518,7 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     if (allowedRoots !== undefined) {
       const allowed =
         allowedRoots.length > 0 &&
-        allowedRoots.some((root) => isWithinOrEqual(p, key, fold(canonicalOf(p.resolve(root)))));
+        allowedRoots.some((root) => isWithinOrEqual(p, key, rootKeyOf(root)));
       if (!allowed) {
         throw new PathNotAllowedError(`Path is not within any allowed root: ${resolved}`);
       }
@@ -497,18 +538,20 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     kind: 'read' | 'write',
   ): string {
     // Structural checks run on the whole input first, so the parent / leaf
-    // split below only ever sees a sane absolute path.
-    canonicalise(input);
-    const lexical = p.resolve(input);
+    // split below only ever sees a sane absolute path. The leaf itself is
+    // never dereferenced (#28: one realpath less per call) — it is checked
+    // for being a link below, and a link is refused whatever it points at.
+    const lexical = structural(input);
     const leaf = p.basename(lexical);
-    const target = p.join(canonicalOf(p.dirname(lexical)), leaf);
+    const parent = canonicalOf(p.dirname(lexical));
+    refuseUncResult(input, parent);
+    const target = p.join(parent, leaf);
     assertAllowed(target, options);
     if (host.isSymbolicLink(target)) {
       throw new PathNotAllowedError(`Refusing to ${kind} through a symbolic link: ${target}`);
     }
     if (options.root !== undefined) {
-      const rootKey = fold(canonicalOf(p.resolve(options.root)));
-      if (!isWithinOrEqual(p, fold(target), rootKey)) {
+      if (!isWithinOrEqual(p, fold(target), rootKeyOf(options.root))) {
         throw new PathNotAllowedError(
           kind === 'write'
             ? `Path escapes the destination root: ${target}`
@@ -544,6 +587,21 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
       return isWithinOrEqual(p, childKey, rootKey);
     },
   };
+}
+
+/**
+ * Review 2026-11-12 #28: a policy for ONE sync run. The executor validates
+ * every target several times per file, and each validation used to
+ * re-canonicalise every allowed root and the write root — about ten blocking
+ * realpaths per call, over SMB for a NAS destination. This policy resolves
+ * each root (and each mapped drive's share) once for its lifetime and the
+ * checked path's parent fresh on every call. It fails closed: a root or a
+ * drive re-pointed mid-run makes the fresh parent fall outside the cached
+ * key and the path is refused. Create one per run, never share it across
+ * runs (an allowlist change between runs must take effect).
+ */
+export function createRunPathPolicy(host: PathPolicyHost = nodePathPolicyHost()): PathPolicy {
+  return createPathPolicy(host, { cacheRoots: true });
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────

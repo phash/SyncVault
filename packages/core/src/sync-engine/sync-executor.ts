@@ -22,9 +22,9 @@ import type {
   SyncDeleteAction,
 } from '../models/types.js';
 import {
+  createRunPathPolicy,
   resolveSafePath,
-  resolveSafeReadPath,
-  resolveSafeWritePath,
+  type PathPolicy,
 } from '../models/file-path-policy.js';
 import type { PauseController } from './pause-controller.js';
 import { executorTempPath } from './temp-files.js';
@@ -289,6 +289,9 @@ export class SyncExecutor extends EventEmitter {
     signal?: AbortSignal,
   ): Promise<SyncExecutorResult> {
     const startedAt = Date.now();
+    // #28: one path policy per run — the roots are canonicalised once, every
+    // checked path's parent fresh on each call (see createRunPathPolicy).
+    const policy = createRunPathPolicy();
     /** Display-only: the run's start for the live average (see options). */
     const runStartedAt = this.options.runStartedAt ?? startedAt;
     const errors: Array<{ path: string; error: string }> = [];
@@ -360,6 +363,7 @@ export class SyncExecutor extends EventEmitter {
             sourceRoot,
             destRoot,
             runId,
+            policy,
             signal,
           );
           filesCopied++;
@@ -419,7 +423,7 @@ export class SyncExecutor extends EventEmitter {
       const runDelete = async (action: SyncDeleteAction): Promise<void> => {
         const relPath = action.fileInfo.relativePath;
         try {
-          const destPath = await this.deleteOne(action, destRoot, runId);
+          const destPath = await this.deleteOne(action, destRoot, runId, policy);
           emptiedDirs.add(dirname(destPath));
           filesDeleted++;
           this.emit('file-deleted', { path: destPath });
@@ -538,6 +542,7 @@ export class SyncExecutor extends EventEmitter {
     sourceRoot: string,
     destRoot: string,
     runId: string,
+    policy: PathPolicy,
     signal?: AbortSignal,
   ): Promise<{ source: string; dest: string; size: number }> {
     const relPath = action.fileInfo.relativePath;
@@ -562,7 +567,7 @@ export class SyncExecutor extends EventEmitter {
     // write that the policy will reject cannot leave empty directories
     // littered outside the allowed roots (or below a symlinked subfolder that
     // leads out of the write root).
-    this.assertWritable(writePath, writeRoot);
+    this.assertWritable(policy, writePath, writeRoot);
 
     // #2: the READ side gets the same rules as the write side — parent
     // resolved, a link at the leaf refused, canonical result inside the
@@ -572,7 +577,7 @@ export class SyncExecutor extends EventEmitter {
     // a file from outside the job and copy it into the destination. Checked
     // before the mkdir, so a refusal leaves nothing behind; the canonical
     // path is used for every read below.
-    readPath = resolveSafeReadPath(readPath, {
+    readPath = policy.resolveSafeReadPath(readPath, {
       allowedRoots: this.options.allowedRoots,
       root: isReverse ? destRoot : sourceRoot,
     });
@@ -582,7 +587,7 @@ export class SyncExecutor extends EventEmitter {
     // REL-01 / audit A-1: re-validate the canonical write target AFTER the
     // recursive mkdir (which can resolve through a freshly-planted symlink or
     // NTFS junction) and use the canonical value for every subsequent fs op.
-    writePath = this.assertWritable(writePath, writeRoot);
+    writePath = this.assertWritable(policy, writePath, writeRoot);
 
     // REL-02 / STABILITY-C2: stage the new content into a temp file FIRST.
     // Only once the copy fully succeeds do we move the existing destination
@@ -590,7 +595,7 @@ export class SyncExecutor extends EventEmitter {
     // aborts the file with the original still present — closing the window
     // where a failed overwrite left the destination (or, for a reverse
     // action, the SOURCE) holding nothing but a 30-day-expiry trash copy.
-    const tmpPath = this.assertWritable(executorTempPath(writePath, runId), writeRoot);
+    const tmpPath = this.assertWritable(policy, executorTempPath(writePath, runId), writeRoot);
     let copiedBytes = 0;
     try {
       // CORE-15: stat the source BEFORE copying so its mtime can be carried
@@ -665,7 +670,7 @@ export class SyncExecutor extends EventEmitter {
     let backup: { backupPath: string; originalPath: string; size: number } | undefined;
     try {
       // CORE-16: last check immediately before the destination is touched.
-      writePath = this.assertWritable(writePath, writeRoot);
+      writePath = this.assertWritable(policy, writePath, writeRoot);
       // ENG-5: the target must still be what the plan saw. Checked as late as
       // possible — right before it is moved aside.
       if (action.expectedTarget !== undefined) {
@@ -751,6 +756,7 @@ export class SyncExecutor extends EventEmitter {
     action: SyncDeleteAction,
     destRoot: string,
     runId: string,
+    policy: PathPolicy,
   ): Promise<string> {
     const relPath = action.fileInfo.relativePath;
     let destPath = join(destRoot, relPath);
@@ -761,7 +767,7 @@ export class SyncExecutor extends EventEmitter {
 
     // CORE-16: validated against destRoot immediately before the delete; a
     // symlinked subfolder or a link at the leaf is refused, never followed.
-    destPath = this.assertWritable(destPath, destRoot);
+    destPath = this.assertWritable(policy, destPath, destRoot);
 
     if (this.options.undoDir) {
       const backup = await this.backupIfExists(destPath, relPath, runId, 'delete');
@@ -790,8 +796,8 @@ export class SyncExecutor extends EventEmitter {
    * The root-containment and leaf-link checks run even without allowedRoots
    * (unit tests, direct callers): they do not depend on configuration.
    */
-  private assertWritable(p: string, root: string): string {
-    return resolveSafeWritePath(p, { allowedRoots: this.options.allowedRoots, root });
+  private assertWritable(policy: PathPolicy, p: string, root: string): string {
+    return policy.resolveSafeWritePath(p, { allowedRoots: this.options.allowedRoots, root });
   }
 
   /**

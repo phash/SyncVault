@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import {
   createPathPolicy,
+  createRunPathPolicy,
   resolveSafeWritePath,
   PathTraversalError,
   PathNotAllowedError,
@@ -491,5 +492,112 @@ describe('resolveSafeWritePath (CORE-16)', () => {
       ).toThrow(PathNotAllowedError);
       expect(fs.readFileSync(outside, 'utf8')).toBe('precious');
     });
+  });
+});
+
+// Review 2026-11-12 #28: the executor validated every write target four times
+// per file, and each validation re-canonicalised every allowed root and the
+// write root (plus the leaf) — about ten blocking realpaths per call, over
+// SMB for a NAS destination. A run policy remembers the roots for one run;
+// the parent is still resolved fresh every time.
+describe('createRunPathPolicy — one run, roots resolved once (#28)', () => {
+  const NAS = '\\\\nas\\backup';
+  const LOCAL_ROOTS = ['Documents', 'Desktop', 'Pictures', 'Music', 'Videos', 'Downloads'].map(
+    (d) => `C:\\Users\\alice\\${d}`,
+  );
+  const ROOTS = [...LOCAL_ROOTS, 'M:\\'];
+
+  function counting(links: Record<string, string>): {
+    host: PathPolicyHost;
+    calls: string[];
+    setLinks: (l: Record<string, string>) => void;
+  } {
+    const make = (l: Record<string, string>): PathPolicyHost =>
+      winHost({
+        existing: [
+          `${NAS}\\dst\\sub`,
+          '\\\\other\\share\\dst\\sub',
+          'C:\\Windows\\x',
+          ...LOCAL_ROOTS,
+        ],
+        links: l,
+      });
+    let inner = make(links);
+    const calls: string[] = [];
+    return {
+      calls,
+      setLinks: (l): void => {
+        inner = make(l);
+      },
+      host: {
+        ...inner,
+        realpath: (p): string => {
+          calls.push(p);
+          return inner.realpath(p);
+        },
+        isSymbolicLink: (p): boolean => inner.isSymbolicLink(p),
+      },
+    };
+  }
+
+  const target = (i: number): string => `M:\\dst\\sub\\f${i}.txt`;
+
+  it('gives the same answers as the plain policy with far fewer realpaths', () => {
+    const plain = counting({ 'M:': NAS });
+    const run = counting({ 'M:': NAS });
+    const plainPolicy = createPathPolicy(plain.host);
+    const runPolicy = createRunPathPolicy(run.host);
+    for (let i = 0; i < 100; i++) {
+      const opts = { allowedRoots: ROOTS, root: 'M:\\dst' };
+      expect(runPolicy.resolveSafeWritePath(target(i), opts)).toBe(
+        plainPolicy.resolveSafeWritePath(target(i), opts),
+      );
+    }
+    // Parent resolution per call stays; the roots are resolved once.
+    expect(run.calls.length).toBeLessThanOrEqual(2 * 100 + 2 * ROOTS.length + 4);
+    expect(run.calls.filter((c) => c === 'M:\\').length).toBeLessThanOrEqual(3);
+    for (const r of LOCAL_ROOTS) expect(run.calls.filter((c) => c === r).length).toBe(1);
+  });
+
+  it('never resolves the leaf itself', () => {
+    const run = counting({ 'M:': NAS });
+    createRunPathPolicy(run.host).resolveSafeWritePath(target(7), { root: 'M:\\dst' });
+    expect(run.calls).not.toContain(target(7));
+  });
+
+  it('fails closed when a folder is re-pointed mid-run', () => {
+    const run = counting({ 'M:': NAS });
+    const policy = createRunPathPolicy(run.host);
+    policy.resolveSafeWritePath(target(1), { allowedRoots: ROOTS, root: 'M:\\dst' });
+    // (more specific link first: the fake host follows the first match)
+    run.setLinks({ 'M:\\dst\\sub': 'C:\\Windows\\x', 'M:': NAS });
+    expect(() =>
+      policy.resolveSafeWritePath(target(2), { allowedRoots: ROOTS, root: 'M:\\dst' }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  it('fails closed when the drive is re-mapped mid-run', () => {
+    const run = counting({ 'M:': NAS });
+    const policy = createRunPathPolicy(run.host);
+    policy.resolveSafeWritePath(target(1), { allowedRoots: ROOTS, root: 'M:\\dst' });
+    run.setLinks({ 'M:': '\\\\other\\share' });
+    expect(() =>
+      policy.resolveSafeWritePath(target(2), { allowedRoots: ROOTS, root: 'M:\\dst' }),
+    ).toThrow();
+  });
+
+  it('still refuses a link at the leaf and a parent link onto a share', () => {
+    const run = counting({ 'M:\\dst\\sub\\f1.txt': 'C:\\Windows\\x', 'M:': NAS });
+    const policy = createRunPathPolicy(run.host);
+    expect(() => policy.resolveSafeWritePath(target(1), { root: 'M:\\dst' })).toThrow(
+      /symbolic link/,
+    );
+    const share = counting({ 'C:\\Users\\alice\\Documents\\nas': '\\\\other\\share' });
+    expect(() =>
+      createRunPathPolicy(share.host).resolveSafeWritePath(
+        'C:\\Users\\alice\\Documents\\nas\\dst\\f.txt',
+        { allowedRoots: ROOTS },
+      ),
+    ).toThrow(/network share/);
   });
 });
