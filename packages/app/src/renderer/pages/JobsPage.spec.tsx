@@ -9,6 +9,7 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { JobsPage } from './JobsPage.js';
+import localeDe from '../i18n/locales/de.json';
 import {
   createFakeWebSocket,
   FakeWebSocketProvider,
@@ -378,7 +379,9 @@ describe('JobsPage', () => {
     });
   });
 
-  it('a workflow delete confirmation does not claim to delete restore copies', async () => {
+  // Review 2026-11-12 #38: since #46 a workflow keeps restore copies of the
+  // files it replaced, and deleting it deletes them — the dialog says so.
+  it('a workflow delete confirmation says its restore copies go too', async () => {
     const workflow = {
       id: 'wf-1',
       name: 'Fotos sichern',
@@ -398,9 +401,12 @@ describe('JobsPage', () => {
 
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent(/Fotos sichern/);
-    // Workflows write no undo copies; promising their deletion would be as
-    // dishonest as hiding it for a job.
-    expect(dialog).not.toHaveTextContent(/Wiederherstellungskopien/);
+    expect(dialog).toHaveTextContent(/Wiederherstellungskopien/);
+    expect(dialog).toHaveTextContent(/nicht mehr zurückholen/);
+  });
+
+  it('a Sicherung delete confirmation names any restore copies (#38)', () => {
+    expect(localeDe.jobs.confirmDeleteBackup).toMatch(/Wiederherstellungskopien/);
   });
 
   it('should not delete a job when confirmation is cancelled', async () => {

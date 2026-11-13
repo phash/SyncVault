@@ -200,9 +200,10 @@ export function JobsPage(): React.JSX.Element {
   const [confirmDialog, setConfirmDialog] = useState<{
     name: string;
     /**
-     * A job delete also deletes the job's restore copies (its Undo entries —
-     * `SyncEngineService.deleteJob`); a workflow writes none. Each kind gets
-     * the confirmation that is true for it.
+     * A delete also deletes the restore copies (Undo entries) of the deleted
+     * job or workflow — `SyncEngineService.deleteJob` / `deleteWorkflow`.
+     * Since #46 a workflow writes them too (Review 2026-11-12 #38); a pure
+     * Sicherung rarely has any, so its text says "any".
      */
     messageKey: 'jobs.confirmDelete' | 'jobs.confirmDeleteWorkflow' | 'jobs.confirmDeleteBackup';
     onConfirm: () => void;
