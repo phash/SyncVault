@@ -62,6 +62,7 @@ import {
   winswLogDir,
   pointWinswLogs,
   vetFolderForGrant,
+  vetDataDirAncestors,
   type FolderReadiness,
   type GrantRefusal,
   type GrantVetDeps,
@@ -690,6 +691,29 @@ export function resourcesDirVetDeps(): GrantVetDeps {
 }
 
 /**
+ * Review 2026-11-12 #62 (owner decision R3 #62): before any privileged ACL
+ * write on the data dir — its creation included — the folders above it must
+ * be ones no standard user can rename or re-permission. Prints the refusal
+ * and returns false when they are not.
+ */
+function dataDirAncestorsSafe(dataDir: string): boolean {
+  const verdict = vetDataDirAncestors(dataDir, resourcesDirVetDeps());
+  if (verdict === null) return true;
+  console.error(
+    chalk.red(
+      `Refusing: a folder above the data directory ${dataDir} ` +
+        (verdict === 'link'
+          ? 'is a symbolic link or junction'
+          : 'can be renamed or re-permissioned by a standard user') +
+        ', so the administrator permissions written to it could be redirected. Move the data ' +
+        'directory below an administrator-only folder (the default is %ProgramData%\\SyncVault), ' +
+        'or remove the Modify / Full control rights of Users and Authenticated Users on that folder.',
+    ),
+  );
+  return false;
+}
+
+/**
  * The directory `node-windows` should treat as its working root, or `null`
  * when its own default is already a real, writable directory.
  *
@@ -1197,6 +1221,12 @@ async function installWindowsService(force = false): Promise<void> {
     process.exit(EXIT_ERROR);
   }
 
+  // #62: never register (and later harden, as LocalSystem) a data dir whose
+  // parents a standard user can swap.
+  const explicitDataDir = process.env['SYNCVAULT_DATA_DIR'];
+  if (process.platform === 'win32' && explicitDataDir && !dataDirAncestorsSafe(explicitDataDir)) {
+    process.exit(EXIT_ERROR);
+  }
   const scriptPath = resolveServiceMainPath();
   console.log(chalk.yellow(`Installing SyncVault Windows Service...`));
   console.log(chalk.gray(`  Script: ${scriptPath}`));
@@ -2072,6 +2102,8 @@ async function reconfigureService(
 
   /** Phases 1 and 2. Prints its own refusal and throws {@link ReconfigureStop}. */
   const prepare = async (): Promise<FolderReadiness> => {
+    // #62: nothing privileged happens below a parent a user could swap.
+    if (!dataDirAncestorsSafe(dataDir)) throw new ReconfigureStop();
     // H3: a missing data dir is CREATED with its protected ACL in one call —
     // mkdirSync would leave it, for the seconds until the Set-Acl, open to
     // ProgramData's "Users may create" and to a planted syncvault.db.

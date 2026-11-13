@@ -13,6 +13,7 @@ import {
   planReconfigure,
   pointWinswLogs,
   vetFolderForGrant,
+  vetDataDirAncestors,
   winswLogDir,
   withWinswLogpath,
   assessSubfolders,
@@ -129,6 +130,88 @@ describe('collectConfiguredFolders', () => {
 // Security review of the virtual-account commit: every grant runs as an
 // administrator; a junction anywhere in the path would grant the account the
 // junction's TARGET.
+// Review 2026-11-12 #62 (owner decision R3 #62): the data dir's preparation
+// runs Set-Acl and icacls /T as an administrator / SYSTEM. An ancestor a
+// standard user can rename lets them swap in a junction to C:\Program Files
+// between the checks and the writes.
+describe('vetDataDirAncestors (#62)', () => {
+  const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const MODIFY = 0x301bf;
+  function chain(security: (p: string) => AclReport | null) {
+    return {
+      policyAllows: () => true,
+      lstat: () => dir,
+      realpath: (p: string) => p,
+      securityOf: security,
+    };
+  }
+
+  it('refuses a parent where Authenticated Users may modify (a data volume)', () => {
+    const deps = chain((p) => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces:
+        p === 'D:\\Daten' || p === 'D:\\'
+          ? [{ sid: 'S-1-5-11', type: 'Allow', rights: MODIFY }]
+          : [],
+    }));
+    expect(vetDataDirAncestors('D:\\Daten\\SyncVault', deps)).toBe('user-owned');
+  });
+
+  it('refuses a parent a standard user owns', () => {
+    const deps = chain((p) => ({
+      owner: p === 'D:\\Daten' ? 'S-1-5-21-1-2-3-1001' : 'S-1-5-32-544',
+      protected: false,
+      aces: [],
+    }));
+    expect(vetDataDirAncestors('D:\\Daten\\SyncVault', deps)).toBe('user-owned');
+  });
+
+  it('accepts the default ProgramData chain (Users may only create, CREATOR OWNER inherit-only)', () => {
+    const deps = chain((p) => ({
+      owner:
+        p === 'C:\\'
+          ? 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+          : 'S-1-5-18',
+      protected: false,
+      aces: [
+        { sid: 'S-1-5-32-545', type: 'Allow', rights: 0x1200a9 },
+        { sid: 'S-1-5-32-545', type: 'Allow', rights: 0x6 },
+        { sid: 'S-1-3-0', type: 'Allow', rights: 0x1f01ff, inheritOnly: true },
+        { sid: 'S-1-5-11', type: 'Allow', rights: MODIFY, inheritOnly: true },
+      ],
+    }));
+    expect(vetDataDirAncestors('C:\\ProgramData\\SyncVault', deps)).toBeNull();
+  });
+
+  it('does not judge the data dir itself (it is about to be hardened)', () => {
+    const deps = chain((p) => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces: p.endsWith('SyncVault') ? [{ sid: 'S-1-5-32-545', type: 'Allow', rights: MODIFY }] : [],
+    }));
+    expect(vetDataDirAncestors('C:\\ProgramData\\SyncVault', deps)).toBeNull();
+  });
+
+  it('refuses an ancestor that is a link, and skips ancestors that do not exist yet', () => {
+    expect(
+      vetDataDirAncestors('D:\\Daten\\SyncVault', {
+        ...chain(() => ({ owner: 'S-1-5-32-544', protected: false, aces: [] })),
+        lstat: (p: string) =>
+          p === 'D:\\Daten' ? { isSymbolicLink: () => true, isDirectory: () => false } : dir,
+      }),
+    ).toBe('link');
+    expect(
+      vetDataDirAncestors('D:\\Neu\\SyncVault', {
+        ...chain((p) =>
+          p === 'D:\\Neu' ? null : { owner: 'S-1-5-32-544', protected: false, aces: [] },
+        ),
+        lstat: (p: string) => (p === 'D:\\Neu' ? null : dir),
+      }),
+    ).toBeNull();
+  });
+});
+
 describe('vetFolderForGrant', () => {
   const dir = { isSymbolicLink: () => false, isDirectory: () => true };
   const ADMINS = 'S-1-5-32-544';

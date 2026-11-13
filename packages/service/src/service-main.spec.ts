@@ -654,6 +654,54 @@ describe('installShutdownHandlers — orphan guard', () => {
   });
 });
 
+// Review 2026-11-12 #62 (owner decision R3 #62): as LocalSystem the service
+// hardens its own data dir (Set-Acl, icacls /T). An explicit
+// SYNCVAULT_DATA_DIR below a folder users may rename is refused first.
+describe('assertDataDirAncestorsSafe (#62)', () => {
+  const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const exposed = {
+    policyAllows: () => true,
+    lstat: () => dir,
+    realpath: (p: string) => p,
+    securityOf: (p: string) => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces: p === 'D:\\Daten' ? [{ sid: 'S-1-5-11', type: 'Allow', rights: 0x301bf }] : [],
+    }),
+  };
+
+  it('throws an ASCII refusal for an explicit data dir under an exposed parent', async () => {
+    const { assertDataDirAncestorsSafe } = await import('./service-main.js');
+    let caught: unknown;
+    try {
+      assertDataDirAncestorsSafe(
+        'D:\\Daten\\SyncVault',
+        { SYNCVAULT_DATA_DIR: 'D:\\Daten\\SyncVault' },
+        exposed,
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toMatch(/D:\\Daten\\SyncVault/);
+    // eslint-disable-next-line no-control-regex
+    expect(message).toMatch(/^[\x00-\x7f]*$/);
+  });
+
+  it('leaves the default data dir and the explicit trust escape alone', async () => {
+    const { assertDataDirAncestorsSafe } = await import('./service-main.js');
+    expect(() => assertDataDirAncestorsSafe('D:\\Daten\\SyncVault', {}, exposed)).not.toThrow();
+    expect(() =>
+      assertDataDirAncestorsSafe(
+        'D:\\Daten\\SyncVault',
+        { SYNCVAULT_DATA_DIR: 'D:\\Daten\\SyncVault', SYNCVAULT_TRUST_DATA_DIR: '1' },
+        exposed,
+      ),
+    ).not.toThrow();
+  });
+});
+
 // Review 2026-11-12 #56: the handlers came last in main(). A forked child
 // whose wrapper died DURING startup found the channel already closed, so no
 // 'disconnect' was ever registered — it bound 7432 and lived on as an orphan.

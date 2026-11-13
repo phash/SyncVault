@@ -54,6 +54,7 @@ import {
   SID_LOCAL_SYSTEM,
   type AclReport,
 } from './windows-acl.js';
+import { vetDataDirAncestors, type GrantVetDeps } from './service-account.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
 import { resolveDataDir } from './paths.js';
@@ -96,6 +97,43 @@ export class UntrustedDataDirError extends SyncVaultError {
     );
     this.name = 'UntrustedDataDirError';
   }
+}
+
+/**
+ * Review 2026-11-12 #62: an explicit data dir below a folder a standard user
+ * can rename or re-permission. Code: `DATA_DIR_PARENT_EXPOSED`. ASCII only.
+ */
+export class DataDirParentExposedError extends SyncVaultError {
+  constructor(dir: string) {
+    super(
+      `Refusing to start: a folder above the data directory "${dir}" can be renamed or ` +
+        're-permissioned by a standard user (or is a link). The service would restrict the ' +
+        'data directory with full privileges, and such a user could redirect that to any ' +
+        'folder. Move SYNCVAULT_DATA_DIR below an administrator-only folder (the default is ' +
+        '%ProgramData%\\SyncVault), or remove the Modify / Full control rights of Users and ' +
+        'Authenticated Users on the folders above it. Set SYNCVAULT_TRUST_DATA_DIR=1 only if no ' +
+        'one else can log on to this machine.',
+      'DATA_DIR_PARENT_EXPOSED',
+      { dir },
+    );
+    this.name = 'DataDirParentExposedError';
+  }
+}
+
+/**
+ * Review 2026-11-12 #62 (owner decision R3 #62): before the LocalSystem
+ * service writes any ACL on an EXPLICIT data dir (`SYNCVAULT_DATA_DIR`), the
+ * folders above it must be ones no standard user can swap. The default
+ * (%ProgramData%\SyncVault of the service's own profile) is not re-vetted
+ * at every start; `SYNCVAULT_TRUST_DATA_DIR=1` stays the escape hatch.
+ */
+export function assertDataDirAncestorsSafe(
+  dataDir: string,
+  env: NodeJS.ProcessEnv,
+  deps: GrantVetDeps,
+): void {
+  if (!env['SYNCVAULT_DATA_DIR'] || env['SYNCVAULT_TRUST_DATA_DIR'] === '1') return;
+  if (vetDataDirAncestors(dataDir, deps) !== null) throw new DataDirParentExposedError(dataDir);
 }
 
 /**
@@ -804,6 +842,27 @@ export async function main(): Promise<void> {
     }
     assertNoLinksInDataDir(dataDir);
   } else {
+    // #62: before the first privileged write (the mkdir below included).
+    if (isWindows) {
+      assertDataDirAncestorsSafe(dataDir, process.env, {
+        policyAllows: () => true,
+        lstat: (p) => {
+          try {
+            return lstatSync(p);
+          } catch {
+            return null;
+          }
+        },
+        realpath: (p) => {
+          try {
+            return realpathSync.native(p);
+          } catch {
+            return null;
+          }
+        },
+        securityOf: readAclReport,
+      });
+    }
     // Ensure the data dir exists before Fastify tries to open the DB.
     mkdirSync(dataDir, { recursive: true });
 

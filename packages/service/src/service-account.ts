@@ -450,6 +450,39 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
 }
 
 /**
+ * Review 2026-11-12 #62 (owner decision R3 #62): whether the data dir's
+ * ANCESTORS may carry a privileged ACL write. Preparing the data dir runs
+ * Set-Acl and `icacls … /setowner /T` + `/reset /T` as an administrator (or
+ * as LocalSystem); an ancestor a standard user can rename — owned by them, or
+ * Administrators-owned with an inherited `Authenticated Users: Modify` like
+ * a data volume's root — lets them swap in a junction between the checks and
+ * the writes and re-own `C:\Program Files\SyncVault`. The chain rule of
+ * {@link vetFolderForGrant}, from the parent up; the data dir itself is
+ * excluded (it is about to be hardened). An ancestor that does not exist
+ * yet is skipped: it is created by the elevated caller and inherits from the
+ * next one, which is checked.
+ */
+export function vetDataDirAncestors(dataDir: string, deps: GrantVetDeps): GrantRefusal | null {
+  const p = pathFlavor(dataDir);
+  const target = p.resolve(dataDir);
+  for (let current = p.dirname(target); ; ) {
+    const stat = deps.lstat(current);
+    if (stat !== null) {
+      if (stat.isSymbolicLink()) return 'link';
+      const security = deps.securityOf(current);
+      if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
+      if (security.aces.some((ace) => grantsReplace(ace) && !PRIVILEGED_OWNERS.has(ace.sid))) {
+        return 'user-owned';
+      }
+    }
+    const parent = p.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
+/**
  * Where winsw writes its own logs: inside the data dir, which the account
  * may write anyway. NOT winsw's folder under Program Files — the account
  * must never be able to modify the wrapper or its XML, which an

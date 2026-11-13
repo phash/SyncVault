@@ -913,6 +913,48 @@ describe('CLI', () => {
         expect(consoleErrors.join('\n')).toMatch(/runs again as LocalSystem/);
       });
 
+      // Review 2026-11-12 #62 (owner decision R3 #62): an ancestor a standard
+      // user can rename lets them aim the elevated Set-Acl / icacls /T at any
+      // folder. Vetted before ANY privileged write — also the dir's creation.
+      it('reconfigure refuses a data dir below a parent users may modify (#62)', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Running', {
+            account: 'LocalSystem',
+            acl: (target) =>
+              target === tmp
+                ? 'OWNER S-1-5-32-544\r\nPROTECTED False\r\nACE S-1-5-11 Allow 197055 0 3\r\n'
+                : undefined,
+          }),
+        );
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleErrors.join('\n')).toMatch(/standard user/);
+        const privileged = execCalls().filter(
+          (c) =>
+            /icacls/i.test(c.file) ||
+            /net\.exe$/i.test(c.file) ||
+            c.args.some((a) => /Set-Acl|CreateDirectory/.test(a)),
+        );
+        expect(privileged).toEqual([]);
+      });
+
+      it('service install refuses a SYNCVAULT_DATA_DIR below an exposed parent (#62)', async () => {
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Running', {
+            acl: (target) =>
+              target === tmp ? 'OWNER S-1-5-21-1-2-3-1001\r\nPROTECTED False\r\n' : undefined,
+          }),
+        );
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(nodeWindowsServiceCalls).toHaveLength(0);
+      });
+
       // Review 2026-11-12 #57: like the real net.exe — `net start` on a
       // running service fails, and a new account applies only at a start.
       // The switched service's wrapper stays "Running" while service-main
@@ -1405,9 +1447,14 @@ describe('CLI', () => {
       });
 
       it('a fresh install over a user-owned data dir is set to manual start', async () => {
-        await emptyServiceDb();
+        const dataDir = await emptyServiceDb();
+        // Only the data dir itself: its parents pass the #62 ancestor vet.
         mockExecFileSync.mockImplementation(
-          fakeWindowsTools('Stopped', { account: '', owner: 'S-1-5-21-1-2-3-1001' }),
+          fakeWindowsTools('Stopped', {
+            account: '',
+            acl: (target) =>
+              target === dataDir ? 'OWNER S-1-5-21-1-2-3-1001\r\nPROTECTED True\r\n' : undefined,
+          }),
         );
         mockExecFileSync.mockClear();
 
@@ -2174,8 +2221,12 @@ describe('CLI', () => {
       // into an elevated prompt — its recursive walk must not follow links.
       it('reconfigure prints an ownership remedy that does not follow junctions', async () => {
         const dataDir = await emptyServiceDb();
+        // Only the data dir itself: its parents pass the #62 ancestor vet.
         mockExecFileSync.mockImplementation(
-          fakeWindowsTools('Running', { owner: 'S-1-5-21-1-2-3-1001' }),
+          fakeWindowsTools('Running', {
+            acl: (target) =>
+              target === dataDir ? 'OWNER S-1-5-21-1-2-3-1001\r\nPROTECTED True\r\n' : undefined,
+          }),
         );
 
         await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');

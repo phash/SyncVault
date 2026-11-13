@@ -604,6 +604,12 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   its data dir (`verifyPreparedDataDir`). winsw logs go to the data dir
   (`logs\winsw`) — the account must never be able to write the wrapper
   folder an administrator executes from.
+- **The data dir's ancestors are vetted before any privileged ACL write**
+  (review 2026-11-12 #62): `vetDataDirAncestors` (the `vetFolderForGrant`
+  chain rule, from the parent up) runs in `reconfigure` before the dir is
+  created or locked, in `service install` for an explicit
+  `SYNCVAULT_DATA_DIR`, and in service-main (LocalSystem, explicit dir only;
+  `SYNCVAULT_TRUST_DATA_DIR=1` skips it).
 - **icacls:** never `/T` on a command that grants `(OI)(CI)` — on a file the
   grant fails after `/inheritance:r` already stripped it (the empty DACL that
   killed 0.10.0). Every walk and grant carries `/L`. A data dir that is, sits
