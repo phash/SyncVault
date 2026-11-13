@@ -15,6 +15,22 @@ npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```
 
+### Manual screenshots (before the build)
+
+The offline manual (`packages/app/docs/manual/`, opened from Hilfe ›
+Handbuch) ships its screenshots in the installer. Refresh them against the
+release tree, look at them, and commit them before `npm run dist`
+(review 2026-11-12 #171 — 0.10.x still showed 0.9.0 pictures):
+
+```bash
+cd packages/app && npx vite build && node scripts/copy-workspace-deps.mjs
+npx playwright test e2e/tests/04-screenshots.spec.ts --config e2e/playwright.config.ts
+```
+
+The spec fails when the UI was not settled (start splash, "Verbindung
+unterbrochen", "Dienst nicht erreichbar") or when the three pipeline
+pictures are the same image.
+
 ## Output
 
 **Windows:**

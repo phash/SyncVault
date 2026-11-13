@@ -6,12 +6,22 @@
 //
 // Ausführen:
 //   cd packages/app
+//   npx vite build && node scripts/copy-workspace-deps.mjs
 //   npx playwright test e2e/tests/04-screenshots.spec.ts --config e2e/playwright.config.ts
+//
+// Review 2026-11-12 #171: every step used to sit behind an `isVisible()`
+// guard on test ids the app no longer has, and nothing waited for the app to
+// settle. The spec stayed green while it captured the start splash, the
+// "Verbindung unterbrochen" banner, "Dienst nicht erreichbar" in the sidebar
+// and three identical pipeline pictures. Now every step is a hard
+// expectation, every screenshot waits for a settled UI, and the pipeline
+// pictures must differ.
 // ---------------------------------------------------------------------------
 
-import { test } from '../fixtures/electron-app.js';
-import { resetMockDb } from '../helpers/service-mock.js';
+import { test, expect } from '../fixtures/electron-app.js';
+import type { Page } from 'playwright';
 import { openPipelineEditorForNewJob } from '../helpers/navigation.js';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -130,21 +140,77 @@ const MOCK_RUNS = [
 // Setup
 // ---------------------------------------------------------------------------
 
+/**
+ * Runs in the renderer after the fixture's fetch mock (init scripts run in
+ * the order they were added): seeds the mock data before the first page
+ * loads it, and stands in for the service's WebSocket. Without a socket the
+ * app — correctly — shows "Verbindung unterbrochen" and "Dienst nicht
+ * erreichbar", which is not what the manual should picture. The stand-in
+ * opens and sends the `service:status` greeting the real service sends after
+ * accepting the token, and nothing else.
+ */
+function screenshotSetup({ jobs, runs }: { jobs: unknown[]; runs: unknown[] }): void {
+  const w = window as unknown as {
+    __mockDb?: { jobs: unknown[]; runs: unknown[] };
+    WebSocket: unknown;
+  };
+  if (w.__mockDb) {
+    w.__mockDb.jobs = jobs;
+    w.__mockDb.runs = runs;
+  }
+  class ScreenshotSocket extends EventTarget {
+    readyState = 0;
+    constructor(readonly url: string) {
+      super();
+      setTimeout(() => {
+        this.readyState = 1;
+        this.dispatchEvent(new Event('open'));
+        this.dispatchEvent(
+          new MessageEvent('message', {
+            data: JSON.stringify({
+              type: 'service:status',
+              payload: { running: true, activeJobs: [] },
+            }),
+          }),
+        );
+      }, 0);
+    }
+    send(): void {}
+    close(): void {
+      this.readyState = 3;
+    }
+  }
+  w.WebSocket = ScreenshotSocket;
+}
+
+/** The app is up, connected and done with its start screens. */
+async function waitForSettledUi(page: Page): Promise<void> {
+  await expect(page.locator('#splash')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole('status', { name: 'Dienststatus' })).toContainText('Dienst läuft', {
+    timeout: 15_000,
+  });
+  await expect(page.getByText('Verbindung unterbrochen')).toHaveCount(0);
+  await expect(page.getByText('Dienst nicht erreichbar', { exact: true })).toHaveCount(0);
+}
+
+async function capture(page: Page, file: string): Promise<void> {
+  await waitForSettledUi(page);
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, file) });
+}
+
+async function openJobs(page: Page): Promise<void> {
+  await page.getByRole('button', { name: /jobs/i }).first().click();
+  await expect(page.getByTestId('page-jobs')).toBeVisible({ timeout: 15_000 });
+}
+
 test.beforeAll(() => {
   fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
 });
 
 test.beforeEach(async ({ page }) => {
-  await resetMockDb(page);
-  await page.evaluate(
-    ({ jobs, runs }: { jobs: typeof MOCK_JOBS; runs: typeof MOCK_RUNS }) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const db = (window as any).__mockDb;
-      db.jobs = jobs;
-      db.runs = runs;
-    },
-    { jobs: MOCK_JOBS, runs: MOCK_RUNS },
-  );
+  await page.addInitScript(screenshotSetup, { jobs: MOCK_JOBS, runs: MOCK_RUNS });
+  await page.reload();
+  await page.waitForSelector('[data-testid="app-shell"]', { timeout: 20_000 });
 });
 
 // ---------------------------------------------------------------------------
@@ -152,72 +218,72 @@ test.beforeEach(async ({ page }) => {
 // ---------------------------------------------------------------------------
 
 test('screen-01: Dashboard', async ({ page }) => {
-  // Dashboard is the default start page
-  await page.getByTestId('page-dashboard').waitFor({ timeout: 15_000 });
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-01-dashboard.png'),
-  });
+  // Dashboard is the default start page; its job list shows the seeded jobs.
+  await expect(page.getByTestId('page-dashboard')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.sv-dashboard-job').first()).toBeVisible({ timeout: 10_000 });
+  await capture(page, 'screen-01-dashboard.png');
 });
 
 test('screen-02: Jobs-Liste', async ({ page }) => {
-  await page.getByRole('button', { name: /jobs/i }).first().click();
-  await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
+  await openJobs(page);
   // Wait for the job list to populate (jobs use card-based listitem layout, not table rows)
-  await page.getByRole('listitem').first().waitFor({ timeout: 10_000 });
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-02-jobs.png'),
-  });
+  await expect(page.getByRole('listitem').first()).toBeVisible({ timeout: 10_000 });
+  await capture(page, 'screen-02-jobs.png');
 });
 
 test('screen-03: Pipeline-Editor (leer)', async ({ page }) => {
-  await page.getByRole('button', { name: /jobs/i }).first().click();
-  await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
+  await openJobs(page);
   await openPipelineEditorForNewJob(page);
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-03-pipeline-empty.png'),
-  });
+  await capture(page, 'screen-03-pipeline-empty.png');
 });
 
 test('screen-04: Pipeline-Editor (Node-Popup)', async ({ page }) => {
-  // Open pipeline editor
-  await page.getByRole('button', { name: /jobs/i }).first().click();
-  await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
+  await openJobs(page);
   await openPipelineEditorForNewJob(page);
 
-  // Enter a job name
-  const nameInput = page.getByTestId('pipeline-job-name');
-  if (await nameInput.isVisible()) {
-    await nameInput.fill('Dokumente-Backup täglich');
-  }
-
-  // Click "Add folder" to open source node popup
-  const addSourceBtn = page.getByTestId('pipeline-add-source');
-  if (await addSourceBtn.isVisible()) {
-    await addSourceBtn.click();
-    await page.waitForTimeout(500);
-  }
-
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-04-pipeline-node.png'),
+  await page.getByTestId('pipeline-name-input').fill('Dokumente-Backup täglich');
+  // Add a source from the palette: the new step opens its settings in place.
+  await page
+    .getByRole('complementary', { name: 'Bausteine' })
+    .getByRole('button', { name: 'Lokaler Ordner' })
+    .first()
+    .click();
+  await expect(page.locator('.sv-pipeline-node__inline-config')).toBeVisible({
+    timeout: 10_000,
   });
+  await capture(page, 'screen-04-pipeline-node.png');
 });
 
 test('screen-05: Pipeline-Editor (Validierungsfehler)', async ({ page }) => {
-  // Open pipeline editor
-  await page.getByRole('button', { name: /jobs/i }).first().click();
-  await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
+  await openJobs(page);
   await openPipelineEditorForNewJob(page);
 
-  // Try to save without any nodes to trigger validation
-  const saveBtn = page.getByTestId('pipeline-save-btn');
-  if (await saveBtn.isVisible()) {
-    await saveBtn.click();
-    await page.waitForTimeout(800);
-  }
+  // A source without a folder and no destination: the editor lists the
+  // problems, and Save says why it does not save.
+  await page.getByTestId('pipeline-name-input').fill('Dokumente-Backup täglich');
+  await page
+    .getByRole('complementary', { name: 'Bausteine' })
+    .getByRole('button', { name: 'Lokaler Ordner' })
+    .first()
+    .click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('validation-error-panel')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('pipeline-save').click();
+  await expect(page.locator('.sv-pipeline-toolbar__save-error')).toBeVisible({ timeout: 10_000 });
+  await capture(page, 'screen-05-pipeline-save.png');
+});
 
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-05-pipeline-save.png'),
-  });
+test('screen-03/04/05 show three different pictures', () => {
+  const hashes = [
+    'screen-03-pipeline-empty.png',
+    'screen-04-pipeline-node.png',
+    'screen-05-pipeline-save.png',
+  ].map((file) =>
+    createHash('sha256')
+      .update(fs.readFileSync(path.join(SCREENSHOTS_DIR, file)))
+      .digest('hex'),
+  );
+  expect(new Set(hashes).size, 'the pipeline screenshots are identical').toBe(3);
 });
 
 test('screen-06: Verlauf & Logs', async ({ page }) => {
@@ -225,11 +291,8 @@ test('screen-06: Verlauf & Logs', async ({ page }) => {
     .getByRole('button', { name: /history|verlauf/i })
     .first()
     .click();
-  await page.getByTestId('page-logs').waitFor({ timeout: 15_000 });
-  await page.waitForTimeout(500);
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-06-logs.png'),
-  });
+  await expect(page.getByTestId('page-logs')).toBeVisible({ timeout: 15_000 });
+  await capture(page, 'screen-06-logs.png');
 });
 
 test('screen-07: Einstellungen', async ({ page }) => {
@@ -237,11 +300,8 @@ test('screen-07: Einstellungen', async ({ page }) => {
     .getByRole('button', { name: /settings|einstellungen/i })
     .first()
     .click();
-  await page.getByTestId('page-settings').waitFor({ timeout: 15_000 });
-  await page.waitForTimeout(500);
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-07-settings.png'),
-  });
+  await expect(page.getByTestId('page-settings')).toBeVisible({ timeout: 15_000 });
+  await capture(page, 'screen-07-settings.png');
 });
 
 test('screen-08: Foto-Sync', async ({ page }) => {
@@ -249,26 +309,14 @@ test('screen-08: Foto-Sync', async ({ page }) => {
     .getByRole('button', { name: /photo|foto/i })
     .first()
     .click();
-  await page.getByTestId('page-photo-sync').waitFor({ timeout: 15_000 });
-  await page.waitForTimeout(500);
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-08-photo-sync.png'),
-  });
+  await expect(page.getByTestId('page-photo-sync')).toBeVisible({ timeout: 15_000 });
+  await capture(page, 'screen-08-photo-sync.png');
 });
 
 test('screen-09: AI-Chat geöffnet', async ({ page }) => {
-  // Navigate to Jobs page (AI chat button is there)
-  await page.getByRole('button', { name: /jobs/i }).first().click();
-  await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
-
-  // Try to open AI chat panel
-  const aiBtn = page.getByTestId('ai-chat-toggle');
-  if (await aiBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await aiBtn.click();
-    await page.waitForTimeout(800);
-  }
-
-  await page.screenshot({
-    path: path.join(SCREENSHOTS_DIR, 'screen-09-ai-chat.png'),
-  });
+  // The AI assistant opens from its button on the Jobs page.
+  await openJobs(page);
+  await page.getByTestId('ai-fab').click();
+  await expect(page.getByTestId('ai-chat-panel')).toBeVisible({ timeout: 10_000 });
+  await capture(page, 'screen-09-ai-chat.png');
 });
