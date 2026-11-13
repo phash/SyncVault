@@ -240,6 +240,27 @@ describe('native modules: rebuild and packaged check', () => {
     );
   });
 
+  // Review 2026-11-12 #145: cpu-features left with the SFTP stack, yet every
+  // predist still printed "cpu-features not found" among exactly the native
+  // module messages that must never be ignored.
+  it('copy-workspace-deps.mjs lists only native modules a workspace package declares', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    const list = /const NATIVE_MODULES = \[([^\]]*)\]/.exec(src)?.[1];
+    expect(list).toBeDefined();
+    const mods = [...(list ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(mods.length).toBeGreaterThan(0);
+    const declared = new Set<string>();
+    for (const pkg of ['core', 'service', 'app']) {
+      const json = JSON.parse(
+        readFileSync(path.join(REPO_ROOT, 'packages', pkg, 'package.json'), 'utf8'),
+      ) as Record<string, Record<string, string> | undefined>;
+      for (const field of ['dependencies', 'optionalDependencies', 'devDependencies']) {
+        for (const name of Object.keys(json[field] ?? {})) declared.add(name);
+      }
+    }
+    expect(mods.filter((m) => m === undefined || !declared.has(m))).toEqual([]);
+  });
+
   it('takes the reference ABI from the Electron it packed, named as electron-builder names it', async () => {
     const { packedExecutable } = await load();
     // electron-builder's own rule (platformPackager.js): only the Linux

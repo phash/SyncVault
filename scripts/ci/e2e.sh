@@ -70,7 +70,7 @@ run_step "Electron ABI rebuild — root node_modules" bash -c 'npx @electron/reb
 #
 # `@electron/rebuild` only walks the dependency graph from the project
 # root package.json, so it rebuilds root/node_modules/{better-sqlite3,
-# keytar,cpu-features,...} but NOT the PHYSICAL COPIES under
+# keytar,...} but NOT the PHYSICAL COPIES under
 # packages/app/node_modules/* created by `copy-workspace-deps.mjs`
 # during `predist`. When vitest's pre-step (`npm rebuild better-sqlite3
 # keytar`) drops the physical copies down to host Node ABI as a side
