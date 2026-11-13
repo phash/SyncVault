@@ -2692,6 +2692,32 @@ describe('production dependencies', () => {
     return out;
   }
 
+  // Review 2026-11-12 #105: nodemailer sat on '~10.2.1' for weeks after a
+  // one-day quarantine nobody lifted, so its minor releases (and any security
+  // fix in them) could never arrive. A tilde range in shipped dependencies
+  // now needs an entry here, with the reason and the day it must be lifted.
+  const PINNED: Record<string, { reason: string; until: string }> = {};
+
+  it('holds no shipped dependency on a tilde pin without a reason and an expiry', () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const offenders: string[] = [];
+    for (const rel of [
+      'package.json',
+      'packages/core/package.json',
+      'packages/service/package.json',
+      'packages/app/package.json',
+    ]) {
+      for (const [name, range] of Object.entries(readPkg(rel).dependencies ?? {})) {
+        if (!range.startsWith('~')) continue;
+        const pin = PINNED[name];
+        if (pin === undefined) offenders.push(`${rel}: ${name}@${range} (no reason recorded)`);
+        else if (pin.until < today)
+          offenders.push(`${rel}: ${name}@${range} (expired ${pin.until})`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('lists in the app only packages the main process, service or core import', () => {
     const runtime = [
       ...sourcesUnder(path.join(APP_DIR, 'src', 'main')),
