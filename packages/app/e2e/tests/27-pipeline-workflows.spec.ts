@@ -236,7 +236,7 @@ test.describe('Advanced-editor workflows — real runs against a real destinatio
   // pass 2, after the archive has been opened — deterministic, and it costs no
   // disk. Sparse files are a POSIX/tmpfs property; NTFS would write the zeros.
   test('a pack workflow whose second run fails keeps the previous archive (#12)', async () => {
-    test.skip(process.platform === 'win32', 'needs a sparse 8 GiB file');
+    test.skip(process.platform === 'win32', 'makes the destination read-only with a POSIX mode');
     writeFileRel(dirs.sourceDir, 'a.txt', 'alpha');
     writeFileRel(dirs.sourceDir, 'b.txt', 'beta');
 
@@ -278,11 +278,16 @@ test.describe('Advanced-editor workflows — real runs against a real destinatio
     expect(fs.existsSync(archive)).toBe(true);
     const before = sha256(archive);
 
-    const big = path.join(dirs.sourceDir, 'riesig.bin');
-    fs.closeSync(fs.openSync(big, 'w'));
-    fs.truncateSync(big, 8 * 1024 ** 3 + 1);
-
-    const failed = await runBackupWorkflowInUi(page, id);
+    // The second run cannot write into the destination. (It used to fail on
+    // an 8 GiB + 1 member; TAR now writes such sizes in base-256, #107.)
+    writeFileRel(dirs.sourceDir, 'c.txt', 'gamma');
+    fs.chmodSync(dirs.destDir, 0o555);
+    let failed: Awaited<ReturnType<typeof runBackupWorkflowInUi>>;
+    try {
+      failed = await runBackupWorkflowInUi(page, id);
+    } finally {
+      fs.chmodSync(dirs.destDir, 0o755);
+    }
     expect(failed.status).toBe('error');
 
     // The archive of the first run is still there, byte for byte, and no
