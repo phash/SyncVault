@@ -167,14 +167,15 @@
     "retryDeleteOld": "Remove old entry",
     "discardConfirm": "Your input is not saved yet and will be lost. Leave this page anyway?",
     "mirrorConfirmTitle": "Mirroring deletes in the destination folder",
-    "mirrorConfirm": "Mirroring deletes everything in \"{{dest}}\" that the source does not have – including files that did not come from SyncVault. Check that nothing else is kept in this folder. You can bring deleted files back under \"Undo / Restore\".",
     "mirrorConfirmOk": "Save mirror",
     "convertFromBackupTitle": "Turn the backup into a job?",
     "convertFromBackupConfirm": "The backup is deleted, together with its history. The backup files in \"{{dest}}\" stay where they are, but are no longer cleaned up automatically. To keep the history, cancel and create a new job instead.",
     "convertFromBackupOk": "Convert",
     "saveNeedsService": "You can save as soon as the app is connected to the SyncVault service (see the notice above). Your input is kept until then.",
     "sources": "SOURCE",
-    "sourcesIntro": "These folders:"
+    "sourcesIntro": "These folders:",
+    "mirrorConfirm_one": "Mirroring deletes everything in \"{{dest}}\" that the source does not have – including files that did not come from SyncVault. Check that nothing else is kept in this folder. You can bring deleted files back under \"Undo / Restore\" for {{count}} day (possibly less if a maximum size is set).",
+    "mirrorConfirm_other": "Mirroring deletes everything in \"{{dest}}\" that the source does not have – including files that did not come from SyncVault. Check that nothing else is kept in this folder. You can bring deleted files back under \"Undo / Restore\" for {{count}} days (possibly less if a maximum size is set)."
   },
   "nav": {
     "dashboard": "Dashboard",

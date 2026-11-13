@@ -167,14 +167,15 @@
     "retryDeleteOld": "Rimuovi la vecchia voce",
     "discardConfirm": "I dati inseriti non sono ancora salvati e andranno persi. Lasciare comunque la pagina?",
     "mirrorConfirmTitle": "Il mirroring elimina nella cartella di destinazione",
-    "mirrorConfirm": "Il mirroring elimina in \"{{dest}}\" tutto ciò che non esiste nell'origine, anche i file che non provengono da SyncVault. Verifica che in questa cartella non ci sia altro. I file eliminati si possono recuperare in \"Annulla / Ripristina\".",
     "mirrorConfirmOk": "Salva mirroring",
     "convertFromBackupTitle": "Trasformare il backup in un job?",
     "convertFromBackupConfirm": "Il backup viene eliminato insieme alla sua cronologia. I file di backup in \"{{dest}}\" restano dove sono, ma non vengono più ripuliti automaticamente. Per conservare la cronologia, annulla e crea invece un nuovo job.",
     "convertFromBackupOk": "Trasforma",
     "saveNeedsService": "Potrai salvare non appena l’app sarà collegata al servizio SyncVault (vedi l’avviso in alto). Fino ad allora i dati inseriti restano.",
     "sources": "ORIGINE",
-    "sourcesIntro": "Queste cartelle:"
+    "sourcesIntro": "Queste cartelle:",
+    "mirrorConfirm_one": "Il mirroring elimina in \"{{dest}}\" tutto ciò che non esiste nell'origine, anche i file che non provengono da SyncVault. Verifica che in questa cartella non ci sia altro. I file eliminati si possono recuperare in \"Annulla / Ripristina\" per {{count}} giorno (forse meno se è impostata una dimensione massima).",
+    "mirrorConfirm_other": "Il mirroring elimina in \"{{dest}}\" tutto ciò che non esiste nell'origine, anche i file che non provengono da SyncVault. Verifica che in questa cartella non ci sia altro. I file eliminati si possono recuperare in \"Annulla / Ripristina\" per {{count}} giorni (forse meno se è impostata una dimensione massima)."
   },
   "nav": {
     "dashboard": "Dashboard",

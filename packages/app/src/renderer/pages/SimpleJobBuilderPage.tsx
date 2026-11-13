@@ -13,7 +13,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ConflictStrategy } from '@syncvault/core';
+import { ConflictStrategy, DEFAULT_UNDO_AGE_DAYS, parseUndoRetention } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import type { PathAccess } from '../hooks/useServiceApi.js';
@@ -70,7 +70,11 @@ interface SaveQuestion {
   kind: 'mirror' | 'fromBackup' | 'toBackup' | 'advanced';
   /** The destination folder, as typed. */
   dest: string;
+  /** #122: how many days a deleted file stays restorable (mirror only). */
+  days?: number;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const QUESTION_TEXT: Record<
   SaveQuestion['kind'],
@@ -741,7 +745,13 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           loaded.destination.trim() !== dest ||
           sourceList(loaded.sources) !== sourceList(form.sources))
       ) {
-        if (!(await ask({ kind: 'mirror', dest }))) return;
+        // #122: the promise to bring deleted files back names how long the
+        // restore copies are kept — the service's own reading of the setting.
+        const days = await api.fetchSettings().then(
+          (settings) => Math.round(parseUndoRetention((key) => settings[key]).ageMs / DAY_MS),
+          () => DEFAULT_UNDO_AGE_DAYS,
+        );
+        if (!(await ask({ kind: 'mirror', dest, days }))) return;
       }
       // Same entity kind as what we loaded → a straight update, never a
       // second create. Different kind (the mode/source-count change moved
@@ -1612,7 +1622,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         <ConfirmDialog
           variant="danger"
           title={t(QUESTION_TEXT[question.kind].title)}
-          message={t(QUESTION_TEXT[question.kind].message, { dest: question.dest })}
+          message={t(QUESTION_TEXT[question.kind].message, {
+            dest: question.dest,
+            count: question.days ?? DEFAULT_UNDO_AGE_DAYS,
+          })}
           confirmLabel={t(QUESTION_TEXT[question.kind].confirm)}
           cancelLabel={t('common.cancel')}
           onConfirm={() => answer(true)}

@@ -167,14 +167,15 @@
     "retryDeleteOld": "Supprimer l'ancienne entrée",
     "discardConfirm": "Vos saisies ne sont pas encore enregistrées et seront perdues. Quitter quand même la page ?",
     "mirrorConfirmTitle": "Le miroir supprime dans le dossier de destination",
-    "mirrorConfirm": "Le miroir supprime dans « {{dest}} » tout ce que la source n'a pas – y compris les fichiers qui ne viennent pas de SyncVault. Vérifiez que ce dossier ne contient rien d'autre. Les fichiers supprimés peuvent être récupérés sous « Annuler / Restaurer ».",
     "mirrorConfirmOk": "Enregistrer le miroir",
     "convertFromBackupTitle": "Transformer la sauvegarde en tâche ?",
     "convertFromBackupConfirm": "La sauvegarde est supprimée, avec son historique. Les fichiers de sauvegarde dans « {{dest}} » restent en place, mais ne sont plus nettoyés automatiquement. Pour garder l'historique, annulez et créez plutôt une nouvelle tâche.",
     "convertFromBackupOk": "Transformer",
     "saveNeedsService": "Vous pourrez enregistrer dès que l’application sera connectée au service SyncVault (voir l’avis ci-dessus). Vos saisies sont conservées jusque-là.",
     "sources": "SOURCE",
-    "sourcesIntro": "Ces dossiers :"
+    "sourcesIntro": "Ces dossiers :",
+    "mirrorConfirm_one": "Le miroir supprime dans « {{dest}} » tout ce que la source n'a pas – y compris les fichiers qui ne viennent pas de SyncVault. Vérifiez que ce dossier ne contient rien d'autre. Les fichiers supprimés peuvent être récupérés sous « Annuler / Restaurer » pendant {{count}} jour (parfois moins si une taille maximale est définie).",
+    "mirrorConfirm_other": "Le miroir supprime dans « {{dest}} » tout ce que la source n'a pas – y compris les fichiers qui ne viennent pas de SyncVault. Vérifiez que ce dossier ne contient rien d'autre. Les fichiers supprimés peuvent être récupérés sous « Annuler / Restaurer » pendant {{count}} jours (parfois moins si une taille maximale est définie)."
   },
   "nav": {
     "dashboard": "Tableau de bord",

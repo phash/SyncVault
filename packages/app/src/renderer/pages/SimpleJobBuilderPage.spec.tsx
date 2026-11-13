@@ -2027,6 +2027,24 @@ describe('A save that deletes something asks first', () => {
     expect(calls(fetchMock, 'POST', '/api/jobs')).toBe(1);
   });
 
+  // Review 2026-11-12 #122: the promise to bring deleted files back holds
+  // only as long as the restore copies are kept.
+  it.each([
+    [
+      'the stored maximum age',
+      { '/api/settings': { data: { undoAgeLimitDays: '14' } } },
+      '14 Tage',
+    ],
+    ['the default when nothing is stored', {}, '30 Tage'],
+  ])('the mirror question names %s', async (_label, stored, days) => {
+    vi.stubGlobal('fetch', saveFetch(stored));
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillNewJob(user, 'mirror');
+    await user.click(screen.getByTestId('simple-save'));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(days);
+  });
+
   it('cancelling the mirror question saves nothing and stays in the builder', async () => {
     const fetchMock = saveFetch();
     vi.stubGlobal('fetch', fetchMock);
