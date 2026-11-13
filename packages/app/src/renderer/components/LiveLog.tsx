@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { stepLogCodeKey } from './step-log-codes.js';
 import { formatTimeWithSeconds } from '../utils/format.js';
@@ -21,11 +21,24 @@ interface LiveLogProps {
 export function LiveLog({ logs, maxHeight = 200 }: LiveLogProps): React.JSX.Element {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
+  // Review 2026-11-12 #82: follow new lines only while the reader is at the
+  // bottom (the LogConsole pattern). Keyed on the newest line, not the
+  // length: once a step holds its 200-line cap every new line evicts an old
+  // one and the length no longer changes.
+  const stickToBottomRef = useRef(true);
+  const newest = logs[logs.length - 1];
+  const newestKey = newest === undefined ? null : (newest.id ?? newest.timestamp);
 
-  useEffect(() => {
+  const handleScroll = useCallback(() => {
     const el = containerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [logs.length]);
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, [newestKey, logs.length]);
 
   if (logs.length === 0) {
     return (
@@ -40,8 +53,11 @@ export function LiveLog({ logs, maxHeight = 200 }: LiveLogProps): React.JSX.Elem
       ref={containerRef}
       className="sv-live-log"
       style={{ maxHeight }}
+      onScroll={handleScroll}
       role="log"
-      aria-live="polite"
+      // Review 2026-11-12 #83: not a live region — every copied file would be
+      // queued for speech. WorkflowLiveStatus announces progress, throttled.
+      aria-live="off"
       aria-label={t('liveLog.title')}
     >
       {logs.map((entry, i) => {

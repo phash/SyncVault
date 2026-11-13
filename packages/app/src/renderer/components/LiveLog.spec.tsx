@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { LiveLog } from './LiveLog.js';
 import { STEP_LOG_CODE_KEYS } from './step-log-codes.js';
 // Aliased: `it` would shadow vitest's own `it`.
@@ -43,12 +43,16 @@ describe('LiveLog', () => {
     expect(container.querySelector('.sv-live-log__entry--warn')).toBeInTheDocument();
   });
 
-  it('has role="log" and aria-live for accessibility', () => {
+  // Review 2026-11-12 #83: every copied-file line was queued for speech.
+  // The card's spoken progress comes from WorkflowLiveStatus (throttled); the
+  // log stays a navigable region that does not announce each line.
+  it('has role="log" but does not announce every line', () => {
     const logs = [{ timestamp: 1709300000000, message: 'test', level: 'info' as const }];
     render(<LiveLog logs={logs} />);
     const logEl = screen.getByRole('log');
     expect(logEl).toBeInTheDocument();
-    expect(logEl).toHaveAttribute('aria-live', 'polite');
+    expect(logEl).toHaveAttribute('aria-live', 'off');
+    expect(logEl).toHaveAttribute('aria-label', 'liveLog.title');
   });
 
   // ── D18: a coded failure gets a translated explanation ───────────────────
@@ -197,5 +201,54 @@ describe('LiveLog', () => {
     rerender(<LiveLog logs={next} />);
     const first = container.querySelectorAll('.sv-live-log__entry')[0];
     expect(first).toBe(second);
+  });
+});
+
+// Review 2026-11-12 #82: the log follows new lines while the reader is at the
+// bottom — also once a step holds its 200-line cap and the length stays the
+// same — and leaves a reader who scrolled up where they are.
+describe('LiveLog — follows the newest line', () => {
+  function entries(from: number, to: number) {
+    return Array.from({ length: to - from + 1 }, (_u, i) => ({
+      id: from + i,
+      timestamp: 1709300000000 + from + i,
+      message: `line ${from + i}`,
+      level: 'info' as const,
+    }));
+  }
+
+  function stubSize(el: HTMLElement) {
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 5000 });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, value: 160 });
+  }
+
+  it('scrolls to the newest line when the cap keeps the length unchanged', () => {
+    const { rerender } = render(<LiveLog logs={entries(0, 199)} />);
+    const el = screen.getByRole('log');
+    stubSize(el);
+    el.scrollTop = 4840; // at the bottom
+    fireEvent.scroll(el);
+    rerender(<LiveLog logs={entries(1, 200)} />);
+    expect(el.scrollTop).toBe(5000);
+  });
+
+  it('leaves a reader who scrolled up where they are', () => {
+    const { rerender } = render(<LiveLog logs={entries(0, 9)} />);
+    const el = screen.getByRole('log');
+    stubSize(el);
+    el.scrollTop = 0;
+    fireEvent.scroll(el);
+    rerender(<LiveLog logs={entries(0, 10)} />);
+    expect(el.scrollTop).toBe(0);
+  });
+
+  it('follows a new line while at the bottom', () => {
+    const { rerender } = render(<LiveLog logs={entries(0, 9)} />);
+    const el = screen.getByRole('log');
+    stubSize(el);
+    el.scrollTop = 4840;
+    fireEvent.scroll(el);
+    rerender(<LiveLog logs={entries(0, 10)} />);
+    expect(el.scrollTop).toBe(5000);
   });
 });
