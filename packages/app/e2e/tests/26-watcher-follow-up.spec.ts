@@ -75,9 +75,11 @@ test.describe('Real sync — a file saved during a run reaches the destination',
         'the change must land while the first run is still running',
       ).toEqual(['running']);
 
-      // No manual start: the follow-up brings the new content.
+      // No manual start: the follow-up brings the new content. An overwrite
+      // moves the old file into the undo trash before the new one is renamed
+      // into place, so the name is briefly absent: read that as "not yet".
       await expect
-        .poll(() => readRel(dirs.destDir, FIRST), { timeout: 90_000, intervals: [250] })
+        .poll(() => safeRead(dirs.destDir, FIRST), { timeout: 90_000, intervals: [250] })
         .toBe('version 2 - saved during the run');
 
       const runs = await waitForTerminalRuns(page, jobId, { minRuns: 2, timeoutMs: 60_000 });
@@ -92,3 +94,12 @@ test.describe('Real sync — a file saved during a run reaches the destination',
     }
   });
 });
+
+/** `readRel`, but `null` when the file vanished between the check and the read. */
+function safeRead(baseDir: string, relPath: string): string | null {
+  try {
+    return readRel(baseDir, relPath);
+  } catch {
+    return null;
+  }
+}
