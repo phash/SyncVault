@@ -22,6 +22,7 @@ import {
   workflowToSimpleForm,
   applyTemplate,
   previewBackupPath,
+  keepSpanHint,
   SIMPLE_TEMPLATES,
   type SimpleJobForm,
 } from './simple-job-mapping.js';
@@ -1217,5 +1218,24 @@ describe('edit round trip — the builder never changes what it cannot show', ()
       stepOf(w, 'filter').config['exclude'] = '*.iso, *.tmp';
       expect(workflowToEditableForm(w)?.form.exclude).toEqual(['*.iso', '*.tmp']);
     });
+  });
+});
+
+// Review 2026-11-12 (2) #159: how far back the kept Sicherungen reach.
+describe('keepSpanHint', () => {
+  it('counts days for a daily schedule', () => {
+    expect(keepSpanHint('0 3 * * *', 7)).toEqual({ key: 'simpleJob.previewKeepDays', count: 7 });
+  });
+
+  it('counts weeks for a schedule on one weekday', () => {
+    expect(keepSpanHint('0 3 * * 1', 4)).toEqual({ key: 'simpleJob.previewKeepWeeks', count: 4 });
+  });
+
+  it.each(['*/15 * * * *', '0 3 * * 1-5', '0 3 1 * *', ''])('says nothing for %s', (cron) => {
+    expect(keepSpanHint(cron, 3)).toBeNull();
+  });
+
+  it('says nothing when everything is kept', () => {
+    expect(keepSpanHint('0 3 * * *', 0)).toBeNull();
   });
 });

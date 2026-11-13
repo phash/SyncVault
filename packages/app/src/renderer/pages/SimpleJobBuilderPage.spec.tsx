@@ -1927,3 +1927,37 @@ describe('Form errors and field names', () => {
     expect(screen.getByRole('group', { name: i18n.t('simpleJob.trigger') })).toBeInTheDocument();
   });
 });
+
+// Review 2026-11-12 (2) #159: "keep 0" silently meant "keep everything".
+describe('How long the Sicherungen are kept', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.stubGlobal('fetch', fetchRouter({}));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function backupForm(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await gotoForm(user, 'backup');
+    await user.type(screen.getByTestId('simple-destination'), 'E:\\Sicherung');
+  }
+
+  it('says that everything is kept and the folder grows when 0 is set', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await backupForm(user);
+    fireEvent.change(screen.getByTestId('simple-keep-count'), { target: { value: '0' } });
+    expect(screen.getByTestId('backup-preview')).toHaveTextContent(
+      i18n.t('simpleJob.previewKeepAll'),
+    );
+  });
+
+  it('puts the kept count into days for a daily schedule', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await backupForm(user);
+    fireEvent.change(screen.getByTestId('simple-keep-count'), { target: { value: '7' } });
+    expect(screen.getByTestId('backup-preview')).toHaveTextContent(/7 Tage/);
+  });
+});

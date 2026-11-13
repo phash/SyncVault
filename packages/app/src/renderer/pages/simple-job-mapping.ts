@@ -239,6 +239,27 @@ export function previewBackupPath(f: SimpleJobForm, at: Date): string {
 }
 
 /**
+ * How far back `keepCount` Sicherungen reach, for a schedule that runs once
+ * a day or once a week (review 2026-11-12 (2) #159): "3 behalten" of a
+ * nightly run is three days of history, not more. Null for any other
+ * schedule, and for 0 (everything is kept).
+ */
+export function keepSpanHint(
+  cron: string,
+  keepCount: number,
+): { key: 'simpleJob.previewKeepDays' | 'simpleJob.previewKeepWeeks'; count: number } | null {
+  if (!Number.isInteger(keepCount) || keepCount < 1) return null;
+  const c = cron.trim();
+  if (/^\d{1,2}\s+\d{1,2}\s+\*\s+\*\s+\*$/.test(c)) {
+    return { key: 'simpleJob.previewKeepDays', count: keepCount };
+  }
+  if (/^\d{1,2}\s+\d{1,2}\s+\*\s+\*\s+[0-6]$/.test(c)) {
+    return { key: 'simpleJob.previewKeepWeeks', count: keepCount };
+  }
+  return null;
+}
+
+/**
  * Form → REST payload. `preserved` comes from the entity being edited; a new
  * job has none and gets the defaults (empty description, enabled).
  */

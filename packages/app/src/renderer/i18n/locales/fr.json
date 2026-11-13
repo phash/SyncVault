@@ -63,6 +63,11 @@
     "keepCountHint": "0 signifie : conserver toutes les sauvegardes",
     "previewNext": "Prochaine sauvegarde : {{path}}",
     "previewKeep": "puis {{count}} seront conservées",
+    "previewKeepAll": "toutes les sauvegardes sont conservées – le dossier de destination grossit à chaque exécution",
+    "previewKeepDays_one": "avec une exécution quotidienne, environ le dernier jour",
+    "previewKeepDays_other": "avec une exécution quotidienne, environ les {{count}} derniers jours",
+    "previewKeepWeeks_one": "avec une exécution hebdomadaire, environ la dernière semaine",
+    "previewKeepWeeks_other": "avec une exécution hebdomadaire, environ les {{count}} dernières semaines",
     "previewChooseDestination": "L'aperçu apparaîtra dès qu'un dossier de destination sera choisi.",
     "tpl": {
       "copyChange": "Copier à la modification",

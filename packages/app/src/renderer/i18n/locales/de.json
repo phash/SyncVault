@@ -63,6 +63,11 @@
     "keepCountHint": "0 bedeutet: alle Sicherungen aufheben",
     "previewNext": "Nächste Sicherung: {{path}}",
     "previewKeep": "danach werden {{count}} behalten",
+    "previewKeepAll": "alle Sicherungen werden behalten – der Zielordner wächst mit jedem Lauf",
+    "previewKeepDays_one": "bei täglichem Lauf etwa der letzte Tag",
+    "previewKeepDays_other": "bei täglichem Lauf etwa die letzten {{count}} Tage",
+    "previewKeepWeeks_one": "bei wöchentlichem Lauf etwa die letzte Woche",
+    "previewKeepWeeks_other": "bei wöchentlichem Lauf etwa die letzten {{count}} Wochen",
     "previewChooseDestination": "Die Vorschau erscheint, sobald ein Zielordner gewählt ist.",
     "tpl": {
       "copyChange": "Kopieren bei Änderung",

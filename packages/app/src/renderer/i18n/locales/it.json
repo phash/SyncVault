@@ -63,6 +63,11 @@
     "keepCountHint": "0 significa: conserva tutti i backup",
     "previewNext": "Prossimo backup: {{path}}",
     "previewKeep": "poi ne verranno conservati {{count}}",
+    "previewKeepAll": "tutti i backup vengono conservati – la cartella di destinazione cresce a ogni esecuzione",
+    "previewKeepDays_one": "con esecuzione giornaliera, circa l'ultimo giorno",
+    "previewKeepDays_other": "con esecuzione giornaliera, circa gli ultimi {{count}} giorni",
+    "previewKeepWeeks_one": "con esecuzione settimanale, circa l'ultima settimana",
+    "previewKeepWeeks_other": "con esecuzione settimanale, circa le ultime {{count}} settimane",
     "previewChooseDestination": "L'anteprima comparirà non appena scegli una cartella di destinazione.",
     "tpl": {
       "copyChange": "Copia alla modifica",

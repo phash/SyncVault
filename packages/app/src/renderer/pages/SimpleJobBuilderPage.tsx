@@ -31,6 +31,7 @@ import {
   buildJobPayload,
   hasMultiSourceSync,
   jobToEditableForm,
+  keepSpanHint,
   MULTI_SOURCE_BACKUP_ONLY,
   previewBackupPath,
   validateSimpleForm,
@@ -685,6 +686,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const isBackup = form.mode === 'backup';
   const multiSourceSync = hasMultiSourceSync(form);
   const currentFormatValue = formatSelectValue(form);
+  const keepSpan = form.when === 'schedule' ? keepSpanHint(form.cron, form.keepCount) : null;
   // See formatSelectValue's doc comment: true only for a packed format none
   // of the four current choices can represent.
   const isLegacyFormat = form.packed && !KNOWN_FORMAT_VALUES.has(currentFormatValue);
@@ -1131,8 +1133,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                 {form.destination.trim() ? (
                   <>
                     {t('simpleJob.previewNext', { path: previewBackupPath(form, new Date()) })}
-                    {form.keepCount > 0 &&
-                      ` · ${t('simpleJob.previewKeep', { count: form.keepCount })}`}
+                    {/* (2) #159: 0 is said in words, and a kept count in
+                        days or weeks where the schedule allows it. */}
+                    {form.keepCount > 0
+                      ? ` · ${t('simpleJob.previewKeep', { count: form.keepCount })}`
+                      : ` · ${t('simpleJob.previewKeepAll')}`}
+                    {keepSpan && ` (${t(keepSpan.key, { count: keepSpan.count })})`}
                   </>
                 ) : (
                   t('simpleJob.previewChooseDestination')

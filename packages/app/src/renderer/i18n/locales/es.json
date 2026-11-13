@@ -63,6 +63,11 @@
     "keepCountHint": "0 significa: conservar todas las copias de seguridad",
     "previewNext": "Próxima copia de seguridad: {{path}}",
     "previewKeep": "después se conservarán {{count}}",
+    "previewKeepAll": "se conservan todas las copias: la carpeta de destino crece con cada ejecución",
+    "previewKeepDays_one": "con ejecución diaria, aproximadamente el último día",
+    "previewKeepDays_other": "con ejecución diaria, aproximadamente los últimos {{count}} días",
+    "previewKeepWeeks_one": "con ejecución semanal, aproximadamente la última semana",
+    "previewKeepWeeks_other": "con ejecución semanal, aproximadamente las últimas {{count}} semanas",
     "previewChooseDestination": "La vista previa aparecerá en cuanto elijas una carpeta de destino.",
     "tpl": {
       "copyChange": "Copiar al cambiar",

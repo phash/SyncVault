@@ -63,6 +63,11 @@
     "keepCountHint": "0 means: keep every backup",
     "previewNext": "Next backup: {{path}}",
     "previewKeep": "then {{count}} will be kept",
+    "previewKeepAll": "every backup is kept – the destination folder grows with each run",
+    "previewKeepDays_one": "with a daily run, about the last day",
+    "previewKeepDays_other": "with a daily run, about the last {{count}} days",
+    "previewKeepWeeks_one": "with a weekly run, about the last week",
+    "previewKeepWeeks_other": "with a weekly run, about the last {{count}} weeks",
     "previewChooseDestination": "The preview appears once a destination folder is chosen.",
     "tpl": {
       "copyChange": "Copy on change",
