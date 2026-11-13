@@ -490,7 +490,7 @@
     "loading": "Chargement des paramètres…",
     "pipelineSection": "Pipeline",
     "showAdvancedTriggers": "Afficher les déclencheurs avancés",
-    "showAdvancedTriggersDesc": "Affiche des types de déclencheurs supplémentaires comme l’ajout de fichier, la connexion d’un lecteur ou le démarrage du système.",
+    "showAdvancedTriggersDesc": "Affiche des types de déclencheurs supplémentaires : ajout de fichier, suppression de fichier et démarrage du système.",
     "showAdvancedActions": "Afficher les actions avancées",
     "showAdvancedActionsDesc": "Affiche des actions de pipeline supplémentaires comme attendre, comparer, suppression conditionnelle.",
     "backup": {
@@ -1113,7 +1113,10 @@
       "settings": "Paramètres",
       "photoSync": "Synchronisation photo",
       "aiAssistant": "Assistant IA de tâches",
-      "keyboard": "Raccourcis clavier"
+      "keyboard": "Raccourcis clavier",
+      "undo": "Annuler / Restaurer",
+      "updates": "Mises à jour",
+      "service": "Service Windows"
     },
     "body": {
       "intro": {
@@ -1167,12 +1170,13 @@
         "general": "Général — langue et apparence (clair, sombre ou selon le système).",
         "service": "Service — état, redémarrage et démarrage avec Windows.",
         "notifications": "Notifications — e-mail à la fin ou en cas d’échec (SMTP), avec e-mail de test.",
-        "paths": "Dossiers et accès — les dossiers que SyncVault peut utiliser.",
+        "paths": "Dossiers et accès — les dossiers que SyncVault peut utiliser et le dossier de travail où les archives sont construites.",
         "ai": "Assistant IA — fournisseur et modèle.",
         "backup": "Sauvegarde — sauvegarder et restaurer la configuration.",
         "about": "À propos — version et licence.",
         "alt": "Paramètres avec la section Général",
-        "caption": "Paramètres"
+        "caption": "Paramètres",
+        "pipeline": "Pipeline — options de l'éditeur de pipeline, p. ex. déclencheurs supplémentaires."
       },
       "photoSync": {
         "p1": "La synchronisation photo lit la date de prise de vue (EXIF) et range les photos dans des dossiers par date, p. ex. selon le modèle {{pattern}}.",
@@ -1197,6 +1201,18 @@
         "delete": "Supprimer le nœud sélectionné (éditeur avancé)",
         "or": "ou",
         "deleteKey": "Suppr"
+      },
+      "undo": {
+        "p1": "Avant qu'une tâche supprime ou écrase un fichier dans la destination, SyncVault met l'ancienne version de côté. Sous « Annuler / Restaurer » (Ctrl+5), vous récupérez un ou plusieurs fichiers.",
+        "p2": "La durée et le volume de conservation se règlent sur la même page. Les versions plus anciennes sont ensuite supprimées automatiquement."
+      },
+      "updates": {
+        "p1": "Sous « Mises à jour » (Ctrl+7), SyncVault recherche une nouvelle version. Rien n'est téléchargé avant un clic sur « Télécharger », et sous Windows seul un installateur portant une signature SyncVault valide est installé."
+      },
+      "service": {
+        "p1": "En tant que service Windows, SyncVault sauvegarde même sans session ouverte. L'application ne pilote le service qu'après qu'un administrateur a appairé cet ordinateur une fois – ce qui donne la main sur toutes les tâches du service, pas seulement les vôtres.",
+        "p2": "En mode service, chaque dossier d'une tâche doit être autorisé (Paramètres › Dossiers et accès). Les lecteurs réseau connectés uniquement dans votre session (p. ex. M:) ne sont pas visibles pour le service – un administrateur doit les configurer pour le service.",
+        "p3": "« Renforcer le service » fait passer le service du compte système à un compte restreint qui lui est propre. Il n'accède ensuite plus qu'aux dossiers que vous avez autorisés."
       }
     },
     "openInBrowserFailed": "Impossible d'ouvrir le navigateur. Le manuel à jour se trouve sur {{url}}."

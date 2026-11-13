@@ -303,3 +303,14 @@ describe('i18n locale parity', () => {
     );
   });
 });
+
+// Review 2026-11-12 #182: the "drive connected" trigger was removed from the
+// UI; the advanced-trigger toggle must not promise it any more.
+describe('advanced trigger description', () => {
+  it.each(Object.entries(locales))('%s names no drive-connected trigger', (_lang, tree) => {
+    const text = getLeaf(tree, 'settings.showAdvancedTriggersDesc') ?? '';
+    expect(text).not.toMatch(
+      /Laufwerk verbunden|drive connected|unità collegata|connexion d.un lecteur|unidad conectada/i,
+    );
+  });
+});

@@ -114,6 +114,27 @@ describe('HelpPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Browser/);
   });
 
+  // Review 2026-11-12 #182: Wiederherstellen, Updates and the Windows
+  // service had no help, and the settings list left out the Pipeline tab.
+  it('has a section for Undo, Updates and the Windows service, each in the TOC', () => {
+    renderHelp();
+    const nav = screen.getByRole('navigation', { name: /inhaltsverzeichnis/i });
+    for (const id of ['undo', 'updates', 'service']) {
+      expect(nav.querySelector(`a[href="#${id}"]`)).not.toBeNull();
+      expect(document.getElementById(id)?.querySelector('h3')).not.toBeNull();
+    }
+    expect(document.getElementById('service')).toHaveTextContent(/härten/);
+    expect(document.getElementById('service')).toHaveTextContent(/freigegeben/);
+  });
+
+  it('lists every settings tab, Pipeline and the work folder included', () => {
+    renderHelp();
+    const items = document.querySelectorAll('#settings li');
+    expect(items).toHaveLength(8);
+    expect(document.getElementById('settings')).toHaveTextContent(/Pipeline/);
+    expect(document.getElementById('settings')).toHaveTextContent(/Arbeitsordner/);
+  });
+
   it('renders TOC nav with aria-label', () => {
     renderHelp();
     // Default locale is German → "Inhaltsverzeichnis"

@@ -490,7 +490,7 @@
     "loading": "Loading settings…",
     "pipelineSection": "Pipeline",
     "showAdvancedTriggers": "Show advanced triggers",
-    "showAdvancedTriggersDesc": "Shows additional trigger types like file added, drive connected, system start.",
+    "showAdvancedTriggersDesc": "Shows additional trigger types: file added, file deleted and system start.",
     "showAdvancedActions": "Show advanced actions",
     "showAdvancedActionsDesc": "Shows additional pipeline actions like wait, compare, conditional delete.",
     "backup": {
@@ -1113,7 +1113,10 @@
       "settings": "Settings",
       "photoSync": "Photo Sync",
       "aiAssistant": "AI Job Assistant",
-      "keyboard": "Keyboard Shortcuts"
+      "keyboard": "Keyboard Shortcuts",
+      "undo": "Undo / Restore",
+      "updates": "Updates",
+      "service": "Windows service"
     },
     "body": {
       "intro": {
@@ -1167,12 +1170,13 @@
         "general": "General — language and appearance (light, dark or follow the system).",
         "service": "Service — status, restart and start with Windows.",
         "notifications": "Notifications — e-mail on completion or failure (SMTP), with a test e-mail.",
-        "paths": "Folders & access — which folders SyncVault may use.",
+        "paths": "Folders & access — which folders SyncVault may use, and the work folder (Arbeitsordner) where archives are built.",
         "ai": "AI assistant — provider and model.",
         "backup": "Backup — back up and restore the configuration.",
         "about": "About — version and license.",
         "alt": "Settings showing the General section",
-        "caption": "Settings"
+        "caption": "Settings",
+        "pipeline": "Pipeline — options for the pipeline editor, e.g. additional triggers."
       },
       "photoSync": {
         "p1": "Photo sync reads the capture date (EXIF) of your photos and sorts them into date folders, e.g. using the pattern {{pattern}}.",
@@ -1197,6 +1201,18 @@
         "delete": "Delete the selected node (advanced editor)",
         "or": "or",
         "deleteKey": "Del"
+      },
+      "undo": {
+        "p1": "Before a job deletes or overwrites a file in the destination, SyncVault puts the old version aside. Under “Undo / Restore” (Ctrl+5) you bring back single files or several at once.",
+        "p2": "How long and how much is kept is set on the same page. Older versions are removed automatically after that."
+      },
+      "updates": {
+        "p1": "Under “Updates” (Ctrl+7) SyncVault checks for a new version. Nothing is downloaded until you click “Download”, and on Windows only an installer with a valid SyncVault signature is installed."
+      },
+      "service": {
+        "p1": "As a Windows service, SyncVault backs up even when nobody is signed in. The app controls the service only after an administrator has paired this computer once – this hands over control of all of the service's jobs, not just your own.",
+        "p2": "In service mode every folder of a job must be allowed (Settings › Folders & access). Network drives connected only in your sign-in (e.g. M:) are not visible to the service – an administrator has to set them up for the service.",
+        "p3": "“Harden the service” moves the service from the system account to its own restricted account. After that it reaches only the folders you allowed."
       }
     },
     "openInBrowserFailed": "The browser could not be opened. The current manual is at {{url}}."

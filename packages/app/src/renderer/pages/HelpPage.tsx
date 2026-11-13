@@ -67,7 +67,10 @@ export function HelpPage(): React.JSX.Element {
     { id: 'create-job', label: t('help.sections.createJob') },
     { id: 'pipeline', label: t('help.sections.pipeline') },
     { id: 'logs', label: t('help.sections.logs') },
+    { id: 'undo', label: t('help.sections.undo') },
     { id: 'settings', label: t('help.sections.settings') },
+    { id: 'service', label: t('help.sections.service') },
+    { id: 'updates', label: t('help.sections.updates') },
     { id: 'photo-sync', label: t('help.sections.photoSync') },
     { id: 'ai-assistant', label: t('help.sections.aiAssistant') },
     { id: 'keyboard', label: t('help.sections.keyboard') },
@@ -190,6 +193,13 @@ export function HelpPage(): React.JSX.Element {
             />
           </section>
 
+          {/* Review 2026-11-12 #182: Undo, the Windows service and Updates. */}
+          <section id="undo">
+            <h3>{t('help.sections.undo')}</h3>
+            <p>{t('help.body.undo.p1')}</p>
+            <p>{t('help.body.undo.p2')}</p>
+          </section>
+
           <section id="settings">
             <h3>{t('help.sections.settings')}</h3>
             <p>{t('help.body.settings.intro')}</p>
@@ -199,6 +209,7 @@ export function HelpPage(): React.JSX.Element {
               <li>{t('help.body.settings.notifications')}</li>
               <li>{t('help.body.settings.paths')}</li>
               <li>{t('help.body.settings.ai')}</li>
+              <li>{t('help.body.settings.pipeline')}</li>
               <li>{t('help.body.settings.backup')}</li>
               <li>{t('help.body.settings.about')}</li>
             </ul>
@@ -207,6 +218,18 @@ export function HelpPage(): React.JSX.Element {
               alt={t('help.body.settings.alt')}
               caption={t('help.body.settings.caption')}
             />
+          </section>
+
+          <section id="service">
+            <h3>{t('help.sections.service')}</h3>
+            <p>{t('help.body.service.p1')}</p>
+            <p>{t('help.body.service.p2')}</p>
+            <p>{t('help.body.service.p3')}</p>
+          </section>
+
+          <section id="updates">
+            <h3>{t('help.sections.updates')}</h3>
+            <p>{t('help.body.updates.p1')}</p>
           </section>
 
           <section id="photo-sync">

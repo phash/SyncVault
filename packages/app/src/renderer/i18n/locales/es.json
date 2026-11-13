@@ -490,7 +490,7 @@
     "loading": "Cargando configuración…",
     "pipelineSection": "Canalización",
     "showAdvancedTriggers": "Mostrar disparadores avanzados",
-    "showAdvancedTriggersDesc": "Muestra tipos de disparadores adicionales como archivo añadido, unidad conectada o inicio del sistema.",
+    "showAdvancedTriggersDesc": "Muestra tipos de disparadores adicionales: archivo añadido, archivo eliminado e inicio del sistema.",
     "showAdvancedActions": "Mostrar acciones avanzadas",
     "showAdvancedActionsDesc": "Muestra acciones de canalización adicionales como esperar, comparar o eliminación condicional.",
     "backup": {
@@ -1113,7 +1113,10 @@
       "settings": "Configuración",
       "photoSync": "Sincronización de fotos",
       "aiAssistant": "Asistente de trabajos con IA",
-      "keyboard": "Atajos de teclado"
+      "keyboard": "Atajos de teclado",
+      "undo": "Deshacer / Restaurar",
+      "updates": "Actualizaciones",
+      "service": "Servicio de Windows"
     },
     "body": {
       "intro": {
@@ -1167,12 +1170,13 @@
         "general": "General — idioma y apariencia (claro, oscuro o según el sistema).",
         "service": "Servicio — estado, reinicio e inicio con Windows.",
         "notifications": "Notificaciones — correo al terminar o al fallar (SMTP), con correo de prueba.",
-        "paths": "Carpetas y acceso — qué carpetas puede usar SyncVault.",
+        "paths": "Carpetas y acceso — qué carpetas puede usar SyncVault y la carpeta de trabajo donde se crean los archivos comprimidos.",
         "ai": "Asistente de IA — proveedor y modelo.",
         "backup": "Copia de seguridad — guardar y restaurar la configuración.",
         "about": "Acerca de — versión y licencia.",
         "alt": "Configuración con la sección General",
-        "caption": "Configuración"
+        "caption": "Configuración",
+        "pipeline": "Canalización — opciones del editor de canalizaciones, p. ej. disparadores adicionales."
       },
       "photoSync": {
         "p1": "La sincronización de fotos lee la fecha de captura (EXIF) y ordena las fotos en carpetas por fecha, p. ej. con el patrón {{pattern}}.",
@@ -1197,6 +1201,18 @@
         "delete": "Eliminar el nodo seleccionado (editor avanzado)",
         "or": "o",
         "deleteKey": "Supr"
+      },
+      "undo": {
+        "p1": "Antes de que una tarea borre o sobrescriba un archivo en el destino, SyncVault guarda aparte la versión anterior. En «Deshacer / Restaurar» (Ctrl+5) recupera archivos sueltos o varios a la vez.",
+        "p2": "Cuánto tiempo y cuánto se conserva se ajusta en la misma página. Las versiones más antiguas se eliminan después automáticamente."
+      },
+      "updates": {
+        "p1": "En «Actualizaciones» (Ctrl+7) SyncVault busca una versión nueva. No se descarga nada hasta que pulse «Descargar», y en Windows solo se instala un instalador con una firma válida de SyncVault."
+      },
+      "service": {
+        "p1": "Como servicio de Windows, SyncVault hace copias aunque nadie haya iniciado sesión. La aplicación controla el servicio solo después de que un administrador haya emparejado este equipo una vez; así se controlan todas las tareas del servicio, no solo las propias.",
+        "p2": "En modo servicio, cada carpeta de una tarea debe estar permitida (Ajustes › Carpetas y acceso). Las unidades de red conectadas solo en su sesión (p. ej. M:) no son visibles para el servicio; un administrador debe configurarlas para el servicio.",
+        "p3": "«Reforzar el servicio» cambia el servicio de la cuenta del sistema a una cuenta propia y restringida. Después solo accede a las carpetas que usted haya permitido."
       }
     },
     "openInBrowserFailed": "No se pudo abrir el navegador. El manual actual está en {{url}}."

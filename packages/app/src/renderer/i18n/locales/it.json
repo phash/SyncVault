@@ -490,7 +490,7 @@
     "loading": "Caricamento impostazioni…",
     "pipelineSection": "Pipeline",
     "showAdvancedTriggers": "Mostra trigger avanzati",
-    "showAdvancedTriggersDesc": "Mostra tipi di trigger aggiuntivi come file aggiunto, unità collegata, avvio del sistema.",
+    "showAdvancedTriggersDesc": "Mostra tipi di trigger aggiuntivi: file aggiunto, file eliminato e avvio del sistema.",
     "showAdvancedActions": "Mostra azioni avanzate",
     "showAdvancedActionsDesc": "Mostra azioni di pipeline aggiuntive come attesa, confronto, eliminazione condizionale.",
     "backup": {
@@ -1113,7 +1113,10 @@
       "settings": "Impostazioni",
       "photoSync": "Sincronizzazione foto",
       "aiAssistant": "Assistente job AI",
-      "keyboard": "Scorciatoie da tastiera"
+      "keyboard": "Scorciatoie da tastiera",
+      "undo": "Annulla / Ripristina",
+      "updates": "Aggiornamenti",
+      "service": "Servizio Windows"
     },
     "body": {
       "intro": {
@@ -1167,12 +1170,13 @@
         "general": "Generale — lingua e aspetto (chiaro, scuro o come il sistema).",
         "service": "Servizio — stato, riavvio e avvio con Windows.",
         "notifications": "Notifiche — e-mail al termine o in caso di errore (SMTP), con e-mail di prova.",
-        "paths": "Cartelle e accesso — quali cartelle SyncVault può usare.",
+        "paths": "Cartelle e accessi — quali cartelle SyncVault può usare e la cartella di lavoro in cui vengono creati gli archivi.",
         "ai": "Assistente IA — fornitore e modello.",
         "backup": "Backup — salvare e ripristinare la configurazione.",
         "about": "Info — versione e licenza.",
         "alt": "Impostazioni con la sezione Generale",
-        "caption": "Impostazioni"
+        "caption": "Impostazioni",
+        "pipeline": "Pipeline — opzioni per l'editor della pipeline, es. trigger aggiuntivi."
       },
       "photoSync": {
         "p1": "Sincronizzazione foto legge la data di scatto (EXIF) delle foto e le ordina in cartelle per data, ad es. con lo schema {{pattern}}.",
@@ -1197,6 +1201,18 @@
         "delete": "Eliminare il nodo selezionato (editor avanzato)",
         "or": "oppure",
         "deleteKey": "Canc"
+      },
+      "undo": {
+        "p1": "Prima che un lavoro elimini o sovrascriva un file nella destinazione, SyncVault mette da parte la versione precedente. In “Annulla / Ripristina” (Ctrl+5) si recuperano singoli file o più file insieme.",
+        "p2": "Per quanto tempo e quanto viene conservato si imposta nella stessa pagina. Le versioni più vecchie vengono poi rimosse automaticamente."
+      },
+      "updates": {
+        "p1": "In “Aggiornamenti” (Ctrl+7) SyncVault cerca una nuova versione. Il download parte solo facendo clic su “Scarica” e su Windows viene installato solo un programma di installazione con firma SyncVault valida."
+      },
+      "service": {
+        "p1": "Come servizio Windows, SyncVault esegue i backup anche quando nessuno ha effettuato l'accesso. L'app controlla il servizio solo dopo che un amministratore ha associato questo computer una volta: così si controllano tutti i lavori del servizio, non solo i propri.",
+        "p2": "In modalità servizio ogni cartella di un lavoro deve essere consentita (Impostazioni › Cartelle e accessi). Le unità di rete collegate solo nella propria sessione (es. M:) non sono visibili al servizio: un amministratore deve configurarle per il servizio.",
+        "p3": "“Proteggi il servizio” sposta il servizio dall'account di sistema a un proprio account limitato. Da quel momento raggiunge solo le cartelle consentite."
       }
     },
     "openInBrowserFailed": "Impossibile aprire il browser. Il manuale aggiornato si trova su {{url}}."

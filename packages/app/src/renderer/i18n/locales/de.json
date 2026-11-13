@@ -490,7 +490,7 @@
     "loading": "Lade Einstellungen…",
     "pipelineSection": "Pipeline",
     "showAdvancedTriggers": "Erweiterte Trigger anzeigen",
-    "showAdvancedTriggersDesc": "Zeigt zusätzliche Trigger-Typen wie Datei hinzugefügt, Laufwerk verbunden, Systemstart.",
+    "showAdvancedTriggersDesc": "Zeigt zusätzliche Trigger-Typen: Datei hinzugefügt, Datei gelöscht und Systemstart.",
     "showAdvancedActions": "Erweiterte Aktionen anzeigen",
     "showAdvancedActionsDesc": "Zeigt zusätzliche Pipeline-Aktionen wie Warten, Vergleichen, Bedingte Löschung.",
     "backup": {
@@ -1113,7 +1113,10 @@
       "settings": "Einstellungen",
       "photoSync": "Foto-Synchronisierung",
       "aiAssistant": "KI-Job-Assistent",
-      "keyboard": "Tastaturkürzel"
+      "keyboard": "Tastaturkürzel",
+      "undo": "Wiederherstellen",
+      "updates": "Updates",
+      "service": "Windows-Dienst"
     },
     "body": {
       "intro": {
@@ -1167,12 +1170,13 @@
         "general": "Allgemein — Sprache und Erscheinungsbild (hell, dunkel oder wie das System).",
         "service": "Dienst — Status, Neustart und Start mit Windows.",
         "notifications": "Benachrichtigungen — E-Mail bei Abschluss oder Fehler (SMTP), mit Test-E-Mail.",
-        "paths": "Ordner & Zugriff — welche Ordner SyncVault verwenden darf.",
+        "paths": "Ordner & Zugriff — welche Ordner SyncVault verwenden darf, und der Arbeitsordner, in dem Archive gebaut werden.",
         "ai": "KI-Assistent — Anbieter und Modell.",
         "backup": "Sicherung — Konfiguration sichern und wiederherstellen.",
         "about": "Info — Version und Lizenz.",
         "alt": "Einstellungen mit dem Bereich Allgemein",
-        "caption": "Einstellungen"
+        "caption": "Einstellungen",
+        "pipeline": "Pipeline — Optionen für den Pipeline-Editor, z. B. zusätzliche Trigger."
       },
       "photoSync": {
         "p1": "Foto-Sync liest das Aufnahmedatum (EXIF) Ihrer Fotos und sortiert sie in Datumsordner, z. B. nach dem Muster {{pattern}}.",
@@ -1197,6 +1201,18 @@
         "delete": "Ausgewählten Knoten löschen (erweiterter Editor)",
         "or": "oder",
         "deleteKey": "Entf"
+      },
+      "undo": {
+        "p1": "Bevor ein Job im Ziel eine Datei löscht oder überschreibt, legt SyncVault die alte Fassung beiseite. Unter „Wiederherstellen“ (Strg+5) holen Sie einzelne Dateien oder mehrere auf einmal zurück.",
+        "p2": "Wie lange und wie viel aufbewahrt wird, stellen Sie auf derselben Seite ein. Ältere Fassungen werden danach automatisch entfernt."
+      },
+      "updates": {
+        "p1": "Unter „Updates“ (Strg+7) prüft SyncVault auf eine neue Version. Heruntergeladen wird erst, wenn Sie auf „Herunterladen“ klicken; unter Windows wird nur ein Installer mit gültiger SyncVault-Signatur installiert."
+      },
+      "service": {
+        "p1": "Als Windows-Dienst sichert SyncVault auch, wenn niemand angemeldet ist. Die App steuert den Dienst erst, nachdem ein Administrator diesen Computer einmal gekoppelt hat – damit lassen sich alle Jobs des Dienstes steuern, nicht nur die eigenen.",
+        "p2": "Im Dienst-Modus muss jeder Ordner eines Jobs freigegeben sein (Einstellungen › Ordner & Zugriff). Netzlaufwerke, die nur in Ihrer Anmeldung verbunden sind (z. B. M:), sieht der Dienst nicht – sie muss ein Administrator für den Dienst einrichten.",
+        "p3": "„Dienst härten“ stellt den Dienst vom Systemkonto auf ein eigenes, eingeschränktes Konto um. Danach erreicht er nur noch die Ordner, die Sie freigegeben haben."
       }
     },
     "openInBrowserFailed": "Der Browser konnte nicht geöffnet werden. Das aktuelle Handbuch steht unter {{url}}."
