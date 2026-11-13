@@ -653,9 +653,14 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   #1): a paired client would hold SYSTEM rights (an allowlisted
   `C:\Users\<Admin>` suffices). `POST /api/auth/clients` answers 409
   `harden-first`, `service pair` exits 7 (also on an unreadable account: 1),
-  and the app offers "Jetzt härten" right in the pairing notice. Revoking
-  stays allowed. The photo copy writes an exclusive temp file and checks
-  where it landed before placing it (`routes/verified-copy.ts`).
+  and the app offers "Jetzt härten" right in the pairing notice. An
+  EXISTING client token does not authenticate either (`clientTokensSuspended`):
+  REST and the `/ws` upgrade answer 401 `harden-first`; only the master token
+  works, so revoking stays allowed. The app reads `serviceAccount` from
+  `/health` and stays `needs-pairing` (stored token kept) until the service is
+  hardened. The photo copy writes an exclusive temp file and places only that
+  temp NAME, after lstat proves it is still the file its handle wrote — never
+  a realpath-derived path (`routes/verified-copy.ts`).
   The hand-over file is trusted only when owned by SYSTEM/Administrators —
   owner and content read through ONE handle (`ownedFileReadScript`), never a
   check followed by a read by path. `verifiedServiceToken` runs one

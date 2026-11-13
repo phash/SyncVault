@@ -54,7 +54,14 @@ export interface PairingDeps {
 /** How long `/health` may take before the listener counts as unreachable. */
 export const HEALTH_PROBE_TIMEOUT_MS = 5_000;
 
-async function readMode(baseUrl: string, deps: PairingDeps): Promise<string | null> {
+interface HealthAnswer {
+  mode: string;
+  /** `serviceAccount` from /health; null when absent. */
+  serviceAccount: string | null;
+}
+
+/** /health, or null when it cannot be read. */
+async function readHealth(baseUrl: string, deps: PairingDeps): Promise<HealthAnswer | null> {
   // Bounded, body read included: a listener that accepts and never answers
   // otherwise holds the whole start. No credential ever goes to /health.
   const abort = new AbortController();
@@ -63,9 +70,14 @@ async function readMode(baseUrl: string, deps: PairingDeps): Promise<string | nu
     const res = await deps.fetch(`${baseUrl}/health`, { redirect: 'error', signal: abort.signal });
     if (!res.ok) return null;
     const body: unknown = await res.json();
-    const mode =
-      body !== null && typeof body === 'object' ? (body as Record<string, unknown>)['mode'] : null;
-    return typeof mode === 'string' ? mode : 'app';
+    const record =
+      body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+    const mode = record['mode'];
+    const account = record['serviceAccount'];
+    return {
+      mode: typeof mode === 'string' ? mode : 'app',
+      serviceAccount: typeof account === 'string' ? account : null,
+    };
   } catch {
     return null;
   } finally {
@@ -81,11 +93,16 @@ export async function connectToRunningService(
   baseUrl: string,
   deps: PairingDeps,
 ): Promise<ServiceLink> {
-  const mode = await readMode(baseUrl, deps);
-  if (mode === null) return { state: 'unreachable' };
+  const health = await readHealth(baseUrl, deps);
+  if (health === null) return { state: 'unreachable' };
   // Another desktop app instance (e.g. a second user session) serves its own
   // database: adopting it would show and run the wrong jobs.
-  if (mode !== 'service') return { state: 'foreign', reason: 'app-instance' };
+  if (health.mode !== 'service') return { state: 'foreign', reason: 'app-instance' };
+  // Fix run 5: as LocalSystem the service refuses every client token (401
+  // harden-first). The notice then offers "Jetzt härten"; the supervisor
+  // keeps retrying, and the stored token (or hand-over) is used again once
+  // the service runs as the virtual account. Nothing is read or thrown away.
+  if (health.serviceAccount === 'localsystem') return { state: 'needs-pairing' };
 
   const stored = await deps.readStoredClient();
   if (stored !== null) {
@@ -138,33 +155,13 @@ export const PAIR_HARDEN_FIRST_EXIT = 7;
  */
 export const PAIR_DIR_FOREIGN_EXIT = 6;
 
-/** `serviceAccount` from /health; null when it cannot be read. */
-async function readServiceAccount(baseUrl: string, deps: PairingDeps): Promise<string | null> {
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), HEALTH_PROBE_TIMEOUT_MS);
-  try {
-    const res = await deps.fetch(`${baseUrl}/health`, { redirect: 'error', signal: abort.signal });
-    if (!res.ok) return null;
-    const body: unknown = await res.json();
-    const account =
-      body !== null && typeof body === 'object'
-        ? (body as Record<string, unknown>)['serviceAccount']
-        : null;
-    return typeof account === 'string' ? account : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** Ask for an administrator's consent, pair, and connect. */
 export async function pairWithService(baseUrl: string, deps: PairingDeps): Promise<ServiceLink> {
   const sid = await deps.currentUserSid();
   if (sid === null) throw new PairingFailedError(-1);
   // A convenience only — the CLI and the service refuse on their own. A
   // listener we have not verified can at most save the user a UAC prompt.
-  if ((await readServiceAccount(baseUrl, deps)) === 'localsystem') {
+  if ((await readHealth(baseUrl, deps))?.serviceAccount === 'localsystem') {
     throw new PairingFailedError(PAIR_HARDEN_FIRST_EXIT);
   }
   const exitCode = await deps.runElevatedPair(sid);

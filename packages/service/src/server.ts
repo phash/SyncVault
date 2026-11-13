@@ -474,7 +474,9 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(settingsRoutes, { prefix: '/api' }),
     app.register(emailRoutes, { prefix: '/api' }),
     app.register(photoRoutes, { prefix: '/api' }),
-    app.register(wsRoutes),
+    app.register(wsRoutes, {
+      ...(options?.serviceAccount === undefined ? {} : { serviceAccount: options.serviceAccount }),
+    }),
     app.register(workflowRoutes, { prefix: '/api' }),
     app.register(aiRoutes, { prefix: '/api' }),
     app.register(pathPolicyRoutes, { prefix: '/api' }),

@@ -68,6 +68,24 @@ export function authenticateToken(
   return matched === null ? null : { kind: 'client', clientId: matched };
 }
 
+/**
+ * Review 2026-11-12 #1, fix run 5: a paired client controls the WHOLE
+ * service. As LocalSystem that is SYSTEM on the machine, so while the service
+ * runs as LocalSystem a client token is no credential at all — on REST and on
+ * /ws — not only a new pairing is refused. Only the master token works (it
+ * can still revoke clients); the app answers `harden-first` with "Dienst
+ * härten".
+ */
+export function clientTokensSuspended(serviceAccount: string | undefined): boolean {
+  return serviceAccount === 'localsystem';
+}
+
+/** Body of the 401 a client token gets while {@link clientTokensSuspended}. */
+export const HARDEN_FIRST_REFUSAL = {
+  error: 'Harden the service first (syncvault service reconfigure)',
+  code: 'harden-first',
+} as const;
+
 /** Called with the id of a client the moment it is revoked. */
 const revokeListeners = new Set<(clientId: string) => void>();
 
@@ -154,6 +172,9 @@ function authPlugin(app: FastifyInstance, options: AuthPluginOptions): void {
     }
     const identity = authenticateToken(repos, parts[1] ?? '');
     if (identity === null) return reply.status(401).send({ error: 'Invalid token' });
+    if (identity.kind === 'client' && clientTokensSuspended(options.serviceAccount)) {
+      return reply.status(401).send(HARDEN_FIRST_REFUSAL);
+    }
     request.authKind = identity.kind;
   });
 
@@ -175,11 +196,8 @@ function authPlugin(app: FastifyInstance, options: AuthPluginOptions): void {
       // LocalSystem that is SYSTEM on the machine (an allowlisted
       // C:\Users\<Admin> suffices), so pairing waits for "Dienst härten".
       // Revoking stays allowed.
-      if (options.serviceAccount === 'localsystem') {
-        return reply.status(409).send({
-          error: 'Harden the service first (syncvault service reconfigure)',
-          code: 'harden-first',
-        });
+      if (clientTokensSuspended(options.serviceAccount)) {
+        return reply.status(409).send(HARDEN_FIRST_REFUSAL);
       }
       const name = typeof request.body?.name === 'string' ? request.body.name.trim() : '';
       if (name === '' || name.length > 64) {

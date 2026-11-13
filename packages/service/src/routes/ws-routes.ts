@@ -4,7 +4,12 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { WebSocket } from 'ws';
-import { authenticateToken, onClientRevoked } from '../auth.js';
+import {
+  authenticateToken,
+  clientTokensSuspended,
+  HARDEN_FIRST_REFUSAL,
+  onClientRevoked,
+} from '../auth.js';
 
 // ---------------------------------------------------------------------------
 // WebSocket message types
@@ -65,7 +70,12 @@ export function deliverFrame(
 // Plugin
 // ---------------------------------------------------------------------------
 
-export default function wsRoutes(app: FastifyInstance): void {
+export interface WsRoutesOptions {
+  /** The Windows account the service runs as (service mode only). */
+  serviceAccount?: 'localsystem' | 'virtual' | 'other';
+}
+
+export default function wsRoutes(app: FastifyInstance, options: WsRoutesOptions = {}): void {
   const syncEngine = app.syncEngine;
   const clients = new Set<WebSocket>();
   /** Which paired client opened a socket — to cut it off when revoked. */
@@ -185,15 +195,23 @@ export default function wsRoutes(app: FastifyInstance): void {
     return authenticateToken(app.repos, token ?? '');
   };
 
+  // Fix run 5: a client token is no credential while the service runs as
+  // LocalSystem — the same rule as the REST hook (auth.ts).
+  const suspended = (identity: ReturnType<typeof authenticateToken>): boolean =>
+    identity?.kind === 'client' && clientTokensSuspended(options.serviceAccount);
+
   const preValidation = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    if (identityOf(request.url) === null) {
+    const identity = identityOf(request.url);
+    if (identity === null) {
       await reply.code(401).send({ error: 'Unauthorized' });
+    } else if (suspended(identity)) {
+      await reply.code(401).send(HARDEN_FIRST_REFUSAL);
     }
   };
 
   app.get('/ws', { websocket: true, preValidation }, (socket: WebSocket, request) => {
     const identity = identityOf(request.url);
-    if (identity === null) {
+    if (identity === null || suspended(identity)) {
       socket.terminate();
       return;
     }

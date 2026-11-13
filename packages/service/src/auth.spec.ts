@@ -473,3 +473,120 @@ describe('Auth Plugin — pairing needs a hardened service (#1)', () => {
     }
   });
 });
+
+// Fix run 5 (security follow-up to #1): refusing NEW pairings was not enough —
+// a client paired while the service ran as the virtual account kept full
+// control after a switch back to LocalSystem. Under LocalSystem a client
+// token is no credential at all, on REST and on /ws; the master token still
+// works, and revoking a client stays possible.
+describe('Auth Plugin — client tokens wait for a hardened service', () => {
+  const CLIENT_TOKEN = 'paired-client-token-harden-first-0123456789';
+
+  async function serverWithClient(
+    serviceAccount: 'localsystem' | 'virtual' | undefined,
+  ): Promise<FastifyInstance> {
+    const { createServer } = await import('./server.js');
+    const app = await createServer({
+      dbPath: ':memory:',
+      logger: false,
+      enableAuth: true,
+      ...(serviceAccount === undefined ? {} : { serviceAccount }),
+    });
+    await app.ready();
+    const hash = crypto.createHash('sha256').update(CLIENT_TOKEN, 'utf8').digest('hex');
+    app.repos.settings.set(
+      'auth_clients',
+      JSON.stringify([{ id: 'c1', name: 'u', hash, createdAt: '2026-01-01T00:00:00Z' }]),
+    );
+    return app;
+  }
+
+  const getJobs = (app: FastifyInstance, token: string): Promise<LightMyRequestResponse> =>
+    app.inject({ method: 'GET', url: '/api/jobs', headers: { authorization: `Bearer ${token}` } });
+
+  /** Status and body of the answer to a /ws upgrade. */
+  async function upgrade(
+    app: FastifyInstance,
+    token: string,
+  ): Promise<{ status: number; body: string }> {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const address = app.server.address();
+    if (address === null || typeof address === 'string') throw new Error('no address');
+    const { default: WebSocket } = await import('ws');
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?token=${token}`);
+      ws.on('open', () => {
+        ws.close();
+        resolve({ status: 101, body: '' });
+      });
+      ws.on('unexpected-response', (_req, res) => {
+        let body = '';
+        res.on('data', (c: Buffer) => (body += c.toString('utf8')));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      });
+      ws.on('error', (err) => {
+        if (!/Unexpected server response/.test(err.message)) reject(err);
+      });
+    });
+  }
+
+  it('answers a client token on REST with 401 harden-first under LocalSystem', async () => {
+    const app = await serverWithClient('localsystem');
+    try {
+      const res = await getJobs(app, CLIENT_TOKEN);
+      expect(res.statusCode).toBe(401);
+      expect(res.json<{ code: string }>().code).toBe('harden-first');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('refuses a client token on /ws with 401 harden-first under LocalSystem', async () => {
+    const app = await serverWithClient('localsystem');
+    try {
+      const res = await upgrade(app, CLIENT_TOKEN);
+      expect(res.status).toBe(401);
+      expect((JSON.parse(res.body) as { code?: string }).code).toBe('harden-first');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('keeps the master token working under LocalSystem, on REST and /ws', async () => {
+    const app = await serverWithClient('localsystem');
+    try {
+      const master = app.repos.settings.get('auth_token') ?? '';
+      expect((await getJobs(app, master)).statusCode).toBe(200);
+      expect((await upgrade(app, master)).status).toBe(101);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('accepts the same client token under the virtual account and embedded', async () => {
+    for (const account of ['virtual', undefined] as const) {
+      const app = await serverWithClient(account);
+      try {
+        expect((await getJobs(app, CLIENT_TOKEN)).statusCode, String(account)).toBe(200);
+        expect((await upgrade(app, CLIENT_TOKEN)).status, String(account)).toBe(101);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
+  it('still lets the master token revoke that client under LocalSystem', async () => {
+    const app = await serverWithClient('localsystem');
+    try {
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/auth/clients/c1',
+        headers: { authorization: `Bearer ${app.repos.settings.get('auth_token') ?? ''}` },
+      });
+      expect(res.statusCode).toBe(204);
+      expect(app.repos.settings.get('auth_clients')).toBe('[]');
+    } finally {
+      await app.close();
+    }
+  });
+});

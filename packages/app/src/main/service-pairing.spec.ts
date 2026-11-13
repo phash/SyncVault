@@ -82,6 +82,29 @@ describe('connectToRunningService', () => {
     expect(await connectToRunningService(BASE, makeDeps())).toEqual({ state: 'needs-pairing' });
   });
 
+  // Fix run 5: under LocalSystem the service refuses every client token
+  // (401 harden-first). A verified challenge must not make the link
+  // 'paired' there — every request would fail. needs-pairing leads to the
+  // notice ("Jetzt härten"), the supervisor keeps retrying, and the stored
+  // token is used again once the service runs as the virtual account.
+  it('is needs-pairing, keeping the stored client and hand-over, while the service runs as LocalSystem', async () => {
+    const verify = vi.fn(async (): Promise<IdentityVerdict> => 'verified');
+    const deps = makeDeps({
+      verify,
+      fetch: (async () =>
+        new Response(
+          JSON.stringify({ status: 'ok', mode: 'service', serviceAccount: 'localsystem' }),
+          { status: 200 },
+        )) as unknown as typeof fetch,
+    });
+    await deps.storeClient({ clientId: 'c1', token: 'tok' });
+    deps.handovers.set(SID, JSON.stringify({ clientId: 'c2', token: 't2' }));
+    expect(await connectToRunningService(BASE, deps)).toEqual({ state: 'needs-pairing' });
+    expect(verify).not.toHaveBeenCalled();
+    expect(deps.stored()).toEqual({ clientId: 'c1', token: 'tok' });
+    expect(deps.handovers.has(SID)).toBe(true);
+  });
+
   it('uses the stored client token only after the service proved itself', async () => {
     const deps = makeDeps();
     await deps.storeClient({ clientId: 'c1', token: 'tok' });
