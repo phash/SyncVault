@@ -613,6 +613,15 @@ function PipelineEditorInner(): React.JSX.Element {
     [setNodes, nodes, edges, history],
   );
 
+  // The graph as it is now, and the newest handleSave — an edit made while
+  // the folder check waits (seconds for a sleeping NAS) restarts the save
+  // with it instead of being dropped.
+  const latestGraph = useRef({ nodes, edges, metadata });
+  const handleSaveRef = useRef<(() => Promise<void>) | null>(null);
+  useEffect(() => {
+    latestGraph.current = { nodes, edges, metadata };
+  });
+
   const handleSave = useCallback(async () => {
     const realNodes = nodes.filter((n) => n.type !== 'addNode') as Node<PipelineNodeData>[];
 
@@ -635,6 +644,7 @@ function PipelineEditorInner(): React.JSX.Element {
     // folder that may not be used stops the save and its step opens, with
     // the notice and its grant button.
     setIsSaving(true);
+    let changedMeanwhile: boolean;
     try {
       const refused = await firstRefusedFolder(api, realNodes, pickedFolders);
       if (refused !== null) {
@@ -642,8 +652,15 @@ function PipelineEditorInner(): React.JSX.Element {
         setExpandedNodeId(refused.nodeId);
         return;
       }
+      const now = latestGraph.current;
+      changedMeanwhile = now.nodes !== nodes || now.edges !== edges || now.metadata !== metadata;
     } finally {
       setIsSaving(false);
+    }
+    // Edited during the check: save what is there now (checked again).
+    if (changedMeanwhile) {
+      await handleSaveRef.current?.();
+      return;
     }
 
     // Determine if we should use the Workflow API (new action types or
@@ -744,6 +761,9 @@ function PipelineEditorInner(): React.JSX.Element {
     pickedFolders,
     askConvert,
   ]);
+  useEffect(() => {
+    handleSaveRef.current = handleSave;
+  }, [handleSave]);
 
   const handleCancel = useCallback(() => {
     navigate('jobs');

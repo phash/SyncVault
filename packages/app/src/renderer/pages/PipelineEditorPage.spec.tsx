@@ -672,6 +672,30 @@ describe('PipelineEditorPage — folders are checked before a save (#13)', () =>
     fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
   }
 
+  // Review of fix run 4: the folder check can take seconds (a sleeping NAS);
+  // an edit made meanwhile was dropped — the save compiled the graph as it
+  // was when Save was clicked and then cleared the dirty flag.
+  it('saves what the user changed while the folders were being checked', async () => {
+    let release: () => void = () => undefined;
+    let first = true;
+    mockCheckPath.mockImplementation(() => {
+      if (!first) return Promise.resolve({ status: 'allowed', access: 'ok' });
+      first = false;
+      return new Promise((resolve) => {
+        release = () => resolve({ status: 'allowed', access: 'ok' });
+      });
+    });
+    await renameAndSave();
+    await waitFor(() => expect(mockCheckPath).toHaveBeenCalled());
+    fireEvent.change(screen.getByDisplayValue('Umbenannt'), { target: { value: 'Später' } });
+    act(() => release());
+    await waitFor(() => expect(mockUpdateJob).toHaveBeenCalledTimes(1));
+    expect(mockUpdateJob).toHaveBeenCalledWith(
+      'job-1',
+      expect.objectContaining({ name: 'Später' }),
+    );
+  });
+
   it('refuses a typed folder that is not granted, and opens its step', async () => {
     mockCheckPath.mockImplementation((p: string) =>
       Promise.resolve(
