@@ -13,7 +13,7 @@ export interface EmbeddedServerLike {
   listen: (options: { port: number; host: string }) => Promise<unknown>;
   close: () => Promise<unknown>;
   repos: { settings: { get: (key: string) => string | null | undefined } };
-  syncEngine: { start: () => void; stop: () => void };
+  syncEngine: { start: (options?: { fireSystemStart?: boolean }) => void; stop: () => void };
 }
 
 export type EmbeddedStartPhase = 'createServer' | 'listen' | 'engineStart';
@@ -31,6 +31,12 @@ export interface EmbeddedStartDeps<S extends EmbeddedServerLike> {
   };
   /** How long the clean-up waits for `close()` after a failed start. */
   closeTimeoutMs?: number;
+  /**
+   * Review 2026-11-12 #73: false for every start after the first successful
+   * one in this process (config restore, its rollback) — system start fires
+   * once per process. Default true.
+   */
+  fireSystemStart?: boolean;
 }
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
@@ -84,7 +90,7 @@ export async function startEmbedded<S extends EmbeddedServerLike>(
     enter('engineStart');
     const token = server.repos.settings.get('auth_token');
     if (!token) throw new Error('Embedded service did not generate an auth token');
-    server.syncEngine.start();
+    server.syncEngine.start({ fireSystemStart: deps.fireSystemStart ?? true });
     // Review 2026-11-12 #41: published only once the server really runs; a
     // server discarded below never hands its token out.
     deps.onToken(token);

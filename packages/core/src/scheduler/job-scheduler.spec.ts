@@ -481,6 +481,24 @@ describe('JobScheduler', () => {
     expect(triggerHandler).toHaveBeenCalledTimes(1);
   });
 
+  // Review 2026-11-12 #73: a restart after a config restore must not run
+  // every system-start job again.
+  it('fires no system-start with fireSystemStart: false, but still schedules', () => {
+    const triggerHandler = vi.fn();
+    scheduler.on('job:trigger', triggerHandler);
+    const job = makeJob({ id: 'boot', triggers: [systemStartTrigger(), cronTrigger()] });
+    scheduler.start([job]);
+    expect(triggerHandler).toHaveBeenCalledTimes(1);
+    scheduler.stop();
+    const schedule = vi.spyOn(cron, 'schedule');
+
+    scheduler.start([job], { fireSystemStart: false });
+
+    expect(triggerHandler).toHaveBeenCalledTimes(1);
+    expect(schedule).toHaveBeenCalled();
+    schedule.mockRestore();
+  });
+
   // CORE-18: drive-connect was accepted by the schema but never wired to
   // anything. A stored trigger from an older version must not throw.
   it('ignores a legacy drive-connect trigger loaded from an old database', () => {

@@ -7,6 +7,8 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { startEmbedded, type EmbeddedServerLike } from './embedded-start.js';
 import { createShutdownDrain } from './shutdown-drain.js';
 
@@ -44,6 +46,18 @@ const LISTEN = { port: 7432, host: '127.0.0.1' };
 describe('startEmbedded', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  // Review 2026-11-12 #73: system start fires once per process.
+  it('passes fireSystemStart through to the engine', async () => {
+    const { server } = fakeServer();
+    await startEmbedded({
+      createServer: async () => server,
+      listen: LISTEN,
+      onToken: vi.fn(),
+      fireSystemStart: false,
+    });
+    expect(server.syncEngine.start).toHaveBeenCalledWith({ fireSystemStart: false });
+  });
 
   // Review 2026-11-12 #41: the token is published only for a server that
   // really runs — a discarded one must not leave it behind.
@@ -147,5 +161,18 @@ describe('startEmbedded', () => {
     expect(holder).toBeNull();
     await createShutdownDrain({ teardown: () => undefined, getServer: () => null })();
     expect(server.syncEngine.runShutdownJobsWithDeadline).not.toHaveBeenCalled();
+  });
+});
+
+// Review 2026-11-12 #73: electron-main fires system start once per process —
+// the start after a config restore (or its rollback) passes false.
+describe('electron-main system start once per process', () => {
+  it('passes !systemStartFired and sets it after the first successful start', () => {
+    const main = readFileSync(path.join(__dirname, 'electron-main.ts'), 'utf8');
+    expect(main).toMatch(/fireSystemStart: !systemStartFired/);
+    const afterStart = main.slice(main.indexOf('embeddedServer = await startEmbedded'));
+    const set = afterStart.indexOf('systemStartFired = true');
+    expect(set).toBeGreaterThan(-1);
+    expect(set).toBeLessThan(afterStart.indexOf('} catch (err) {'));
   });
 });

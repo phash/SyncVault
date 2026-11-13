@@ -199,6 +199,19 @@ describe('SyncEngineService — triggers', () => {
       syncEngine.stop();
     });
 
+    // Review 2026-11-12 #73: the app restarts the engine after a config
+    // restore; system start is not fired a second time in one process.
+    it('fires nothing with fireSystemStart: false', async () => {
+      workflowWith([{ type: TriggerType.SystemStart }]);
+      const runWorkflow = vi.spyOn(syncEngine, 'runWorkflow');
+
+      syncEngine.start({ fireSystemStart: false });
+      await new Promise((r) => setTimeout(r, 50));
+
+      expect(runWorkflow).not.toHaveBeenCalled();
+      syncEngine.stop();
+    });
+
     it('says in the log that a shutdown trigger does nothing for a Sicherung', () => {
       const workflow = workflowWith([{ type: TriggerType.SystemShutdown }]);
 

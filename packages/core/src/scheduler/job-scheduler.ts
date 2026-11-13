@@ -93,8 +93,12 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
 
   /**
    * Start the scheduler — sets up triggers for all enabled jobs.
+   *
+   * `fireSystemStart: false` (review 2026-11-12 #73) schedules everything but
+   * fires no system-start trigger: the app restarts its engine after a config
+   * restore, and system start happens once per process.
    */
-  start(jobs: Job[]): void {
+  start(jobs: Job[], { fireSystemStart = true }: { fireSystemStart?: boolean } = {}): void {
     this.running = true;
     this.emit('scheduler:started');
 
@@ -105,7 +109,9 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
 
     // CORE-17: system-start fires from here and nowhere else. It used to fire
     // inside scheduleJob, which addJob also calls on every job save — so
-    // pressing Save on a job with this trigger ran it.
+    // pressing Save on a job with this trigger ran it. #73: and once per
+    // process — not again when the app restarts its engine.
+    if (!fireSystemStart) return;
     for (const job of jobs) {
       if (!job.enabled) continue;
       if (job.triggers.some((t) => t.type === TriggerType.SystemStart)) {

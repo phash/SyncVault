@@ -1298,8 +1298,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
   /**
    * Start the scheduler with all enabled jobs and workflows.
+   *
+   * `fireSystemStart: false` (review 2026-11-12 #73): the app restarts the
+   * engine after a config restore — the system-start jobs and Sicherungen
+   * ran at the process start already and must not run again.
    */
-  start(): void {
+  start({ fireSystemStart = true }: { fireSystemStart?: boolean } = {}): void {
     // SVC-16: a stop() followed by start() (Electron relaunch, the e2e
     // harness) must leave a working engine, not one that refuses every run.
     this.stopped = false;
@@ -1326,7 +1330,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     );
 
     const enabledJobs = this.repos.jobs.findEnabled();
-    this.scheduler.start(enabledJobs);
+    this.scheduler.start(enabledJobs, { fireSystemStart });
     getFileLogger().info(`Scheduler started with ${enabledJobs.length} enabled job(s)`);
     this.app.log.info(`Scheduler started with ${enabledJobs.length} enabled jobs`);
 
@@ -1344,8 +1348,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // Review 2026-11-12 #21: a Sicherung with the "at system start" trigger
     // was saved and shown as such, and never ran — only jobs were started
     // here. Fired from start() and nowhere else (CORE-17 parity): saving a
-    // workflow re-schedules it and must not run it.
-    for (const workflow of allWorkflows) {
+    // workflow re-schedules it and must not run it. #73: once per process.
+    for (const workflow of fireSystemStart ? allWorkflows : []) {
       if (!workflow.enabled) continue;
       if (!workflow.triggers.some((t) => t.type === TriggerType.SystemStart)) continue;
       getFileLogger().info(`System start triggered workflow "${workflow.id}"`, {

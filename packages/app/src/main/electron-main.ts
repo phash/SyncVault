@@ -285,6 +285,15 @@ const updaterLogger = lazyLogger(
   () => fileLogger ?? lineLogger((message, detail) => logServiceError(message, detail)),
 );
 
+/**
+ * Review 2026-11-12 #73: true once an embedded server started in this
+ * process. System-start jobs and Sicherungen run at that first start only —
+ * not again when a config restore (or its rollback) restarts the engine. A
+ * first start that failed (#99 recovery) leaves it false, so the recovered
+ * start still fires them.
+ */
+let systemStartFired = false;
+
 async function startEmbeddedService(): Promise<StartResult> {
   if (runMode.dev) return { success: true };
   // Playwright e2e mode: tests use a renderer-side fetch mock. Skipping the
@@ -374,6 +383,7 @@ async function startEmbeddedServiceWith(crumbs: StartupBreadcrumbs): Promise<Sta
       },
       listen: { port: SERVICE_CLIENT_PORT, host: SERVICE_CLIENT_HOST },
       onToken: setEmbeddedAuthToken,
+      fireSystemStart: !systemStartFired,
       trace: {
         begin: crumbs.begin,
         ok: (phase): void => {
@@ -383,6 +393,7 @@ async function startEmbeddedServiceWith(crumbs: StartupBreadcrumbs): Promise<Sta
         fail: crumbs.fail,
       },
     });
+    systemStartFired = true;
     // Field diagnostics: how long each phase took and whether the main
     // process — which also serves every IPC call of the UI — froze afterwards.
     getFileLogger().info('Embedded service started', timer.summary());
