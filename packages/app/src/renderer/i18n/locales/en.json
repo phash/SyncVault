@@ -588,7 +588,16 @@
     "autostartOffConfirm": "Turn off anyway",
     "discardConfirm": "Your settings are not saved yet and will be lost. Leave the page anyway?",
     "hardenService": "Harden the service …",
-    "hardenServiceHint": "The service still runs as the system account. Opens the notice again that switches it to a restricted account."
+    "hardenServiceHint": "The service still runs as the system account. Opens the notice again that switches it to a restricted account.",
+    "history": {
+      "title": "Keep history",
+      "days": "Delete finished runs after (days)",
+      "hint": "Finished runs and their file logs are deleted after this many days, so the database does not grow without end. 0 = never delete. Running and paused runs, runs with entries under “Undo / Restore” and the latest run of each job are always kept.",
+      "save": "Save history setting",
+      "saved": "Saved. Older runs are being cleaned up now.",
+      "saveError": "The setting could not be saved. Please try again.",
+      "invalid": "Please enter a whole number from 0 to 3650."
+    }
   },
   "compareView": {
     "title": "Preview",

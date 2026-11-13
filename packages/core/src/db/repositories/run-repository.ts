@@ -323,6 +323,62 @@ export class RunRepository {
   }
 
   /**
+   * Review 2026-11-12 #37: one bounded step of pruning the run history.
+   *
+   * Candidates are finished runs (success, warning, error, cancelled,
+   * skipped) that ended before `cutoff` — never a running or paused run
+   * (resume and the orphan sweep need them), never one that still has undo
+   * entries (the cascade would drop restorable files from the Undo page),
+   * and never the newest run of its job or Sicherung ("last run" keeps
+   * working). Up to `maxRuns` of them are taken, oldest first. Their log rows
+   * go first, at most `maxLogs` per call; the runs themselves only once
+   * their logs are gone, so no single statement deletes an unbounded number
+   * of rows. `more` says another call may find work. `backup_artifacts` is
+   * never touched: the retention ledger does not depend on runs.
+   *
+   * When `RunStatus` gains a state, decide here whether it is "finished".
+   */
+  pruneHistoryChunk(opts: { cutoff: number; maxRuns: number; maxLogs: number }): {
+    runsDeleted: number;
+    logsDeleted: number;
+    more: boolean;
+  } {
+    return this.db.transaction(() => {
+      const ids = (
+        this.db
+          .prepare(
+            `SELECT r.id FROM runs r
+              WHERE r.status IN ('success', 'warning', 'error', 'cancelled', 'skipped')
+                AND COALESCE(r.finished_at, r.started_at) < ?
+                AND NOT EXISTS (SELECT 1 FROM undo_items u WHERE u.run_id = r.id)
+                AND r.started_at < CASE
+                      WHEN r.job_id IS NOT NULL
+                        THEN (SELECT MAX(x.started_at) FROM runs x WHERE x.job_id = r.job_id)
+                      ELSE (SELECT MAX(x.started_at) FROM runs x WHERE x.workflow_id = r.workflow_id)
+                    END
+              ORDER BY r.started_at
+              LIMIT ?`,
+          )
+          .all(opts.cutoff, opts.maxRuns) as { id: string }[]
+      ).map((r) => r.id);
+      if (ids.length === 0) return { runsDeleted: 0, logsDeleted: 0, more: false };
+
+      const list = ids.map(() => '?').join(', ');
+      const logsDeleted = this.db
+        .prepare(
+          `DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE run_id IN (${list}) LIMIT ?)`,
+        )
+        .run(...ids, opts.maxLogs).changes;
+      if (logsDeleted >= opts.maxLogs) return { runsDeleted: 0, logsDeleted, more: true };
+
+      const runsDeleted = this.db
+        .prepare(`DELETE FROM runs WHERE id IN (${list})`)
+        .run(...ids).changes;
+      return { runsDeleted, logsDeleted, more: ids.length >= opts.maxRuns };
+    })();
+  }
+
+  /**
    * Delete every run of a workflow; their `logs` rows follow by cascade.
    * Called by `WorkflowRepository.delete` inside its transaction (0.10.4
    * §A.5) — `workflow_id` has no foreign key, so this is the only path that

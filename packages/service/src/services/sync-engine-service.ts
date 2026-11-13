@@ -33,6 +33,8 @@ import {
   probeRoots as defaultProbeRoots,
   probeUnlessAborted,
   pauseEndsAt,
+  parseHistoryRetentionDays,
+  historyCutoff,
   volumeRootOf,
   RootUnreachableError,
   ROOT_UNREACHABLE_CODE,
@@ -106,6 +108,15 @@ const UNDO_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
  * Electron main thread — while the window loads.
  */
 const UNDO_START_SWEEP_DELAY_MS = 5_000;
+/**
+ * Review 2026-11-12 #37: the run history is pruned once shortly after start
+ * (later than the undo sweep, away from the window load) and then daily.
+ */
+const HISTORY_PRUNE_START_DELAY_MS = 20_000;
+const HISTORY_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** One chunk: this many runs, their logs at most this many rows at a time. */
+const HISTORY_PRUNE_MAX_RUNS = 100;
+const HISTORY_PRUNE_MAX_LOGS = 5_000;
 
 /**
  * Review 2026-11-12 #13: job ids whose folders may hold staging debris (JSON
@@ -504,6 +515,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private undoStartTimer: NodeJS.Timeout | undefined;
   /** The undo sweep in progress, if any (see sweepExpiredUndo). */
   private undoSweep: Promise<void> | undefined;
+  /** #37: the history prune timers, and the prune in progress. */
+  private historyStartTimer: NodeJS.Timeout | undefined;
+  private historyPruneTimer: NodeJS.Timeout | undefined;
+  private historyPrune: Promise<number> | undefined;
   private undoSweepAgain = false;
   /**
    * SVC-7: pending file-watcher debounce timers per workflow. Kept so that
@@ -1157,12 +1172,69 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }, UNDO_CLEANUP_INTERVAL_MS);
     this.undoCleanupTimer.unref?.();
 
+    // #37: prune the run history after start, then daily.
+    clearTimeout(this.historyStartTimer);
+    this.historyStartTimer = setTimeout(() => {
+      this.historyStartTimer = undefined;
+      void this.pruneHistory();
+    }, HISTORY_PRUNE_START_DELAY_MS);
+    this.historyStartTimer.unref?.();
+    clearInterval(this.historyPruneTimer);
+    this.historyPruneTimer = setInterval(() => {
+      void this.pruneHistory();
+    }, HISTORY_PRUNE_INTERVAL_MS);
+    this.historyPruneTimer.unref?.();
+
     this.emit('service:status', {
       running: true,
       // Everything executing, jobs and workflows — this is a status
       // broadcast, not a count measured against the `jobs` table.
       activeJobs: this.getRunningIds(),
     });
+  }
+
+  /**
+   * Review 2026-11-12 #37: remove finished runs (and their per-file log
+   * rows) older than the history setting — default 90 days, 0 keeps all.
+   * Works in bounded chunks ({@link RunRepository.pruneHistoryChunk}) and
+   * lets the event loop turn between them, so a big database never blocks
+   * the service. Running and paused runs, runs with undo entries and the
+   * newest run of each job or Sicherung are never removed. Stops when the
+   * engine stops. Resolves with the number of runs removed; a failure is
+   * logged, never thrown. One prune at a time.
+   */
+  pruneHistory(): Promise<number> {
+    this.historyPrune ??= this.pruneHistoryOnce().finally(() => {
+      this.historyPrune = undefined;
+    });
+    return this.historyPrune;
+  }
+
+  private async pruneHistoryOnce(): Promise<number> {
+    let removed = 0;
+    try {
+      const days = parseHistoryRetentionDays((key) => this.repos.settings.get(key));
+      const cutoff = historyCutoff(days, Date.now());
+      if (cutoff === null) return 0;
+      let logs = 0;
+      for (;;) {
+        const chunk = this.repos.runs.pruneHistoryChunk({
+          cutoff,
+          maxRuns: HISTORY_PRUNE_MAX_RUNS,
+          maxLogs: HISTORY_PRUNE_MAX_LOGS,
+        });
+        removed += chunk.runsDeleted;
+        logs += chunk.logsDeleted;
+        if (!chunk.more || this.stopped) break;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      if (removed > 0 || logs > 0) {
+        getFileLogger().info('Run history pruned', { days, runs: removed, logRows: logs });
+      }
+    } catch (err) {
+      logRouteWarn(this.app.log, 'Pruning the run history failed', { err });
+    }
+    return removed;
   }
 
   /** #13: the persisted list of job ids whose folders still need a sweep. */
@@ -2106,6 +2178,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       clearInterval(this.undoCleanupTimer);
       this.undoCleanupTimer = undefined;
     }
+    clearTimeout(this.historyStartTimer);
+    this.historyStartTimer = undefined;
+    clearInterval(this.historyPruneTimer);
+    this.historyPruneTimer = undefined;
 
     // Stop workflow cron tasks
     for (const tasks of this.workflowCronTasks.values()) {

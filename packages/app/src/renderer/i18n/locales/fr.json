@@ -588,7 +588,16 @@
     "autostartOffConfirm": "Désactiver quand même",
     "discardConfirm": "Vos paramètres ne sont pas encore enregistrés et seront perdus. Quitter la page quand même ?",
     "hardenService": "Renforcer le service …",
-    "hardenServiceHint": "Le service tourne encore sous le compte système. Rouvre l'avis qui permet de le passer à un compte restreint."
+    "hardenServiceHint": "Le service tourne encore sous le compte système. Rouvre l'avis qui permet de le passer à un compte restreint.",
+    "history": {
+      "title": "Conserver l'historique",
+      "days": "Supprimer les exécutions terminées après (jours)",
+      "hint": "Les exécutions terminées et leurs journaux de fichiers sont supprimés après ce nombre de jours, pour que la base de données ne grossisse pas sans fin. 0 = ne jamais supprimer. Les exécutions en cours ou en pause, celles avec des entrées dans « Annuler / Restaurer » et la dernière exécution de chaque tâche sont toujours conservées.",
+      "save": "Enregistrer la conservation",
+      "saved": "Enregistré. Les exécutions plus anciennes sont nettoyées maintenant.",
+      "saveError": "Le paramètre n'a pas pu être enregistré. Veuillez réessayer.",
+      "invalid": "Veuillez saisir un nombre entier de 0 à 3650."
+    }
   },
   "compareView": {
     "title": "Aperçu",

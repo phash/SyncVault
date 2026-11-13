@@ -5,8 +5,10 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
+  HISTORY_RETENTION_DAYS_KEY,
   UNDO_AGE_LIMIT_KEY,
   UNDO_SIZE_LIMIT_KEY,
+  isValidHistoryRetentionValue,
   isValidUndoRetentionValue,
 } from '@syncvault/core';
 import { isForbiddenForGenericPut, redactSettings } from '../settings-keys.js';
@@ -71,8 +73,22 @@ export default function settingsRoutes(app: FastifyInstance): void {
         }
       }
 
+      // Review 2026-11-12 #37: whole days from 0 (keep for ever) to 3650.
+      const historyDays = entries[HISTORY_RETENTION_DAYS_KEY];
+      if (historyDays !== undefined && !isValidHistoryRetentionValue(historyDays)) {
+        return reply.status(400).send({
+          error: `Invalid value for "${HISTORY_RETENTION_DAYS_KEY}"`,
+          code: 'invalid-history-retention',
+        });
+      }
+
       for (const [key, value] of Object.entries(entries)) {
         repos.settings.set(key, value);
+      }
+
+      if (historyDays !== undefined) {
+        // A shorter history takes effect now; the prune logs its own failures.
+        void app.syncEngine.pruneHistory();
       }
 
       if (UNDO_AGE_LIMIT_KEY in entries || UNDO_SIZE_LIMIT_KEY in entries) {

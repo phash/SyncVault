@@ -23,6 +23,7 @@ import { PROJECT_REPO_URL, PROJECT_WEBSITE_URL } from '../../shared/project-link
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { HistoryRetentionCard } from '../components/HistoryRetentionCard.js';
 import { AllowedRootsSettings } from '../components/AllowedRootsSettings.js';
 import { BackupStagingSettings } from '../components/BackupStagingSettings.js';
 
@@ -986,53 +987,57 @@ export function SettingsPage(): React.JSX.Element {
       >
         {/* ── General ──────────────────────────────────────────── */}
         {activeSection === 'general' && (
-          <div className="sv-section-card">
-            <h3 className="sv-section-card__title">{t('settings.general')}</h3>
+          <>
+            <div className="sv-section-card">
+              <h3 className="sv-section-card__title">{t('settings.general')}</h3>
 
-            <div className="sv-form-group">
-              <label htmlFor="settings-language" className="sv-label">
-                {t('settings.language')}
-              </label>
-              <select
-                id="settings-language"
-                className="sv-select"
-                style={{ maxWidth: 240 }}
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-              >
-                <option value="de">{t('settings.languageDe')}</option>
-                <option value="en">{t('settings.languageEn')}</option>
-                <option value="it">{t('settings.languageIt')}</option>
-                <option value="fr">{t('settings.languageFr')}</option>
-                <option value="es">{t('settings.languageEs')}</option>
-              </select>
-            </div>
+              <div className="sv-form-group">
+                <label htmlFor="settings-language" className="sv-label">
+                  {t('settings.language')}
+                </label>
+                <select
+                  id="settings-language"
+                  className="sv-select"
+                  style={{ maxWidth: 240 }}
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                >
+                  <option value="de">{t('settings.languageDe')}</option>
+                  <option value="en">{t('settings.languageEn')}</option>
+                  <option value="it">{t('settings.languageIt')}</option>
+                  <option value="fr">{t('settings.languageFr')}</option>
+                  <option value="es">{t('settings.languageEs')}</option>
+                </select>
+              </div>
 
-            <div className="sv-form-group" role="radiogroup" aria-label={t('settings.theme')}>
-              <span className="sv-label">{t('settings.theme')}</span>
-              <div
-                className="sv-radio-group sv-radio-group--horizontal"
-                style={{ marginTop: 'var(--sv-space-2)' }}
-              >
-                {(['light', 'dark', 'system'] as const).map((themeOption) => (
-                  <label key={themeOption} className="sv-radio-label">
-                    <input
-                      type="radio"
-                      name="theme"
-                      value={themeOption}
-                      checked={theme === themeOption}
-                      onChange={() => setTheme(themeOption)}
-                    />
-                    <span>
-                      {t(
-                        `settings.theme${themeOption.charAt(0).toUpperCase() + themeOption.slice(1)}`,
-                      )}
-                    </span>
-                  </label>
-                ))}
+              <div className="sv-form-group" role="radiogroup" aria-label={t('settings.theme')}>
+                <span className="sv-label">{t('settings.theme')}</span>
+                <div
+                  className="sv-radio-group sv-radio-group--horizontal"
+                  style={{ marginTop: 'var(--sv-space-2)' }}
+                >
+                  {(['light', 'dark', 'system'] as const).map((themeOption) => (
+                    <label key={themeOption} className="sv-radio-label">
+                      <input
+                        type="radio"
+                        name="theme"
+                        value={themeOption}
+                        checked={theme === themeOption}
+                        onChange={() => setTheme(themeOption)}
+                      />
+                      <span>
+                        {t(
+                          `settings.theme${themeOption.charAt(0).toUpperCase() + themeOption.slice(1)}`,
+                        )}
+                      </span>
+                    </label>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
+            {/* #37: how long finished runs are kept; saves on its own. */}
+            <HistoryRetentionCard load={api.fetchSettings} save={api.updateSettings} />
+          </>
         )}
 
         {/* ── Service ───────────────────────────────────────────── */}

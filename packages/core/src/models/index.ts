@@ -143,6 +143,15 @@ export {
 } from './workflow-schemas.js';
 export { CONFLICT_RESOLUTIONS } from './types.js';
 export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';
+export {
+  HISTORY_RETENTION_DAYS_KEY,
+  DEFAULT_HISTORY_RETENTION_DAYS,
+  MIN_HISTORY_RETENTION_DAYS,
+  MAX_HISTORY_RETENTION_DAYS,
+  isValidHistoryRetentionValue,
+  parseHistoryRetentionDays,
+  historyCutoff,
+} from './history-retention.js';
 export type { ConflictResolution } from './types.js';
 
 // Local path collection (allowed-roots UI)

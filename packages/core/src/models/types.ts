@@ -478,6 +478,14 @@ export type { TransferPhaseLabel } from './transfer-speed.js';
 // module has no imports, so it is safe for the browser-only alias target.
 export { UNDO_AGE_LIMIT_KEY, UNDO_SIZE_LIMIT_KEY } from './undo-retention.js';
 
+// #37: Settings › Verlauf reads and writes the history retention. No imports.
+export {
+  HISTORY_RETENTION_DAYS_KEY,
+  DEFAULT_HISTORY_RETENTION_DAYS,
+  MIN_HISTORY_RETENTION_DAYS,
+  MAX_HISTORY_RETENTION_DAYS,
+} from './history-retention.js';
+
 // #15: the job card says until when a pause holds. No imports either.
 export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';
 

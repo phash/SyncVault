@@ -588,7 +588,16 @@
     "autostartOffConfirm": "Trotzdem ausschalten",
     "discardConfirm": "Ihre Einstellungen sind noch nicht gespeichert und gehen verloren. Seite trotzdem verlassen?",
     "hardenService": "Dienst härten …",
-    "hardenServiceHint": "Der Dienst läuft noch mit dem Systemkonto. Öffnet wieder den Hinweis, mit dem Sie ihn auf ein eingeschränktes Konto umstellen."
+    "hardenServiceHint": "Der Dienst läuft noch mit dem Systemkonto. Öffnet wieder den Hinweis, mit dem Sie ihn auf ein eingeschränktes Konto umstellen.",
+    "history": {
+      "title": "Verlauf aufbewahren",
+      "days": "Abgeschlossene Läufe löschen nach (Tagen)",
+      "hint": "Abgeschlossene Läufe und ihre Dateiprotokolle werden nach dieser Zahl von Tagen gelöscht, damit die Datenbank nicht ohne Ende wächst. 0 = nie löschen. Laufende und pausierte Läufe, Läufe mit Einträgen unter „Wiederherstellen“ und der jeweils letzte Lauf eines Jobs bleiben immer erhalten.",
+      "save": "Aufbewahrung speichern",
+      "saved": "Gespeichert. Ältere Läufe werden jetzt aufgeräumt.",
+      "saveError": "Die Einstellung konnte nicht gespeichert werden. Bitte erneut versuchen.",
+      "invalid": "Bitte eine ganze Zahl von 0 bis 3650 eingeben."
+    }
   },
   "compareView": {
     "title": "Vorschau",
