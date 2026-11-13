@@ -244,10 +244,10 @@ export class DamagedRecordError extends SyncVaultError {
 }
 
 /**
- * Review 2026-11-12 #99: the configuration database is damaged or cannot be
- * opened at all. Thrown by `createDatabase` before anything is written; the
- * file is left exactly as it was (never moved, never deleted), so a restore
- * from a snapshot can still take it aside.
+ * Review 2026-11-12 #99: the configuration database is damaged (SQLITE_CORRUPT,
+ * SQLITE_NOTADB or a failing start check). Thrown by `createDatabase` before
+ * anything is written; the file is left exactly as it was (never moved, never
+ * deleted), so a restore from a snapshot can still take it aside.
  */
 export class DatabaseCorruptError extends SyncVaultError {
   constructor(
@@ -255,10 +255,35 @@ export class DatabaseCorruptError extends SyncVaultError {
     detail: string,
     options?: { cause?: unknown },
   ) {
-    super(`The SyncVault database is damaged or cannot be opened: ${detail}`, 'DB_CORRUPT', {
+    super(`The SyncVault database is damaged: ${detail}`, 'DB_CORRUPT', {
       dbPath,
     });
     this.name = 'DatabaseCorruptError';
+    if (options?.cause !== undefined) this.cause = options.cause;
+  }
+}
+
+/** Why {@link DatabaseAccessError} could not open or write the database. */
+export type DatabaseAccessCode = 'DB_UNAVAILABLE' | 'DB_DISK_FULL' | 'DB_READONLY' | 'DB_IO';
+
+/**
+ * Review 2026-11-12 #30 / #170: the database could not be opened or written
+ * for a reason OUTSIDE the file — a folder that is not there (yet), a lock
+ * held by another program, a full disk, no write access, an I/O error. The
+ * file is not damaged: no snapshot is offered for it, and nothing was
+ * written (a migration rolls back).
+ */
+export class DatabaseAccessError extends SyncVaultError {
+  declare readonly code: DatabaseAccessCode;
+
+  constructor(
+    public readonly dbPath: string,
+    code: DatabaseAccessCode,
+    detail: string,
+    options?: { cause?: unknown },
+  ) {
+    super(`The SyncVault database cannot be opened or written: ${detail}`, code, { dbPath });
+    this.name = 'DatabaseAccessError';
     if (options?.cause !== undefined) this.cause = options.cause;
   }
 }

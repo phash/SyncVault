@@ -2,8 +2,9 @@
 // SyncVault — a start that failed on the database itself (review 2026-11-12
 // #99 / #194)
 // ---------------------------------------------------------------------------
-// `createDatabase` refuses a damaged or unopenable file (DB_CORRUPT) and one
-// a newer SyncVault wrote (DB_SCHEMA_TOO_NEW) before writing anything. Until
+// `createDatabase` refuses a damaged file (DB_CORRUPT), one it cannot open or
+// write (DB_UNAVAILABLE, DB_DISK_FULL, DB_READONLY, DB_IO — #30 / #170) and
+// one a newer SyncVault wrote (DB_SCHEMA_TOO_NEW) before writing anything. Until
 // then a damaged file showed a raw SqliteError with an OK button, "Restart"
 // failed the same way, and the pre-update snapshots beside it were never
 // offered: the restore list comes from the service that could not start.
@@ -15,14 +16,33 @@
 // snapshot either. Nothing is restored without the user's click.
 // ---------------------------------------------------------------------------
 
+import path from 'node:path';
 import type { MainStringKey } from './main-i18n.js';
+
+/**
+ * Review 2026-11-12 #30 / #170: the database could not be opened or written
+ * for a reason outside the file (locked, folder missing, disk full, read-only,
+ * I/O error). No snapshot is offered for these — the file is not damaged.
+ */
+const ACCESS_ERROR_KEYS = {
+  DB_UNAVAILABLE: 'serviceError.dbUnavailable',
+  DB_DISK_FULL: 'serviceError.dbDiskFull',
+  DB_READONLY: 'serviceError.dbReadonly',
+  DB_IO: 'serviceError.dbIo',
+} as const satisfies Record<string, MainStringKey>;
+
+type DbAccessCode = keyof typeof ACCESS_ERROR_KEYS;
+
+function isAccessCode(code: unknown): code is DbAccessCode {
+  return typeof code === 'string' && Object.hasOwn(ACCESS_ERROR_KEYS, code);
+}
 
 /** What a start of the embedded service reports. */
 export interface StartResult {
   success: boolean;
   error?: string;
   /** Stable code of a start error the app treats specially. */
-  code?: 'DB_CORRUPT' | 'DB_SCHEMA_TOO_NEW';
+  code?: 'DB_CORRUPT' | 'DB_SCHEMA_TOO_NEW' | DbAccessCode;
 }
 
 type Translate = (key: MainStringKey, vars?: Record<string, string | number>) => string;
@@ -51,6 +71,11 @@ export function startFailureFromError(err: unknown, translate: Translate): Start
         supported: numberField(err, 'supported'),
       }),
     };
+  }
+  if (isAccessCode(code) && err !== null && typeof err === 'object') {
+    const dbPath: unknown = Reflect.get(err, 'dbPath');
+    const folder = typeof dbPath === 'string' && dbPath !== '' ? path.dirname(dbPath) : '?';
+    return { success: false, code, error: translate(ACCESS_ERROR_KEYS[code], { folder }) };
   }
   return { success: false, error: err instanceof Error ? err.message : String(err) };
 }

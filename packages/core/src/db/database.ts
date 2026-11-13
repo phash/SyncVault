@@ -1,6 +1,12 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import Database from 'better-sqlite3';
-import { DatabaseCorruptError, DatabaseTooNewError } from '../models/errors.js';
+import {
+  DatabaseAccessError,
+  DatabaseCorruptError,
+  DatabaseTooNewError,
+  type DatabaseAccessCode,
+} from '../models/errors.js';
 
 export type { Database };
 
@@ -551,19 +557,43 @@ export function durableWrite<T>(db: Database.Database, fn: () => T): T {
 }
 
 /**
- * SQLite result codes that mean the file is damaged, is no database, or
- * cannot be opened at all (#99). Extended codes (`SQLITE_CORRUPT_INDEX` …)
- * are matched by prefix.
+ * SQLite result codes that mean the file is damaged or is no database (#99).
+ * Extended codes (`SQLITE_CORRUPT_INDEX` …) are matched by prefix.
+ *
+ * Review 2026-11-12 #30: SQLITE_CANTOPEN is NOT damage — a folder that is not
+ * there yet, a redirected AppData not yet available at logon, a virus scanner
+ * holding the file. Calling it damaged offered to restore an old snapshot
+ * over a healthy file.
  */
-const UNUSABLE_DB_CODES = ['SQLITE_CORRUPT', 'SQLITE_NOTADB', 'SQLITE_CANTOPEN'] as const;
+const UNUSABLE_DB_CODES = ['SQLITE_CORRUPT', 'SQLITE_NOTADB'] as const;
+
+/**
+ * Review 2026-11-12 #30 / #170: failures outside the file, by SQLite code
+ * prefix, and what the app tells the user about them.
+ */
+const ACCESS_DB_CODES: ReadonlyArray<readonly [string, DatabaseAccessCode]> = [
+  ['SQLITE_CANTOPEN', 'DB_UNAVAILABLE'],
+  ['SQLITE_BUSY', 'DB_UNAVAILABLE'],
+  ['SQLITE_LOCKED', 'DB_UNAVAILABLE'],
+  ['SQLITE_PERM', 'DB_UNAVAILABLE'],
+  ['SQLITE_FULL', 'DB_DISK_FULL'],
+  ['SQLITE_READONLY', 'DB_READONLY'],
+  ['SQLITE_IOERR', 'DB_IO'],
+];
+
+function sqliteCodeOf(err: unknown): string | null {
+  return err instanceof Error && 'code' in err && typeof err.code === 'string' ? err.code : null;
+}
 
 function isUnusableDbError(err: unknown): err is Error & { code: string } {
-  return (
-    err instanceof Error &&
-    'code' in err &&
-    typeof err.code === 'string' &&
-    UNUSABLE_DB_CODES.some((c) => (err.code as string).startsWith(c))
-  );
+  const code = sqliteCodeOf(err);
+  return code !== null && UNUSABLE_DB_CODES.some((c) => code.startsWith(c));
+}
+
+function accessCodeOf(err: unknown): DatabaseAccessCode | null {
+  const code = sqliteCodeOf(err);
+  if (code === null) return null;
+  return ACCESS_DB_CODES.find(([prefix]) => code.startsWith(prefix))?.[1] ?? null;
 }
 
 /** A file database, as opposed to `:memory:` or an anonymous temp one. */
@@ -660,10 +690,12 @@ export interface CreateDatabaseOptions {
 /**
  * Open (and migrate) the configuration database.
  *
- * Throws {@link DatabaseCorruptError} when the file is damaged or cannot be
- * opened (#99) and {@link DatabaseTooNewError} when a newer SyncVault wrote
- * it (#194). Either way the file is left as it was: the start check runs
- * before any migration, and the handle is closed again.
+ * Throws {@link DatabaseCorruptError} when the file is damaged (#99),
+ * {@link DatabaseAccessError} when it cannot be opened or written for a reason
+ * outside the file — locked, missing folder, full disk, read-only (#30, #170)
+ * — and {@link DatabaseTooNewError} when a newer SyncVault wrote it (#194).
+ * Either way the file is left as it was: the start check runs before any
+ * migration, a migration rolls back, and the handle is closed again.
  *
  * The full check reads every page synchronously — measured cold on a
  * 160 MB / 1 M-row file: ~2.4 s, past the cold-start budget on its own. It
@@ -677,6 +709,16 @@ export function createDatabase(
 ): Database.Database {
   let db: Database.Database | undefined;
   try {
+    // #30: better-sqlite3 refuses a missing folder with a bare TypeError. A
+    // folder that is not there yet (a redirected AppData at logon) is no
+    // damage either.
+    if (isFileDb(dbPath) && !fs.existsSync(path.dirname(dbPath))) {
+      throw new DatabaseAccessError(
+        dbPath,
+        'DB_UNAVAILABLE',
+        `the folder ${path.dirname(dbPath)} does not exist`,
+      );
+    }
     const cleanStart = isFileDb(dbPath) && consumeCleanShutdown(dbPath);
     db = new Database(dbPath);
     configure(db);
@@ -695,6 +737,12 @@ export function createDatabase(
     }
     if (isUnusableDbError(err)) {
       throw new DatabaseCorruptError(dbPath, `${err.code}: ${err.message}`, { cause: err });
+    }
+    const accessCode = accessCodeOf(err);
+    if (accessCode !== null && err instanceof Error) {
+      throw new DatabaseAccessError(dbPath, accessCode, `${sqliteCodeOf(err)}: ${err.message}`, {
+        cause: err,
+      });
     }
     throw err;
   }

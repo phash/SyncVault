@@ -70,6 +70,32 @@ describe('startFailureFromError', () => {
     });
   });
 
+  // Review 2026-11-12 #30 / #170: a locked, missing, full or read-only
+  // location is no damage, and the text names the folder and the next step.
+  it.each([
+    ['DB_UNAVAILABLE', 'serviceError.dbUnavailable'],
+    ['DB_DISK_FULL', 'serviceError.dbDiskFull'],
+    ['DB_READONLY', 'serviceError.dbReadonly'],
+    ['DB_IO', 'serviceError.dbIo'],
+  ] as const)('%s gets its own text naming the folder', (code, key) => {
+    const err = Object.assign(new Error('database or disk is full'), {
+      code,
+      dbPath: '/x/data/syncvault.db',
+    });
+    const res = startFailureFromError(err, (k, vars) => `${k}${JSON.stringify(vars ?? {})}`);
+    expect(res).toEqual({ success: false, code, error: `${key}{"folder":"/x/data"}` });
+  });
+
+  it('an access error without a path still gets its text', () => {
+    const err = Object.assign(new Error('x'), { code: 'DB_DISK_FULL' });
+    const res = startFailureFromError(err, (k, vars) => `${k}${JSON.stringify(vars ?? {})}`);
+    expect(res).toEqual({
+      success: false,
+      code: 'DB_DISK_FULL',
+      error: 'serviceError.dbDiskFull{"folder":"?"}',
+    });
+  });
+
   it('any other error keeps its own message and has no code', () => {
     expect(startFailureFromError(new Error('boom'), (k) => k)).toEqual({
       success: false,
@@ -89,6 +115,14 @@ describe('offerDatabaseRecovery', () => {
     expect(
       await offerDatabaseRecovery({ success: false, code: 'DB_SCHEMA_TOO_NEW', error: 'x' }, deps),
     ).toBe('not-applicable');
+    // #30 / #170: a healthy file that could not be opened or written is never
+    // replaced by an older snapshot.
+    for (const code of ['DB_UNAVAILABLE', 'DB_DISK_FULL', 'DB_READONLY', 'DB_IO'] as const) {
+      expect(await offerDatabaseRecovery({ success: false, code, error: 'x' }, deps)).toBe(
+        'not-applicable',
+      );
+    }
+    expect(deps.findSnapshot).not.toHaveBeenCalled();
     expect(deps.showMessageBox).not.toHaveBeenCalled();
   });
 

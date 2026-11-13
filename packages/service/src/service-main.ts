@@ -995,6 +995,16 @@ export async function main(): Promise<void> {
         'The SyncVault database is damaged; no sync runs. Restore a config backup as administrator with "syncvault restore <backup> --service" while the service is stopped.',
         { dbPath },
       );
+    } else if (
+      err instanceof SyncVaultError &&
+      ['DB_UNAVAILABLE', 'DB_DISK_FULL', 'DB_READONLY', 'DB_IO'].includes(err.code)
+    ) {
+      // Review 2026-11-12 #30 / #170: not damage — locked, missing folder,
+      // full disk or no write access. Do not restore a snapshot over it.
+      log.error(
+        'The SyncVault database could not be opened or written; the file is not damaged and was left as it was. Free space or check access to its folder, then start the service again.',
+        { dbPath, code: err.code },
+      );
     } else if (err instanceof SyncVaultError && err.code === 'DB_SCHEMA_TOO_NEW') {
       log.error(
         'The SyncVault database was written by a newer SyncVault; nothing was changed. Install the newer SyncVault again.',

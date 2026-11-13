@@ -65,7 +65,15 @@ const DE = {
   'serviceError.serviceCheckTimeout':
     'Windows hat nicht geantwortet, ob der SyncVault-Dienst eingerichtet ist. Zur Sicherheit wurde kein eigener Hintergrunddienst gestartet. Starten Sie SyncVault neu – bleibt die Meldung, starten Sie den PC neu.',
   'serviceError.dbCorrupt':
-    'Die SyncVault-Datenbank ist beschädigt oder lässt sich nicht öffnen. Bis sie ersetzt ist, laufen keine Synchronisierungen. Die Datei bleibt unverändert erhalten. Spielen Sie eine Konfigurationssicherung zurück.',
+    'Die SyncVault-Datenbank ist beschädigt. Bis sie ersetzt ist, laufen keine Synchronisierungen. Die Datei bleibt unverändert erhalten. Spielen Sie eine Konfigurationssicherung zurück.',
+  'serviceError.dbUnavailable':
+    'Die SyncVault-Datenbank lässt sich gerade nicht öffnen – ein anderes Programm (etwa ein Virenscanner oder eine Sicherungssoftware) hält sie fest, oder der Ordner {folder} ist nicht erreichbar. Die Datei ist nicht beschädigt und bleibt unverändert. Starten Sie SyncVault in ein paar Minuten neu.',
+  'serviceError.dbDiskFull':
+    'Auf dem Laufwerk mit dem Ordner {folder} ist kein Platz mehr frei. Die SyncVault-Datenbank bleibt unverändert. Geben Sie auf diesem Laufwerk Speicherplatz frei und starten Sie SyncVault neu.',
+  'serviceError.dbReadonly':
+    'SyncVault darf die Datenbank im Ordner {folder} nicht ändern (schreibgeschützt oder fehlende Rechte). Die Datei bleibt unverändert. Prüfen Sie die Schreibrechte für diesen Ordner und starten Sie SyncVault neu.',
+  'serviceError.dbIo':
+    'Beim Lesen oder Schreiben der Datenbank im Ordner {folder} ist ein Laufwerksfehler aufgetreten. Die Datei bleibt unverändert. Prüfen Sie das Laufwerk und starten Sie SyncVault neu.',
   'serviceError.dbTooNew':
     'Die SyncVault-Datenbank stammt von einer neueren SyncVault-Version (Datenbankversion {found}, diese Version kennt bis {supported}). Es wurde nichts geändert. Bitte installieren Sie die neuere SyncVault-Version wieder.',
   'dbRecovery.title': 'SyncVault – Datenbank beschädigt',
@@ -150,7 +158,15 @@ const EN: StringTable = {
   'serviceError.serviceCheckTimeout':
     'Windows did not answer whether the SyncVault service is set up. To be safe, no service of its own was started. Start SyncVault again – if the message stays, restart the PC.',
   'serviceError.dbCorrupt':
-    'The SyncVault database is damaged or cannot be opened. No syncs run until it is replaced. The file is kept unchanged. Restore a configuration backup.',
+    'The SyncVault database is damaged. No syncs run until it is replaced. The file is kept unchanged. Restore a configuration backup.',
+  'serviceError.dbUnavailable':
+    'The SyncVault database cannot be opened right now – another program (such as a virus scanner or backup software) is holding it, or the folder {folder} is not available. The file is not damaged and stays unchanged. Start SyncVault again in a few minutes.',
+  'serviceError.dbDiskFull':
+    'The drive with the folder {folder} is full. The SyncVault database stays unchanged. Free up space on that drive and start SyncVault again.',
+  'serviceError.dbReadonly':
+    'SyncVault may not change the database in the folder {folder} (read-only or missing permissions). The file stays unchanged. Check the write permissions for that folder and start SyncVault again.',
+  'serviceError.dbIo':
+    'A drive error occurred while reading or writing the database in the folder {folder}. The file stays unchanged. Check the drive and start SyncVault again.',
   'serviceError.dbTooNew':
     'The SyncVault database comes from a newer SyncVault version (database version {found}, this version knows up to {supported}). Nothing was changed. Please install the newer SyncVault version again.',
   'dbRecovery.title': 'SyncVault – Database damaged',
@@ -231,7 +247,15 @@ const IT: StringTable = {
   'serviceError.serviceCheckTimeout':
     'Windows non ha risposto se il servizio SyncVault è configurato. Per sicurezza non è stato avviato un servizio proprio. Riavvia SyncVault – se il messaggio rimane, riavvia il PC.',
   'serviceError.dbCorrupt':
-    'Il database di SyncVault è danneggiato o non può essere aperto. Finché non viene sostituito, nessuna sincronizzazione viene eseguita. Il file resta invariato. Ripristina un backup della configurazione.',
+    'Il database di SyncVault è danneggiato. Finché non viene sostituito, nessuna sincronizzazione viene eseguita. Il file resta invariato. Ripristina un backup della configurazione.',
+  'serviceError.dbUnavailable':
+    'Il database di SyncVault al momento non può essere aperto – un altro programma (ad esempio un antivirus o un software di backup) lo sta usando, oppure la cartella {folder} non è raggiungibile. Il file non è danneggiato e resta invariato. Riavvia SyncVault tra qualche minuto.',
+  'serviceError.dbDiskFull':
+    "L'unità con la cartella {folder} è piena. Il database di SyncVault resta invariato. Libera spazio su quell'unità e riavvia SyncVault.",
+  'serviceError.dbReadonly':
+    'SyncVault non può modificare il database nella cartella {folder} (sola lettura o permessi mancanti). Il file resta invariato. Controlla i permessi di scrittura di quella cartella e riavvia SyncVault.',
+  'serviceError.dbIo':
+    "Si è verificato un errore dell'unità durante la lettura o la scrittura del database nella cartella {folder}. Il file resta invariato. Controlla l'unità e riavvia SyncVault.",
   'serviceError.dbTooNew':
     'Il database di SyncVault proviene da una versione più recente di SyncVault (versione del database {found}, questa versione arriva fino a {supported}). Non è stato modificato nulla. Reinstalla la versione più recente di SyncVault.',
   'dbRecovery.title': 'SyncVault – Database danneggiato',
@@ -312,7 +336,15 @@ const FR: StringTable = {
   'serviceError.serviceCheckTimeout':
     "Windows n'a pas indiqué si le service SyncVault est configuré. Par sécurité, aucun service propre n'a été démarré. Redémarrez SyncVault – si le message persiste, redémarrez le PC.",
   'serviceError.dbCorrupt':
-    "La base de données de SyncVault est endommagée ou ne peut pas être ouverte. Aucune synchronisation n'a lieu tant qu'elle n'est pas remplacée. Le fichier est conservé tel quel. Restaurez une sauvegarde de la configuration.",
+    "La base de données de SyncVault est endommagée. Aucune synchronisation n'a lieu tant qu'elle n'est pas remplacée. Le fichier est conservé tel quel. Restaurez une sauvegarde de la configuration.",
+  'serviceError.dbUnavailable':
+    "La base de données de SyncVault ne peut pas être ouverte pour le moment – un autre programme (par exemple un antivirus ou un logiciel de sauvegarde) la bloque, ou le dossier {folder} n'est pas accessible. Le fichier n'est pas endommagé et reste inchangé. Redémarrez SyncVault dans quelques minutes.",
+  'serviceError.dbDiskFull':
+    "Le lecteur contenant le dossier {folder} est plein. La base de données de SyncVault reste inchangée. Libérez de l'espace sur ce lecteur et redémarrez SyncVault.",
+  'serviceError.dbReadonly':
+    "SyncVault ne peut pas modifier la base de données dans le dossier {folder} (lecture seule ou droits manquants). Le fichier reste inchangé. Vérifiez les droits d'écriture de ce dossier et redémarrez SyncVault.",
+  'serviceError.dbIo':
+    "Une erreur de lecteur s'est produite lors de la lecture ou de l'écriture de la base de données dans le dossier {folder}. Le fichier reste inchangé. Vérifiez le lecteur et redémarrez SyncVault.",
   'serviceError.dbTooNew':
     "La base de données de SyncVault provient d'une version plus récente de SyncVault (version de base {found}, cette version connaît jusqu'à {supported}). Rien n'a été modifié. Veuillez réinstaller la version plus récente de SyncVault.",
   'dbRecovery.title': 'SyncVault – Base de données endommagée',
@@ -394,7 +426,15 @@ const ES: StringTable = {
   'serviceError.serviceCheckTimeout':
     'Windows no respondió si el servicio de SyncVault está configurado. Por seguridad no se inició un servicio propio. Vuelve a iniciar SyncVault – si el mensaje sigue, reinicia el PC.',
   'serviceError.dbCorrupt':
-    'La base de datos de SyncVault está dañada o no se puede abrir. No se ejecuta ninguna sincronización hasta que se sustituya. El archivo se conserva sin cambios. Restaura una copia de la configuración.',
+    'La base de datos de SyncVault está dañada. No se ejecuta ninguna sincronización hasta que se sustituya. El archivo se conserva sin cambios. Restaura una copia de la configuración.',
+  'serviceError.dbUnavailable':
+    'La base de datos de SyncVault no se puede abrir en este momento: otro programa (por ejemplo, un antivirus o un software de copias) la está usando, o la carpeta {folder} no está disponible. El archivo no está dañado y se conserva sin cambios. Vuelve a iniciar SyncVault en unos minutos.',
+  'serviceError.dbDiskFull':
+    'La unidad con la carpeta {folder} está llena. La base de datos de SyncVault se conserva sin cambios. Libera espacio en esa unidad y vuelve a iniciar SyncVault.',
+  'serviceError.dbReadonly':
+    'SyncVault no puede modificar la base de datos de la carpeta {folder} (solo lectura o faltan permisos). El archivo se conserva sin cambios. Comprueba los permisos de escritura de esa carpeta y vuelve a iniciar SyncVault.',
+  'serviceError.dbIo':
+    'Se produjo un error de la unidad al leer o escribir la base de datos de la carpeta {folder}. El archivo se conserva sin cambios. Comprueba la unidad y vuelve a iniciar SyncVault.',
   'serviceError.dbTooNew':
     'La base de datos de SyncVault procede de una versión más reciente de SyncVault (versión de base de datos {found}, esta versión conoce hasta la {supported}). No se ha cambiado nada. Vuelve a instalar la versión más reciente de SyncVault.',
   'dbRecovery.title': 'SyncVault – Base de datos dañada',

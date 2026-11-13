@@ -90,13 +90,14 @@ export {
   ConfigBackupError,
   ConfigRestoreRefusedError,
   DamagedRecordError,
+  DatabaseAccessError,
   DatabaseCorruptError,
   DatabaseTooNewError,
   WorkflowAbortedError,
   StepNoDestinationError,
   DeleteStepOutputError,
 } from './errors.js';
-export type { ConfigRestoreRefusal } from './errors.js';
+export type { ConfigRestoreRefusal, DatabaseAccessCode } from './errors.js';
 
 // File path policy (SEC-C2, FILE-POLICY-H1, SEC-M4)
 export {

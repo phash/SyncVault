@@ -1,6 +1,6 @@
 // Review 2026-11-12 #99 / #194: a database SyncVault must not run on is
 // refused at open, loudly and without a single write to the file.
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   mkdtempSync,
   rmSync,
@@ -11,13 +11,19 @@ import {
   closeSync,
   renameSync,
   utimesSync,
+  mkdirSync,
+  existsSync,
 } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { createDatabase, LATEST_SCHEMA_VERSION, markCleanShutdown } from './database.js';
-import { DatabaseCorruptError, DatabaseTooNewError } from '../models/errors.js';
+import {
+  DatabaseAccessError,
+  DatabaseCorruptError,
+  DatabaseTooNewError,
+} from '../models/errors.js';
 
 let dir: string | undefined;
 afterEach(() => {
@@ -204,5 +210,113 @@ describe('start check after a clean shutdown', () => {
     createDatabase(p, { onHealthCheck: (r) => (ms = r.ms) }).close();
 
     expect(ms).toBeGreaterThanOrEqual(0);
+  });
+});
+
+// Review 2026-11-12 #30 / #170: an open that fails for a reason outside the
+// file (a folder that is not there yet, a lock, a full disk, no write access)
+// is no damage. Calling it damaged offered to restore an old snapshot over a
+// healthy file; a full disk showed the raw English SQLite text.
+describe('database that cannot be opened or written (#30, #170)', () => {
+  function caughtFrom(fn: () => unknown): unknown {
+    try {
+      fn();
+    } catch (err) {
+      return err;
+    }
+    return undefined;
+  }
+
+  it('SQLITE_CANTOPEN (a path SQLite cannot open) is DB_UNAVAILABLE, not DB_CORRUPT', () => {
+    const p = dbFile();
+    mkdirSync(p); // a folder where the file should be: SQLite cannot open it
+
+    const err = caughtFrom(() => createDatabase(p));
+
+    expect(err).toBeInstanceOf(DatabaseAccessError);
+    expect(err).not.toBeInstanceOf(DatabaseCorruptError);
+    const access = err as DatabaseAccessError;
+    expect(access.code).toBe('DB_UNAVAILABLE');
+    expect(access.dbPath).toBe(p);
+    expect(String((access.cause as { code?: unknown }).code)).toMatch(/^SQLITE_CANTOPEN/);
+  });
+
+  it('a folder that is not there (yet) is DB_UNAVAILABLE and is not created', () => {
+    const p = dbFile();
+    const missing = join(p, '..', 'missing-dir', 'syncvault.db');
+
+    const err = caughtFrom(() => createDatabase(missing));
+
+    expect(err).toBeInstanceOf(DatabaseAccessError);
+    expect((err as DatabaseAccessError).code).toBe('DB_UNAVAILABLE');
+    expect(existsSync(join(p, '..', 'missing-dir'))).toBe(false);
+  });
+
+  it.each([
+    ['SQLITE_FULL', 'database or disk is full', 'DB_DISK_FULL'],
+    ['SQLITE_READONLY', 'attempt to write a readonly database', 'DB_READONLY'],
+    ['SQLITE_READONLY_DBMOVED', 'attempt to write a readonly database', 'DB_READONLY'],
+    ['SQLITE_IOERR_WRITE', 'disk I/O error', 'DB_IO'],
+    ['SQLITE_BUSY', 'database is locked', 'DB_UNAVAILABLE'],
+    ['SQLITE_PERM', 'access permission denied', 'DB_UNAVAILABLE'],
+  ])('%s while opening becomes %s and leaves the file as it was', (sqliteCode, msg, code) => {
+    const p = dbFile();
+    seed(p, 10);
+    const before = hashOf(p);
+    const real = Database.prototype.pragma;
+    const spy = vi.spyOn(Database.prototype, 'pragma').mockImplementation(function (
+      this: Database.Database,
+      ...args: Parameters<typeof real>
+    ) {
+      if (args[0] === 'journal_mode = WAL') throw new Database.SqliteError(msg, sqliteCode);
+      return real.apply(this, args);
+    });
+    let err: unknown;
+    try {
+      err = caughtFrom(() => createDatabase(p));
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(err).toBeInstanceOf(DatabaseAccessError);
+    expect((err as DatabaseAccessError).code).toBe(code);
+    expect((err as DatabaseAccessError).dbPath).toBe(p);
+    expect(hashOf(p)).toBe(before);
+  });
+
+  it('a migration that fails on a full disk rolls back and says so', () => {
+    const p = dbFile();
+    seed(p, 10);
+    const raw = new Database(p);
+    raw.prepare('DELETE FROM schema_version WHERE version = ?').run(LATEST_SCHEMA_VERSION);
+    raw.close();
+    const real = Database.prototype.exec;
+    const spy = vi.spyOn(Database.prototype, 'exec').mockImplementation(function (
+      this: Database.Database,
+      sql: string,
+    ) {
+      if (sql.startsWith('ALTER TABLE logs ADD COLUMN params')) {
+        throw new Database.SqliteError('database or disk is full', 'SQLITE_FULL');
+      }
+      return real.call(this, sql);
+    });
+    // V17 only adds the column when it is missing.
+    const drop = new Database(p);
+    drop.exec('ALTER TABLE logs DROP COLUMN params');
+    drop.close();
+    let err: unknown;
+    try {
+      err = caughtFrom(() => createDatabase(p));
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(err).toBeInstanceOf(DatabaseAccessError);
+    expect((err as DatabaseAccessError).code).toBe('DB_DISK_FULL');
+    const check = new Database(p, { readonly: true });
+    expect(check.prepare('SELECT MAX(version) AS v FROM schema_version').get()).toEqual({
+      v: LATEST_SCHEMA_VERSION - 1,
+    });
+    check.close();
   });
 });
