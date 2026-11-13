@@ -313,3 +313,38 @@ describe.skipIf(!posix)('#2 — the copy never reads through a link planted afte
     expect(await readdir(src)).toEqual([]);
   });
 });
+
+// ── #198 ────────────────────────────────────────────────────────────────────
+// `.svtmp-<runId>` added 43 characters to the name, so a file whose name was
+// longer than ~212 characters could never be staged (ENAMETOOLONG).
+describe('#198 — a file with a very long name is copied', () => {
+  const RUN = '0b9d6a3c-1f2e-4c5d-8e7f-1234567890ab';
+  const longName = `${'b'.repeat(230)}.txt`;
+
+  it('forward', async () => {
+    await put(src, longName, 'long');
+    const result = await new SyncExecutor({ verifyAfterWrite: true }).execute(
+      plan(copyAction(longName, 4)),
+      src,
+      dst,
+      RUN,
+    );
+    expect(result.errors).toEqual([]);
+    expect(await readFile(join(dst, longName), 'utf-8')).toBe('long');
+    expect(await leftovers(dst)).toEqual([]);
+  });
+
+  it('reverse, over an existing file', async () => {
+    await put(dst, longName, 'from dest');
+    await put(src, longName, 'old');
+    const result = await new SyncExecutor({ undoDir: join(root, 'undo') }).execute(
+      plan(copyAction(longName, 9, 'reverse')),
+      src,
+      dst,
+      RUN,
+    );
+    expect(result.errors).toEqual([]);
+    expect(await readFile(join(src, longName), 'utf-8')).toBe('from dest');
+    expect(await leftovers(src)).toEqual([]);
+  });
+});

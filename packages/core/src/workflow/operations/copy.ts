@@ -8,7 +8,7 @@ import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 import { PathChangedError } from './safe-fs.js';
-import { EXECUTOR_TEMP_INFIX } from '../../sync-engine/temp-files.js';
+import { executorTempPath } from '../../sync-engine/temp-files.js';
 
 /**
  * How far apart two mtimes may be and still count as "the same file".
@@ -337,7 +337,8 @@ export async function copyFileTo(
     // dropped share) destroyed the previous version AND left a torn file.
     // The temp name has the executor's staging shape, so the scanner never
     // lists it and the startup sweep collects it after a crash.
-    const tmp = `${dest}${EXECUTOR_TEMP_INFIX}${randomUUID()}`;
+    // #198: shortened when a long name would push it past the name limit.
+    const tmp = executorTempPath(dest, randomUUID());
     // Asked only when someone listens: one more stat per file otherwise.
     const replacing = options.onFileReplaced !== undefined && (await existsAsAnything(dest));
     let copiedSize: number | null = null;

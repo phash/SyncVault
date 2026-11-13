@@ -266,6 +266,19 @@ describe('copyFileTo transfer reporting', () => {
     expect((await stat(dest)).size).toBe(77);
   });
 
+  it('overwrites a file whose name is 230 characters long (review 2026-11-12 #198)', async () => {
+    const src = join(dir, 'a.bin');
+    await mkdir(join(dir, 'out'));
+    const dest = join(dir, 'out', `${'n'.repeat(230)}.txt`);
+    await writeFile(src, 'new content');
+    await writeFile(dest, 'old');
+
+    await copyFileTo(src, dest, { overwrite: true });
+
+    expect(await readFile(dest, 'utf-8')).toBe('new content');
+    expect((await fsp.readdir(join(dir, 'out'))).filter((n) => n.includes('.svtmp-'))).toEqual([]);
+  });
+
   it('still reports the real size when preserving the mtime fails', async () => {
     const src = join(dir, 'a.bin');
     const dest = join(dir, 'b.bin');

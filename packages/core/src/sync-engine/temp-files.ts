@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { lstat, readdir, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 /**
  * Infix of the staging files the {@link SyncExecutor} writes before the atomic
@@ -27,6 +28,34 @@ const EXECUTOR_TEMP_PATTERN =
  */
 export function isExecutorTempName(name: string): boolean {
   return EXECUTOR_TEMP_PATTERN.test(name);
+}
+
+/** Name limit of NTFS (255 UTF-16 units) and of SMB / ext4 shares (255 bytes). */
+const MAX_NAME_UNITS = 255;
+const MAX_NAME_BYTES = 255;
+
+function nameFits(name: string): boolean {
+  return name.length <= MAX_NAME_UNITS && Buffer.byteLength(name, 'utf8') <= MAX_NAME_BYTES;
+}
+
+/**
+ * Review 2026-11-12 #198: the staging path for `targetPath` —
+ * `<target>.svtmp-<id>`, in the exact shape {@link isExecutorTempName}
+ * recognises. The suffix adds 43 characters, so a valid file name longer than
+ * ~212 characters (fewer with umlauts on a byte-limited share) could never be
+ * staged. Such a name is shortened at a code-point boundary until it fits, and
+ * a short hash of the full name keeps two long names that start alike (staged
+ * concurrently in one run) from sharing a temp file. The temp is only ever
+ * renamed onto `targetPath`, so the shortened name never surfaces.
+ */
+export function executorTempPath(targetPath: string, id: string): string {
+  const suffix = `${EXECUTOR_TEMP_INFIX}${id}`;
+  const base = basename(targetPath);
+  if (nameFits(base + suffix)) return `${targetPath}${suffix}`;
+  const tag = `~${createHash('sha256').update(base).digest('hex').slice(0, 8)}`;
+  const chars = Array.from(base); // code points: never splits a surrogate pair
+  while (chars.length > 0 && !nameFits(chars.join('') + tag + suffix)) chars.pop();
+  return join(dirname(targetPath), chars.join('') + tag + suffix);
 }
 
 /** Return the run id embedded in a staging-file name, or `undefined`. */

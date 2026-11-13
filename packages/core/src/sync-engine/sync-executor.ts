@@ -27,7 +27,7 @@ import {
   resolveSafeWritePath,
 } from '../models/file-path-policy.js';
 import type { PauseController } from './pause-controller.js';
-import { EXECUTOR_TEMP_INFIX } from './temp-files.js';
+import { executorTempPath } from './temp-files.js';
 import { SPEED_WINDOW_MS } from '../models/transfer-speed.js';
 
 /**
@@ -569,7 +569,7 @@ export class SyncExecutor extends EventEmitter {
     // aborts the file with the original still present — closing the window
     // where a failed overwrite left the destination (or, for a reverse
     // action, the SOURCE) holding nothing but a 30-day-expiry trash copy.
-    const tmpPath = this.assertWritable(`${writePath}${EXECUTOR_TEMP_INFIX}${runId}`, writeRoot);
+    const tmpPath = this.assertWritable(executorTempPath(writePath, runId), writeRoot);
     let copiedBytes = 0;
     try {
       // CORE-15: stat the source BEFORE copying so its mtime can be carried
