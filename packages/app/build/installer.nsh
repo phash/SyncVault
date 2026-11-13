@@ -107,6 +107,19 @@ Var pid
   ${EndIf}
 !macroend
 
+; Review 2026-11-12 #60: back to the context of the install mode once the
+; per-user $APPDATA / $DESKTOP are no longer needed. electron-builder's
+; uninstaller deletes its Uninstall and install keys with SHELL_CONTEXT AFTER
+; customUnInstall; left at `current`, that was HKCU, and a per-machine
+; install stayed in "Apps & Features" with its HKLM InstallLocation.
+!macro svRestoreShellContext
+  ${If} $installMode == "all"
+    SetShellVarContext all
+  ${Else}
+    SetShellVarContext current
+  ${EndIf}
+!macroend
+
 ; Put the daemon folder back (if the old uninstaller removed it) and start
 ; the service again if this run stopped it. Used on success AND on every
 ; abort path — a cancelled or failed update must never leave the backup
@@ -809,6 +822,7 @@ FunctionEnd
     FindNext $R6 $R7
   ${Loop}
   FindClose $R6
+  !insertmacro svRestoreShellContext
 !macroend
 
 ; Create a fresh folder for a copy of the service database (F7): a random
@@ -961,6 +975,7 @@ FunctionEnd
     ; and the pairing hand-over folder (one file per paired user).
     RMDir /r "${SYNCVAULT_DAEMON_STASH}"
     RMDir /r "$R8\SyncVault-pairing"
+    !insertmacro svRestoreShellContext
   ${EndIf}
 !macroend
 
@@ -981,6 +996,7 @@ FunctionEnd
       RMDir "$APPDATA\@syncvault"
       RMDir /r "$APPDATA\SyncVault"
       RMDir /r "$0\SyncVault"
+      !insertmacro svRestoreShellContext
     ${Else}
       DetailPrint "Settings and data kept: the backup was incomplete"
     ${EndIf}

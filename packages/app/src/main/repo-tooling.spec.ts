@@ -1783,6 +1783,29 @@ describe('build/installer.nsh service-mode update', () => {
       expect(current).toBeGreaterThan(copy);
     });
 
+    // Review 2026-11-12 #60: svMachineDataDir leaves the context at
+    // `current`. electron-builder's uninstall deletes its registry keys with
+    // SHELL_CONTEXT afterwards — on HKCU, so the HKLM "Apps & Features" entry
+    // of a per-machine install stayed behind.
+    it('restores the install mode shell context after the per-user paths are used', () => {
+      const restore = macroBody('svRestoreShellContext');
+      expect(restore).toMatch(/\$installMode == "all"/);
+      expect(restore).toMatch(/SetShellVarContext all/);
+      expect(restore).toMatch(/SetShellVarContext current/);
+      for (const name of [
+        'customUnInstall',
+        'customUnInstallSection',
+        'svRelocateDesktopServiceBackups',
+      ]) {
+        const body = macroBody(name);
+        const lastData = body.lastIndexOf('svMachineDataDir');
+        const lastRestore = body.lastIndexOf('!insertmacro svRestoreShellContext');
+        expect(lastRestore, name).toBeGreaterThan(lastData);
+        // Nothing after the restore uses the per-user folders again.
+        expect(body.slice(lastRestore), name).not.toMatch(/\$APPDATA|\$DESKTOP/);
+      }
+    });
+
     it('is used wherever the service data dir is needed', () => {
       for (const name of [
         'customUnInstall',
@@ -2059,12 +2082,15 @@ describe('build/installer.nsh compiles with makensis', () => {
     '  StrCmp "" "" `${_t}` `${_f}`',
     '!macroend',
     '!define isUpdated `"" isUpdated ""`',
+    // electron-builder's multiUser.nsh declares it; our macros read it (#60).
+    'Var installMode',
     '!include "${INSTALLER_NSH}"',
     '!include "allowOnlyOneInstallerInstance.nsh"',
     'OutFile "${OUTFILE}"',
     'RequestExecutionLevel admin',
     '!ifdef BUILD_UNINSTALLER',
     'Section "un.x"',
+    '  StrCpy $installMode all',
     '  !insertmacro CHECK_APP_RUNNING',
     '  !insertmacro customUnInstall',
     'SectionEnd',
@@ -2080,6 +2106,7 @@ describe('build/installer.nsh compiles with makensis', () => {
     '  !insertmacro customUnInstallCheckCurrentUser',
     'FunctionEnd',
     'Section "x"',
+    '  StrCpy $installMode all',
     '  InitPluginsDir',
     '  !insertmacro CHECK_APP_RUNNING',
     '  Call stubHandleUninstallResult',
