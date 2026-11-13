@@ -774,13 +774,13 @@
     "overwriteExisting": "Vorhandene Zieldateien überschreiben",
     "executeResult": "{{copied}} kopiert, {{skipped}} übersprungen, {{failed}} fehlgeschlagen von {{total}}",
     "failedReason": "Grund",
-    "failedNotice": "{{count}} Foto(s) konnten nicht gelesen werden (z. B. gesperrt oder keine Berechtigung) und werden nicht organisiert.",
+    "failedNotice": "{{count}} Einträge (Fotos oder Ordner) konnten nicht gelesen werden (z. B. gesperrt oder keine Berechtigung) – Fotos darin werden nicht organisiert.",
     "errorPathNotAllowed": "SyncVault darf auf diesen Ordner nicht zugreifen – er ist noch nicht erlaubt. Bitte den Zugriff unter dem Feld erlauben (oder unter Einstellungen › Ordner & Zugriff) und erneut versuchen.",
     "errorPathRelative": "Bitte Quell- und Zielordner mit vollständigem Pfad angeben (z. B. D:\\Fotos) – am einfachsten über die Schaltfläche „…“ neben dem Feld.",
     "executeProgress": "{{done}} von {{total}} Dateien bearbeitet …",
     "cancelExecute": "Abbrechen",
     "executeCancelled": "Abgebrochen nach {{done}} von {{total}} Dateien. Bereits kopierte Fotos bleiben im Ziel – ein neuer Scan zeigt, was noch fehlt.",
-    "executeStopped": "Nach {{done}} von {{total}} Dateien ist ein Fehler aufgetreten: {{error}} Bereits kopierte Fotos bleiben im Ziel – ein neuer Scan zeigt, was noch fehlt.",
+    "executeStopped": "Nach {{done}} von {{total}} Dateien ist ein Fehler aufgetreten ({{error}}). Bereits kopierte Fotos bleiben im Ziel – ein neuer Scan zeigt, was noch fehlt.",
     "errorTooLarge": "Die Anfrage war für den Dienst zu groß. Bitte einen kleineren Ordner scannen und erneut versuchen."
   },
   "update": {

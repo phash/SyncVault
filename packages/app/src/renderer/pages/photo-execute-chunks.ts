@@ -11,6 +11,19 @@ export const PHOTO_EXECUTE_CHUNK_MOVES = 1000;
 /** Serialized bytes per request — a quarter of the route's 2 MiB body limit. */
 export const PHOTO_EXECUTE_CHUNK_BYTES = 512 * 1024;
 
+/**
+ * A part the service refused with 429 is sent again after this wait. The
+ * route allows 60 parts a minute; a part whose photos are all already there
+ * (EEXIST) or all fail at once finishes in well under a second, so a large
+ * plan applied a second time reached it. Mutable only so specs need no
+ * real waits.
+ */
+export const photoExecuteTiming = {
+  rateLimitWaitMs: 1000,
+  /** About two rate-limit windows. */
+  rateLimitRetries: 120,
+};
+
 /** Room for `{"moves":[...],"overwrite":false}` around the moves. */
 const ENVELOPE_BYTES = 64;
 

@@ -3,12 +3,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { PhotoSyncPage } from './PhotoSyncPage.js';
+import { photoExecuteTiming } from './photo-execute-chunks.js';
 import type { OrganizePlan } from '@syncvault/core';
 
 // The notice's own behaviour is covered in FolderAccessNotice.spec.tsx; here
@@ -512,6 +513,68 @@ describe('PhotoSyncPage', () => {
       expect(await screen.findByTestId('execute-cancelled')).toHaveTextContent(/1000 von 2500/);
       expect(executeBodies(mockFetch)).toHaveLength(1);
       expect(screen.getByTestId('execute-result')).toHaveTextContent('von 1000');
+    });
+
+    // A run that copies parts in parallel with a new scan wrote the old
+    // plan's results under the new one; leaving the page kept it sending.
+    it('offers no new scan while the plan is being applied', async () => {
+      let release: (() => void) | undefined;
+      const mockFetch = serviceFetch(
+        bigPlan(2500),
+        (moves) =>
+          new Promise((resolve) => {
+            release = () => resolve(okReply(moves));
+          }),
+      );
+      vi.stubGlobal('fetch', mockFetch);
+
+      await scanAndExecute();
+      await screen.findByTestId('execute-progress');
+      expect(screen.getByTestId('scan-button')).toBeDisabled();
+      await waitFor(() => expect(release).toBeDefined());
+    });
+
+    it('stops sending parts once the page is left', async () => {
+      let release: (() => void) | undefined;
+      const mockFetch = serviceFetch(bigPlan(2500), (moves, call) =>
+        call === 0
+          ? new Promise((resolve) => {
+              release = () => resolve(okReply(moves));
+            })
+          : okReply(moves),
+      );
+      vi.stubGlobal('fetch', mockFetch);
+
+      await scanAndExecute();
+      await waitFor(() => expect(release).toBeDefined());
+      cleanup();
+      release!();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(executeBodies(mockFetch)).toHaveLength(1);
+    });
+
+    // 60 parts a minute is the route's limit; parts the service only skips
+    // finish in well under a second each.
+    it('waits and resends a part the service refused with 429', async () => {
+      const saved = photoExecuteTiming.rateLimitWaitMs;
+      photoExecuteTiming.rateLimitWaitMs = 0;
+      try {
+        const mockFetch = serviceFetch(bigPlan(2500), (moves, call) =>
+          call === 1
+            ? { status: 429, body: '{"error":"Rate limit exceeded, retry in 1 minute"}' }
+            : okReply(moves),
+        );
+        vi.stubGlobal('fetch', mockFetch);
+
+        await scanAndExecute();
+
+        const result = await screen.findByTestId('execute-result');
+        await waitFor(() => expect(result).toHaveTextContent('von 2500'));
+        expect(screen.queryByTestId('error-message')).toBeNull();
+        expect(executeBodies(mockFetch).map((b) => b.length)).toEqual([1000, 1000, 1000, 500]);
+      } finally {
+        photoExecuteTiming.rateLimitWaitMs = saved;
+      }
     });
   });
 

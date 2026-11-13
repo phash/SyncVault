@@ -50,3 +50,16 @@ describe('Photo-Sync wording (#181)', () => {
     expect(section.slice(0, 800)).not.toMatch(/Verschiebungen|optionales Zielverzeichnis/);
   });
 });
+
+// The raw service error often has no trailing period: "{{error}} Bereits
+// kopierte …" ran two sentences together. And an unreadable FOLDER is one
+// entry in the failed list — "1 Foto(s)" undercounted a whole skipped folder.
+describe('Photo-Sync stop and failure notices', () => {
+  const FOLDER = [/Ordner/, /folder/i, /cartell/i, /dossier/i, /carpeta/i] as const;
+  LOCALES.forEach(([code, locale], i) => {
+    it(`${code}: the error is set off from the next sentence; folders are named`, () => {
+      expect(locale.photoSync.executeStopped).not.toMatch(/\{\{error\}\}\s+\p{Lu}/u);
+      expect(locale.photoSync.failedNotice).toMatch(FOLDER[i] ?? /$^/);
+    });
+  });
+});

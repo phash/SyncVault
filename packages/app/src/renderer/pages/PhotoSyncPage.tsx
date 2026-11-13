@@ -2,14 +2,14 @@
 // SyncVault — Photo Sync Page (Redesigned)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { OrganizePlan } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
-import { chunkPhotoMoves } from './photo-execute-chunks.js';
+import { chunkPhotoMoves, photoExecuteTiming } from './photo-execute-chunks.js';
 
 type ResultTab = 'moves' | 'duplicates' | 'noExif' | 'failed';
 
@@ -75,6 +75,14 @@ export function PhotoSyncPage(): React.JSX.Element {
     null,
   );
   const cancelExecuteRef = useRef(false);
+  // Leaving the page stops the parts still to be sent: nothing would show
+  // their progress, and there is no Cancel button any more.
+  useEffect(
+    () => (): void => {
+      cancelExecuteRef.current = true;
+    },
+    [],
+  );
 
   // Review 2026-11-12 #73: the destination is required — without it the plan
   // held relative targets that the service resolved against its own folder.
@@ -82,7 +90,10 @@ export function PhotoSyncPage(): React.JSX.Element {
     sourceDir.trim().length > 0 &&
     destDir.trim().length > 0 &&
     pattern.trim().length > 0 &&
-    !scanning;
+    !scanning &&
+    // A new scan while a plan is applied would show the old plan's results
+    // under the new one, and plan copies of files still being written.
+    !executing;
 
   const handleBrowseSource = useCallback(() => {
     window.syncvault.dialog
@@ -147,7 +158,19 @@ export function PhotoSyncPage(): React.JSX.Element {
     try {
       for (const chunk of chunkPhotoMoves(plan.moves)) {
         if (cancelExecuteRef.current) break;
-        const result = await api.executePhotoSyncMoves(chunk, overwrite);
+        let result: Awaited<ReturnType<typeof api.executePhotoSyncMoves>> | undefined;
+        for (let attempt = 0; result === undefined; attempt++) {
+          try {
+            result = await api.executePhotoSyncMoves(chunk, overwrite);
+          } catch (err) {
+            // Too many parts a minute: wait and send the same part again.
+            const limited = err instanceof ServiceApiError && err.status === 429;
+            if (!limited || attempt >= photoExecuteTiming.rateLimitRetries) throw err;
+            await new Promise((r) => setTimeout(r, photoExecuteTiming.rateLimitWaitMs));
+            if (cancelExecuteRef.current) break;
+          }
+        }
+        if (result === undefined) break;
         sums.total += result.total;
         sums.copied += result.copied;
         sums.skipped += result.skipped;
