@@ -9,6 +9,7 @@ import { TriggerType } from '../models/types.js';
 import { createJobWatchIgnore } from './watch-ignore.js';
 import { watchSourceRoots } from './watch-roots.js';
 import { lateRunCronOptions } from './cron-options.js';
+import { startDstGapGuard, type DstGapGuard } from './dst-gap.js';
 import type {
   Job,
   ScheduleTrigger,
@@ -85,6 +86,8 @@ interface WatcherInfo {
 
 export class JobScheduler extends EventEmitter<SchedulerEvents> {
   private cronTasks: Map<string, ScheduledTask[]> = new Map();
+  /** #71: one spring-forward guard per schedule trigger, kept beside its task. */
+  private dstGuards: Map<string, DstGapGuard[]> = new Map();
   private watchers: Map<string, WatcherInfo[]> = new Map();
   private running: boolean = false;
 
@@ -123,6 +126,10 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
       }
     }
     this.cronTasks.clear();
+    for (const guards of this.dstGuards.values()) {
+      for (const guard of guards) guard.stop();
+    }
+    this.dstGuards.clear();
 
     // Close all file watchers and clear debounce timers
     for (const watcherInfos of this.watchers.values()) {
@@ -159,6 +166,8 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
       }
       this.cronTasks.delete(jobId);
     }
+    for (const guard of this.dstGuards.get(jobId) ?? []) guard.stop();
+    this.dstGuards.delete(jobId);
 
     // Close file watchers for this job
     const watcherInfos = this.watchers.get(jobId);
@@ -237,11 +246,17 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
       return;
     }
 
+    // Review 2026-11-12 #71: the spring-forward guard (created below, once
+    // the task exists), looked at again on every run of the task.
+    // Filled in once the task exists; the task's callbacks re-arm it.
+    const dst: { guard?: DstGapGuard } = {};
+
     // Review 2026-11-12 #8: a timer that fires late (sleep, a busy process)
     // still runs its most recent slot — see `cron-options.ts`.
     const task = cron.schedule(
       trigger.cron,
       () => {
+        dst.guard?.rearm();
         this.emit('job:trigger', { jobId: job.id, triggerType: trigger.type });
       },
       lateRunCronOptions(),
@@ -249,8 +264,19 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     // A slot that was given up all the same is reported, never dropped
     // silently (node-cron only prints a console warning nobody sees).
     task.on('execution:missed', (context) => {
+      dst.guard?.rearm();
       this.emit('job:missed', { jobId: job.id, scheduledFor: context.date });
     });
+
+    // #71: a slot in the spring-forward gap (02:00 on the last Sunday of
+    // March in Germany) is dropped by node-cron without a word. The guard
+    // runs it once at the moment of the jump.
+    const guard = startDstGapGuard(trigger.cron, {
+      onSlot: () => this.emit('job:trigger', { jobId: job.id, triggerType: trigger.type }),
+      onMissed: (slot) => this.emit('job:missed', { jobId: job.id, scheduledFor: slot }),
+      nextRegularRun: () => task.getNextRuns(1)[0],
+    });
+    dst.guard = guard;
 
     const existing = this.cronTasks.get(job.id);
     if (existing) {
@@ -258,6 +284,9 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     } else {
       this.cronTasks.set(job.id, [task]);
     }
+    const guards = this.dstGuards.get(job.id);
+    if (guards) guards.push(guard);
+    else this.dstGuards.set(job.id, [guard]);
   }
 
   /** One watcher for all file-event triggers of `job` (at least one). */

@@ -88,6 +88,8 @@ export {
   JobScheduler,
   MISSED_RUN_TOLERANCE_MS,
   lateRunCronOptions,
+  nextDstGapSlot,
+  startDstGapGuard,
   createWorkflowWatchIgnore,
   watchSourceRoots,
 } from './scheduler/index.js';
@@ -98,6 +100,8 @@ export type {
   JobFinishedEvent,
   JobErrorEvent,
   JobMissedEvent,
+  DstGapGuard,
+  DstGapGuardHandlers,
 } from './scheduler/index.js';
 
 export { ExifReader, PhotoOrganizer } from './photo-sync/index.js';

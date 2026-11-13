@@ -42,6 +42,7 @@ import {
   ROOT_UNREACHABLE_CODE,
   SyncVaultError,
   lateRunCronOptions,
+  startDstGapGuard,
   parseUndoRetention,
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
@@ -49,6 +50,7 @@ import {
 } from '@syncvault/core';
 import type {
   ComparePreview,
+  DstGapGuard,
   DiffPlan,
   FileTree,
   ScannedFileTree,
@@ -507,6 +509,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    */
   private runningJobs: Map<string, RunningEntry>;
   private workflowCronTasks: Map<string, ScheduledTask[]>;
+  /** Review 2026-11-12 #71: the spring-forward guards beside those tasks. */
+  private workflowDstGuards = new Map<string, DstGapGuard[]>();
   private workflowWatchers: Map<string, FSWatcher[]>;
   private repos: Repositories;
   private stopped: boolean = false;
@@ -2258,6 +2262,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       for (const task of tasks) void task.destroy();
     }
     this.workflowCronTasks.clear();
+    for (const guards of this.workflowDstGuards.values()) {
+      for (const guard of guards) guard.stop();
+    }
+    this.workflowDstGuards.clear();
 
     // Close workflow file watchers, and drop the triggers they already armed
     // (SVC-7) — a debounce timer firing after stop() started a run the
@@ -2333,6 +2341,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }): void {
     if (!workflow.enabled) return;
     const tasks: ScheduledTask[] = [];
+    const guards: DstGapGuard[] = [];
     const watchers: FSWatcher[] = [];
     const fileTriggers: FileEventTrigger[] = [];
 
@@ -2352,21 +2361,38 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           });
           continue;
         }
+        const runScheduled = (): void => {
+          void this.runWorkflow(workflow.id, 'schedule').catch((err: unknown) => {
+            this.logTriggerError('Workflow cron trigger error', workflow.id, err);
+          });
+        };
+        // Filled in once the task exists; the task's callbacks re-arm it.
+        const dst: { guard?: DstGapGuard } = {};
         // Review 2026-11-12 #8: a timer that fires late (sleep, a busy
         // process) still runs its most recent slot.
         const task = cron.schedule(
           trigger.cron,
           () => {
-            void this.runWorkflow(workflow.id, 'schedule').catch((err: unknown) => {
-              this.logTriggerError('Workflow cron trigger error', workflow.id, err);
-            });
+            dst.guard?.rearm(); // #71
+            runScheduled();
           },
           lateRunCronOptions(),
         );
         task.on('execution:missed', (context) => {
+          dst.guard?.rearm(); // #71
           this.noteMissedRun(workflow.id, { workflowId: workflow.id }, context.date);
         });
         tasks.push(task);
+        // Review 2026-11-12 #71: node-cron drops a slot in the
+        // spring-forward gap (02:00 on the last Sunday of March) without a
+        // word; the guard runs it once at the moment of the jump.
+        const guard = startDstGapGuard(trigger.cron, {
+          onSlot: runScheduled,
+          onMissed: (slot) => this.noteMissedRun(workflow.id, { workflowId: workflow.id }, slot),
+          nextRegularRun: () => task.getNextRuns(1)[0],
+        });
+        dst.guard = guard;
+        guards.push(guard);
       } else if (isFileEventTrigger(trigger)) {
         fileTriggers.push(trigger);
       } else if (trigger.type === TriggerType.SystemShutdown) {
@@ -2438,6 +2464,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     if (tasks.length > 0) {
       this.workflowCronTasks.set(workflow.id, tasks);
+    }
+    if (guards.length > 0) {
+      this.workflowDstGuards.set(workflow.id, guards);
     }
     if (watchers.length > 0) {
       this.workflowWatchers.set(workflow.id, watchers);
@@ -2554,6 +2583,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       for (const task of tasks) void task.destroy(); // #104
       this.workflowCronTasks.delete(workflowId);
     }
+    for (const guard of this.workflowDstGuards.get(workflowId) ?? []) guard.stop();
+    this.workflowDstGuards.delete(workflowId);
     const watchers = this.workflowWatchers.get(workflowId);
     if (watchers) {
       for (const w of watchers) void w.close();
