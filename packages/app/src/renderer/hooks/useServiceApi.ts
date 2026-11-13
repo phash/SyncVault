@@ -342,6 +342,34 @@ async function requestRaw(
   }
 }
 
+/** Options of `fetchRunDetails`. */
+export interface RunDetailsOptions {
+  limit?: number;
+  offset?: number;
+  /** Review 2026-11-12 #59: only these log levels, e.g. ['warn', 'error']. */
+  levels?: readonly string[];
+}
+
+/** A run with one page of its log rows and, when the service sends them, the totals. */
+export type RunDetails = Run & { logs: LogEntry[]; total?: number; problemCount?: number };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/** The run-detail body (enveloped or bare) as RunDetails. */
+function toRunDetails(body: unknown): RunDetails {
+  const data = isRecord(body) && 'data' in body && isRecord(body['data']) ? body['data'] : body;
+  // The service's run shape; the totals are read field by field below.
+  const details = { ...(data as RunDetails) };
+  const pagination = isRecord(body) && isRecord(body['pagination']) ? body['pagination'] : null;
+  if (pagination && typeof pagination['total'] === 'number') details.total = pagination['total'];
+  if (isRecord(body) && typeof body['problemCount'] === 'number') {
+    details.problemCount = body['problemCount'];
+  }
+  return details;
+}
+
 async function request<T>(path: string, init?: RequestInit, options?: RequestOptions): Promise<T> {
   const json = await requestRaw(path, init, options);
   // The API wraps responses in { data: ... } — unwrap automatically
@@ -376,11 +404,12 @@ export interface ServiceApi {
   fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
   /** The newest run of every job and Sicherung, however old (0.10.4). */
   fetchLatestRuns: () => Promise<Run[]>;
-  /** Fetch a single run with a page of its log entries (H3: paginated). */
-  fetchRunDetails: (
-    runId: string,
-    options?: { limit?: number; offset?: number },
-  ) => Promise<Run & { logs: LogEntry[] }>;
+  /**
+   * Fetch a single run with a page of its log entries (H3: paginated). #59:
+   * `levels` keeps only those rows; `total` counts the (filtered) rows and
+   * `problemCount` the run's warnings and errors, when the service says.
+   */
+  fetchRunDetails: (runId: string, options?: RunDetailsOptions) => Promise<RunDetails>;
   /** Fetch a single job by ID. */
   fetchJob: (id: string) => Promise<Job>;
   /** Fetch application settings. */
@@ -641,19 +670,19 @@ export function useServiceApi(): ServiceApi {
   }, []);
 
   const fetchRunDetails = useCallback(
-    (
-      runId: string,
-      options?: { limit?: number; offset?: number },
-    ): Promise<Run & { logs: LogEntry[] }> => {
+    async (runId: string, options?: RunDetailsOptions): Promise<RunDetails> => {
       // H3 (perf audit 2026-05): the run-detail logs are paginated server-side
       // (clamped to 200). Pass through the requested page.
       const params = new URLSearchParams();
       if (options?.limit !== undefined) params.set('limit', String(options.limit));
       if (options?.offset !== undefined) params.set('offset', String(options.offset));
+      if (options?.levels !== undefined && options.levels.length > 0) {
+        params.set('level', options.levels.join(','));
+      }
       const qs = params.toString();
-      return request<Run & { logs: LogEntry[] }>(
-        `/api/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ''}`,
-      );
+      // #59: raw, so the paging totals are not dropped with the envelope.
+      const body = await requestRaw(`/api/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ''}`);
+      return toRunDetails(body);
     },
     [],
   );

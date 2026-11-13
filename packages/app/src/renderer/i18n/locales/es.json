@@ -412,7 +412,9 @@
     "close": "Cerrar",
     "loading": "Cargando registro…",
     "error": "Error al cargar el registro",
-    "loadMore": "Cargar más entradas"
+    "loadMore": "Cargar más entradas",
+    "onlyProblems": "Solo advertencias y errores ({{count}})",
+    "showing": "{{shown}} de {{total}} entradas"
   },
   "settings": {
     "title": "Configuración",

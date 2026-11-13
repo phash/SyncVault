@@ -5388,6 +5388,22 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   padding: var(--sv-space-xl) 0;
 }
 
+/* Review 2026-11-12 #59: the problems filter and the row count. */
+.sv-run-log__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sv-space-1);
+  margin-bottom: var(--sv-space-2);
+  font-size: var(--sv-font-size-sm);
+  cursor: pointer;
+}
+
+.sv-run-log__count {
+  margin: 0 0 var(--sv-space-2);
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-secondary);
+}
+
 /* Log icon button (used on job cards + activity list) */
 
 .sv-log-icon-btn {

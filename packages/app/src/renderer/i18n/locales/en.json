@@ -412,7 +412,9 @@
     "close": "Close",
     "loading": "Loading log…",
     "error": "Failed to load log",
-    "loadMore": "Load more entries"
+    "loadMore": "Load more entries",
+    "onlyProblems": "Only warnings and errors ({{count}})",
+    "showing": "{{shown}} of {{total}} entries"
   },
   "settings": {
     "title": "Settings",

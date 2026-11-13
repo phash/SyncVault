@@ -282,6 +282,33 @@ describe('useServiceApi', () => {
       );
       expect((data as { logs: unknown[] }).logs).toHaveLength(1);
     });
+
+    // Review 2026-11-12 #59: the modal needs the totals and can filter.
+    it('passes the level filter and returns the totals', async () => {
+      const fetchMock = mockFetch({
+        json: () =>
+          Promise.resolve({
+            data: { id: 'run-1', status: 'warning', logs: [] },
+            pagination: { limit: 200, offset: 0, total: 4 },
+            problemCount: 4,
+          }),
+      });
+      const { result } = renderHook(() => useServiceApi());
+      let data: { total?: number; problemCount?: number } | undefined;
+      await act(async () => {
+        data = await result.current.fetchRunDetails('run-1', {
+          limit: 200,
+          offset: 0,
+          levels: ['warn', 'error'],
+        });
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:7432/api/runs/run-1?limit=200&offset=0&level=warn%2Cerror',
+        expect.anything(),
+      );
+      expect(data?.total).toBe(4);
+      expect(data?.problemCount).toBe(4);
+    });
   });
 
   // -- fetchSettings / updateSettings ---------------------------------------

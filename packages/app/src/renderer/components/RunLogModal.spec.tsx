@@ -19,7 +19,7 @@ vi.mock('../hooks/useServiceApi.js', () => ({
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => {
+    t: (key: string, opts?: Record<string, unknown>) => {
       const map: Record<string, string> = {
         'runLog.title': 'Ausführungslog',
         'runLog.noLogs': 'Keine Log-Einträge vorhanden',
@@ -28,7 +28,8 @@ vi.mock('react-i18next', () => ({
         'runLog.error': 'Log konnte nicht geladen werden',
         'runLog.loadMore': 'Weitere Einträge laden',
       };
-      return map[key] ?? key;
+      const text = map[key] ?? key;
+      return opts ? `${text}(${Object.values(opts).map(String).join('|')})` : text;
     },
   }),
 }));
@@ -325,5 +326,110 @@ describe('RunLogModal — explains coded lines (#53)', () => {
       'simpleJob.error.sevenZipMissing',
     );
     expect(screen.getAllByTestId(/^run-log-explain-/)).toHaveLength(1);
+  });
+});
+
+// Review 2026-11-12 #59: a failed or warned run opens on its problems; the
+// header says when it ran and how it ended; the count says how much is left.
+describe('RunLogModal — problems first (#59)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function entries(start: number, count: number, level = LogLevel.Info): LogEntry[] {
+    return Array.from({ length: count }, (_unused, i) => ({
+      id: start + i,
+      runId: 'run-1',
+      level,
+      message: `${level}-${start + i}`,
+      filePath: null,
+      timestamp: 1709380392000 + start + i,
+    }));
+  }
+
+  const warnedRun = {
+    id: 'run-1',
+    status: 'warning',
+    startedAt: 1709380392000,
+    total: 6214,
+    problemCount: 4,
+  };
+
+  it('a warned run with many rows switches to its warnings and errors at once', async () => {
+    mockFetchRunDetails.mockImplementation((_id: string, opts: { levels?: string[] }) =>
+      Promise.resolve(
+        opts.levels
+          ? { ...warnedRun, total: 4, logs: entries(9000, 4, LogLevel.Error) }
+          : { ...warnedRun, logs: entries(0, RUN_LOG_PAGE_SIZE) },
+      ),
+    );
+    render(<RunLogModal runId="run-1" jobName="Praxisdaten" onClose={vi.fn()} />);
+    expect(await screen.findByText('error-9000')).toBeInTheDocument();
+    expect(mockFetchRunDetails).toHaveBeenLastCalledWith('run-1', {
+      limit: RUN_LOG_PAGE_SIZE,
+      offset: 0,
+      levels: [LogLevel.Warn, LogLevel.Error],
+    });
+    expect(screen.getByRole('checkbox', { name: /runLog.onlyProblems/ })).toBeChecked();
+    expect(screen.queryByRole('button', { name: 'Weitere Einträge laden' })).toBeNull();
+  });
+
+  it('the header says when the run started and how it ended, in words', async () => {
+    mockFetchRunDetails.mockResolvedValue({ ...warnedRun, total: 1, logs: entries(0, 1) });
+    render(<RunLogModal runId="run-1" jobName="Praxisdaten" onClose={vi.fn()} />);
+    await screen.findByText('info-0');
+    const subtitle = document.querySelector('.sv-modal__subtitle');
+    expect(subtitle).toHaveTextContent('jobs.warning');
+    const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(
+      new Date(warnedRun.startedAt),
+    );
+    expect(subtitle).toHaveTextContent(time);
+  });
+
+  it('says how many rows are shown of how many, and stops offering more at the total', async () => {
+    mockFetchRunDetails
+      .mockResolvedValueOnce({ id: 'run-1', status: 'success', total: 250, logs: entries(0, 200) })
+      .mockResolvedValueOnce({
+        id: 'run-1',
+        status: 'success',
+        total: 250,
+        logs: entries(200, 50),
+      });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
+    const more = await screen.findByRole('button', { name: 'Weitere Einträge laden' });
+    expect(screen.getByTestId('run-log-count')).toHaveTextContent(
+      `runLog.showing(${(200).toLocaleString()}|${(250).toLocaleString()})`,
+    );
+    await userEvent.click(more);
+    await screen.findByText('info-249');
+    expect(screen.queryByRole('button', { name: 'Weitere Einträge laden' })).toBeNull();
+  });
+
+  it('unticking the filter loads every row from the start; a late answer is dropped', async () => {
+    let resolveLate: ((v: unknown) => void) | null = null;
+    mockFetchRunDetails.mockImplementation((_id: string, opts: { levels?: string[] }) => {
+      if (opts.levels)
+        return Promise.resolve({ ...warnedRun, total: 4, logs: entries(9000, 4, LogLevel.Error) });
+      return Promise.resolve({ ...warnedRun, logs: entries(0, RUN_LOG_PAGE_SIZE) });
+    });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
+    const box = await screen.findByRole('checkbox', { name: /runLog.onlyProblems/ });
+    await screen.findByText('error-9000');
+    // The unfiltered answer arrives only after the filter is ticked again.
+    mockFetchRunDetails.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    await userEvent.click(box); // off → unfiltered (late, held)
+    expect(mockFetchRunDetails).toHaveBeenLastCalledWith('run-1', {
+      limit: RUN_LOG_PAGE_SIZE,
+      offset: 0,
+    });
+    await userEvent.click(box); // on → filtered (answers at once)
+    await screen.findByText('error-9000');
+    resolveLate?.({ ...warnedRun, logs: entries(0, RUN_LOG_PAGE_SIZE) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText('info-0')).toBeNull();
+    expect(box).toBeChecked();
   });
 });

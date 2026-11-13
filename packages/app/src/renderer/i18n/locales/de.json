@@ -412,7 +412,9 @@
     "close": "Schließen",
     "loading": "Log wird geladen…",
     "error": "Log konnte nicht geladen werden",
-    "loadMore": "Weitere Einträge laden"
+    "loadMore": "Weitere Einträge laden",
+    "onlyProblems": "Nur Warnungen und Fehler ({{count}})",
+    "showing": "{{shown}} von {{total}} Einträgen"
   },
   "settings": {
     "title": "Einstellungen",

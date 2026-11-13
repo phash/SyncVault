@@ -412,7 +412,9 @@
     "close": "Chiudi",
     "loading": "Caricamento log…",
     "error": "Impossibile caricare il log",
-    "loadMore": "Carica altre voci"
+    "loadMore": "Carica altre voci",
+    "onlyProblems": "Solo avvisi ed errori ({{count}})",
+    "showing": "{{shown}} di {{total}} voci"
   },
   "settings": {
     "title": "Impostazioni",

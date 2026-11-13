@@ -412,7 +412,9 @@
     "close": "Fermer",
     "loading": "Chargement du journal…",
     "error": "Échec du chargement du journal",
-    "loadMore": "Charger plus d’entrées"
+    "loadMore": "Charger plus d’entrées",
+    "onlyProblems": "Avertissements et erreurs uniquement ({{count}})",
+    "showing": "{{shown}} sur {{total}} entrées"
   },
   "settings": {
     "title": "Paramètres",
