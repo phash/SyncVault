@@ -645,7 +645,20 @@
     "reasonCount": "{{count}}× {{reason}}",
     "confirmBatchTitle": "Ripristinare le voci selezionate?",
     "confirmBatchMessage": "{{files}} file verranno riportati nella posizione originale.",
-    "confirmBatchOverwrites": "{{files}} file esistenti verranno sostituiti dalla versione precedente. La versione sostituita non potrà poi essere ripristinata."
+    "confirmBatchOverwrites": "{{files}} file esistenti verranno sostituiti dalla versione precedente. La versione sostituita non potrà poi essere ripristinata.",
+    "confirmSingleOverwriteTitle": "Ripristinare la versione precedente?",
+    "confirmSingleOverwriteMessage": "Il file attuale {{name}} ({{path}}) viene sostituito dalla versione precedente. La versione attuale non potrà poi essere ripristinata.",
+    "confirmReplace": "Sostituisci",
+    "confirmSingleTitle": "Ripristinare il file?",
+    "confirmReversedByJob": "Il file torna nella cartella di destinazione del lavoro “{{job}}” ({{path}}). La prossima esecuzione di quel lavoro lo eliminerà o sostituirà di nuovo – se si desidera conservarlo, copiarlo poi altrove, ad es. nella cartella di origine.",
+    "restoreSuccessInDest": "Ripristinato: {{path}}. La prossima esecuzione del lavoro lo annullerà – copiare il file altrove, ad es. nella cartella di origine, se si desidera conservarlo.",
+    "confirmBatchReversed_one": "{{count}} file finisce nella destinazione di un lavoro la cui prossima esecuzione lo eliminerà o sostituirà di nuovo.",
+    "confirmBatchReversed_other": "{{count}} file finiscono nella destinazione di un lavoro la cui prossima esecuzione li eliminerà o sostituirà di nuovo.",
+    "changedAt": "Modificato il",
+    "owner": "Lavoro",
+    "search": "Cerca",
+    "searchPlaceholder": "Nome di file o cartella",
+    "noMatch": "Nessuna voce contiene “{{q}}”."
   },
   "emptyStates": {
     "onboardingTitle": "Benvenuti in SyncVault",

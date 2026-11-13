@@ -243,6 +243,97 @@ describe('UndoRepository', () => {
   });
 
   // Review 2026-11-12 #13: the retention settings the Undo page saves.
+  // Review 2026-11-12 #57 / #55: the Undo page needs when a file changed,
+  // which job wrote it, a search, and whether the next run reverses a
+  // restore.
+  describe('findPage (#57, #55)', () => {
+    let jobRepo: JobRepository;
+    let runRepo: RunRepository;
+
+    function entry(run: string, path: string, action: 'overwrite' | 'delete' = 'overwrite') {
+      return undoRepo.create({
+        runId: run,
+        originalPath: path,
+        backupPath: `/undo/${path.split('/').pop() ?? 'x'}.bak`,
+        action,
+        size: 10,
+        expiresAt: Date.now() + 86_400_000,
+      });
+    }
+
+    beforeEach(() => {
+      jobRepo = new JobRepository(db);
+      runRepo = new RunRepository(db);
+    });
+
+    it('carries the change time and the owning job', () => {
+      entry(runId, '/dest/Angebot.docx');
+      const [item] = undoRepo.findPage({ limit: 20, offset: 0 });
+      expect(item?.changedAt).toEqual(expect.any(Number));
+      expect(item?.ownerName).toBe('Test Job');
+    });
+
+    it('filters by path, ignoring case, and counts and sums only the matches', () => {
+      entry(runId, '/dest/Angebot.docx');
+      entry(runId, '/dest/Rechnung.pdf');
+      entry(runId, '/dest/sub/angebot-alt.docx');
+      const items = undoRepo.findPage({ limit: 20, offset: 0, q: 'ANGEBOT' });
+      expect(items.map((i) => i.originalPath).sort()).toEqual([
+        '/dest/Angebot.docx',
+        '/dest/sub/angebot-alt.docx',
+      ]);
+      expect(undoRepo.countMatching({ q: 'angebot' })).toBe(2);
+      expect(undoRepo.totalSizeMatching({ q: 'angebot' })).toBe(20);
+      expect(undoRepo.countMatching({})).toBe(3);
+    });
+
+    it('matches % and _ literally', () => {
+      entry(runId, '/dest/100%_final.txt');
+      entry(runId, '/dest/100x-final.txt');
+      expect(
+        undoRepo.findPage({ limit: 20, offset: 0, q: '100%_' }).map((i) => i.originalPath),
+      ).toEqual(['/dest/100%_final.txt']);
+    });
+
+    it('marks entries the next run of a one-way job reverses', () => {
+      const mirror = jobRepo.create({
+        ...makeJobInput(),
+        name: 'Spiegel',
+        type: JobType.SyncOne,
+        options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: true },
+      });
+      const plain = jobRepo.create({
+        ...makeJobInput(),
+        name: 'Einweg',
+        type: JobType.SyncOne,
+        options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      });
+      const twoWay = jobRepo.create({ ...makeJobInput(), name: 'Zweiweg', type: JobType.SyncTwo });
+      const mRun = runRepo.create({ jobId: mirror.id }).id;
+      const pRun = runRepo.create({ jobId: plain.id }).id;
+      const tRun = runRepo.create({ jobId: twoWay.id }).id;
+      entry(mRun, '/m/deleted.txt', 'delete');
+      entry(mRun, '/m/overwritten.txt', 'overwrite');
+      entry(pRun, '/p/deleted.txt', 'delete');
+      entry(pRun, '/p/overwritten.txt', 'overwrite');
+      entry(tRun, '/t/deleted.txt', 'delete');
+      entry(tRun, '/t/overwritten.txt', 'overwrite');
+      const flags = Object.fromEntries(
+        undoRepo
+          .findPage({ limit: 20, offset: 0 })
+          .map((i) => [i.originalPath, i.reversedByNextRun]),
+      );
+      expect(flags).toEqual({
+        '/m/deleted.txt': true,
+        '/m/overwritten.txt': true,
+        '/p/deleted.txt': false,
+        '/p/overwritten.txt': true,
+        '/t/deleted.txt': false,
+        '/t/overwritten.txt': false,
+      });
+    });
+  });
+
   describe('retention', () => {
     function runStartedAt(startedAt: number): string {
       const id = new RunRepository(db).create({

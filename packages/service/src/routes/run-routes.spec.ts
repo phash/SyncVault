@@ -497,6 +497,41 @@ describe('Run Routes', () => {
       expect(body.pagination).toEqual({ limit: 200, offset: 0, total: 0, totalSize: 0 });
     });
 
+    // Review 2026-11-12 #57: search, change time and job on the Undo page.
+    it('filters by path, counts the matches and names the job and the change time', async () => {
+      const jobRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const job = jobRes.json<{ data: { id: string; name: string } }>().data;
+      const run = app.repos.runs.create({ jobId: job.id });
+      for (const name of ['Angebot.docx', 'Rechnung.pdf', 'angebot-alt.docx']) {
+        app.repos.undo.create({
+          runId: run.id,
+          originalPath: `/orig/${name}`,
+          backupPath: `/backup/${name}`,
+          action: 'overwrite',
+          size: 5,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      const res = await app.inject({ method: 'GET', url: '/api/undo?q=angebot&limit=20' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: Array<{ originalPath: string; ownerName: string; changedAt: number }>;
+        pagination: { total: number; totalSize: number };
+      }>();
+      expect(body.data).toHaveLength(2);
+      expect(body.pagination).toMatchObject({ total: 2, totalSize: 10 });
+      expect(body.data[0]).toMatchObject({ ownerName: job.name, changedAt: expect.any(Number) });
+    });
+
+    it('refuses a search longer than 200 characters', async () => {
+      const res = await app.inject({ method: 'GET', url: `/api/undo?q=${'a'.repeat(201)}` });
+      expect(res.statusCode).toBe(400);
+    });
+
     it('should report total and clamp limit to MAX_PAGE_LIMIT', async () => {
       const jobRes = await app.inject({
         method: 'POST',

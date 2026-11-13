@@ -25,6 +25,8 @@ export type {
   RunOwner,
   LogEntry,
   UndoItem,
+  UndoListItem,
+  UndoFilter,
   FileInfo,
   FileTree,
   SyncAction,

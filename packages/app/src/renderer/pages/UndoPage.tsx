@@ -8,9 +8,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import type { UndoItem } from '@syncvault/core';
 import { UNDO_AGE_LIMIT_KEY, UNDO_SIZE_LIMIT_KEY } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import type { UndoPageItem } from '../hooks/useServiceApi.js';
 import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -25,6 +25,9 @@ import { formatBytes, formatDate } from '../utils/format.js';
 // time. Fetching the first 200 rows and paging them here left every entry
 // past 200, the newest ones included, on no page.
 const PAGE_SIZE = 20;
+
+/** Review 2026-11-12 #57: the search asks the service after typing pauses. */
+const SEARCH_DEBOUNCE_MS = 300;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -75,7 +78,7 @@ function fileName(originalPath: string): string {
 // ---------------------------------------------------------------------------
 
 interface UndoRowProps {
-  item: UndoItem;
+  item: UndoPageItem;
   isSelected: boolean;
   restoring: boolean;
   onToggleSelect: (id: string) => void;
@@ -125,6 +128,16 @@ const UndoRow = React.memo(function UndoRow({
         </span>
       </td>
       <td className="sv-table__td" style={{ whiteSpace: 'nowrap' }}>
+        {typeof item.changedAt === 'number' ? (
+          <time dateTime={new Date(item.changedAt).toISOString()}>
+            {formatDate(item.changedAt)}
+          </time>
+        ) : (
+          '—'
+        )}
+      </td>
+      <td className="sv-table__td">{item.ownerName ?? '—'}</td>
+      <td className="sv-table__td" style={{ whiteSpace: 'nowrap' }}>
         <time dateTime={new Date(item.expiresAt).toISOString()}>{formatDate(item.expiresAt)}</time>
       </td>
       <td
@@ -168,7 +181,7 @@ export function UndoPage(): React.JSX.Element {
 
   // -- State ----------------------------------------------------------------
 
-  const [items, setItems] = useState<UndoItem[]>([]);
+  const [items, setItems] = useState<UndoPageItem[]>([]);
   /** Number and size of ALL entries, as the service counts them. */
   const [total, setTotal] = useState(0);
   const [totalSize, setTotalSize] = useState(0);
@@ -178,9 +191,19 @@ export function UndoPage(): React.JSX.Element {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [restoring, setRestoring] = useState(false);
   /** The selection waiting for the user's yes (#81), with its overwrite count. */
-  const [pendingBatch, setPendingBatch] = useState<{ ids: string[]; overwrites: number } | null>(
-    null,
-  );
+  const [pendingBatch, setPendingBatch] = useState<{
+    ids: string[];
+    overwrites: number;
+    /** #55: entries the next run of their job takes back. */
+    reversed: number;
+  } | null>(null);
+  /** #56 / #55: a single restore waiting for the user's yes. */
+  const [pendingSingle, setPendingSingle] = useState<UndoPageItem | null>(null);
+  /** #57: what the search field holds, and what the list was asked for. */
+  const [search, setSearch] = useState('');
+  const queryRef = useRef('');
+  /** The search the shown list answers (queryRef, for rendering). */
+  const [activeQuery, setActiveQuery] = useState('');
   const [page, setPage] = useState(0);
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError: boolean } | null>(
     null,
@@ -204,11 +227,16 @@ export function UndoPage(): React.JSX.Element {
       setError(null);
       try {
         let pageToShow = targetPage;
-        let result = await api.fetchUndoPage({ limit: PAGE_SIZE, offset: pageToShow * PAGE_SIZE });
+        const q = queryRef.current;
+        let result = await api.fetchUndoPage({
+          limit: PAGE_SIZE,
+          offset: pageToShow * PAGE_SIZE,
+          q,
+        });
         // A restore can empty the last page: show the one before it.
         if (result.items.length === 0 && result.total > 0 && pageToShow > 0) {
           pageToShow = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
-          result = await api.fetchUndoPage({ limit: PAGE_SIZE, offset: pageToShow * PAGE_SIZE });
+          result = await api.fetchUndoPage({ limit: PAGE_SIZE, offset: pageToShow * PAGE_SIZE, q });
         }
         setItems(result.items);
         setTotal(result.total);
@@ -253,6 +281,19 @@ export function UndoPage(): React.JSX.Element {
     void loadCleanupSettings();
   }, [loadItems, loadCleanupSettings]);
 
+  // #57: the service filters; a new search starts on the first page.
+  useEffect(() => {
+    const q = search.trim();
+    if (q === queryRef.current) return undefined;
+    const timer = setTimeout(() => {
+      queryRef.current = q;
+      setActiveQuery(q);
+      setSelected(new Set());
+      void loadItems(0);
+    }, SEARCH_DEBOUNCE_MS);
+    return (): void => clearTimeout(timer);
+  }, [search, loadItems]);
+
   // -- Handlers -------------------------------------------------------------
 
   const handleToggleSelect = useCallback((id: string) => {
@@ -279,9 +320,17 @@ export function UndoPage(): React.JSX.Element {
     async (id: string) => {
       setRestoring(true);
       setStatusMessage(null);
+      const item = items.find((i) => i.id === id);
       try {
         await api.restoreUndoItem(id);
-        setStatusMessage({ text: t('undo.restoreSuccess'), isError: false });
+        setStatusMessage({
+          // #55: the file is back in the job's destination, for now.
+          text:
+            item?.reversedByNextRun === true
+              ? t('undo.restoreSuccessInDest', { path: item.originalPath })
+              : t('undo.restoreSuccess'),
+          isError: false,
+        });
         setSelected((prev) => {
           const next = new Set(prev);
           next.delete(id);
@@ -299,7 +348,22 @@ export function UndoPage(): React.JSX.Element {
         setRestoring(false);
       }
     },
-    [api, loadItems, page, t],
+    [api, items, loadItems, page, t],
+  );
+
+  // #56: an overwrite entry replaces the file now on disk with no undo of
+  // its own — ask, as the batch does. #55: so does an entry whose job takes
+  // the restore back on its next run.
+  const requestRestore = useCallback(
+    (id: string) => {
+      const item = items.find((i) => i.id === id);
+      if (item && (item.action === 'overwrite' || item.reversedByNextRun === true)) {
+        setPendingSingle(item);
+        return;
+      }
+      void handleRestoreItem(id);
+    },
+    [handleRestoreItem, items],
   );
 
   // #81: a batch restore asks first. The selection is the visible page, and
@@ -314,7 +378,8 @@ export function UndoPage(): React.JSX.Element {
       (a, b) => (byId.get(b)?.expiresAt ?? 0) - (byId.get(a)?.expiresAt ?? 0),
     );
     const overwrites = ids.filter((id) => byId.get(id)?.action === 'overwrite').length;
-    setPendingBatch({ ids, overwrites });
+    const reversed = ids.filter((id) => byId.get(id)?.reversedByNextRun === true).length;
+    setPendingBatch({ ids, overwrites, reversed });
   }, [items, selected]);
 
   // FUNC-S-55: resilient batch restore — every entry is attempted, the real
@@ -483,6 +548,9 @@ export function UndoPage(): React.JSX.Element {
             pendingBatch.overwrites > 0
               ? t('undo.confirmBatchOverwrites', { files: pendingBatch.overwrites })
               : '',
+            pendingBatch.reversed > 0
+              ? t('undo.confirmBatchReversed', { count: pendingBatch.reversed })
+              : '',
           ]
             .filter((part) => part !== '')
             .join(' ')}
@@ -491,6 +559,59 @@ export function UndoPage(): React.JSX.Element {
           onConfirm={() => void runBatchRestore(pendingBatch.ids)}
           onCancel={() => setPendingBatch(null)}
         />
+      )}
+
+      {pendingSingle !== null && (
+        <ConfirmDialog
+          title={
+            pendingSingle.action === 'overwrite'
+              ? t('undo.confirmSingleOverwriteTitle')
+              : t('undo.confirmSingleTitle')
+          }
+          message={[
+            pendingSingle.action === 'overwrite'
+              ? t('undo.confirmSingleOverwriteMessage', {
+                  name: fileName(pendingSingle.originalPath),
+                  path: pendingSingle.originalPath,
+                })
+              : '',
+            pendingSingle.reversedByNextRun === true
+              ? t('undo.confirmReversedByJob', {
+                  job: pendingSingle.ownerName ?? '—',
+                  path: pendingSingle.originalPath,
+                })
+              : '',
+          ]
+            .filter((part) => part !== '')
+            .join(' ')}
+          confirmLabel={
+            pendingSingle.action === 'overwrite' ? t('undo.confirmReplace') : t('undo.restore')
+          }
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => {
+            const id = pendingSingle.id;
+            setPendingSingle(null);
+            void handleRestoreItem(id);
+          }}
+          onCancel={() => setPendingSingle(null)}
+        />
+      )}
+
+      {/* #57: find one file among thousands — the service filters. */}
+      {(total > 0 || search.trim() !== '') && (
+        <div className="sv-form-group" style={{ maxWidth: 420 }}>
+          <label htmlFor="undo-search" className="sv-label">
+            {t('undo.search')}
+          </label>
+          <input
+            id="undo-search"
+            type="search"
+            className="sv-input"
+            value={search}
+            placeholder={t('undo.searchPlaceholder')}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
       )}
 
       {/* Status message */}
@@ -507,7 +628,11 @@ export function UndoPage(): React.JSX.Element {
       )}
 
       {/* Undo items table */}
-      {total === 0 ? (
+      {total === 0 && activeQuery !== '' ? (
+        <p className="sv-help-text" role="status" data-testid="undo-no-match">
+          {t('undo.noMatch', { q: activeQuery })}
+        </p>
+      ) : total === 0 ? (
         <EmptyState
           icon={'↶'}
           title={t('emptyStates.noUndoTitle')}
@@ -532,6 +657,12 @@ export function UndoPage(): React.JSX.Element {
                   </th>
                   <th className="sv-table__th" scope="col">
                     {t('undo.originalPath')}
+                  </th>
+                  <th className="sv-table__th" scope="col">
+                    {t('undo.changedAt')}
+                  </th>
+                  <th className="sv-table__th" scope="col">
+                    {t('undo.owner')}
                   </th>
                   {/* FUNC-S-53: the bound field is `expiresAt` (cleanup date),
                       so the header is now honestly labelled "Expires" rather
@@ -558,7 +689,7 @@ export function UndoPage(): React.JSX.Element {
                     isSelected={selected.has(item.id)}
                     restoring={restoring}
                     onToggleSelect={handleToggleSelect}
-                    onRestore={(id) => void handleRestoreItem(id)}
+                    onRestore={requestRestore}
                     t={t}
                   />
                 ))}

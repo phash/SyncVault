@@ -650,7 +650,8 @@ describe('UndoPage', () => {
     render(<UndoPage />, { wrapper: Wrapper });
     await screen.findByRole('heading', { name: 'Wiederherstellen' });
     const before = undoFetches();
-    fireEvent.click(screen.getByRole('button', { name: 'report.pdf wiederherstellen' }));
+    // A deleted file of a job that does not delete it again: no question.
+    fireEvent.click(screen.getByRole('button', { name: 'vacation.jpg wiederherstellen' }));
 
     const status_ = await screen.findByTestId('undo-status');
     expect(status_).toHaveTextContent(text);
@@ -745,5 +746,146 @@ describe('UndoPage', () => {
     expect(status.className).toContain('sv-status-message--error');
     await waitFor(() => expect(undoFetches()).toBeGreaterThan(before));
     expect(screen.getByTestId('undo-selected-count')).toHaveTextContent('1');
+  });
+
+  // Review 2026-11-12 #56: a single "Überschrieben" restore replaced the
+  // current file at once, while the batch path warned.
+  describe('single restore of an overwritten file (#56)', () => {
+    const posts = (fetchMock: ReturnType<typeof vi.fn>) =>
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === 'POST',
+      );
+
+    it('asks before the older version replaces the current file', async () => {
+      const { fetchMock } = restoreFetch(() => Promise.resolve({ ok: true, status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      fireEvent.click(screen.getByRole('button', { name: 'report.pdf wiederherstellen' }));
+
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent('report.pdf');
+      expect(dialog).toHaveTextContent(/keine Wiederherstellung/);
+      expect(posts(fetchMock)).toHaveLength(0);
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Ersetzen' }));
+      await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
+      expect(String(posts(fetchMock)[0]![0])).toContain('/api/undo/undo-1/restore');
+    });
+
+    it('a cancelled single restore restores nothing', async () => {
+      const { fetchMock } = restoreFetch(() => Promise.resolve({ ok: true, status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      fireEvent.click(screen.getByRole('button', { name: 'report.pdf wiederherstellen' }));
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(posts(fetchMock)).toHaveLength(0);
+      expect(screen.getByTestId('undo-row-undo-1')).toBeInTheDocument();
+    });
+
+    it('restores a deleted file at once', async () => {
+      const { fetchMock } = restoreFetch(() => Promise.resolve({ ok: true, status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      fireEvent.click(screen.getByRole('button', { name: 'vacation.jpg wiederherstellen' }));
+      await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+  });
+
+  // Review 2026-11-12 #55: a restore into the destination of a mirror is
+  // taken back by the next run.
+  describe('a restore the next run takes back (#55)', () => {
+    const mirrored = sampleUndoItems.map((item) =>
+      item.id === 'undo-2' ? { ...item, ownerName: 'Spiegel', reversedByNextRun: true } : item,
+    );
+
+    function mirrorFetch() {
+      return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ data: {} }),
+          });
+        }
+        if (url.includes('/api/undo')) return undoResponse(mirrored, url);
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      });
+    }
+
+    it('says where the file goes and that the job takes it back, before and after', async () => {
+      const fetchMock = mirrorFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      fireEvent.click(screen.getByRole('button', { name: 'vacation.jpg wiederherstellen' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent('Spiegel');
+      expect(dialog).toHaveTextContent('C:\\Users\\test\\photos\\vacation.jpg');
+      fireEvent.click(within(dialog).getByRole('button', { name: /wiederherstellen/i }));
+      const status = await screen.findByTestId('undo-status');
+      expect(status).toHaveTextContent('C:\\Users\\test\\photos\\vacation.jpg');
+      expect(status).toHaveTextContent(/nächste Lauf/);
+    });
+
+    it('the batch question counts the entries the next run takes back', async () => {
+      vi.stubGlobal('fetch', mirrorFetch());
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Alle auswählen' }));
+      fireEvent.click(screen.getByText('Ausgewählte wiederherstellen'));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent(/1 Datei landet.*nächster Lauf/);
+    });
+  });
+
+  // Review 2026-11-12 #57: when, which job, and a search.
+  describe('change time, job and search (#57)', () => {
+    it('shows when each file changed and which job wrote it', async () => {
+      const changedAt = new Date(2026, 10, 3, 14, 5).getTime();
+      const rows = sampleUndoItems.map((item) => ({
+        ...item,
+        changedAt,
+        ownerName: 'Nachtsicherung',
+      }));
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockImplementation((url: string) =>
+            url.includes('/api/undo')
+              ? undoResponse(rows, url)
+              : Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+          ),
+      );
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      expect(screen.getByRole('columnheader', { name: 'Geändert am' })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: 'Job' })).toBeInTheDocument();
+      expect(screen.getAllByText('Nachtsicherung')).toHaveLength(3);
+    });
+
+    it('asks the service for the matching entries, from the first page', async () => {
+      const fetchMock = createMockFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      fireEvent.change(screen.getByRole('searchbox', { name: /Suchen/ }), {
+        target: { value: 'report' },
+      });
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(
+            ([u]) => String(u).includes('/api/undo?') && String(u).includes('q=report'),
+          ),
+        ).toBe(true),
+      );
+      const call = fetchMock.mock.calls.find(([u]) => String(u).includes('q=report'));
+      expect(String(call?.[0])).toContain('offset=0');
+    });
   });
 });

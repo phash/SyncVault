@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { durableWrite } from '../database.js';
-import type { UndoItem } from '../../models/types.js';
+import type { UndoFilter, UndoItem, UndoListItem } from '../../models/types.js';
 
 interface UndoRow {
   id: string;
@@ -33,6 +33,52 @@ const UNPAGINATED_SAFETY_CAP = 1000;
  */
 const NEWEST_ORDER = 'ORDER BY u.created_at DESC, u.rowid DESC';
 const OLDEST_FIRST = 'ORDER BY u.created_at ASC, u.rowid ASC';
+
+interface UndoListRow extends UndoRow {
+  created_at: number | null;
+  owner_name: string | null;
+  reversed: number;
+}
+
+/**
+ * Review 2026-11-12 #57 / #55: the page row's owner and the "next run takes
+ * a restore back" flag. One-way jobs (`backup`, `sync-one`) replace an
+ * overwritten file with the newer source version again, and with
+ * `deleteOrphans` delete a restored deleted file again. A two-way job copies
+ * a restored file back, and a workflow run's entries are not judged.
+ */
+const LIST_SELECT = `
+  SELECT u.*,
+    COALESCE(j.name, w.name) AS owner_name,
+    CASE WHEN j.type IN ('backup', 'sync-one')
+          AND (u.action = 'overwrite' OR json_extract(j.options, '$.deleteOrphans') = 1)
+      THEN 1 ELSE 0 END AS reversed
+  FROM undo_items u
+  LEFT JOIN runs r ON r.id = u.run_id
+  LEFT JOIN jobs j ON j.id = r.job_id
+  LEFT JOIN workflows w ON w.id = r.workflow_id`;
+
+/** `q` as a LIKE pattern that matches `%`, `_` and `\` literally. */
+function likePattern(q: string): string {
+  return `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+/** WHERE clause and parameters of a page filter. */
+function filterClause(filter: UndoFilter): { where: string; params: string[] } {
+  const q = filter.q?.trim() ?? '';
+  return q === ''
+    ? { where: '', params: [] }
+    : { where: "WHERE u.original_path LIKE ? ESCAPE '\\'", params: [likePattern(q)] };
+}
+
+function rowToUndoListItem(row: UndoListRow): UndoListItem {
+  return {
+    ...rowToUndoItem(row),
+    changedAt: row.created_at,
+    ownerName: row.owner_name,
+    reversedByNextRun: row.reversed === 1,
+  };
+}
 
 function rowToUndoItem(row: UndoRow): UndoItem {
   return {
@@ -90,6 +136,37 @@ export class UndoRepository {
       .prepare(`SELECT u.* FROM undo_items u ${NEWEST_ORDER} LIMIT ? OFFSET ?`)
       .all(limit, offset) as UndoRow[];
     return rows.map(rowToUndoItem);
+  }
+
+  /**
+   * Review 2026-11-12 #57: one page of the Undo page — newest first, with
+   * the change time, the owner and the next-run flag, optionally only the
+   * entries whose original path contains `q` (any case).
+   */
+  findPage(options: { limit: number; offset: number } & UndoFilter): UndoListItem[] {
+    const { where, params } = filterClause(options);
+    const rows = this.db
+      .prepare(`${LIST_SELECT} ${where} ${NEWEST_ORDER} LIMIT ? OFFSET ?`)
+      .all(...params, options.limit, options.offset) as UndoListRow[];
+    return rows.map(rowToUndoListItem);
+  }
+
+  /** How many entries match the page filter. */
+  countMatching(filter: UndoFilter): number {
+    const { where, params } = filterClause(filter);
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM undo_items u ${where}`)
+      .get(...params) as { c: number };
+    return row.c;
+  }
+
+  /** Bytes held by the entries that match the page filter. */
+  totalSizeMatching(filter: UndoFilter): number {
+    const { where, params } = filterClause(filter);
+    const row = this.db
+      .prepare(`SELECT COALESCE(SUM(u.size), 0) AS s FROM undo_items u ${where}`)
+      .get(...params) as { s: number };
+    return row.s;
   }
 
   /**

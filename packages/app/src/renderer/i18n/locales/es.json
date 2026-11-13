@@ -645,7 +645,20 @@
     "reasonCount": "{{count}}× {{reason}}",
     "confirmBatchTitle": "¿Restaurar las entradas seleccionadas?",
     "confirmBatchMessage": "{{files}} archivos volverán a su ubicación original.",
-    "confirmBatchOverwrites": "{{files}} archivos existentes se sustituirán por la versión anterior. La versión sustituida no podrá restaurarse después."
+    "confirmBatchOverwrites": "{{files}} archivos existentes se sustituirán por la versión anterior. La versión sustituida no podrá restaurarse después.",
+    "confirmSingleOverwriteTitle": "¿Restaurar la versión anterior?",
+    "confirmSingleOverwriteMessage": "El archivo actual {{name}} ({{path}}) se sustituye por la versión anterior. La versión actual no podrá restaurarse después.",
+    "confirmReplace": "Sustituir",
+    "confirmSingleTitle": "¿Restaurar el archivo?",
+    "confirmReversedByJob": "El archivo vuelve a la carpeta de destino de la tarea «{{job}}» ({{path}}). La próxima ejecución de esa tarea lo borrará o sustituirá de nuevo; si quiere conservarlo, cópielo después a otro lugar, p. ej. a la carpeta de origen.",
+    "restoreSuccessInDest": "Restaurado: {{path}}. La próxima ejecución de la tarea lo deshará; copie el archivo a otro lugar, p. ej. a la carpeta de origen, si quiere conservarlo.",
+    "confirmBatchReversed_one": "{{count}} archivo vuelve al destino de una tarea cuya próxima ejecución lo borrará o sustituirá de nuevo.",
+    "confirmBatchReversed_other": "{{count}} archivos vuelven al destino de una tarea cuya próxima ejecución los borrará o sustituirá de nuevo.",
+    "changedAt": "Modificado el",
+    "owner": "Tarea",
+    "search": "Buscar",
+    "searchPlaceholder": "Nombre de archivo o carpeta",
+    "noMatch": "Ninguna entrada contiene «{{q}}»."
   },
   "emptyStates": {
     "onboardingTitle": "Bienvenido a SyncVault",

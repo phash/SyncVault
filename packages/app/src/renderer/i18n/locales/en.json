@@ -645,7 +645,20 @@
     "reasonCount": "{{count}}× {{reason}}",
     "confirmBatchTitle": "Restore the selected entries?",
     "confirmBatchMessage": "{{files}} files will be put back in their original location.",
-    "confirmBatchOverwrites": "{{files}} existing files will be replaced by the older version. The replaced version cannot be restored afterwards."
+    "confirmBatchOverwrites": "{{files}} existing files will be replaced by the older version. The replaced version cannot be restored afterwards.",
+    "confirmSingleOverwriteTitle": "Restore the older version?",
+    "confirmSingleOverwriteMessage": "The current file {{name}} ({{path}}) is replaced by the older version. The current version cannot be restored afterwards.",
+    "confirmReplace": "Replace",
+    "confirmSingleTitle": "Restore the file?",
+    "confirmReversedByJob": "The file goes back into the destination of the job “{{job}}” ({{path}}). The next run of that job deletes or replaces it there again – afterwards, copy it somewhere else, e.g. into the source folder, if you want to keep it.",
+    "restoreSuccessInDest": "Restored: {{path}}. The job's next run takes this back – copy the file somewhere else, e.g. into the source folder, if you want to keep it.",
+    "confirmBatchReversed_one": "{{count}} file lands in the destination of a job whose next run deletes or replaces it again.",
+    "confirmBatchReversed_other": "{{count}} files land in the destination of a job whose next run deletes or replaces them again.",
+    "changedAt": "Changed on",
+    "owner": "Job",
+    "search": "Search",
+    "searchPlaceholder": "File or folder name",
+    "noMatch": "No entry contains “{{q}}”."
   },
   "emptyStates": {
     "onboardingTitle": "Welcome to SyncVault",

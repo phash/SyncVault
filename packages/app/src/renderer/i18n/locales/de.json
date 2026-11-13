@@ -645,7 +645,20 @@
     "reasonCount": "{{count}}× {{reason}}",
     "confirmBatchTitle": "Ausgewählte wiederherstellen?",
     "confirmBatchMessage": "{{files}} Dateien werden an ihren ursprünglichen Ort zurückgebracht.",
-    "confirmBatchOverwrites": "Dabei werden {{files}} vorhandene Dateien durch die ältere Version ersetzt. Für die ersetzte Fassung gibt es danach keine Wiederherstellung."
+    "confirmBatchOverwrites": "Dabei werden {{files}} vorhandene Dateien durch die ältere Version ersetzt. Für die ersetzte Fassung gibt es danach keine Wiederherstellung.",
+    "confirmSingleOverwriteTitle": "Ältere Version wiederherstellen?",
+    "confirmSingleOverwriteMessage": "Die aktuelle Datei {{name}} ({{path}}) wird durch die ältere Version ersetzt. Für die aktuelle Fassung gibt es danach keine Wiederherstellung.",
+    "confirmReplace": "Ersetzen",
+    "confirmSingleTitle": "Datei wiederherstellen?",
+    "confirmReversedByJob": "Die Datei kommt in den Zielordner des Jobs „{{job}}“ zurück ({{path}}). Der nächste Lauf dieses Jobs löscht oder ersetzt sie dort wieder – kopieren Sie sie danach an einen anderen Ort, z. B. in den Quellordner, wenn Sie sie behalten möchten.",
+    "restoreSuccessInDest": "Wiederhergestellt: {{path}}. Der nächste Lauf des Jobs nimmt das zurück – kopieren Sie die Datei an einen anderen Ort, z. B. in den Quellordner, wenn Sie sie behalten möchten.",
+    "confirmBatchReversed_one": "{{count}} Datei landet im Zielordner eines Jobs, dessen nächster Lauf sie wieder löscht oder ersetzt.",
+    "confirmBatchReversed_other": "{{count}} Dateien landen im Zielordner eines Jobs, dessen nächster Lauf sie wieder löscht oder ersetzt.",
+    "changedAt": "Geändert am",
+    "owner": "Job",
+    "search": "Suchen",
+    "searchPlaceholder": "Datei- oder Ordnername",
+    "noMatch": "Kein Eintrag enthält „{{q}}“."
   },
   "emptyStates": {
     "onboardingTitle": "Willkommen bei SyncVault",

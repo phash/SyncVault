@@ -284,22 +284,30 @@ export default function runRoutes(app: FastifyInstance): void {
           properties: {
             limit: { type: 'string' },
             offset: { type: 'string' },
+            // Review 2026-11-12 #57: part of the original path, any case.
+            q: { type: 'string', maxLength: 200 },
           },
         },
       },
     },
-    async (request: FastifyRequest<{ Querystring: PaginationQuery }>, reply: FastifyReply) => {
+    async (
+      request: FastifyRequest<{ Querystring: PaginationQuery & { q?: string } }>,
+      reply: FastifyReply,
+    ) => {
       const page = parsePaginationQuery(request.query, MAX_PAGE_LIMIT);
       if (!page.ok) {
         return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
       }
       const { limit, offset } = page;
+      const filter = request.query.q === undefined ? {} : { q: request.query.q };
 
-      // Review 2026-11-12 #14: newest first (see UndoRepository.findAll), and
-      // the size of every entry — the page header showed one page's sum.
-      const items = repos.undo.findAll({ limit, offset });
-      const total = repos.undo.count();
-      const totalSize = repos.undo.totalSize();
+      // Review 2026-11-12 #14: newest first, and the size of every matching
+      // entry — the page header showed one page's sum. #57 / #55: each row
+      // carries its change time, its job and whether the next run takes a
+      // restore back.
+      const items = repos.undo.findPage({ limit, offset, ...filter });
+      const total = repos.undo.countMatching(filter);
+      const totalSize = repos.undo.totalSizeMatching(filter);
       return reply.send({ data: items, pagination: { limit, offset, total, totalSize } });
     },
   );

@@ -12,6 +12,7 @@ import type {
   Run,
   LogEntry,
   UndoItem,
+  UndoListItem,
   SyncPlan,
   OrganizePlan,
   Workflow,
@@ -78,8 +79,15 @@ export interface UndoRestoreResult {
 }
 
 /** One page of undo entries plus the totals over all of them. */
+/**
+ * One row of the Undo page. The extra fields come from the service
+ * (`UndoListItem`, review 2026-11-12 #55/#57) and are missing in older or
+ * mocked answers.
+ */
+export type UndoPageItem = UndoItem & Partial<Omit<UndoListItem, keyof UndoItem>>;
+
 export interface UndoItemsPage {
-  items: UndoItem[];
+  items: UndoPageItem[];
   /** Number of undo entries in all. */
   total: number;
   /** Bytes held by all undo entries. */
@@ -466,7 +474,8 @@ export interface ServiceApi {
    * One page of undo entries, newest first, with the number and the size of
    * ALL entries (review 2026-11-12 #14).
    */
-  fetchUndoPage: (options: { limit: number; offset: number }) => Promise<UndoItemsPage>;
+  /** One page of the Undo list; `q` keeps the entries whose path contains it (#57). */
+  fetchUndoPage: (options: { limit: number; offset: number; q?: string }) => Promise<UndoItemsPage>;
   /** Restore a single undo item by ID. */
   restoreUndoItem: (id: string) => Promise<void>;
   /**
@@ -847,18 +856,20 @@ export function useServiceApi(): ServiceApi {
   );
 
   const fetchUndoPage = useCallback(
-    async (options: { limit: number; offset: number }): Promise<UndoItemsPage> => {
+    async (options: { limit: number; offset: number; q?: string }): Promise<UndoItemsPage> => {
       const params = new URLSearchParams({
         limit: String(options.limit),
         offset: String(options.offset),
       });
+      const q = options.q?.trim() ?? '';
+      if (q !== '') params.set('q', q);
       const json = await requestRaw(`/api/undo?${params.toString()}`);
       const body = typeof json === 'object' && json !== null ? json : {};
       // A bare array (no envelope, as the showcase mock answers) is the page.
       const data = Array.isArray(body)
-        ? (body as UndoItem[])
+        ? (body as UndoPageItem[])
         : 'data' in body && Array.isArray(body.data)
-          ? (body.data as UndoItem[])
+          ? (body.data as UndoPageItem[])
           : [];
       const pagination =
         'pagination' in body && typeof body.pagination === 'object' && body.pagination !== null

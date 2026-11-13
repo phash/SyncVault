@@ -240,6 +240,29 @@ export interface UndoItem {
   expiresAt: number;
 }
 
+/**
+ * One row of the Undo page (review 2026-11-12 #57, #55): an undo entry plus
+ * when it was written, the job or workflow whose run wrote it, and whether
+ * that job's next run takes a restore back.
+ */
+export interface UndoListItem extends UndoItem {
+  /** When the file was moved to the undo trash; null for very old rows. */
+  changedAt: number | null;
+  /** Name of the owning job or workflow; null once it was deleted. */
+  ownerName: string | null;
+  /**
+   * The restore lands in the destination of a one-way job that undoes it
+   * again: a deleted file is deleted again by a job that removes orphans,
+   * an overwritten one is replaced again by the newer source version.
+   */
+  reversedByNextRun: boolean;
+}
+
+/** Filter of the Undo page: a part of the original path, any case. */
+export interface UndoFilter {
+  q?: string;
+}
+
 // ── File Info & Tree ───────────────────────────────────────────────────────
 
 export interface FileInfo {
