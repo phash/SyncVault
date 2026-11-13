@@ -439,6 +439,9 @@ function JobCardImpl({
       className={`sv-job-card${showExpanded ? ' sv-job-card--expanded' : ''}${liveProgress ? ' sv-job-card--live' : ''}`}
       role="listitem"
       aria-label={job.name}
+      data-job-id={job.id}
+      // #120: the jobs page focuses a just-saved card that has no toggle.
+      tabIndex={-1}
     >
       {/* Header — APP-24: the expand toggle is a real <button> that holds
           only the status and the name; the action buttons are its siblings,

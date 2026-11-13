@@ -231,6 +231,7 @@
   },
   "jobs": {
     "title": "Trabajos",
+    "savedToast": "«{{name}}» se ha guardado.",
     "subtitle_one": "{{count}} trabajo encontrado",
     "subtitle_other": "{{count}} trabajos encontrados",
     "newJob": "Nuevo trabajo",

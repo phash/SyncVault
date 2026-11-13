@@ -344,6 +344,39 @@ describe('PipelineEditorPage — unsaved input', () => {
   });
 });
 
+// Review 2026-11-12 #120: the jobs page is told what was saved.
+describe('PipelineEditorPage — after a save (#120)', () => {
+  function ParamsProbe() {
+    const { currentPage, params } = useNavigation();
+    return <div data-testid="nav-probe">{JSON.stringify({ currentPage, params })}</div>;
+  }
+  function renderWithProbe(params: Record<string, string>) {
+    return render(
+      <I18nextProvider i18n={i18n}>
+        <NavigationProvider initialPage="job-editor" initialParams={params}>
+          <PipelineEditorPage />
+          <ParamsProbe />
+        </NavigationProvider>
+      </I18nextProvider>,
+    );
+  }
+
+  it('passes the saved job id and name on to the jobs page', async () => {
+    requiresWorkflowApiOverride.value = false;
+    renderWithProbe({ jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Test Job 2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId('nav-probe').textContent ?? '{}')).toEqual({
+        currentPage: 'jobs',
+        params: { saved: 'job-1', savedName: 'Test Job 2' },
+      }),
+    );
+  });
+});
+
 describe('PipelineEditorPage — undo shortcut (APP-26)', () => {
   it('leaves Ctrl+Z to the text field while the user is typing', async () => {
     renderWithProviders();

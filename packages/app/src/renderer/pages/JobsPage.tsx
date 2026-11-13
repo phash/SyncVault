@@ -30,6 +30,7 @@ import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
 import { lastRunOf } from '../utils/run-utils.js';
+import { scrollBehavior } from '../utils/reduced-motion.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
 import { isSimpleBackup } from './simple-job-mapping.js';
@@ -182,6 +183,17 @@ export function JobsPage(): React.JSX.Element {
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [showAiChat, setShowAiChat] = useState(false);
+
+  // Review 2026-11-12 #120: the editors come back here after a save with the
+  // saved entity's id and name. Said once (politely), and the focus moves to
+  // its card once the list is there — never again on a later refresh.
+  const savedId = params['saved'];
+  const [savedName, setSavedName] = useState<string | null>(() =>
+    savedId ? (params['savedName'] ?? '') : null,
+  );
+  const savedFocusDoneRef = useRef(!savedId);
+  const pageRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   // -- Confirm dialog state -------------------------------------------------
 
@@ -657,6 +669,22 @@ export function JobsPage(): React.JSX.Element {
 
   // -- Render: loading / error ----------------------------------------------
 
+  useEffect(() => {
+    if (savedFocusDoneRef.current || loading || !savedId) return;
+    savedFocusDoneRef.current = true;
+    const card = [...(pageRef.current?.querySelectorAll<HTMLElement>('[data-job-id]') ?? [])].find(
+      (el) => el.dataset['jobId'] === savedId,
+    );
+    if (!card) {
+      // Hidden by a filter or not listed yet: the page title instead.
+      titleRef.current?.focus();
+      return;
+    }
+    card.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() });
+    const toggle = card.querySelector<HTMLElement>('button.sv-job-card__toggle');
+    (toggle ?? card).focus();
+  }, [loading, savedId, filteredJobs]);
+
   if (loading) {
     return (
       <section className="sv-page sv-page--jobs" aria-busy="true" data-testid="page-jobs">
@@ -697,7 +725,18 @@ export function JobsPage(): React.JSX.Element {
   const hasAnyJobs = jobs.length + workflows.length > 0;
 
   return (
-    <section className="sv-page sv-page--jobs" data-testid="page-jobs">
+    <section className="sv-page sv-page--jobs" data-testid="page-jobs" ref={pageRef}>
+      {savedName !== null && (
+        <div className="sv-page-toast" data-testid="jobs-saved">
+          <Toast
+            message={t('jobs.savedToast', { name: savedName })}
+            type="success"
+            politeness="polite"
+            onClose={() => setSavedName(null)}
+            closeLabel={t('common.close')}
+          />
+        </div>
+      )}
       {runError !== null && (
         <div className="sv-page-toast" data-testid="jobs-run-error">
           <Toast
@@ -711,7 +750,9 @@ export function JobsPage(): React.JSX.Element {
       {/* Page header */}
       <div className="sv-page-header">
         <div>
-          <h2 className="sv-page__title">{t('jobs.title')}</h2>
+          <h2 className="sv-page__title" ref={titleRef} tabIndex={-1}>
+            {t('jobs.title')}
+          </h2>
           <p className="sv-page__subtitle">{t('jobs.subtitle', { count: filteredJobs.length })}</p>
         </div>
         <button

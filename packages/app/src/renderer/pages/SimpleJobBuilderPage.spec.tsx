@@ -1581,6 +1581,57 @@ describe('Editing an existing job keeps what the form does not show', () => {
   });
 });
 
+// Review 2026-11-12 #120: the jobs page is told what was saved.
+describe('After a save the jobs page learns what was saved (#120)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('a new job: its id and name', async () => {
+    vi.stubGlobal(
+      'fetch',
+      fetchRouter({
+        'POST /api/settings/allowed-roots/check': { data: { status: 'allowed', access: 'ok' } },
+        'POST /api/jobs': { data: { id: 'j-new' } },
+      }),
+    );
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Dokumente');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\a');
+    await user.type(screen.getByTestId('simple-destination'), 'D:\\b');
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(JSON.parse(screen.getByTestId('current-params').textContent ?? '{}')).toEqual({
+      saved: 'j-new',
+      savedName: 'Dokumente',
+    });
+  });
+
+  it('an edited job: the id it was opened with', async () => {
+    vi.stubGlobal(
+      'fetch',
+      fetchRouter({
+        'GET /api/jobs/j-1': jobFixture('j-1'),
+        'PUT /api/jobs/j-1': { id: 'j-1' },
+        'POST /api/settings/allowed-roots/check': { data: { status: 'allowed', access: 'ok' } },
+      }),
+    );
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await screen.findByTestId('simple-source-0');
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(JSON.parse(screen.getByTestId('current-params').textContent ?? '{}')).toEqual({
+      saved: 'j-1',
+      savedName: 'Docs',
+    });
+  });
+});
+
 // Review 2026-11-12 #32: "sichern" chosen on a new job kept "Automatisch bei
 // Änderungen" — every burst of edits built a full archive and "keep 3" then
 // covered only the last minutes.

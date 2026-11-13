@@ -1364,3 +1364,64 @@ describe('JobsPage — the preview is back on sync job cards (#10)', () => {
     expect(screen.getByTestId('job-preview-job-1')).toBeInTheDocument();
   });
 });
+
+// Review 2026-11-12 #120: after a save the user landed here with no word and
+// the focus on <body>.
+describe('JobsPage — after a save (#120)', () => {
+  const originalScroll = Element.prototype.scrollIntoView;
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    Element.prototype.scrollIntoView = originalScroll;
+  });
+
+  function renderAt(params: Record<string, string>) {
+    return render(
+      <I18nextProvider i18n={i18n}>
+        <FakeWebSocketProvider socket={createFakeWebSocket({ isConnected: true })}>
+          <NavigationProvider initialPage="jobs" initialParams={params}>
+            <JobsPage />
+          </NavigationProvider>
+        </FakeWebSocketProvider>
+      </I18nextProvider>,
+    );
+  }
+
+  it('says the job was saved and puts the focus on its card', async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    stubFetchJobsAndRuns();
+    renderAt({ saved: 'job-1', savedName: 'Daily Backup' });
+
+    const notice = await screen.findByTestId('jobs-saved');
+    expect(notice).toHaveTextContent(i18n.t('jobs.savedToast', { name: 'Daily Backup' }));
+    expect(within(notice).getByRole('status')).toHaveAttribute('aria-live', 'polite');
+    const card = await screen.findByRole('listitem', { name: 'Daily Backup' });
+    await waitFor(() => expect(card.contains(document.activeElement)).toBe(true));
+    expect(scroll).toHaveBeenCalled();
+  });
+
+  it('without a saved job it says nothing and moves no focus', async () => {
+    stubFetchJobsAndRuns();
+    renderAt({});
+    await screen.findByRole('listitem', { name: 'Daily Backup' });
+    expect(screen.queryByTestId('jobs-saved')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('a later refresh neither repeats the message nor moves the focus again', async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    stubFetchJobsAndRuns();
+    renderAt({ saved: 'job-1', savedName: 'Daily Backup' });
+    const card = await screen.findByRole('listitem', { name: 'Daily Backup' });
+    await waitFor(() => expect(card.contains(document.activeElement)).toBe(true));
+
+    fireEvent.click(within(screen.getByTestId('jobs-saved')).getByRole('button'));
+    expect(screen.queryByTestId('jobs-saved')).toBeNull();
+    const search = screen.getByRole('searchbox');
+    search.focus();
+    fireEvent.change(search, { target: { value: 'Daily' } });
+    expect(screen.queryByTestId('jobs-saved')).toBeNull();
+    expect(search).toHaveFocus();
+  });
+});

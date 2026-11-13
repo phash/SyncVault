@@ -267,6 +267,14 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     },
     [go, setUnsavedWork],
   );
+  /**
+   * Review 2026-11-12 #120: back to the jobs page after a save, which then
+   * says what was saved and focuses its card (focus was left on <body>).
+   */
+  const leaveSaved = useCallback(
+    (savedId: string) => navigate('jobs', { saved: savedId, savedName: form.name.trim() }),
+    [navigate, form.name],
+  );
   const [isLoading, setIsLoading] = useState(isEditing);
   const [legacy, setLegacy] = useState(false);
   // STABILITY (fix round 3): true once — and only once — the entity we are
@@ -644,9 +652,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const handleSave = useCallback(async () => {
     // APP-10: the replacement already exists — only the old entity is left.
     if (createdRef.current !== null) {
+      const createdId = createdRef.current.id;
       setIsSaving(true);
       try {
-        if (await deleteOriginal()) navigate('jobs');
+        if (await deleteOriginal()) leaveSaved(createdId);
       } finally {
         setIsSaving(false);
       }
@@ -709,11 +718,15 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       // the job across the Job/Workflow line while editing) → create the
       // new entity first, then remove the stale one — never the reverse
       // order, so a failed create never loses the original.
+      // #120: the id the jobs page shows as saved.
+      let savedId: string;
       if (result.kind === 'job') {
         if (jobId) {
           await api.updateJob(jobId, result.payload);
+          savedId = jobId;
         } else {
           const created = await api.createJob(result.payload);
+          savedId = created.id;
           if (workflowId) {
             createdRef.current = { kind: 'job', id: created.id };
             if (!(await deleteOriginal())) return;
@@ -722,19 +735,21 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       } else {
         if (workflowId) {
           await api.updateWorkflow(workflowId, result.payload);
+          savedId = workflowId;
         } else {
           // Turning a job into a workflow deletes the job — and with it its
           // restore copies (Undo). Asked, like a delete, before anything is
           // created (regression review 2026-10-03).
           if (jobId && !window.confirm(t('jobs.convertConfirm'))) return;
           const created = await api.createWorkflow(result.payload);
+          savedId = created.id;
           if (jobId) {
             createdRef.current = { kind: 'workflow', id: created.id };
             if (!(await deleteOriginal())) return;
           }
         }
       }
-      navigate('jobs');
+      leaveSaved(savedId);
     } catch (err) {
       const key = saveErrorKey(err, 'simpleJob.error.save');
       // Review 2026-11-12 #119: nested folders are the destination's error —
@@ -754,7 +769,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     isEditing,
     loadedOk,
     api,
-    navigate,
+    leaveSaved,
     deleteOriginal,
     checkFolders,
     showErrors,

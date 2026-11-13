@@ -636,13 +636,16 @@ function PipelineEditorInner(): React.JSX.Element {
     const useWorkflowApi = requiresWorkflowApi(realNodes);
 
     setIsSaving(true);
+    // Review 2026-11-12 #120: the id the jobs page shows as saved.
+    let savedId: string;
     try {
       if (jobId && (useWorkflowApi || convertedWorkflowIdRef.current !== null)) {
         // APP-19: a JOB that now contains workflow-only nodes (Sicherung,
         // Aufbewahrung) can only be stored as a workflow. `updateWorkflow`
         // with the job's id is a 404 — convert instead: create the workflow
         // FIRST (a failed create never loses the job), then delete the job.
-        if (convertedWorkflowIdRef.current === null) {
+        let convertedId = convertedWorkflowIdRef.current;
+        if (convertedId === null) {
           // Review 2026-11-12 #6: a workflow has no mirror or two-way mode and
           // no orphan deletion. Converting such a job would quietly turn it
           // into a plain copy — refused, with the reason and the way out.
@@ -664,7 +667,9 @@ function PipelineEditorInner(): React.JSX.Element {
           if (!window.confirm(t('jobs.convertConfirm'))) return;
           const created = await api.createWorkflow(compileWorkflow(realNodes, edges, metadata));
           convertedWorkflowIdRef.current = created.id;
+          convertedId = created.id;
         }
+        savedId = convertedId;
         try {
           await api.deleteJob(jobId);
         } catch {
@@ -677,21 +682,23 @@ function PipelineEditorInner(): React.JSX.Element {
         const wfPayload = compileWorkflow(realNodes, edges, metadata);
         if (isEditing && editId) {
           await api.updateWorkflow(editId, wfPayload);
+          savedId = editId;
         } else {
-          await api.createWorkflow(wfPayload);
+          savedId = (await api.createWorkflow(wfPayload)).id;
         }
       } else {
         const payload = compilePipeline(realNodes, edges, metadata);
         if (isEditing && editId) {
           await api.updateJob(editId, payload);
+          savedId = editId;
         } else {
-          await api.createJob(payload);
+          savedId = (await api.createJob(payload)).id;
         }
       }
       setIsDirty(false);
       // Saved: nothing left to ask about before leaving.
       setUnsavedWork(null);
-      navigate('jobs');
+      navigate('jobs', { saved: savedId, savedName: metadata.name.trim() });
     } catch (err) {
       // Review 2026-11-12 #37: the service's reason, when it gave one.
       // (2) #47: a conflict choice a job cannot carry out is named as such.
