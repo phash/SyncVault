@@ -741,19 +741,6 @@
     "unregisterError": "Échec de la suppression de l’entrée du menu contextuel.",
     "notWindows": "Cette fonctionnalité n’est disponible que sur Windows."
   },
-  "mobile": {
-    "title": "Compagnon mobile",
-    "description": "Contrôlez SyncVault à distance depuis votre appareil mobile.",
-    "status": "Statut du service",
-    "activeJobs": "Tâches actives",
-    "totalJobs": "Total des tâches",
-    "notifications": "Notifications",
-    "noNotifications": "Aucune notification récente.",
-    "triggerJob": "Déclencher la tâche",
-    "jobStarted": "Tâche démarrée à distance.",
-    "jobNotFound": "Tâche introuvable.",
-    "alreadyRunning": "La tâche est déjà en cours d’exécution."
-  },
   "photoSync": {
     "title": "Synchronisation photo",
     "subtitle": "Organisez les photos par date EXIF",

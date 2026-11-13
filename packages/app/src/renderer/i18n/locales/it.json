@@ -741,19 +741,6 @@
     "unregisterError": "Impossibile rimuovere la voce del menu contestuale.",
     "notWindows": "Questa funzionalità è disponibile solo su Windows."
   },
-  "mobile": {
-    "title": "Companion mobile",
-    "description": "Controlla SyncVault da remoto dal tuo dispositivo mobile.",
-    "status": "Stato del servizio",
-    "activeJobs": "Job attivi",
-    "totalJobs": "Job totali",
-    "notifications": "Notifiche",
-    "noNotifications": "Nessuna notifica recente.",
-    "triggerJob": "Avvia job",
-    "jobStarted": "Job avviato da remoto.",
-    "jobNotFound": "Job non trovato.",
-    "alreadyRunning": "Il job è già in esecuzione."
-  },
   "photoSync": {
     "title": "Sincronizzazione foto",
     "subtitle": "Organizzare le foto per data EXIF",

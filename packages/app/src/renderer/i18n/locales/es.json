@@ -741,19 +741,6 @@
     "unregisterError": "Error al eliminar la entrada del menú contextual.",
     "notWindows": "Esta función solo está disponible en Windows."
   },
-  "mobile": {
-    "title": "Compañero móvil",
-    "description": "Controla SyncVault de forma remota desde tu dispositivo móvil.",
-    "status": "Estado del servicio",
-    "activeJobs": "Trabajos activos",
-    "totalJobs": "Total de trabajos",
-    "notifications": "Notificaciones",
-    "noNotifications": "No hay notificaciones recientes.",
-    "triggerJob": "Disparar trabajo",
-    "jobStarted": "Trabajo iniciado de forma remota.",
-    "jobNotFound": "Trabajo no encontrado.",
-    "alreadyRunning": "El trabajo ya está en ejecución."
-  },
   "photoSync": {
     "title": "Sincronización de fotos",
     "subtitle": "Organizar fotos por fecha EXIF",

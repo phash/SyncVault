@@ -741,19 +741,6 @@
     "unregisterError": "Fehler beim Entfernen des Kontextmenü-Eintrags.",
     "notWindows": "Diese Funktion ist nur unter Windows verfügbar."
   },
-  "mobile": {
-    "title": "Mobile-Begleiter",
-    "description": "Steuern Sie SyncVault aus der Ferne über Ihr Mobilgerät.",
-    "status": "Service-Status",
-    "activeJobs": "Aktive Jobs",
-    "totalJobs": "Alle Jobs",
-    "notifications": "Benachrichtigungen",
-    "noNotifications": "Keine aktuellen Benachrichtigungen.",
-    "triggerJob": "Job auslösen",
-    "jobStarted": "Job aus der Ferne gestartet.",
-    "jobNotFound": "Job nicht gefunden.",
-    "alreadyRunning": "Job läuft bereits."
-  },
   "photoSync": {
     "title": "Foto-Sync",
     "subtitle": "Fotos nach EXIF-Datum organisieren",

@@ -741,19 +741,6 @@
     "unregisterError": "Failed to remove context menu entry.",
     "notWindows": "This feature is only available on Windows."
   },
-  "mobile": {
-    "title": "Mobile Companion",
-    "description": "Control SyncVault remotely from your mobile device.",
-    "status": "Service Status",
-    "activeJobs": "Active Jobs",
-    "totalJobs": "Total Jobs",
-    "notifications": "Notifications",
-    "noNotifications": "No recent notifications.",
-    "triggerJob": "Trigger Job",
-    "jobStarted": "Job started remotely.",
-    "jobNotFound": "Job not found.",
-    "alreadyRunning": "Job is already running."
-  },
   "photoSync": {
     "title": "Photo Sync",
     "subtitle": "Organize photos by EXIF date",
