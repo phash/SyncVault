@@ -1,0 +1,125 @@
+// Review 2026-11-12 #58: a Sicherung's step and end lines in the run log,
+// told in the user's language from their stored code and values. Runs against
+// the REAL locale files, so a missing key shows up as the key path.
+import { describe, expect, it } from 'vitest';
+import i18next, { type TFunction } from 'i18next';
+import { LogLevel } from '@syncvault/core';
+import type { LogEntry } from '@syncvault/core';
+import de from '../i18n/locales/de.json';
+import en from '../i18n/locales/en.json';
+import es from '../i18n/locales/es.json';
+import fr from '../i18n/locales/fr.json';
+import itLocale from '../i18n/locales/it.json';
+import { runLogLineText } from './run-log-line.js';
+import { formatBytes } from './format.js';
+
+const LOCALES = { de, en, it: itLocale, fr, es } as const;
+type Lang = keyof typeof LOCALES;
+
+async function realT(lng: Lang): Promise<TFunction> {
+  const instance = i18next.createInstance();
+  await instance.init({
+    lng,
+    fallbackLng: false,
+    resources: { [lng]: { translation: LOCALES[lng] } },
+    interpolation: { escapeValue: false },
+  });
+  return instance.getFixedT(lng);
+}
+
+function entry(code: string | null, params: LogEntry['params']): LogEntry {
+  return {
+    id: 1,
+    runId: 'r',
+    level: LogLevel.Info,
+    message: 'english',
+    filePath: null,
+    timestamp: 1,
+    code,
+    params,
+  };
+}
+
+describe('runLogLineText (#58)', () => {
+  it('tells a step start with its position and name', async () => {
+    const t = await realT('de');
+    expect(
+      runLogLineText(
+        entry('WF_STEP_STARTED', {
+          position: 2,
+          total: 3,
+          type: 'backup',
+          packed: true,
+          format: '7z',
+        }),
+        t,
+      ),
+    ).toBe('Schritt 2/3 gestartet: Archiv packen (7z)');
+  });
+
+  it('tells a step end with its duration', async () => {
+    const t = await realT('de');
+    expect(
+      runLogLineText(
+        entry('WF_STEP_FINISHED', { position: 1, total: 3, type: 'source', durationMs: 1500 }),
+        t,
+      ),
+    ).toBe('Schritt 1/3 fertig: Quellordner lesen (2 s)');
+  });
+
+  it('names an unpacked backup step as such', async () => {
+    const t = await realT('de');
+    expect(
+      runLogLineText(
+        entry('WF_STEP_STARTED', { position: 2, total: 2, type: 'backup', packed: false }),
+        t,
+      ),
+    ).toBe('Schritt 2/2 gestartet: Dateien in den Sicherungsordner kopieren');
+  });
+
+  it('tells the end of the run with its status, counts and a readable size', async () => {
+    const t = await realT('de');
+    const text = runLogLineText(
+      entry('WF_RUN_FINISHED', {
+        status: 'success',
+        filesScanned: 812,
+        filesCopied: 810,
+        bytes: 4831838208,
+      }),
+      t,
+    );
+    expect(text).toContain('Erfolgreich');
+    expect(text).toContain('812');
+    expect(text).toContain('810');
+    expect(text).toContain(formatBytes(4831838208));
+    expect(text).not.toContain('4831838208');
+  });
+
+  it('leaves every other line alone', async () => {
+    const t = await realT('de');
+    expect(runLogLineText(entry(null, null), t)).toBeNull();
+    expect(runLogLineText(entry('SEVENZIP_NOT_FOUND', null), t)).toBeNull();
+    // A coded line whose values are missing keeps the English message.
+    expect(runLogLineText(entry('WF_STEP_STARTED', null), t)).toBeNull();
+    expect(runLogLineText(entry('WF_RUN_FINISHED', { status: 'success' }), t)).toBeNull();
+  });
+
+  it.each(['en', 'it', 'fr', 'es'] as const)('has the three lines in %s', async (lng) => {
+    const t = await realT(lng);
+    const lines = [
+      runLogLineText(entry('WF_STEP_STARTED', { position: 1, total: 2, type: 'source' }), t),
+      runLogLineText(
+        entry('WF_STEP_FINISHED', { position: 1, total: 2, type: 'source', durationMs: 10 }),
+        t,
+      ),
+      runLogLineText(
+        entry('WF_RUN_FINISHED', { status: 'error', filesScanned: 1, filesCopied: 0, bytes: 0 }),
+        t,
+      ),
+    ];
+    for (const line of lines) {
+      expect(line).not.toBeNull();
+      expect(line).not.toMatch(/runLog\.|liveCard\.|jobs\./);
+    }
+  });
+});

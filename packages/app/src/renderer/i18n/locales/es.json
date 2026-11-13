@@ -439,7 +439,12 @@
     "error": "Error al cargar el registro",
     "loadMore": "Cargar más entradas",
     "onlyProblems": "Solo advertencias y errores ({{count}})",
-    "showing": "{{shown}} de {{total}} entradas"
+    "showing": "{{shown}} de {{total}} entradas",
+    "line": {
+      "stepStarted": "Paso {{position}}/{{total}} iniciado: {{step}}",
+      "stepFinished": "Paso {{position}}/{{total}} terminado: {{step}} ({{duration}})",
+      "runFinished": "Copia terminada: {{status}} – archivos encontrados: {{found}}, escritos: {{written}}, tamaño: {{size}}"
+    }
   },
   "settings": {
     "title": "Configuración",

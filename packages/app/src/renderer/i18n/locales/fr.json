@@ -439,7 +439,12 @@
     "error": "Échec du chargement du journal",
     "loadMore": "Charger plus d’entrées",
     "onlyProblems": "Avertissements et erreurs uniquement ({{count}})",
-    "showing": "{{shown}} sur {{total}} entrées"
+    "showing": "{{shown}} sur {{total}} entrées",
+    "line": {
+      "stepStarted": "Étape {{position}}/{{total}} démarrée : {{step}}",
+      "stepFinished": "Étape {{position}}/{{total}} terminée : {{step}} ({{duration}})",
+      "runFinished": "Sauvegarde terminée : {{status}} – fichiers trouvés : {{found}}, écrits : {{written}}, taille : {{size}}"
+    }
   },
   "settings": {
     "title": "Paramètres",

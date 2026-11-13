@@ -6,6 +6,7 @@ import type { LogEntry } from '@syncvault/core';
 import { runStatusIcon, runStatusLabelKey } from '../utils/run-status.js';
 import { useDialogFocus } from './ui/useDialogFocus.js';
 import { stepLogCodeKey } from './step-log-codes.js';
+import { runLogLineText } from '../utils/run-log-line.js';
 
 // Review 2026-11-12 #95: the host locale like every other date in the app
 // (utils/format.ts), not a pinned de-DE. Built once — construction is the cost.
@@ -200,6 +201,9 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
     () =>
       logs.map((entry) => {
         const explainKey = stepLogCodeKey(entry.code);
+        // #58: a Sicherung's step / end line in the user's language; the
+        // English diagnostic line stays reachable as the tooltip.
+        const localized = runLogLineText(entry, t);
         return (
           <li
             key={entry.id}
@@ -209,7 +213,7 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
               {LOG_TIME_FORMAT.format(new Date(entry.timestamp))}
             </span>
             <span className="sv-run-log__message">
-              {entry.message}
+              {localized === null ? entry.message : <span title={entry.message}>{localized}</span>}
               {/* #53: the sentence the live log shows, now also here. */}
               {explainKey !== null && (
                 <span

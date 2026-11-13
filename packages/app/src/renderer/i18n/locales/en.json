@@ -439,7 +439,12 @@
     "error": "Failed to load log",
     "loadMore": "Load more entries",
     "onlyProblems": "Only warnings and errors ({{count}})",
-    "showing": "{{shown}} of {{total}} entries"
+    "showing": "{{shown}} of {{total}} entries",
+    "line": {
+      "stepStarted": "Step {{position}}/{{total}} started: {{step}}",
+      "stepFinished": "Step {{position}}/{{total}} finished: {{step}} ({{duration}})",
+      "runFinished": "Backup finished: {{status}} – files found: {{found}}, written: {{written}}, size: {{size}}"
+    }
   },
   "settings": {
     "title": "Settings",

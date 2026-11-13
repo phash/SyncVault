@@ -329,6 +329,43 @@ describe('RunLogModal — explains coded lines (#53)', () => {
   });
 });
 
+// Review 2026-11-12 #58: a Sicherung's step and end lines were English only.
+describe('RunLogModal — step lines in the user language (#58)', () => {
+  it('shows the translated line and keeps the English one as its title', async () => {
+    mockFetchRunDetails.mockResolvedValue({
+      id: 'run-1',
+      startedAt: 1,
+      logs: [
+        {
+          id: 1,
+          runId: 'run-1',
+          level: LogLevel.Info,
+          message: 'Step 1/2 started: source',
+          filePath: null,
+          timestamp: 2,
+          code: 'WF_STEP_STARTED',
+          params: { position: 1, total: 2, type: 'source' },
+        },
+        {
+          id: 2,
+          runId: 'run-1',
+          level: LogLevel.Info,
+          message: 'plain',
+          filePath: null,
+          timestamp: 3,
+          code: null,
+        },
+      ],
+    });
+    render(<RunLogModal runId="run-1" jobName="A" onClose={vi.fn()} />);
+    // The mocked t renders `key(values)`.
+    const line = await screen.findByText(/^runLog\.line\.stepStarted\(1\|2\|/);
+    expect(line).toHaveAttribute('title', 'Step 1/2 started: source');
+    expect(screen.queryByText('Step 1/2 started: source')).toBeNull();
+    expect(screen.getByText('plain')).toBeInTheDocument();
+  });
+});
+
 // Review 2026-11-12 #59: a failed or warned run opens on its problems; the
 // header says when it ran and how it ended; the count says how much is left.
 describe('RunLogModal — problems first (#59)', () => {

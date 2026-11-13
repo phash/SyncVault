@@ -439,7 +439,12 @@
     "error": "Impossibile caricare il log",
     "loadMore": "Carica altre voci",
     "onlyProblems": "Solo avvisi ed errori ({{count}})",
-    "showing": "{{shown}} di {{total}} voci"
+    "showing": "{{shown}} di {{total}} voci",
+    "line": {
+      "stepStarted": "Passo {{position}}/{{total}} avviato: {{step}}",
+      "stepFinished": "Passo {{position}}/{{total}} completato: {{step}} ({{duration}})",
+      "runFinished": "Backup terminato: {{status}} – file trovati: {{found}}, scritti: {{written}}, dimensione: {{size}}"
+    }
   },
   "settings": {
     "title": "Impostazioni",

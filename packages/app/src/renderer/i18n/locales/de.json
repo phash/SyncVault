@@ -439,7 +439,12 @@
     "error": "Log konnte nicht geladen werden",
     "loadMore": "Weitere Einträge laden",
     "onlyProblems": "Nur Warnungen und Fehler ({{count}})",
-    "showing": "{{shown}} von {{total}} Einträgen"
+    "showing": "{{shown}} von {{total}} Einträgen",
+    "line": {
+      "stepStarted": "Schritt {{position}}/{{total}} gestartet: {{step}}",
+      "stepFinished": "Schritt {{position}}/{{total}} fertig: {{step}} ({{duration}})",
+      "runFinished": "Sicherung beendet: {{status}} – Dateien gefunden: {{found}}, geschrieben: {{written}}, Größe: {{size}}"
+    }
   },
   "settings": {
     "title": "Einstellungen",
