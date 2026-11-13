@@ -312,7 +312,10 @@ function carryOverOperationalState(
           undefined,
       );
       if (present.length !== OPERATIONAL_TABLES.length) return 'none';
-      const artifacts = source.prepare('SELECT * FROM backup_artifacts').all() as Row[];
+      // #65: in recording order, so the restored rowids keep it.
+      const artifacts = source
+        .prepare('SELECT * FROM backup_artifacts ORDER BY rowid')
+        .all() as Row[];
       const undo = source.prepare('SELECT * FROM undo_items').all() as Row[];
       const runs = new Map<string, Row>();
       const runById = source.prepare('SELECT * FROM runs WHERE id = ?');

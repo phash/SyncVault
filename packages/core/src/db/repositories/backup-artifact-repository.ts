@@ -27,10 +27,21 @@ export interface BackupArtifact {
    * 0.10.4 §C). NULL for rows written before V11 and for unpacked backups.
    */
   sha256: string | null;
+  /**
+   * Review 2026-11-12 #65: the order the row was RECORDED in (SQLite's
+   * rowid, max + 1 on every insert). Retention and the history order by it,
+   * not by `createdAt`: after the clock was set back, wall-clock order put
+   * stale future-dated rows above every new backup, and each run deleted the
+   * previous run's. Set on every row read from the repository; absent on
+   * rows a caller builds itself.
+   */
+  seq?: number;
 }
 
 /** What `insert` takes: the hash is optional, everything else required. */
-export type NewBackupArtifact = Omit<BackupArtifact, 'sha256'> & { sha256?: string | null };
+export type NewBackupArtifact = Omit<BackupArtifact, 'sha256' | 'seq'> & {
+  sha256?: string | null;
+};
 
 interface BackupArtifactRow {
   id: string;
@@ -43,6 +54,7 @@ interface BackupArtifactRow {
   size: number;
   created_at: number;
   sha256: string | null;
+  seq: number;
 }
 
 function rowToArtifact(row: BackupArtifactRow): BackupArtifact {
@@ -59,6 +71,7 @@ function rowToArtifact(row: BackupArtifactRow): BackupArtifact {
     size: row.size,
     createdAt: row.created_at,
     sha256: row.sha256,
+    seq: row.seq,
   };
 }
 
@@ -88,10 +101,13 @@ export class BackupArtifactRepository {
     );
   }
 
-  /** Newest first — the order the retention planner expects. */
+  /**
+   * Newest RECORDED first — the order the retention planner expects (#65:
+   * insertion order, so a clock set back cannot reorder the history).
+   */
   listByWorkflow(workflowId: string, limit?: number, offset = 0): BackupArtifact[] {
     const sql =
-      `SELECT * FROM backup_artifacts WHERE workflow_id = ? ORDER BY created_at DESC, id ASC` +
+      `SELECT *, rowid AS seq FROM backup_artifacts WHERE workflow_id = ? ORDER BY rowid DESC` +
       (limit === undefined ? '' : ' LIMIT ? OFFSET ?');
     const rows = (
       limit === undefined
@@ -102,16 +118,16 @@ export class BackupArtifactRepository {
   }
 
   findById(id: string): BackupArtifact | null {
-    const row = this.db.prepare('SELECT * FROM backup_artifacts WHERE id = ?').get(id) as
-      | BackupArtifactRow
-      | undefined;
+    const row = this.db
+      .prepare('SELECT *, rowid AS seq FROM backup_artifacts WHERE id = ?')
+      .get(id) as BackupArtifactRow | undefined;
     return row ? rowToArtifact(row) : null;
   }
 
   findByPath(p: string): BackupArtifact | null {
-    const row = this.db.prepare('SELECT * FROM backup_artifacts WHERE path = ?').get(p) as
-      | BackupArtifactRow
-      | undefined;
+    const row = this.db
+      .prepare('SELECT *, rowid AS seq FROM backup_artifacts WHERE path = ?')
+      .get(p) as BackupArtifactRow | undefined;
     return row ? rowToArtifact(row) : null;
   }
 

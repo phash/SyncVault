@@ -96,8 +96,16 @@ export function planRetention(
   // regardless of which order the caller happened to pass them in. Without
   // this, "which backup gets deleted" degenerates into a coin flip decided
   // by Array.prototype.sort's stability plus the caller's array order.
-  const sorted = [...rows].sort(
-    (a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  //
+  // Review 2026-11-12 #65: rows from the repository carry `seq`, the order
+  // they were RECORDED in, and that decides. Wall-clock `createdAt` is wrong
+  // after the clock was set back: three rows written while it ran a year
+  // ahead stayed "newest", and every run deleted the previous run's backup
+  // to keep them. `createdAt` / `id` only order rows without a `seq`.
+  const sorted = [...rows].sort((a, b) =>
+    a.seq !== undefined && b.seq !== undefined
+      ? b.seq - a.seq
+      : b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 
   // L3. `NaN <= 0` is FALSE, so a non-finite `keepCount` walked straight past

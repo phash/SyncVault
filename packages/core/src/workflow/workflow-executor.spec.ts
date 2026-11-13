@@ -1614,6 +1614,60 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  // Review 2026-11-12 #65: the exemption above saved only THIS run's backup.
+  // From the second run on, the previous run's backup sorted below the three
+  // future-dated rows and was deleted, run after run. The recording order
+  // decides now: three runs later, those three runs' backups are kept.
+  it('keeps the newest recorded backups after the clock was set back (#65)', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const future = Date.now() + 365 * 86_400_000;
+    const stale: string[] = [];
+    for (const [i, id] of ['f1', 'f2', 'f3'].entries()) {
+      const dir = join(dest, `sich_2027010${i + 1}`);
+      mkdirSync(dir, { recursive: true });
+      stale.push(dir);
+      ledger.insert(ledgerRow({ id, path: dir, createdAt: future + i, runId: 'wf-run-earlier' }));
+    }
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 3 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' },
+        { id: 'e2', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
+      ],
+    });
+
+    for (const run of ['run-1', 'run-2', 'run-3']) {
+      expect((await executor.execute(workflow, run)).success).toBe(true);
+    }
+
+    const rows = ledger.listByWorkflow('wf1');
+    expect(rows.map((r) => r.runId).sort()).toEqual(['run-1', 'run-2', 'run-3']);
+    for (const r of rows) expect(existsSync(join(r.path, 'srcA', 'one.txt'))).toBe(true);
+    for (const dir of stale) expect(existsSync(dir)).toBe(false);
+    db.close();
+  });
+
   // ── Retention ────────────────────────────────────────────────────────────
 
   it('retention deletes surplus artifacts and reports success even when a guard blocks', async () => {
@@ -1628,9 +1682,9 @@ describe('backup + retention steps (Sicherung)', () => {
     mkdirSync(keep, { recursive: true });
     mkdirSync(drop, { recursive: true });
     mkdirSync(outside, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
-    ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
     ledger.insert(ledgerRow({ id: 'outside', path: outside, createdAt: 50 }));
+    ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1677,10 +1731,10 @@ describe('backup + retention steps (Sicherung)', () => {
     const bNew = join(destB, 'sich_20260907');
     const bOld = join(destB, 'sich_20260906');
     for (const p of [aNew, aOld, bNew, bOld]) mkdirSync(p, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'a-new', path: aNew, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'a-old', path: aOld, createdAt: 100 }));
-    ledger.insert(ledgerRow({ id: 'b-new', path: bNew, destDir: destB, createdAt: 400 }));
+    ledger.insert(ledgerRow({ id: 'a-new', path: aNew, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'b-old', path: bOld, destDir: destB, createdAt: 300 }));
+    ledger.insert(ledgerRow({ id: 'b-new', path: bNew, destDir: destB, createdAt: 400 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1809,8 +1863,8 @@ describe('backup + retention steps (Sicherung)', () => {
     mkdirSync(artifact, { recursive: true });
     const older = join(dest, 'sich_20260904');
     mkdirSync(older, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'new', path: artifact, destDir: locked, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'old', path: older, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'new', path: artifact, destDir: locked, createdAt: 200 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1865,8 +1919,8 @@ describe('backup + retention steps (Sicherung)', () => {
     const b = join(dest, 'sich_20260904');
     mkdirSync(a, { recursive: true });
     mkdirSync(b, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'a', path: a, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'b', path: b, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'a', path: a, createdAt: 200 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1930,8 +1984,8 @@ describe('backup + retention steps (Sicherung)', () => {
     const drop = join(dest, 'sich_20260904');
     mkdirSync(keep, { recursive: true });
     mkdirSync(drop, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -2004,8 +2058,8 @@ describe('backup + retention steps (Sicherung)', () => {
     const drop = join(dest, 'sich_20260904');
     mkdirSync(keep, { recursive: true });
     mkdirSync(drop, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
 
     // The artifact is locked by another process / open handle.
     const rmSpy = vi

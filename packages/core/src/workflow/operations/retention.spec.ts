@@ -379,3 +379,25 @@ describe('planRetention', () => {
     expect(actionsOf(decisions)).toEqual({ 'tie-1': 'keep', 'tie-2': 'delete' });
   });
 });
+
+// Review 2026-11-12 #65: after the clock was set back, three rows written
+// while it ran ahead sorted above every new backup, and each run deleted the
+// previous run's backup to keep them. The recording order (`seq`) decides.
+describe('planRetention — recording order beats a clock set back (#65)', () => {
+  it('keeps the newest recorded backups, not the future-dated ones', () => {
+    const rows = [
+      artifact('r1', 3000, { seq: 1 }),
+      artifact('r2', 2000, { seq: 2 }),
+      artifact('r3', 1000, { seq: 3 }),
+      artifact('n1', 10, { seq: 4, runId: 'r-prev' }),
+      artifact('n2', 20, { seq: 5, runId: 'r-now' }),
+    ];
+    const actions = actionsOf(planRetention(rows, 3, allowAll, { currentRunId: 'r-now' }));
+    expect(actions).toEqual({ n2: 'keep', n1: 'keep', r3: 'keep', r2: 'delete', r1: 'delete' });
+  });
+
+  it('falls back to createdAt for rows without a seq', () => {
+    const actions = actionsOf(planRetention(four, 3, allowAll));
+    expect(actions).toEqual({ d: 'keep', c: 'keep', b: 'keep', a: 'delete' });
+  });
+});
