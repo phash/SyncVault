@@ -37,7 +37,7 @@ import { runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
-import { formatDate, formatRelativeFromNow } from '../utils/format.js';
+import { formatDate, formatRelativeFromNow, formatTime } from '../utils/format.js';
 import { workflowToSimpleForm } from './simple-job-mapping.js';
 
 // ---------------------------------------------------------------------------
@@ -312,6 +312,41 @@ export function DashboardPage(): React.JSX.Element {
       totalFilesSynced: runs.reduce((sum, r) => sum + r.filesCopied, 0),
     };
   }, [runs, jobs, workflows]);
+
+  /**
+   * Review 2026-11-12 #129: what each row of the job list shows that does not
+   * change with a live frame — its last run, schedule label and (Sicherung)
+   * badge. Every progress frame re-renders the page; this used to be
+   * recomputed per row each time (workflowToSimpleForm, cron parse and
+   * describe, a scan over the runs). The live parts stay in the JSX.
+   */
+  const listRows = useMemo(() => {
+    const scheduleLabelOf = (triggers: Job['triggers']): string => {
+      const cronStr = findScheduleTrigger(triggers)?.cron;
+      const scheduleConfig = cronStr ? parseCron(cronStr) : null;
+      return scheduleConfig ? describeSchedule(scheduleConfig, t) : (cronStr ?? '\u2014');
+    };
+    const rows = new Map<
+      string,
+      { lastRun: Run | undefined; scheduleLabel: string; badge: string }
+    >();
+    for (const job of jobs) {
+      rows.set(job.id, {
+        lastRun: lastRunOf(findLastRun(runs, job.id), latestByOwner.get(job.id)),
+        scheduleLabel: scheduleLabelOf(job.triggers),
+        badge: '',
+      });
+    }
+    for (const wf of workflows) {
+      rows.set(wf.id, {
+        // I-5: a skipped row a trigger wrote mid-run never stands in for the run.
+        lastRun: lastRunOf(findLastRun(runs, wf.id), latestByOwner.get(wf.id)),
+        scheduleLabel: scheduleLabelOf(wf.triggers),
+        badge: isSimpleBackup(wf) ? t('simpleJob.tpl.backup') : t('jobs.workflow'),
+      });
+    }
+    return rows;
+  }, [jobs, workflows, runs, latestByOwner, t]);
 
   const nextScheduledJobs = useMemo(() => {
     const now = new Date();
@@ -724,10 +759,8 @@ export function DashboardPage(): React.JSX.Element {
           </div>
           <div className="sv-next-jobs">
             {nextScheduledJobs.map((entry) => {
-              const timeStr = new Intl.DateTimeFormat(undefined, {
-                hour: '2-digit',
-                minute: '2-digit',
-              }).format(entry.nextRun);
+              // #129: the shared formatter, not a new one per entry and render.
+              const timeStr = formatTime(entry.nextRun);
               // #95: the whole phrase in the UI language ("in 1 Tag", not
               // "in 1 Tage"; not "in 5 Min" in English).
               const relativeStr = formatRelativeFromNow(
@@ -783,18 +816,13 @@ export function DashboardPage(): React.JSX.Element {
         ) : (
           <ul className="sv-dashboard-jobs" aria-label={t('dashboard.jobs')}>
             {jobs.map((job) => {
-              const lastJobRun = lastRunOf(findLastRun(runs, job.id), latestByOwner.get(job.id));
+              const row = listRows.get(job.id);
+              const lastJobRun = row?.lastRun;
               const lastStatus = lastJobRun?.status;
               const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
               const isRunning = runningJobIds.has(job.id);
 
-              // Schedule label from first schedule trigger
-              const scheduleTrigger = findScheduleTrigger(job.triggers);
-              const cronStr = scheduleTrigger?.cron;
-              const scheduleConfig = cronStr ? parseCron(cronStr) : null;
-              const scheduleLabel = scheduleConfig
-                ? describeSchedule(scheduleConfig, t)
-                : (cronStr ?? '\u2014');
+              const scheduleLabel = row?.scheduleLabel ?? '\u2014';
 
               return (
                 <li key={job.id} className="sv-dashboard-job">
@@ -865,7 +893,8 @@ export function DashboardPage(): React.JSX.Element {
               // skipped row a trigger wrote mid-run never stands in for the
               // run (I-5), so a failure stays red and `wfRunning` stays true
               // until the run really ends.
-              const lastWfRun = lastRunOf(findLastRun(runs, wf.id), latestByOwner.get(wf.id));
+              const row = listRows.get(wf.id);
+              const lastWfRun = row?.lastRun;
               const wfRunning =
                 runningWorkflowIds.has(wf.id) || lastWfRun?.status === RunStatus.Running;
               const dotClass = wfRunning
@@ -874,13 +903,7 @@ export function DashboardPage(): React.JSX.Element {
                   ? statusDotClass(lastWfRun.status)
                   : 'sv-status-dot--idle';
 
-              // Schedule label from first schedule trigger
-              const scheduleTrigger = findScheduleTrigger(wf.triggers);
-              const cronStr = scheduleTrigger?.cron;
-              const scheduleConfig = cronStr ? parseCron(cronStr) : null;
-              const scheduleLabel = scheduleConfig
-                ? describeSchedule(scheduleConfig, t)
-                : (cronStr ?? '\u2014');
+              const scheduleLabel = row?.scheduleLabel ?? '\u2014';
 
               return (
                 <li key={wf.id} className="sv-dashboard-job">
@@ -897,9 +920,7 @@ export function DashboardPage(): React.JSX.Element {
                   />
                   <span className="sv-dashboard-job__name">
                     {wf.name}
-                    <span className="sv-dashboard-job__badge">
-                      {isSimpleBackup(wf) ? t('simpleJob.tpl.backup') : t('jobs.workflow')}
-                    </span>
+                    <span className="sv-dashboard-job__badge">{row?.badge}</span>
                   </span>
                   <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
                   <span className="sv-dashboard-job__last-run">
