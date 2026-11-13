@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ServiceApiError } from '../hooks/useServiceApi.js';
-import { apiErrorKey } from './api-error-key.js';
+import { aiChatErrorKey, apiErrorKey } from './api-error-key.js';
 
 /** Built the way the real client builds it: the raw body is the message. */
 function refused(code: string | null, status = 409): ServiceApiError {
@@ -41,5 +41,17 @@ describe('apiErrorKey', () => {
 
   it('a request that never reached the service is "unreachable"', () => {
     expect(apiErrorKey(new TypeError('Failed to fetch'))).toBe('jobs.errors.unreachable');
+  });
+});
+
+describe('aiChatErrorKey', () => {
+  it('a provider timeout (504 ai-timeout) reads as "took too long" (#110)', () => {
+    expect(aiChatErrorKey(refused('ai-timeout', 504))).toBe('ai.chatTimeout');
+  });
+
+  it('a rate limit and any other failure keep their texts', () => {
+    expect(aiChatErrorKey(refused(null, 429))).toBe('jobs.errors.rateLimited');
+    expect(aiChatErrorKey(refused(null, 500))).toBe('ai.chatError');
+    expect(aiChatErrorKey(new TypeError('Failed to fetch'))).toBe('jobs.errors.unreachable');
   });
 });

@@ -51,6 +51,19 @@ import { getFileLogger } from '../logger.js';
 // Schemas
 // ---------------------------------------------------------------------------
 
+/** #110: the response code of a chat whose provider ran into its time limit. */
+export const AI_TIMEOUT_CODE = 'ai-timeout';
+
+/**
+ * True for the rejection of an `AbortSignal.timeout` — fetch rejects with the
+ * signal's `TimeoutError` itself, or a wrapper carries it as its `cause`.
+ */
+function isTimeoutError(err: unknown, depth = 0): boolean {
+  if (depth > 3 || typeof err !== 'object' || err === null) return false;
+  if ('name' in err && err.name === 'TimeoutError') return true;
+  return 'cause' in err && isTimeoutError(err.cause, depth + 1);
+}
+
 const ActivateLicenseBody = z.object({ key: z.string().min(1) });
 const SetModelBody = z.object({ modelPath: z.string().min(1) });
 const ChatBody = z.object({
@@ -463,6 +476,12 @@ export default function aiRoutes(app: FastifyInstance): void {
   };
 
   const fail500 = (reply: FastifyReply, err: unknown, what: string): FastifyReply => {
+    // #110: a provider that did not answer within its time limit is a 504 with
+    // a stable code, so the chat can say "took too long" instead of "failed".
+    if (isTimeoutError(err)) {
+      app.log.warn({ err }, `${what}: timed out`);
+      return reply.status(504).send({ error: 'AI request timed out', code: AI_TIMEOUT_CODE });
+    }
     app.log.error({ err }, what);
     const code = (err as NodeJS.ErrnoException | null)?.code;
     return reply.status(500).send({ error: what, ...(typeof code === 'string' ? { code } : {}) });

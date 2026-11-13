@@ -1296,6 +1296,7 @@
     "send": "Send",
     "messages": "Chat history",
     "chatError": "Error getting AI response.",
+    "chatTimeout": "The AI took too long to answer. Ask a shorter question or try again in a moment.",
     "statusError": "Failed to retrieve AI status.",
     "openAssistant": "Open AI Job Assistant",
     "sectionTitle": "AI Assistant",

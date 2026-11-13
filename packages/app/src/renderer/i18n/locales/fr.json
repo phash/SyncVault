@@ -1296,6 +1296,7 @@
     "send": "Envoyer",
     "messages": "Historique de conversation",
     "chatError": "Erreur lors de la récupération de la réponse de l’IA.",
+    "chatTimeout": "L’IA a mis trop de temps à répondre. Posez une question plus courte ou réessayez dans un instant.",
     "statusError": "Échec de la récupération du statut de l’IA.",
     "openAssistant": "Ouvrir l’assistant IA de tâches",
     "sectionTitle": "Assistant IA",

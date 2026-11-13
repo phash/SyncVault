@@ -1296,6 +1296,7 @@
     "send": "Invia",
     "messages": "Cronologia chat",
     "chatError": "Errore nel ricevere la risposta AI.",
+    "chatTimeout": "L’IA ha impiegato troppo tempo a rispondere. Fai una domanda più breve o riprova tra poco.",
     "statusError": "Impossibile recuperare lo stato AI.",
     "openAssistant": "Apri assistente job AI",
     "sectionTitle": "Assistente AI",

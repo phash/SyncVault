@@ -1296,6 +1296,7 @@
     "send": "Enviar",
     "messages": "Historial del chat",
     "chatError": "Error al obtener la respuesta de la IA.",
+    "chatTimeout": "La IA ha tardado demasiado en responder. Haz una pregunta más corta o vuelve a intentarlo en un momento.",
     "statusError": "Error al obtener el estado de la IA.",
     "openAssistant": "Abrir Asistente de trabajos con IA",
     "sectionTitle": "Asistente de IA",

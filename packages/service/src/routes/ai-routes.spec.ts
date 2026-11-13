@@ -527,6 +527,62 @@ describe('AI Routes', () => {
     });
   });
 
+  describe('a chat that runs into its time limit answers 504 ai-timeout (#110)', () => {
+    const timeout = (): DOMException =>
+      new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+
+    it.each(['/api/ai/provider/chat', '/api/ai/ollama/chat', '/api/ai/anthropic/chat'])(
+      '%s',
+      async (url) => {
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(timeout()));
+        try {
+          const res = await app.inject({
+            method: 'POST',
+            url,
+            payload: { messages: [{ role: 'user', content: 'hi' }] },
+          });
+          expect(res.statusCode).toBe(504);
+          expect(res.json()).toMatchObject({ code: 'ai-timeout' });
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      },
+    );
+
+    it('a timeout wrapped as the cause of a fetch failure is a timeout too', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockRejectedValue(new TypeError('fetch failed', { cause: timeout() })),
+      );
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/ai/provider/chat',
+          payload: { messages: [{ role: 'user', content: 'hi' }] },
+        });
+        expect(res.statusCode).toBe(504);
+        expect(res.json()).toMatchObject({ code: 'ai-timeout' });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('any other failure stays a 500 without the ai-timeout code', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('boom')));
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/ai/provider/chat',
+          payload: { messages: [{ role: 'user', content: 'hi' }] },
+        });
+        expect(res.statusCode).toBe(500);
+        expect(res.body).not.toContain('ai-timeout');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   // ── migrateAiKeysToKeytar ───────────────────────────────────────────
 
   describe('migrateAiKeysToKeytar', () => {

@@ -405,6 +405,14 @@ describe('AiJobChatPanel — plain messages (#54)', () => {
     expect(bubble.textContent).not.toContain('{');
   });
 
+  it('says the AI took too long when the service answers 504 ai-timeout (#110)', async () => {
+    const bubble = await sendOne(
+      new ServiceApiError('{"error":"AI request timed out","code":"ai-timeout"}', 504),
+    );
+    expect(bubble).toHaveTextContent(/hat zu lange/);
+    expect(bubble).not.toHaveTextContent(/Fehler bei der KI-Antwort/);
+  });
+
   it('says the service is unreachable when the request never arrived', async () => {
     const bubble = await sendOne(new TypeError('Failed to fetch'));
     expect(bubble).toHaveTextContent(/nicht erreichbar/);

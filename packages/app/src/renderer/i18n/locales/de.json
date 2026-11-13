@@ -1296,6 +1296,7 @@
     "send": "Senden",
     "messages": "Chatverlauf",
     "chatError": "Fehler bei der KI-Antwort.",
+    "chatTimeout": "Die KI hat zu lange für die Antwort gebraucht. Stellen Sie eine kürzere Frage oder versuchen Sie es gleich noch einmal.",
     "statusError": "AI-Status konnte nicht abgerufen werden.",
     "openAssistant": "KI Job-Assistent öffnen",
     "sectionTitle": "KI-Assistent",
