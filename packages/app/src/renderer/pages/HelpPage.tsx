@@ -2,8 +2,9 @@
 // SyncVault — HelpPage (in-app user manual)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PROJECT_HELP_URL } from '../../shared/project-links.js';
 
 import dashboardUrl from '../../../docs/manual/screenshots/screen-01-dashboard.png?url';
 import jobsUrl from '../../../docs/manual/screenshots/screen-02-jobs.png?url';
@@ -43,12 +44,20 @@ function HelpFigure({
 export function HelpPage(): React.JSX.Element {
   const { t } = useTranslation();
 
+  const [openFailed, setOpenFailed] = useState(false);
+
+  // Review 2026-11-12 #84: the bundled manual was a German file from March
+  // 2026 that still described SFTP and encryption. The browser gets the
+  // current help from the project site (https, allowed by SEC-H2); a
+  // failure is shown instead of swallowed.
   const openInBrowser = useCallback(async () => {
-    // Use the dedicated app.openDocs channel — shell.openExternal is
-    // allowlist-restricted to https/http/mailto (SEC-H2), so it would
-    // reject the file:// URL of the bundled manual. The main process
-    // uses shell.openPath internally via a trusted filesystem path.
-    await window.syncvault.app.openDocs();
+    setOpenFailed(false);
+    try {
+      if (!window.syncvault?.shell?.openExternal) throw new Error('no bridge');
+      await window.syncvault.shell.openExternal(PROJECT_HELP_URL);
+    } catch {
+      setOpenFailed(true);
+    }
   }, []);
 
   const tocItems: Array<{ id: string; label: string }> = [
@@ -83,6 +92,12 @@ export function HelpPage(): React.JSX.Element {
           {t('help.openInBrowser')}
         </button>
       </div>
+      {openFailed && (
+        <p className="sv-status-message sv-status-message--error" role="alert">
+          <span aria-hidden="true">✗ </span>
+          {t('help.openInBrowserFailed', { url: PROJECT_HELP_URL })}
+        </p>
+      )}
 
       {/* Two-column layout: TOC + article */}
       <div className="sv-help-layout">

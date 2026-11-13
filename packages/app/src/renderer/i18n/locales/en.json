@@ -1198,7 +1198,8 @@
         "or": "or",
         "deleteKey": "Del"
       }
-    }
+    },
+    "openInBrowserFailed": "The browser could not be opened. The current manual is at {{url}}."
   },
   "ai": {
     "title": "AI Job Assistant",

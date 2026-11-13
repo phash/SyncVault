@@ -1198,7 +1198,8 @@
         "or": "oder",
         "deleteKey": "Entf"
       }
-    }
+    },
+    "openInBrowserFailed": "Der Browser konnte nicht geöffnet werden. Das aktuelle Handbuch steht unter {{url}}."
   },
   "ai": {
     "title": "KI Job-Assistent",

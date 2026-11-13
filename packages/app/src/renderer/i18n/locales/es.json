@@ -1198,7 +1198,8 @@
         "or": "o",
         "deleteKey": "Supr"
       }
-    }
+    },
+    "openInBrowserFailed": "No se pudo abrir el navegador. El manual actual está en {{url}}."
   },
   "ai": {
     "title": "Asistente de trabajos con IA",

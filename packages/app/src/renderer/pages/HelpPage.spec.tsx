@@ -2,7 +2,7 @@
 // SyncVault — HelpPage unit tests
 // ---------------------------------------------------------------------------
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -92,6 +92,26 @@ describe('HelpPage', () => {
   it('renders "Open in Browser" button', () => {
     renderHelp();
     expect(screen.getByTestId('help-open-browser')).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #84: the button opened a bundled German manual from
+  // March 2026 (SFTP, encryption …) and failed silently when it was missing.
+  // It opens the current help on the project site now.
+  it('"Im Browser öffnen" opens the current help on the project site', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    window.syncvault.shell.openExternal = openExternal;
+    renderHelp();
+    fireEvent.click(screen.getByTestId('help-open-browser'));
+    expect(openExternal).toHaveBeenCalledWith('https://syncvault.mr-development.de/hilfe.html');
+    await Promise.resolve();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says so when the browser could not be opened', async () => {
+    window.syncvault.shell.openExternal = vi.fn().mockRejectedValue(new Error('refused'));
+    renderHelp();
+    fireEvent.click(screen.getByTestId('help-open-browser'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Browser/);
   });
 
   it('renders TOC nav with aria-label', () => {

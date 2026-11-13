@@ -1198,7 +1198,8 @@
         "or": "oppure",
         "deleteKey": "Canc"
       }
-    }
+    },
+    "openInBrowserFailed": "Impossibile aprire il browser. Il manuale aggiornato si trova su {{url}}."
   },
   "ai": {
     "title": "Assistente job AI",

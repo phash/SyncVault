@@ -1198,7 +1198,8 @@
         "or": "ou",
         "deleteKey": "Suppr"
       }
-    }
+    },
+    "openInBrowserFailed": "Impossible d'ouvrir le navigateur. Le manuel à jour se trouve sur {{url}}."
   },
   "ai": {
     "title": "Assistant IA de tâches",
