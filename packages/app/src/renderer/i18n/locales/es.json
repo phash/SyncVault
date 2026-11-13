@@ -541,6 +541,7 @@
       "title": "Carpetas permitidas",
       "intro": "SyncVault solo puede leer y escribir dentro de estas carpetas. Una carpeta en otra unidad —un disco externo, por ejemplo— se autoriza aquí una vez.",
       "add": "Añadir carpeta",
+      "alreadyAllowed": "«{{path}}» ya está permitida: no tienes que hacer nada más.",
       "empty": "Ninguna carpeta autorizada. Las tareas fallarán hasta que añada una.",
       "removeAria": "Quitar {{path}}",
       "removeTitle": "¿Quitar la carpeta?",

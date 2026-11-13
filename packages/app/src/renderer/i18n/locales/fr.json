@@ -541,6 +541,7 @@
       "title": "Dossiers autorisés",
       "intro": "SyncVault ne peut lire et écrire que dans ces dossiers. Un dossier sur un autre disque — un disque externe par exemple — s’autorise ici une fois.",
       "add": "Ajouter un dossier",
+      "alreadyAllowed": "« {{path}} » est déjà autorisé : vous n’avez rien d’autre à faire.",
       "empty": "Aucun dossier autorisé. Les tâches échoueront tant que vous n’en ajoutez pas.",
       "removeAria": "Retirer {{path}}",
       "removeTitle": "Retirer le dossier ?",

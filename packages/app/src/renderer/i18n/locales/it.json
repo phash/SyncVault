@@ -541,6 +541,7 @@
       "title": "Cartelle consentite",
       "intro": "SyncVault può leggere e scrivere solo in queste cartelle. Una cartella su un’altra unità — per esempio un disco esterno — va autorizzata qui una volta.",
       "add": "Aggiungi cartella",
+      "alreadyAllowed": "«{{path}}» è già consentita: non devi fare altro.",
       "empty": "Nessuna cartella autorizzata. I processi falliranno finché non ne aggiungi una.",
       "removeAria": "Rimuovi {{path}}",
       "removeTitle": "Vuoi rimuovere la cartella?",

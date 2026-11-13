@@ -165,6 +165,71 @@ describe('AllowedRootsSettings', () => {
     await waitFor(() => expect(lastPutRoots(fetchMock)).toBeNull());
   });
 
+  // Review 2026-11-12 #124: the pick did nothing visible.
+  it('says a folder already listed is already allowed, and clears an older error', async () => {
+    const fetchMock = createMockFetch({ roots: [DOCS], checkStatus: 'denied' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    // First an error (a denied pick) …
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+    expect(await screen.findByTestId('allowed-roots-error')).toBeInTheDocument();
+
+    // … then the same folder as a listed one.
+    mockFolderPick(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const notice = await screen.findByTestId('allowed-roots-notice');
+    expect(notice).toHaveAttribute('role', 'status');
+    expect(notice).toHaveTextContent(i18n.t('settings.paths.alreadyAllowed', { path: DOCS }));
+    expect(screen.queryByTestId('allowed-roots-error')).toBeNull();
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  // Review 2026-11-12 #156: Windows paths are case-insensitive.
+  it('does not add a folder twice when only the case differs', async () => {
+    mockFolderPick('D:\\Daten');
+    const fetchMock = createMockFetch({ roots: ['d:\\daten'] });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText('d:\\daten');
+
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    expect(await screen.findByTestId('allowed-roots-notice')).toBeInTheDocument();
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  it('sends one entry when the re-fetched list already holds the folder in another case', async () => {
+    mockFolderPick('D:\\Daten');
+    let gets = 0;
+    const base = createMockFetch({ roots: [DOCS] });
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const isListGet =
+        url.includes('/allowed-roots') &&
+        !url.includes('/usage') &&
+        !url.includes('/check') &&
+        init?.method !== 'PUT';
+      if (isListGet && ++gets > 1) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: [DOCS, 'd:\\daten'] }),
+        });
+      }
+      return base(url, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    await waitFor(() => expect(lastPutRoots(fetchMock)).toEqual([DOCS, 'd:\\daten']));
+  });
+
   // Granting `C:\Windows` would be stored-but-inert before the PUT hardening,
   // and is a 400 after it. Either way the user must be told, not left looking
   // at a list that pretends the folder is now usable.

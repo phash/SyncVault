@@ -14,7 +14,7 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { AllowedRootUsage, PathCheck } from '../hooks/useServiceApi.js';
 import { allowlistFullMax, isDriveUnreachable } from '../hooks/folder-access.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
-import { isUncPath } from '../utils/folders.js';
+import { isUncPath, sameFolder } from '../utils/folders.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 
 async function pickFolder(): Promise<string | null> {
@@ -33,6 +33,8 @@ export function AllowedRootsSettings(): React.JSX.Element {
   const [roots, setRoots] = useState<string[]>([]);
   const [usage, setUsage] = useState<AllowedRootUsage[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** Review 2026-11-12 #124: a non-error answer to "add", e.g. already listed. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pendingRemoval, setPendingRemoval] = useState<string | null>(null);
   /**
@@ -172,7 +174,15 @@ export function AllowedRootsSettings(): React.JSX.Element {
     if (!loadedOk) return;
     const dir = await pickFolder();
     if (!dir) return;
-    if (roots.includes(dir)) return;
+    setNotice(null);
+    // Review 2026-11-12 #124 / #156: a folder already listed (in any case)
+    // is not stored again — and the user is told, instead of nothing at all.
+    const listed = roots.find((root) => sameFolder(root, dir));
+    if (listed !== undefined) {
+      setError(null);
+      setNotice(t('settings.paths.alreadyAllowed', { path: listed }));
+      return;
+    }
 
     // Ask the service rather than deciding here: a folder the OS denylist
     // protects would be stored as a root and grant nothing, because the
@@ -195,7 +205,9 @@ export function AllowedRootsSettings(): React.JSX.Element {
       return;
     }
 
-    const saved = await save((current) => (current.includes(dir) ? current : [...current, dir]));
+    const saved = await save((current) =>
+      current.some((root) => sameFolder(root, dir)) ? current : [...current, dir],
+    );
     if (!saved) return;
     // Review 2026-11-12 #153: outside the allowlist the service only lists a
     // folder (it writes nothing into a folder nobody granted), so ask again
@@ -293,6 +305,13 @@ export function AllowedRootsSettings(): React.JSX.Element {
               </button>
             </>
           )}
+        </p>
+      )}
+
+      {notice && (
+        <p className="sv-status-message" role="status" data-testid="allowed-roots-notice">
+          <span aria-hidden="true">ⓘ </span>
+          {notice}
         </p>
       )}
 

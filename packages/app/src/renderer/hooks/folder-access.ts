@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { ServiceApiError, type ServiceApi } from './useServiceApi.js';
+import { sameFolder } from '../utils/folders.js';
 
 /**
  * Append `p` to the allowlist. `PUT` REPLACES the whole list, so sending just
@@ -19,7 +20,9 @@ export async function grantFolder(
   p: string,
 ): Promise<void> {
   const current = await api.fetchAllowedRoots();
-  await api.saveAllowedRoots(current.includes(p) ? current : [...current, p]);
+  // Review 2026-11-12 #156: `d:\daten` already covers `D:\Daten`.
+  const listed = current.some((root) => sameFolder(root, p));
+  await api.saveAllowedRoots(listed ? current : [...current, p]);
 }
 
 /**
