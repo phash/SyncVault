@@ -181,15 +181,21 @@ export async function runElevatedCli(args: readonly string[]): Promise<number> {
   // A declined UAC prompt makes Start-Process throw a NON-terminating error:
   // without Stop + catch the script went on to `exit $p.ExitCode` with
   // $p = $null — exit 0, so a refused grant or pairing read as success.
+  // Review 2026-11-12 #149: through cmd.exe /d — the elevated cmd.exe would
+  // otherwise run the user's Command Processor AutoRun with admin rights.
+  // /s strips exactly the outer quote pair, so the line cmd hands the shim
+  // is `"<shim>" <args>` as before. The quote is [char]34: a literal `"` in
+  // the -Command argument would depend on how powershell.exe re-parses its
+  // command line.
   const script =
-    "$ErrorActionPreference = 'Stop'; try { " +
-    '$p = Start-Process -FilePath $env:SV_SHIM -ArgumentList $env:SV_ARGS ' +
+    "$ErrorActionPreference = 'Stop'; $q = [char]34; try { " +
+    "$p = Start-Process -FilePath $env:SV_CMD -ArgumentList ('/d /s /c ' + $q + $q + $env:SV_SHIM + $q + ' ' + $env:SV_ARGS + $q) " +
     '-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode ' +
     '} catch { exit 1223 }';
   const { code } = await run(
     system32('WindowsPowerShell\\v1.0\\powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', script],
-    { SV_SHIM: shim, SV_ARGS: argumentLine },
+    { SV_CMD: system32('cmd.exe'), SV_SHIM: shim, SV_ARGS: argumentLine },
   );
   return code;
 }

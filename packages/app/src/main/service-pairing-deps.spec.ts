@@ -70,6 +70,28 @@ describe('runElevatedCli (F5)', () => {
     const opts = execFile.mock.calls[0]![2] as { env: Record<string, string> };
     expect(opts.env['SV_ARGS']).toBe('"service" "grant" "E:\\\\" "C:\\Meine Fotos"');
   });
+
+  // Review 2026-11-12 #149: the elevated cmd.exe ran the user's
+  // HKCU\Software\Microsoft\Command Processor\AutoRun with admin rights.
+  it('starts the shim through cmd.exe /d, still passing every value as an env var', async () => {
+    await runElevatedCli(['service', 'grant', 'C:\\Meine Fotos']);
+    const [, args, opts] = execFile.mock.calls[0]! as [
+      string,
+      string[],
+      { env: Record<string, string> },
+    ];
+    const script = args.at(-1) ?? '';
+    expect(script).toContain('-FilePath $env:SV_CMD');
+    expect(opts.env['SV_CMD']).toMatch(/System32\\cmd\.exe$/i);
+    expect(script).toContain(
+      "('/d /s /c ' + $q + $q + $env:SV_SHIM + $q + ' ' + $env:SV_ARGS + $q)",
+    );
+    expect(script).toContain('$q = [char]34');
+    expect(script).not.toContain('"');
+    expect(opts.env['SV_SHIM']).toMatch(/syncvault\.cmd$/);
+    // Nothing spliced into the PowerShell source.
+    expect(script).not.toContain('Meine Fotos');
+  });
 });
 
 // Review 2026-11-12 #17: the start awaited sc.exe with a 10-minute timeout.

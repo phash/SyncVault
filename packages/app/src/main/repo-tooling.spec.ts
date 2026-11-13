@@ -730,6 +730,20 @@ describe('Windows Service mode packaging (defects 2 + 3)', () => {
     // of a command; keep it CRLF.
     expect(readFileSync(path.join(APP_DIR, 'build', 'syncvault.cmd')).includes('\r\n')).toBe(true);
   });
+
+  // Review 2026-11-12 #149: the shim is what runs ELEVATED (Dienst härten,
+  // pairing, grants). With a split token its environment is the user's, and
+  // NODE_OPTIONS=--require … would load the user's script with admin rights.
+  it('clears NODE_OPTIONS and NODE_PATH before SyncVault.exe runs in Node mode', () => {
+    const shim = readFileSync(path.join(APP_DIR, 'build', 'syncvault.cmd'), 'utf8');
+    const run = shim.indexOf('"%SYNCVAULT_HOME%SyncVault.exe" "%SYNCVAULT_CLI%"');
+    expect(run).toBeGreaterThan(-1);
+    for (const name of ['NODE_OPTIONS', 'NODE_PATH']) {
+      const clear = shim.indexOf(`set "${name}="`);
+      expect(clear, name).toBeGreaterThan(-1);
+      expect(clear, name).toBeLessThan(run);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -35,5 +35,9 @@ if not exist "%SYNCVAULT_HOME%SyncVault.exe" (
 REM ELECTRON_RUN_AS_NODE makes SyncVault.exe behave as a Node runtime instead of
 REM launching the GUI - and it is what lets it read the CLI out of app.asar.
 set "ELECTRON_RUN_AS_NODE=1"
+REM Review 2026-11-12 #149: this shim runs ELEVATED, with an environment that
+REM can come from the user. Node must not load a script named there.
+set "NODE_OPTIONS="
+set "NODE_PATH="
 "%SYNCVAULT_HOME%SyncVault.exe" "%SYNCVAULT_CLI%" %*
 exit /b %ERRORLEVEL%
