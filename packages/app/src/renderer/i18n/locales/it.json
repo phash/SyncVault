@@ -754,8 +754,7 @@
       "title": "Aggiornamento disponibile",
       "version": "Versione {{version}}",
       "releaseNotes": "Note di rilascio",
-      "downloadButton": "Scarica",
-      "later": "Più tardi"
+      "downloadButton": "Scarica"
     },
     "downloadingDesc": "Download aggiornamento in corso…",
     "downloading": "Download aggiornamento in corso…",

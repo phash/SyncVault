@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -166,7 +166,6 @@ describe('UpdatePage', () => {
     render(<UpdatePage />, { wrapper: Wrapper });
     expect(await screen.findByText(/3\.1\.0/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Herunterladen/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Später/i })).toBeInTheDocument();
   });
 
   // ── Interactions ──────────────────────────────────────────────────────────
@@ -276,19 +275,22 @@ describe('UpdatePage', () => {
     });
   });
 
-  it('should hide available banner when Später button is clicked', async () => {
-    vi.stubGlobal(
-      'syncvault',
-      makeSyncvaultMock({ kind: 'available', version: '2.0.0', releaseDate: '2026-01-01' }),
-    );
+  // Review 2026-11-12 #183: 'Später' emptied the status card and left no
+  // way back to the download until the page was reopened.
+  it('keeps the version and the download button in the card; no dead-end "Später"', async () => {
+    const mock = makeSyncvaultMock({
+      kind: 'available',
+      version: '2.0.0',
+      releaseDate: '2026-01-01',
+    });
+    vi.stubGlobal('syncvault', mock);
     render(<UpdatePage />, { wrapper: Wrapper });
 
-    const laterBtn = await screen.findByRole('button', { name: /Später/i });
-    fireEvent.click(laterBtn);
-
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: /Herunterladen/i })).not.toBeInTheDocument();
-    });
+    const card = await screen.findByTestId('update-status-card');
+    expect(await within(card).findByText(/2\.0\.0/)).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: /Später/i })).not.toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: /Herunterladen/i }));
+    expect(mock.update.downloadUpdate).toHaveBeenCalledTimes(1);
   });
 
   it('should call installAndRestart when install button is clicked', async () => {
@@ -343,7 +345,6 @@ describe('UpdatePage', () => {
 
     expect(await screen.findByText(/3\.0\.0/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Herunterladen/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Später/i })).toBeInTheDocument();
   });
 
   it('handles update:download-progress IPC event and shows progress bar', async () => {

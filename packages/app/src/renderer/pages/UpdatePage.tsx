@@ -196,7 +196,6 @@ export function UpdatePage(): React.JSX.Element {
 
   const [status, setStatus] = useState<UpdateStatus>({ kind: 'idle' });
   const [currentVersion, setCurrentVersion] = useState<string>('');
-  const [dismissed, setDismissed] = useState<boolean>(false);
 
   // -- Initialise & event wiring ------------------------------------------
 
@@ -216,7 +215,6 @@ export function UpdatePage(): React.JSX.Element {
 
     const onAvailable = (info: { version: string; releaseDate?: string }): void => {
       setStatus({ kind: 'available', version: info.version, releaseDate: info.releaseDate ?? '' });
-      setDismissed(false);
     };
 
     const onProgress = (...args: unknown[]): void => {
@@ -298,7 +296,6 @@ export function UpdatePage(): React.JSX.Element {
   }, []);
 
   const handleDownload = useCallback(async (): Promise<void> => {
-    setDismissed(false);
     try {
       await window.syncvault?.update?.downloadUpdate();
     } catch {
@@ -444,7 +441,7 @@ export function UpdatePage(): React.JSX.Element {
           </div>
         )}
 
-        {status.kind === 'available' && !dismissed && (
+        {status.kind === 'available' && (
           <div className="sv-update-status-content">
             <div className="sv-update-status-icon sv-update-status-icon--info">
               <IconDownload />
@@ -480,13 +477,6 @@ export function UpdatePage(): React.JSX.Element {
                 onClick={() => void handleDownload()}
               >
                 {t('update.available.downloadButton')}
-              </button>
-              <button
-                type="button"
-                className="sv-btn sv-btn--secondary"
-                onClick={() => setDismissed(true)}
-              >
-                {t('update.available.later')}
               </button>
             </div>
           </div>

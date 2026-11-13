@@ -754,8 +754,7 @@
       "title": "Update available",
       "version": "Version {{version}}",
       "releaseNotes": "Release Notes",
-      "downloadButton": "Download",
-      "later": "Later"
+      "downloadButton": "Download"
     },
     "downloadingDesc": "Downloading update…",
     "downloading": "Downloading update…",
