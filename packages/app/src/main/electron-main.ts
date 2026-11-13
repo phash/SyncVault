@@ -52,6 +52,7 @@ import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
 import { resolveRunMode } from './run-mode.js';
 import { DEV_CSP, PROD_CSP } from '../shared/csp.js';
+import { installPermissionLockdown } from './session-permissions.js';
 import {
   createRendererRecovery,
   recoveryChoiceFor,
@@ -479,6 +480,9 @@ function createWindow(startHidden = false): void {
   // never `localhost`, which Windows resolves to ::1 first, a port any local
   // process can take. Kept equal to shared/service-endpoint.ts by its spec.
   const csp = isDevMode ? DEV_CSP : PROD_CSP;
+  // Review 2026-11-12 #148: no camera, microphone, location, notifications,
+  // devices or external protocols for the renderer — dev and prod alike.
+  installPermissionLockdown(mainWindow.webContents.session);
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {

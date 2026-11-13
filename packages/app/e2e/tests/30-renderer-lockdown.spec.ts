@@ -5,6 +5,8 @@
 // the meta tag of the BUILT index.html. Before the fix that meta was the
 // loose dev policy: an injected inline <script> ran and a <style> element
 // applied.
+// #148: without session permission handlers Electron granted camera,
+// microphone, location and notifications to the renderer without a prompt.
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '../fixtures/electron-app.js';
@@ -46,5 +48,17 @@ test.describe('Renderer lockdown', () => {
     expect(outcome.violations).toEqual(
       expect.arrayContaining(['script-src-elem', 'style-src-elem', 'connect-src']),
     );
+  });
+
+  test('30.2 · the renderer is granted no location and no notifications (#148)', async ({
+    page,
+  }) => {
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+    const state = await page.evaluate(async () => ({
+      geolocation: (await navigator.permissions.query({ name: 'geolocation' })).state,
+      notifications: Notification.permission,
+    }));
+    expect(state.geolocation).toBe('denied');
+    expect(state.notifications).toBe('denied');
   });
 });
