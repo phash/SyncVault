@@ -377,3 +377,97 @@ describe('copy step on a destination that refuses file times (review 2026-11-12 
     expect(treeOf(dest)).toEqual(['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']);
   });
 });
+
+// ── #5: an excluded folder that cannot be listed is not walked ────────────
+describe('a folder every branch excludes is not walked (review 2026-11-12 #5)', () => {
+  let dest: string;
+  beforeEach(() => {
+    dest = join(tempDir, 'dest');
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Make `readdir` of `dir` fail the way a denied ACL does. */
+  function denyReaddirOf(dir: string): void {
+    const realReaddir = fsp.readdir.bind(fsp);
+    vi.spyOn(fsp, 'readdir').mockImplementation(((p: unknown, opts?: unknown) => {
+      if (typeof p === 'string' && p === dir) {
+        return Promise.reject(
+          Object.assign(new Error(`EACCES: permission denied, scandir '${p}'`), { code: 'EACCES' }),
+        );
+      }
+      return realReaddir(p as string, opts as undefined);
+    }) as typeof fsp.readdir);
+  }
+
+  async function lockedSource(): Promise<void> {
+    await aged('a.txt', 1);
+    await aged('locked/x.txt', 1);
+    denyReaddirOf(await fsp.realpath(join(src, 'locked')));
+  }
+
+  function sourceFilterDest(exclude: string, extra: Partial<Workflow> = {}): Workflow {
+    return makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('filter-1', 'filter', { exclude }),
+        step('dest-1', 'destination', { path: dest }),
+      ],
+      edges: chain('source-1', 'filter-1', 'dest-1'),
+      ...extra,
+    });
+  }
+
+  it.each(['locked/**', 'locked', 'LOCKED/**'])(
+    'exclude %s: no warning, not partial, the rest copied',
+    async (exclude) => {
+      await lockedSource();
+      const executor = new WorkflowExecutor();
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+      const result = await executor.execute(sourceFilterDest(exclude), 'run-1');
+
+      expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
+      expect(result.partial ?? false).toBe(false);
+      expect(logs.some((l) => /could not be (read|listed)/.test(l.message))).toBe(false);
+      expect(treeOf(dest)).toEqual(['a.txt']);
+    },
+  );
+
+  it('never skips a folder the filter keeps (a same-named folder deeper down)', async () => {
+    await aged('locked/x.txt', 1);
+    await aged('a/locked/y.txt', 1);
+    await aged('a/b.txt', 1);
+    const result = await new WorkflowExecutor().execute(sourceFilterDest('locked/**'), 'run-1');
+    expect(result.success).toBe(true);
+    expect(treeOf(dest)).toEqual(['a/b.txt', 'a/locked/y.txt']);
+  });
+
+  it('an exclude that does not cover the folder keeps the warning', async () => {
+    await lockedSource();
+    const result = await new WorkflowExecutor().execute(sourceFilterDest('other/**'), 'run-1');
+    expect(result.success).toBe(true);
+    expect(result.partial).toBe(true);
+  });
+
+  it('an unfiltered second branch keeps the warning', async () => {
+    await lockedSource();
+    const dest2 = join(tempDir, 'dest2');
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('filter-1', 'filter', { exclude: 'locked/**' }),
+        step('dest-1', 'destination', { path: dest }),
+        step('dest-2', 'destination', { path: dest2 }),
+      ],
+      edges: [
+        ...chain('source-1', 'filter-1', 'dest-1'),
+        { id: 'e9', from: 'source-1', to: 'dest-2', condition: 'always' },
+      ],
+    });
+    const result = await new WorkflowExecutor().execute(wf, 'run-1');
+    expect(result.partial).toBe(true);
+  });
+});

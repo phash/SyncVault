@@ -11,6 +11,7 @@ import fs from 'node:fs/promises';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { Minimatch } from 'minimatch';
+import { wholeDirectoryExclude } from '../sync-engine/scan-patterns.js';
 import type {
   Workflow,
   WorkflowEdge,
@@ -1941,6 +1942,66 @@ export class WorkflowExecutor extends EventEmitter {
     if (producer !== undefined) throw new DeleteStepOutputError(step.id, producer);
   }
 
+  /** The roots a filter step's patterns are relative to (see the filter case). */
+  private filterMatchRoots(step: WorkflowStep, workflow: Workflow): string[] {
+    return this.resolveSourceRoots(step, workflow).flatMap((r) => {
+      const lexical = path.resolve(r);
+      try {
+        const canonical = this.safe(r);
+        return canonical === lexical ? [canonical] : [canonical, lexical];
+      } catch {
+        return [lexical];
+      }
+    });
+  }
+
+  /**
+   * Review 2026-11-12 #5: a test for the source walk — true for a folder that
+   * EVERY step fed directly by `source` excludes as a whole, judged exactly
+   * as the filter step judges a file below it (`PathPatternMatcher` matches
+   * the folder or an ancestor, so every file below is dropped anyway).
+   * `undefined` — walk everything — as soon as one branch is not a filter
+   * with an exclude: that branch would otherwise silently lose files.
+   */
+  private excludedEverywhere(
+    source: WorkflowStep,
+    workflow: Workflow,
+  ): ((folder: string) => boolean) | undefined {
+    const out = workflow.edges.filter((e) => e.from === source.id);
+    if (out.length === 0) return undefined;
+    const tests: Array<(folder: string) => boolean> = [];
+    for (const edge of out) {
+      const next = workflow.steps.find((s) => s.id === edge.to);
+      if (next?.type !== 'filter') return undefined;
+      const patterns = cfgStr(next.config['exclude'])
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (patterns.length === 0) return undefined;
+      const matcher = new PathPatternMatcher(patterns);
+      // `<dir>/**` drops every file below a folder matching `<dir>`; minimatch
+      // does not match the folder itself against it, so the folder part is
+      // asked on its own — anchored as written (no basename matching, which
+      // would reach same-named folders the filter keeps).
+      const folderParts = patterns
+        .map((p) => wholeDirectoryExclude(p))
+        .filter((p): p is string => p !== undefined)
+        .map((p) => new Minimatch(p, { dot: true, nocase: true }));
+      const roots = this.filterMatchRoots(next, workflow);
+      tests.push((folder) => {
+        const rel = relativeToRoot(folder, roots);
+        if (matcher.matches(rel)) return true;
+        const segments = rel.split('/');
+        for (let i = segments.length; i > 0; i--) {
+          const candidate = segments.slice(0, i).join('/');
+          if (folderParts.some((m) => m.match(candidate))) return true;
+        }
+        return false;
+      });
+    }
+    return (folder) => tests.every((test) => test(folder));
+  }
+
   /** Progress reporter for a copy / move / destination step. */
   private copyProgress(
     runId: string,
@@ -2185,7 +2246,22 @@ export class WorkflowExecutor extends EventEmitter {
         // [], and a Sicherung of a tree with a single locked folder backed up
         // nothing — then took the "empty source" branch and went green, and
         // the retention step behind it pruned the last good backups.
-        const { files, errors, unsupported, links } = await walkDirectory(safeSourcePath, signal);
+        // Review 2026-11-12 #5: a folder every branch out of this source
+        // excludes is not walked — `System Volume Information`, another
+        // user's `$RECYCLE.BIN\S-1-…` — so it cannot make the run a Warning
+        // (and block retention) every night although the user excluded it.
+        const { files, errors, unsupported, links, skippedFolders } = await walkDirectory(
+          safeSourcePath,
+          signal,
+          this.excludedEverywhere(step, workflow),
+        );
+        if (skippedFolders > 0) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${skippedFolders} folder(s) excluded by the filter were not walked`,
+          );
+        }
         if (links.length > 0) {
           // ENG-3: links are deliberately not followed — said, not hidden.
           const shown = links.slice(0, 3).join('; ');
@@ -3162,15 +3238,7 @@ export class WorkflowExecutor extends EventEmitter {
         // the root they are relative to must be the canonical one too — the
         // policy's own answer, as in the backup case. The lexical form stays
         // as a second candidate for a root the policy refuses here.
-        const matchRoots = this.resolveSourceRoots(step, workflow).flatMap((r) => {
-          const lexical = path.resolve(r);
-          try {
-            const canonical = this.safe(r);
-            return canonical === lexical ? [canonical] : [canonical, lexical];
-          } catch {
-            return [lexical];
-          }
-        });
+        const matchRoots = this.filterMatchRoots(step, workflow);
         const relativeForMatch = new Map<string, string>();
         for (const p of filtered) relativeForMatch.set(p, relativeToRoot(p, matchRoots));
         const relOf = (p: string): string => relativeForMatch.get(p) ?? path.basename(p);
@@ -3611,7 +3679,20 @@ interface WalkError {
 async function walkDirectory(
   dir: string,
   signal?: AbortSignal,
-): Promise<{ files: string[]; errors: WalkError[]; unsupported: string[]; links: string[] }> {
+  /** Review 2026-11-12 #5: a folder this answers true for is not walked. */
+  skipDir?: (folder: string) => boolean,
+): Promise<{
+  files: string[];
+  errors: WalkError[];
+  unsupported: string[];
+  links: string[];
+  skippedFolders: number;
+}> {
+  let skippedFolders = 0;
+  const descend = (folder: string): void => {
+    if (skipDir?.(folder) === true) skippedFolders++;
+    else pending.push(folder);
+  };
   const files: string[] = [];
   const errors: WalkError[] = [];
   const unsupported: string[] = [];
@@ -3638,7 +3719,7 @@ async function walkDirectory(
     }
     for (const entry of entries) {
       const full = path.join(current, entry.name);
-      if (entry.isDirectory()) pending.push(full);
+      if (entry.isDirectory()) descend(full);
       // The engine's own staging files (`<name>.svtmp-<uuid>`), as the
       // scanner skips them: a crash during a workflow copy leaves one in
       // the destination, and a Sicherung over that folder must not archive
@@ -3661,7 +3742,7 @@ async function walkDirectory(
           continue;
         }
         if (st.isFile()) files.push(full);
-        else if (st.isDirectory()) pending.push(full);
+        else if (st.isDirectory()) descend(full);
         else if (st.isSymbolicLink()) links.push(full);
         else unsupported.push(full);
       }
@@ -3707,6 +3788,7 @@ async function walkDirectory(
     errors: errors.sort(byPath),
     unsupported: unsupported.sort(),
     links: links.sort(),
+    skippedFolders,
   };
 }
 
