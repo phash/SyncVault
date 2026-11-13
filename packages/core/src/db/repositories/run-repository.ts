@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
+import { durableWrite } from '../database.js';
 import { RunStatus } from '../../models/types.js';
 import type { Run, RunKind, RunOwner } from '../../models/types.js';
 
@@ -293,16 +294,18 @@ export class RunRepository {
     // force-cancelled run can never be flipped back to Success. The orphan
     // sweep's `status='running'` targeting is unaffected.
     const activeClause = "status IN ('running', 'paused')";
+    // #191: durable — the outcome of the run, and with it every row the run
+    // wrote before, survives a power cut.
     if (errorMessage !== undefined) {
-      this.db
-        .prepare(
-          `UPDATE runs SET status = ?, finished_at = ?, error_message = ?, error_code = ? WHERE id = ? AND ${activeClause}`,
-        )
-        .run(status, now, errorMessage, errorCode ?? null, id);
+      const stmt = this.db.prepare(
+        `UPDATE runs SET status = ?, finished_at = ?, error_message = ?, error_code = ? WHERE id = ? AND ${activeClause}`,
+      );
+      durableWrite(this.db, () => stmt.run(status, now, errorMessage, errorCode ?? null, id));
     } else {
-      this.db
-        .prepare(`UPDATE runs SET status = ?, finished_at = ? WHERE id = ? AND ${activeClause}`)
-        .run(status, now, id);
+      const stmt = this.db.prepare(
+        `UPDATE runs SET status = ?, finished_at = ? WHERE id = ? AND ${activeClause}`,
+      );
+      durableWrite(this.db, () => stmt.run(status, now, id));
     }
   }
 

@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import type Database from 'better-sqlite3';
+import { durableWrite } from '../database.js';
 
 export interface BackupArtifact {
   id: string;
@@ -64,14 +65,15 @@ function rowToArtifact(row: BackupArtifactRow): BackupArtifact {
 export class BackupArtifactRepository {
   constructor(private readonly db: Database.Database) {}
 
+  /** #191: durable — the archive this row describes is already on disk. */
   insert(a: NewBackupArtifact): void {
-    this.db
-      .prepare(
-        `INSERT INTO backup_artifacts
+    const stmt = this.db.prepare(
+      `INSERT INTO backup_artifacts
            (id, workflow_id, run_id, path, kind, name_prefix, dest_dir, size, created_at, sha256)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+    );
+    durableWrite(this.db, () =>
+      stmt.run(
         a.id,
         a.workflowId,
         a.runId,
@@ -82,7 +84,8 @@ export class BackupArtifactRepository {
         a.size,
         a.createdAt,
         a.sha256 ?? null,
-      );
+      ),
+    );
   }
 
   /** Newest first — the order the retention planner expects. */
@@ -105,8 +108,10 @@ export class BackupArtifactRepository {
     return row ? rowToArtifact(row) : null;
   }
 
+  /** #191: durable — retention calls this after the archive was deleted. */
   deleteById(id: string): void {
-    this.db.prepare('DELETE FROM backup_artifacts WHERE id = ?').run(id);
+    const stmt = this.db.prepare('DELETE FROM backup_artifacts WHERE id = ?');
+    durableWrite(this.db, () => stmt.run(id));
   }
 
   /** Not called by the job-delete path on purpose — see the V9 migration note. */

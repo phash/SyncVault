@@ -2331,8 +2331,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // the trash (`undo-backup-moved`) — not batched. The batch of 100 (perf
     // audit H2) meant a crash, taskkill or power cut left up to 99 files in
     // the trash with no row: invisible on the Undo page, deleted unseen by
-    // the 30-day sweep. A single INSERT under WAL + synchronous=NORMAL does
-    // not fsync, so the per-file cost is microseconds next to the file I/O.
+    // the 30-day sweep. Each row is committed durably (review 2026-11-12
+    // #191, durableWrite: one WAL fsync), so a power cut cannot roll back the
+    // row of a file that is already in the trash; next to the rename into the
+    // trash that is a small cost.
     // A failed write must NOT abort the run — the backup file is on disk.
     const undoRows = new Map<string, { id: string; action: 'overwrite' | 'delete' }>();
     // Review 2026-11-12 #13: the age the user set on the Undo page, read once

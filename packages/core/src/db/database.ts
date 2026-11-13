@@ -497,18 +497,39 @@ function migrateInTransaction(db: Database.Database): void {
   })();
 }
 
+/**
+ * Review 2026-11-12 #191: run `fn` in a transaction committed under
+ * `synchronous = FULL`, so the commit fsyncs the WAL — and with it every
+ * earlier NORMAL commit. For rows that describe state on disk (an archive in
+ * the destination, a file in the undo trash, a run's outcome). The pragma is
+ * per connection and goes back to NORMAL even when `fn` throws. Inside an
+ * open transaction it only runs `fn`: the outer commit decides, and the
+ * pragma must not change mid-transaction.
+ */
+export function durableWrite<T>(db: Database.Database, fn: () => T): T {
+  if (db.inTransaction) return fn();
+  db.pragma('synchronous = FULL');
+  try {
+    return db.transaction(fn)();
+  } finally {
+    db.pragma('synchronous = NORMAL');
+  }
+}
+
 export function createDatabase(dbPath: string): Database.Database {
   const db = new Database(dbPath);
 
   // Performance and safety pragmas
   db.pragma('journal_mode = WAL');
-  // synchronous=NORMAL is the documented safe-with-WAL setting: it cannot
-  // corrupt the database, the only risk is losing the *last* committed
-  // transaction on an OS-level crash/power loss. For a backup tool that is
-  // an acceptable trade for the logs/runs metadata (NOT the file data, which
-  // is written by the sync executor's atomic temp+rename, not SQLite). Under
-  // the default FULL, every one of the thousands of per-run commits fsyncs
-  // the WAL — roughly halved here. (perf audit 2026-05, C2)
+  // synchronous=NORMAL with WAL cannot corrupt the database, and a process
+  // crash or taskkill loses nothing. A power cut or OS crash, though, rolls
+  // back EVERY commit the OS had not yet written to disk — seconds of them,
+  // not just the last one. That is acceptable for the per-file logs and
+  // progress (under FULL each of the thousands of per-run commits fsyncs the
+  // WAL; perf audit 2026-05, C2). The few rows that describe state on disk —
+  // the backup ledger, the per-file undo row and the final run status — go
+  // through durableWrite, whose fsync also makes every earlier commit durable
+  // (review 2026-11-12 #191).
   db.pragma('synchronous = NORMAL');
   // Wait up to 5s for a competing writer (scheduler vs. manual run vs. REST
   // read) instead of throwing SQLITE_BUSY immediately.

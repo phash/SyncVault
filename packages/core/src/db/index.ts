@@ -1,4 +1,4 @@
-export { createDatabase } from './database.js';
+export { createDatabase, durableWrite } from './database.js';
 export type { Database } from './database.js';
 export {
   JobRepository,

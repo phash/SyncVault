@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { createDatabase } from './database.js';
+import { createDatabase, durableWrite } from './database.js';
 
 describe('createDatabase', () => {
   const dbs: Database.Database[] = [];
@@ -907,6 +907,73 @@ describe('V15 migration — undo_items.created_at backfilled and indexed', () =>
           )
           .get(),
       ).toEqual({ name: 'idx_undo_created' });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// Review 2026-11-12 #191: under WAL + synchronous=NORMAL a power cut rolls
+// back every commit the OS has not written yet — not just the last one. The
+// few rows that describe state on disk (ledger, undo, final run status) are
+// committed with a WAL fsync, which also makes every earlier commit durable.
+describe('durableWrite (#191)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  function fileDb(): Database.Database {
+    dir = mkdtempSync(join(tmpdir(), 'svault-durable-'));
+    return createDatabase(join(dir, 'syncvault.db'));
+  }
+
+  it('runs the write under synchronous=FULL and returns to NORMAL', () => {
+    const db = fileDb();
+    try {
+      let inside = -1;
+      const out = durableWrite(db, () => {
+        inside = db.pragma('synchronous', { simple: true }) as number;
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('k', 'v');
+        return 42;
+      });
+      expect(out).toBe(42);
+      expect(inside).toBe(2);
+      expect(db.pragma('synchronous', { simple: true })).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('returns to NORMAL and rolls back when the write throws', () => {
+    const db = fileDb();
+    try {
+      expect(() =>
+        durableWrite(db, () => {
+          db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('k', 'v');
+          throw new Error('boom');
+        }),
+      ).toThrow('boom');
+      expect(db.pragma('synchronous', { simple: true })).toBe(1);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM settings WHERE key = ?').get('k')).toEqual({
+        n: 0,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('inside an open transaction only runs the write (the outer commit decides)', () => {
+    const db = fileDb();
+    try {
+      let inside = -1;
+      db.transaction(() => {
+        durableWrite(db, () => {
+          inside = db.pragma('synchronous', { simple: true }) as number;
+        });
+      })();
+      expect(inside).toBe(1);
     } finally {
       db.close();
     }

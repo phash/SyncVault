@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
+import { durableWrite } from '../database.js';
 import type { UndoItem } from '../../models/types.js';
 
 interface UndoRow {
@@ -140,16 +141,20 @@ export class UndoRepository {
     // Review 2026-11-12 #136: one call per file sent to the undo trash. The
     // statement is compiled once, and the row is not read back — every field
     // of it is in hand. Still one autocommit per call: the row exists the
-    // moment its file is in the trash (ENG-6).
-    this.insertStatement().run(
-      id,
-      data.runId,
-      data.originalPath,
-      data.backupPath,
-      data.action,
-      data.size,
-      data.expiresAt,
-      Date.now(),
+    // moment its file is in the trash (ENG-6), and durably (#191): a power
+    // cut must not leave a trashed file without its row.
+    const insert = this.insertStatement();
+    durableWrite(this.db, () =>
+      insert.run(
+        id,
+        data.runId,
+        data.originalPath,
+        data.backupPath,
+        data.action,
+        data.size,
+        data.expiresAt,
+        Date.now(),
+      ),
     );
     return {
       id,
