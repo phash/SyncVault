@@ -22,3 +22,17 @@ export function getScheduleCron(trigger: Trigger): string | null {
 export function findScheduleTrigger(triggers: Trigger[]): ScheduleTrigger | null {
   return triggers.find((t): t is ScheduleTrigger => t.type === TriggerType.Schedule) ?? null;
 }
+
+/** Triggers that start a run without anyone clicking (review 2026-11-12 #78). */
+const UNATTENDED_TRIGGERS: ReadonlySet<string> = new Set<string>([
+  TriggerType.Schedule,
+  TriggerType.FileWatcher,
+  TriggerType.FileAdded,
+  TriggerType.FileDeleted,
+  TriggerType.SystemStart,
+]);
+
+/** True when any trigger starts a run by itself (schedule, folder watch, system start). */
+export function runsUnattended(triggers: readonly Trigger[]): boolean {
+  return triggers.some((trigger) => UNATTENDED_TRIGGERS.has(trigger.type));
+}

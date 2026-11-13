@@ -424,7 +424,7 @@ describe('SettingsPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
 
-    const autostartCheckbox = screen.getByRole('checkbox', { name: 'Beim Systemstart ausführen' });
+    const autostartCheckbox = screen.getByRole('checkbox', { name: 'Bei der Anmeldung starten' });
     fireEvent.click(autostartCheckbox);
     expect((autostartCheckbox as HTMLInputElement).checked).toBe(true);
   });
@@ -462,7 +462,7 @@ describe('SettingsPage', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
 
       const tray = await screen.findByRole('checkbox', {
-        name: 'Beim Systemstart im Infobereich starten',
+        name: 'Bei der Anmeldung im Infobereich starten',
       });
       await waitFor(() => expect((tray as HTMLInputElement).checked).toBe(true));
       fireEvent.click(tray);
@@ -478,10 +478,10 @@ describe('SettingsPage', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
 
       const tray = await screen.findByRole('checkbox', {
-        name: 'Beim Systemstart im Infobereich starten',
+        name: 'Bei der Anmeldung im Infobereich starten',
       });
       await waitFor(() => expect(tray).toBeDisabled());
-      fireEvent.click(screen.getByRole('checkbox', { name: 'Beim Systemstart ausführen' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Bei der Anmeldung starten' }));
       expect(tray).not.toBeDisabled();
     });
   });
@@ -1373,7 +1373,7 @@ describe('SettingsPage', () => {
       render(<SettingsPage />, { wrapper: Wrapper });
       await screen.findByText('Einstellungen');
       fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
-      fireEvent.click(screen.getByRole('button', { name: /neustarten/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Dienst neustarten/i }));
       expect(restart).toHaveBeenCalledTimes(1);
     });
 
@@ -1399,7 +1399,7 @@ describe('SettingsPage', () => {
       render(<SettingsPage />, { wrapper: Wrapper });
       await screen.findByText('Einstellungen');
       fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
-      fireEvent.click(screen.getByRole('button', { name: /neustarten/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Dienst neustarten/i }));
       expect(restart).not.toHaveBeenCalled();
       const dialog = await screen.findByRole('alertdialog');
       fireEvent.click(within(dialog).getByRole('button', { name: /neustarten/i }));
@@ -1651,9 +1651,153 @@ describe('SettingsPage', () => {
       await waitFor(() => expect(window.syncvault.service.getLink).toHaveBeenCalled());
       // Let the link answer land before clicking.
       await act(async () => {});
-      fireEvent.click(screen.getByRole('button', { name: /neustarten/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'App neu starten' }));
       expect(screen.queryByRole('alertdialog')).toBeNull();
       expect(restart).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Review 2026-11-12 #77: in service mode the button restarts only the app.
+  describe('service tab in Windows Service mode (#77)', () => {
+    function stubBridge(link: string, restart = vi.fn().mockResolvedValue(undefined)): void {
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: {
+            getStatus: vi.fn().mockResolvedValue('running'),
+            getLink: vi.fn().mockResolvedValue(link),
+            restart,
+          },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    async function openService(): Promise<void> {
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      await act(async () => {});
+    }
+
+    it('names the button "App neu starten" and says the Windows service keeps running', async () => {
+      const restart = vi.fn().mockResolvedValue(undefined);
+      stubBridge('paired', restart);
+      await openService();
+      const button = await screen.findByRole('button', { name: 'App neu starten' });
+      expect(screen.getByText(/Windows-Dienst/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Dienst neustarten/i })).toBeNull();
+      fireEvent.click(button);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(restart).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps "Dienst neustarten" in embedded mode', async () => {
+      stubBridge('embedded');
+      await openService();
+      expect(await screen.findByRole('button', { name: /Dienst neustarten/i })).toBeInTheDocument();
+    });
+
+    it('shows the link state, not just "Läuft", in service mode', async () => {
+      stubBridge('needs-pairing');
+      await openService();
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/nicht gekoppelt/));
+    });
+  });
+
+  // Review 2026-11-12 #78: the option is a logon item, and in embedded mode
+  // the scheduled backups run only while SyncVault runs in the session.
+  describe('start at sign-in (#78)', () => {
+    let setAutostart: ReturnType<typeof vi.fn>;
+
+    function stubBridge(link: string): void {
+      setAutostart = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: {
+            getStatus: vi.fn().mockResolvedValue('running'),
+            getLink: vi.fn().mockResolvedValue(link),
+          },
+          app: {
+            getVersion: vi.fn().mockResolvedValue('9.9.9'),
+            getAutostart: vi.fn().mockResolvedValue(true),
+            setAutostart,
+          },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    const scheduledJob = {
+      id: 'j1',
+      name: 'Nachtsicherung',
+      enabled: true,
+      triggers: [{ type: 'schedule', cron: '0 2 * * *' }],
+    };
+
+    async function openService(jobs: unknown[]): Promise<void> {
+      stubRoutes((url) => {
+        if (url.endsWith('/api/jobs')) return { data: jobs };
+        if (url.endsWith('/api/workflows')) return { data: [] };
+        return {};
+      });
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      await act(async () => {});
+    }
+
+    it('says "Anmeldung", and in embedded mode that schedules need the running app', async () => {
+      stubBridge('embedded');
+      await openService([]);
+      const box = await screen.findByRole('checkbox', { name: /Bei der Anmeldung starten/ });
+      expect(box).toBeChecked();
+      expect(screen.queryByText(/Systemstart/)).toBeNull();
+      expect(screen.getByText(/als Windows-Dienst installieren/)).toBeInTheDocument();
+    });
+
+    it('has no embedded hint in service mode', async () => {
+      stubBridge('paired');
+      await openService([]);
+      await screen.findByRole('checkbox', { name: /Bei der Anmeldung starten/ });
+      expect(screen.queryByText(/als Windows-Dienst installieren/)).toBeNull();
+    });
+
+    it('asks before turning it off while a job runs on a schedule', async () => {
+      stubBridge('embedded');
+      await openService([scheduledJob]);
+      const box = await screen.findByRole('checkbox', { name: /Bei der Anmeldung starten/ });
+      fireEvent.click(box);
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent('Nachtsicherung');
+      expect(setAutostart).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole('button', { name: /Abbrechen/i }));
+      expect(setAutostart).not.toHaveBeenCalled();
+      expect(box).toBeChecked();
+
+      fireEvent.click(box);
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      const again = await screen.findByRole('alertdialog');
+      fireEvent.click(within(again).getByRole('button', { name: /Trotzdem ausschalten/i }));
+      await waitFor(() => expect(setAutostart).toHaveBeenCalledWith(false));
+      expect(setAutostart).toHaveBeenCalledTimes(1);
+    });
+
+    it('turns it off straight away when only manual jobs exist', async () => {
+      stubBridge('embedded');
+      await openService([{ ...scheduledJob, triggers: [{ type: 'manual' }] }]);
+      fireEvent.click(await screen.findByRole('checkbox', { name: /Bei der Anmeldung starten/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await waitFor(() => expect(setAutostart).toHaveBeenCalledWith(false));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
     });
   });
 

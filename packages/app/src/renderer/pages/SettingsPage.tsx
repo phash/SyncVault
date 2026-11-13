@@ -11,7 +11,8 @@ import type {
   EmailNotificationMode,
 } from '../hooks/useServiceApi.js';
 import { useWebSocketStatus } from '../hooks/useWebSocket.js';
-import { useServiceLink } from '../hooks/useServiceLink.js';
+import { useServiceLink, type ServiceLink } from '../hooks/useServiceLink.js';
+import { runsUnattended } from '../utils/trigger-utils.js';
 import { applyTheme, isThemeSetting } from '../utils/theme.js';
 import { rememberUiSettings } from '../startup-settings.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
@@ -46,6 +47,17 @@ const SAVE_BAR_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'service',
   'notifications',
 ]);
+
+/** #77: what the service tab shows for each link in Windows Service mode. */
+const LINK_BADGE: Readonly<
+  Record<ServiceLink, { tone: ServiceStatus; icon: string; key: string }>
+> = {
+  embedded: { tone: 'running', icon: '\u2713', key: 'settings.serviceRunning' },
+  paired: { tone: 'running', icon: '\u2713', key: 'settings.serviceLinkPaired' },
+  'needs-pairing': { tone: 'stopped', icon: '\u26A0', key: 'settings.serviceLinkNeedsPairing' },
+  unreachable: { tone: 'error', icon: '\u2717', key: 'settings.serviceLinkUnreachable' },
+  foreign: { tone: 'error', icon: '\u2717', key: 'settings.serviceLinkForeign' },
+};
 
 /**
  * Why the service refused a custom AI endpoint (`assertSafeExternalUrl`
@@ -164,6 +176,14 @@ export function SettingsPage(): React.JSX.Element {
   const [emailLoadFailed, setEmailLoadFailed] = useState(false);
   const [emailTest, setEmailTest] = useState<EmailTestState>({ state: 'idle' });
   const [restartConfirm, setRestartConfirm] = useState(false);
+  /** What the OS login item was when loaded or last saved (#78). */
+  const osAutostartRef = useRef(false);
+  /**
+   * #78: turning the login item off in embedded mode stops the jobs that run
+   * by themselves. The names to warn about, `[]` when they could not be read;
+   * null while no warning is open.
+   */
+  const [autostartOffNames, setAutostartOffNames] = useState<string[] | null>(null);
   const pullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   /** SECRET_REQUIRED → focus the secret the user has to type again. */
@@ -253,8 +273,10 @@ export function SettingsPage(): React.JSX.Element {
       if (window.syncvault?.app?.getAutostart) {
         const osAutostart = await window.syncvault.app.getAutostart();
         setAutostart(osAutostart);
+        osAutostartRef.current = osAutostart;
       } else if (settings['autostart']) {
         setAutostart(settings['autostart'] === 'true');
+        osAutostartRef.current = settings['autostart'] === 'true';
       }
       if (window.syncvault?.app?.getStartInTray) {
         setStartInTray(await window.syncvault.app.getStartInTray());
@@ -461,47 +483,92 @@ export function SettingsPage(): React.JSX.Element {
     t,
   ]);
 
-  const handleSave = useCallback(async () => {
-    if (!loaded) return;
-    setSaving(true);
-    setSaveMessage(null);
-    setSaveError(false);
+  /**
+   * #78: names of the enabled jobs and workflows that start by themselves
+   * (schedule, folder watch, system start); null when they could not be read.
+   */
+  const unattendedOwnerNames = useCallback(async (): Promise<string[] | null> => {
     try {
-      // Mail settings are deliberately NOT part of this generic PUT (APP-9).
-      await api.updateSettings({
-        language,
-        theme,
-        autostart: String(autostart),
-      });
-      // Set the OS login item so the app actually starts at boot.
-      if (window.syncvault?.app?.setAutostart) {
-        await window.syncvault.app.setAutostart(autostart);
-      }
-      if (window.syncvault?.app?.setStartInTray) {
-        await window.syncvault.app.setStartInTray(startInTray);
-      }
-      if (language !== i18n.language) {
-        await i18n.changeLanguage(language);
-      }
-      // APP-17: the theme setting is applied, not just stored.
-      applyTheme(theme);
-      // The next start shows both before the service answers.
-      rememberUiSettings(window.localStorage, { language, theme });
-      const emailError = await saveEmail();
-      if (emailError) {
-        setSaveMessage(emailError);
-        setSaveError(true);
-      } else {
-        setSaveMessage(t('settings.saved'));
-        setSaveError(false);
-      }
+      const [jobs, workflows] = await Promise.all([api.fetchJobs(), api.fetchWorkflows()]);
+      return [...jobs, ...workflows]
+        .filter((owner) => owner.enabled && runsUnattended(owner.triggers))
+        .map((owner) => owner.name);
     } catch {
-      setSaveMessage(t('settings.saveError'));
-      setSaveError(true);
-    } finally {
-      setSaving(false);
+      return null;
     }
-  }, [api, loaded, language, theme, autostart, startInTray, saveEmail, i18n, t]);
+  }, [api]);
+
+  const handleSave = useCallback(
+    async (opts?: { autostartOffConfirmed?: boolean }) => {
+      if (!loaded) return;
+      // #78: in embedded mode the login item is what starts the scheduler —
+      // say which jobs stop running by themselves before removing it.
+      if (
+        !serviceMode &&
+        osAutostartRef.current &&
+        !autostart &&
+        opts?.autostartOffConfirmed !== true
+      ) {
+        const names = await unattendedOwnerNames();
+        if (names === null || names.length > 0) {
+          setAutostartOffNames(names ?? []);
+          return;
+        }
+      }
+      setSaving(true);
+      setSaveMessage(null);
+      setSaveError(false);
+      try {
+        // Mail settings are deliberately NOT part of this generic PUT (APP-9).
+        await api.updateSettings({
+          language,
+          theme,
+          autostart: String(autostart),
+        });
+        // Set the OS login item so the app starts when the user signs in.
+        if (window.syncvault?.app?.setAutostart) {
+          await window.syncvault.app.setAutostart(autostart);
+          osAutostartRef.current = autostart;
+        }
+        if (window.syncvault?.app?.setStartInTray) {
+          await window.syncvault.app.setStartInTray(startInTray);
+        }
+        if (language !== i18n.language) {
+          await i18n.changeLanguage(language);
+        }
+        // APP-17: the theme setting is applied, not just stored.
+        applyTheme(theme);
+        // The next start shows both before the service answers.
+        rememberUiSettings(window.localStorage, { language, theme });
+        const emailError = await saveEmail();
+        if (emailError) {
+          setSaveMessage(emailError);
+          setSaveError(true);
+        } else {
+          setSaveMessage(t('settings.saved'));
+          setSaveError(false);
+        }
+      } catch {
+        setSaveMessage(t('settings.saveError'));
+        setSaveError(true);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [
+      api,
+      loaded,
+      language,
+      theme,
+      autostart,
+      startInTray,
+      saveEmail,
+      i18n,
+      t,
+      serviceMode,
+      unattendedOwnerNames,
+    ],
+  );
 
   const handleTestEmail = useCallback(async () => {
     setEmailTest({ state: 'sending' });
@@ -873,41 +940,59 @@ export function SettingsPage(): React.JSX.Element {
             <div className="sv-form-group">
               <span className="sv-label">{t('settings.serviceStatus')}</span>
               <div style={{ marginTop: 'var(--sv-space-2)' }}>
-                <span
-                  className={`sv-service-badge sv-service-badge--${serviceStatus}`}
-                  role="status"
-                  aria-live="polite"
-                >
-                  {serviceStatus === 'running' && `\u2713 ${t('settings.serviceRunning')}`}
-                  {serviceStatus === 'stopped' && `\u25CB ${t('settings.serviceStopped')}`}
-                  {serviceStatus === 'error' && `\u2717 ${t('settings.serviceError')}`}
-                  {serviceStatus === 'unknown' && t('common.unknown')}
-                </span>
+                {serviceMode && serviceLink !== null ? (
+                  // #77: in service mode the link says more than "running" —
+                  // a service the app is not paired with also answers.
+                  <span
+                    className={`sv-service-badge sv-service-badge--${LINK_BADGE[serviceLink].tone}`}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {`${LINK_BADGE[serviceLink].icon} ${t(LINK_BADGE[serviceLink].key)}`}
+                  </span>
+                ) : (
+                  <span
+                    className={`sv-service-badge sv-service-badge--${serviceStatus}`}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {serviceStatus === 'running' && `\u2713 ${t('settings.serviceRunning')}`}
+                    {serviceStatus === 'stopped' && `\u25CB ${t('settings.serviceStopped')}`}
+                    {serviceStatus === 'error' && `\u2717 ${t('settings.serviceError')}`}
+                    {serviceStatus === 'unknown' && t('common.unknown')}
+                  </span>
+                )}
               </div>
             </div>
 
             <div className="sv-form-group">
               <span className="sv-label">{t('settings.serviceActions')}</span>
               <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
-                {/* K2 (audit v0.4.2): the service is embedded in the Electron
-                     main process. Start/Stop without closing the window is
-                     meaningless — the window would keep running against a
-                     dead backend. We collapse Start/Stop into a single
-                     Restart action that relaunches the app (which also
-                     recovers from a failed initial start). */}
+                {/* K2 (audit v0.4.2): in embedded mode the service lives in
+                     the Electron main process. Start/Stop without closing the
+                     window is meaningless — the window would keep running
+                     against a dead backend — so a single Restart relaunches
+                     the app (which also recovers from a failed start).
+                     #77: in Windows Service mode the same relaunch restarts
+                     only the app; the Windows service keeps running, and the
+                     button and hint say so. */}
                 <button
                   type="button"
                   className="sv-btn sv-btn--secondary"
-                  aria-label={t('settings.restartService')}
+                  aria-describedby="settings-restart-hint"
                   onClick={() => {
                     if (jobsRunning && !serviceMode) setRestartConfirm(true);
                     else doRestart();
                   }}
                 >
-                  {t('settings.restartService')}
+                  {serviceMode ? t('settings.restartApp') : t('settings.restartService')}
                 </button>
               </div>
-              <p className="sv-help-text">{t('settings.restartServiceHint')}</p>
+              <p id="settings-restart-hint" className="sv-help-text">
+                {serviceMode
+                  ? t('settings.restartAppServiceModeHint')
+                  : t('settings.restartServiceHint')}
+              </p>
             </div>
 
             <div className="sv-form-group">
@@ -915,11 +1000,25 @@ export function SettingsPage(): React.JSX.Element {
                 <input
                   type="checkbox"
                   checked={autostart}
+                  aria-describedby={
+                    serviceLink === 'embedded'
+                      ? 'settings-autostart-hint settings-autostart-embedded-hint'
+                      : 'settings-autostart-hint'
+                  }
                   onChange={(e) => setAutostart(e.target.checked)}
                 />
                 <span>{t('settings.autostart')}</span>
               </label>
-              <p className="sv-help-text">{t('settings.autostartHint')}</p>
+              <p id="settings-autostart-hint" className="sv-help-text">
+                {t('settings.autostartHint')}
+              </p>
+              {/* #78: a logon item, not a boot item — in embedded mode the
+                  schedules run only while the app runs in a session. */}
+              {serviceLink === 'embedded' && (
+                <p id="settings-autostart-embedded-hint" className="sv-help-text">
+                  {t('settings.autostartEmbeddedHint')}
+                </p>
+              )}
             </div>
 
             <div className="sv-form-group">
@@ -1941,6 +2040,28 @@ export function SettingsPage(): React.JSX.Element {
           variant="danger"
           onConfirm={doRestart}
           onCancel={() => setRestartConfirm(false)}
+        />
+      )}
+      {/* ── Start at sign-in off (#78) ─────────────────────────── */}
+      {autostartOffNames !== null && (
+        <ConfirmDialog
+          title={t('settings.autostartOffTitle')}
+          message={
+            autostartOffNames.length > 0
+              ? t('settings.autostartOffMessage', { names: autostartOffNames.join(', ') })
+              : t('settings.autostartOffMessageUnknown')
+          }
+          confirmLabel={t('settings.autostartOffConfirm')}
+          cancelLabel={t('common.cancel')}
+          variant="danger"
+          onConfirm={() => {
+            setAutostartOffNames(null);
+            void handleSave({ autostartOffConfirmed: true });
+          }}
+          onCancel={() => {
+            setAutostartOffNames(null);
+            setAutostart(true);
+          }}
         />
       )}
       {/* ── Restore confirm dialog ───────────────────────────── */}
