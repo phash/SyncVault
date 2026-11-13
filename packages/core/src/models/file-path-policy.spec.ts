@@ -15,6 +15,7 @@ import {
   PathNotAllowedError,
   isPathWithinRoot,
   isNetworkSharePath,
+  resolveSafeReadPath,
 } from './file-path-policy.js';
 
 // Use a directory inside the actual USERPROFILE so tests work on any Windows machine.
@@ -419,5 +420,54 @@ describe('isNetworkSharePath', () => {
 
   it('does not relax the policy: a share is still refused', () => {
     expect(() => resolveSafePath('\\\\nas\\share')).toThrow(PathTraversalError);
+  });
+});
+
+// Review 2026-11-12 #2: the sync copy read its source through whatever link
+// was planted after the scan. The read side gets the write side's rules.
+describe('resolveSafeReadPath (review 2026-11-12 #2)', () => {
+  const itIfPosix = process.platform !== 'win32' ? it : it.skip;
+  let tmpRoot: string;
+  let srcRoot: string;
+  let outside: string;
+
+  beforeEach(() => {
+    tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-read-policy-')));
+    srcRoot = path.join(tmpRoot, 'src');
+    outside = path.join(tmpRoot, 'outside');
+    fs.mkdirSync(path.join(srcRoot, 'sub'), { recursive: true });
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'secret');
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('returns the canonical path of a plain file inside the root', () => {
+    const f = path.join(srcRoot, 'sub', 'a.txt');
+    fs.writeFileSync(f, 'a');
+    expect(resolveSafeReadPath(f, { root: srcRoot })).toBe(f);
+  });
+
+  itIfPosix('refuses a leaf that is a link', () => {
+    const f = path.join(srcRoot, 'a.txt');
+    fs.symlinkSync(path.join(outside, 'secret.txt'), f);
+    expect(() => resolveSafeReadPath(f, { root: srcRoot })).toThrow(/read through a symbolic link/);
+  });
+
+  itIfPosix('refuses a folder link that leads out of the root', () => {
+    fs.symlinkSync(outside, path.join(srcRoot, 'x'));
+    expect(() =>
+      resolveSafeReadPath(path.join(srcRoot, 'x', 'secret.txt'), { root: srcRoot }),
+    ).toThrow(/leaves the folder it is read from/);
+  });
+
+  it('applies the allowlist', () => {
+    const f = path.join(srcRoot, 'a.txt');
+    fs.writeFileSync(f, 'a');
+    expect(() => resolveSafeReadPath(f, { root: srcRoot, allowedRoots: [outside] })).toThrow(
+      PathNotAllowedError,
+    );
   });
 });

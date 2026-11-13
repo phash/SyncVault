@@ -89,6 +89,7 @@ export interface PathPolicyHost {
 export interface PathPolicy {
   resolveSafePath(input: string, options?: PathPolicyOptions): string;
   resolveSafeWritePath(input: string, options?: WritePathPolicyOptions): string;
+  resolveSafeReadPath(input: string, options?: WritePathPolicyOptions): string;
   isPathWithinRoot(child: string, root: string): boolean;
 }
 
@@ -483,6 +484,41 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     }
   }
 
+  /**
+   * CORE-16 (write) / review 2026-11-12 #2 (read): resolve the PARENT, never
+   * the leaf. `resolveSafePath` follows a symlink planted at the leaf and
+   * validates its target — the write (or read) then reaches wherever the link
+   * points. Here the leaf is taken literally and refused outright if it is a
+   * link, and the result must stay inside the canonical `root`.
+   */
+  function literalLeaf(
+    input: string,
+    options: WritePathPolicyOptions,
+    kind: 'read' | 'write',
+  ): string {
+    // Structural checks run on the whole input first, so the parent / leaf
+    // split below only ever sees a sane absolute path.
+    canonicalise(input);
+    const lexical = p.resolve(input);
+    const leaf = p.basename(lexical);
+    const target = p.join(canonicalOf(p.dirname(lexical)), leaf);
+    assertAllowed(target, options);
+    if (host.isSymbolicLink(target)) {
+      throw new PathNotAllowedError(`Refusing to ${kind} through a symbolic link: ${target}`);
+    }
+    if (options.root !== undefined) {
+      const rootKey = fold(canonicalOf(p.resolve(options.root)));
+      if (!isWithinOrEqual(p, fold(target), rootKey)) {
+        throw new PathNotAllowedError(
+          kind === 'write'
+            ? `Path escapes the destination root: ${target}`
+            : `Path leaves the folder it is read from (a link?): ${target}`,
+        );
+      }
+    }
+    return target;
+  }
+
   return {
     resolveSafePath(input, options = {}): string {
       const resolved = canonicalise(input);
@@ -491,27 +527,11 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     },
 
     resolveSafeWritePath(input, options = {}): string {
-      // Structural checks run on the whole input first, so the parent / leaf
-      // split below only ever sees a sane absolute path.
-      canonicalise(input);
-      const lexical = p.resolve(input);
-      const leaf = p.basename(lexical);
-      // CORE-16: resolve the PARENT, never the leaf. `resolveSafePath`
-      // follows a symlink planted at the leaf and validates its target — the
-      // write then lands wherever the link points. Here the leaf is taken
-      // literally and refused outright if it is a link.
-      const target = p.join(canonicalOf(p.dirname(lexical)), leaf);
-      assertAllowed(target, options);
-      if (host.isSymbolicLink(target)) {
-        throw new PathNotAllowedError(`Refusing to write through a symbolic link: ${target}`);
-      }
-      if (options.root !== undefined) {
-        const rootKey = fold(canonicalOf(p.resolve(options.root)));
-        if (!isWithinOrEqual(p, fold(target), rootKey)) {
-          throw new PathNotAllowedError(`Path escapes the destination root: ${target}`);
-        }
-      }
-      return target;
+      return literalLeaf(input, options, 'write');
+    },
+
+    resolveSafeReadPath(input, options = {}): string {
+      return literalLeaf(input, options, 'read');
     },
 
     // WHERE the files are, not how the path is spelt: the dereferenced form,
@@ -597,6 +617,18 @@ export function resolveSafePath(input: string, options: PathPolicyOptions = {}):
  */
 export function resolveSafeWritePath(input: string, options: WritePathPolicyOptions = {}): string {
   return createPathPolicy(nodePathPolicyHost()).resolveSafeWritePath(input, options);
+}
+
+/**
+ * The read-side twin of {@link resolveSafeWritePath} (review 2026-11-12 #2):
+ * for a file the engine is about to READ from a job root. Resolves the parent
+ * only, refuses a leaf that is a symlink / junction, and — with
+ * `options.root` — refuses a canonical path outside the canonical root. A
+ * folder swapped for a link after the scan can then no longer make the
+ * (possibly privileged) engine copy a file from outside the job's folders.
+ */
+export function resolveSafeReadPath(input: string, options: WritePathPolicyOptions = {}): string {
+  return createPathPolicy(nodePathPolicyHost()).resolveSafeReadPath(input, options);
 }
 
 /**

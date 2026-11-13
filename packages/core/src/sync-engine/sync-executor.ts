@@ -21,7 +21,11 @@ import type {
   SyncCopyAction,
   SyncDeleteAction,
 } from '../models/types.js';
-import { resolveSafePath, resolveSafeWritePath } from '../models/file-path-policy.js';
+import {
+  resolveSafePath,
+  resolveSafeReadPath,
+  resolveSafeWritePath,
+} from '../models/file-path-policy.js';
 import type { PauseController } from './pause-controller.js';
 import { EXECUTOR_TEMP_INFIX } from './temp-files.js';
 import { SPEED_WINDOW_MS } from '../models/transfer-speed.js';
@@ -521,7 +525,7 @@ export class SyncExecutor extends EventEmitter {
     // writes to the source root (sync-two dest-only merge / newer-wins with
     // the winner on the dest side). The default (undefined) is 'forward'.
     const isReverse = action.direction === 'reverse';
-    const readPath = isReverse ? join(destRoot, relPath) : join(sourceRoot, relPath);
+    let readPath = isReverse ? join(destRoot, relPath) : join(sourceRoot, relPath);
     let writePath = isReverse ? join(sourceRoot, relPath) : join(destRoot, relPath);
 
     if (this.options.dryRun) {
@@ -538,6 +542,19 @@ export class SyncExecutor extends EventEmitter {
     // littered outside the allowed roots (or below a symlinked subfolder that
     // leads out of the write root).
     this.assertWritable(writePath, writeRoot);
+
+    // #2: the READ side gets the same rules as the write side — parent
+    // resolved, a link at the leaf refused, canonical result inside the
+    // canonical root it is read from (destRoot for a reverse action). The plan
+    // holds relative paths re-joined at copy time, so a folder swapped for a
+    // link after the scan used to make the engine read (with its own rights)
+    // a file from outside the job and copy it into the destination. Checked
+    // before the mkdir, so a refusal leaves nothing behind; the canonical
+    // path is used for every read below.
+    readPath = resolveSafeReadPath(readPath, {
+      allowedRoots: this.options.allowedRoots,
+      root: isReverse ? destRoot : sourceRoot,
+    });
 
     await mkdir(dirname(writePath), { recursive: true });
 

@@ -16,6 +16,7 @@ import {
   rename as fsRename,
   appendFile,
   copyFile as fsCopyFile,
+  symlink,
 } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -254,5 +255,61 @@ describe('#103 — verify-after-write judges the bytes against the source at cop
     const result = await exec.execute(plan(copyAction('mail.pst', 2)), src, dst, 'run-once');
     expect(result.errors).toEqual([]);
     expect(await readFile(join(dst, 'mail.pst'), 'utf-8')).toBe('v1+more');
+  });
+});
+
+// ── #2 ──────────────────────────────────────────────────────────────────────
+// The write side was link-hardened, the read side was not: a folder swapped
+// for a link between scan and copy made the (possibly privileged) engine copy
+// a file from outside the job's source into the destination.
+const posix = process.platform !== 'win32';
+describe.skipIf(!posix)('#2 — the copy never reads through a link planted after the scan', () => {
+  let outside: string;
+  beforeEach(async () => {
+    outside = join(root, 'outside');
+    await put(outside, 'f.xlsx', 'ADMIN ONLY');
+  });
+
+  it('refuses a source folder swapped for a link to outside', async () => {
+    await put(src, 'x/f.xlsx', 'dummy-bytes');
+    // Scan happened; now the folder is swapped for a link.
+    await rm(join(src, 'x'), { recursive: true });
+    await symlink(outside, join(src, 'x'));
+
+    const result = await new SyncExecutor({ verifyAfterWrite: true }).execute(
+      plan(copyAction('x/f.xlsx', 10)),
+      src,
+      dst,
+      'run-link-dir',
+    );
+    expect(result.filesCopied).toBe(0);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.error).toMatch(/leaves the folder it is read from/);
+    await expect(readFile(join(dst, 'x', 'f.xlsx'), 'utf-8')).rejects.toThrow();
+  });
+
+  it('refuses a source file swapped for a link', async () => {
+    await symlink(join(outside, 'f.xlsx'), join(src, 'f.xlsx'));
+    const result = await new SyncExecutor().execute(
+      plan(copyAction('f.xlsx', 10)),
+      src,
+      dst,
+      'run-link-leaf',
+    );
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.error).toMatch(/read through a symbolic link/);
+    expect(await readdir(dst)).toEqual([]);
+  });
+
+  it('refuses a link planted in the destination for a reverse copy', async () => {
+    await symlink(outside, join(dst, 'x'));
+    const result = await new SyncExecutor().execute(
+      plan(copyAction('x/f.xlsx', 10, 'reverse')),
+      src,
+      dst,
+      'run-link-rev',
+    );
+    expect(result.errors).toHaveLength(1);
+    expect(await readdir(src)).toEqual([]);
   });
 });
