@@ -31,6 +31,17 @@ vi.mock('node:dns', () => ({
   },
 }));
 
+// Review 2026-11-12 #39: the custom provider's request goes through undici's
+// own fetch (with the pinned Agent), not the built-in one. Route it to
+// whatever `fetch` a test stubbed, so no test reaches the network.
+vi.mock('undici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('undici')>();
+  return {
+    ...actual,
+    fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args),
+  };
+});
+
 /** Build the LookupAddress[] shape `dns.lookup(host, { all: true })` returns. */
 function lookupResult(...ips: string[]): { address: string; family: number }[] {
   return ips.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));

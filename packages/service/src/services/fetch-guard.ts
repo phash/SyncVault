@@ -36,7 +36,20 @@ export interface AssertFetchOkOptions {
  * Throws an {@link AiProviderError} when `res.ok` is false, reading the body at
  * most once. No-op for OK responses (returns the same `res` for chaining).
  */
-export async function assertFetchOk(res: Response, opts: AssertFetchOkOptions): Promise<Response> {
+/**
+ * What the guard reads of a response — the built-in fetch's `Response` and
+ * undici's own (#39) both fit.
+ */
+export interface FetchResponseLike {
+  readonly ok: boolean;
+  readonly status: number;
+  text(): Promise<string>;
+}
+
+export async function assertFetchOk<R extends FetchResponseLike>(
+  res: R,
+  opts: AssertFetchOkOptions,
+): Promise<R> {
   if (res.ok) return res;
 
   const { buildMessage, readBody = false, bodyFallback = 'API error' } = opts;

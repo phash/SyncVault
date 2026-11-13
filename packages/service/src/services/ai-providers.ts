@@ -10,8 +10,23 @@
 //   custom      — Any OpenAI-compatible endpoint
 // ---------------------------------------------------------------------------
 
+import { fetch as undiciFetch } from 'undici';
 import type { Dispatcher } from 'undici';
 import { assertFetchOk } from './fetch-guard.js';
+
+/**
+ * Review 2026-11-12 #110: how long one chat request may take, body included
+ * (the same as Ollama). The old 10 s cut off larger and self-hosted models
+ * mid-answer; Anthropic calls had no limit at all.
+ */
+export const AI_CHAT_TIMEOUT_MS = 120_000;
+/** A key / endpoint test ("Verbindung testen") answers sooner or fails. */
+export const AI_TEST_TIMEOUT_MS = 15_000;
+
+export interface AiCallOptions {
+  /** Defaults to {@link AI_CHAT_TIMEOUT_MS}. */
+  timeoutMs?: number;
+}
 
 export type AiProviderType = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
 
@@ -134,18 +149,15 @@ export async function openAiCompatibleChat(
   model: string,
   messages: AiChatMessage[],
   dispatcher?: Dispatcher,
+  opts: AiCallOptions = {},
 ): Promise<string> {
   const chatMessages = [
     { role: 'system' as const, content: SYNCVAULT_SYSTEM_PROMPT },
     ...messages.filter((m) => m.role !== 'system'),
   ];
 
-  // SSRF-REBIND: for the custom provider the caller passes a `dispatcher`
-  // pinned (by url-safety.createPinnedDispatcher) to the addresses already
-  // validated as public, so the connection cannot be rebound to a private
-  // address between validation and connect. `dispatcher` is an undici-specific
-  // fetch option honoured by Node's global fetch at runtime.
-  const init: RequestInit & { dispatcher?: Dispatcher } = {
+  const url = `${baseUrl}/chat/completions`;
+  const init = {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -153,14 +165,21 @@ export async function openAiCompatibleChat(
     },
     body: JSON.stringify({ model, messages: chatMessages }),
     // SEC-C3: block public→private redirect bypass; enforce request timeout
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000),
+    redirect: 'error' as const,
+    signal: AbortSignal.timeout(opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
   };
-  if (dispatcher) {
-    init.dispatcher = dispatcher;
-  }
 
-  const res = await fetch(`${baseUrl}/chat/completions`, init);
+  // SSRF-REBIND: for the custom provider the caller passes a `dispatcher`
+  // pinned (by url-safety.createPinnedDispatcher) to the addresses already
+  // validated as public, so the connection cannot be rebound to a private
+  // address between validation and connect.
+  //
+  // Review 2026-11-12 #39: that Agent comes from our undici@8 dependency and
+  // must only ever go to undici@8's OWN fetch. The built-in fetch of the
+  // packaged app (Electron's Node 24, undici 7 inside) drives a dispatcher
+  // with legacy handlers that undici 8 refuses — every custom-provider call
+  // failed there, while the dev host (Node 26) never showed it.
+  const res = dispatcher ? await undiciFetch(url, { ...init, dispatcher }) : await fetch(url, init);
 
   await assertFetchOk(res, {
     readBody: true,
@@ -191,6 +210,7 @@ export async function testOpenAiCompatible(
       model,
       [{ role: 'user', content: 'Say "ok"' }],
       dispatcher,
+      { timeoutMs: AI_TEST_TIMEOUT_MS },
     );
     return true;
   } catch {
@@ -209,9 +229,14 @@ export async function anthropicProviderChat(
   apiKey: string,
   model: string,
   messages: AiChatMessage[],
+  opts: AiCallOptions = {},
 ): Promise<string> {
   const chatMessages = messages.filter((m) => m.role !== 'system');
   const res = await fetch(ANTHROPIC_API_URL, {
+    // #110: a black-holed network or a stalled answer no longer keeps the
+    // chat locked for minutes; same redirect rule as every other provider.
+    redirect: 'error',
+    signal: AbortSignal.timeout(opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
     method: 'POST',
     headers: {
       'x-api-key': apiKey,
@@ -238,7 +263,9 @@ export async function anthropicProviderChat(
 
 export async function testAnthropicProvider(apiKey: string, model: string): Promise<boolean> {
   try {
-    await anthropicProviderChat(apiKey, model, [{ role: 'user', content: 'Hi' }]);
+    await anthropicProviderChat(apiKey, model, [{ role: 'user', content: 'Hi' }], {
+      timeoutMs: AI_TEST_TIMEOUT_MS,
+    });
     return true;
   } catch {
     return false;
