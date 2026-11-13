@@ -970,7 +970,10 @@ describe('CLI', () => {
         const walks = (): number =>
           execCalls().filter((c) => /icacls/i.test(c.file) && c.args.includes('/T')).length;
 
-        it('skips both walks under a trusted marker, walks and marks without one', async () => {
+        // Fix run 5 (security review): a marker cannot prove that no user-owned
+        // entry sits DEEPER in the tree. Reconfigure is a rare elevated
+        // one-time operation, so it walks every time, marker or not.
+        it('walks both times, also under a trusted marker it wrote itself', async () => {
           const dataDir = await emptyServiceDb();
           packagedLayout(dataDir);
           mockExecFileSync.mockImplementation(
@@ -986,7 +989,7 @@ describe('CLI', () => {
           );
           mockExecFileSync.mockClear();
           await runCommand(['service', 'reconfigure']).catch(() => undefined);
-          expect(walks()).toBe(0);
+          expect(walks()).toBe(2);
         });
 
         // Review of fix run 4: the LocalSystem service-main writes the v2
@@ -1040,30 +1043,6 @@ describe('CLI', () => {
           mockExecFileSync.mockClear();
           await runCommand(['service', 'reconfigure']).catch(() => undefined);
           expect(walks()).toBe(2);
-        });
-
-        it('reads the marker only after the data dir was locked down', async () => {
-          const dataDir = await emptyServiceDb();
-          packagedLayout(dataDir);
-          const marker = join(dataDir, '.syncvault-acl-v3-virtual');
-          writeFileSync(marker, 'ours');
-          const order: string[] = [];
-          mockExecFileSync.mockImplementation(
-            fakeWindowsTools('Running', {
-              account: 'LocalSystem',
-              onPowerShell: (args) => {
-                if (args.some((a) => a.includes(`Set-Acl -LiteralPath '${dataDir}'`)))
-                  order.push('lockdown');
-              },
-              acl: (target) => {
-                if (target === marker) order.push('marker');
-                return undefined;
-              },
-            }),
-          );
-          mockExecFileSync.mockClear();
-          await runCommand(['service', 'reconfigure']).catch(() => undefined);
-          expect(order.slice(0, 2)).toEqual(['lockdown', 'marker']);
         });
 
         it('walks again when the marker is owned by a standard user', async () => {

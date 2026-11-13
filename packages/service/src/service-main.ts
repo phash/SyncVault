@@ -942,6 +942,11 @@ export async function main(): Promise<void> {
       // re-owns and resets whatever was planted alongside it.
       // Fix run 5: a regular single-link file (a hard link to an admin-owned
       // file reads as admin-owned), and no top-level entry a user owns.
+      // Skipping the walk on a later START is acceptable (unlike in
+      // `service reconfigure`, which always walks): this marker is written
+      // only right after a full walk succeeded, and from then on the tree is
+      // locked to SYSTEM / Administrators — no user can add an entry anywhere
+      // in it, so nothing deeper can have appeared that a walk would re-own.
       treeHardened: () =>
         treeMarkerTrusted(dataDir, TREE_HARDENED_MARKER, {
           lstat: (p) => {

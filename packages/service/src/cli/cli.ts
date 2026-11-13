@@ -64,7 +64,6 @@ import {
   winswLogDir,
   pointWinswLogs,
   vetFolderForGrant,
-  treeMarkerTrusted,
   vetDataDirAncestors,
   type DataDirVetOptions,
   VIRTUAL_TREE_RESET_MARKER,
@@ -2192,13 +2191,8 @@ async function reconfigureService(
     // so it is only read after this. Also reduces an older FullControl grant of
     // the service SID to Modify (F9).
     const vet = await grantVetDeps();
-    // Review 2026-11-12 #64: the re-own + reset walks run once per tree, not
-    // on every click — a marker only SYSTEM / Administrators can have written
-    // (never a link) says they already did. Without one (a 0.10.0 tree, M10)
-    // they still run before the database is read.
-    // Only reconfigure's OWN marker counts: service-main's
-    // TREE_HARDENED_MARKER says the tree was hardened for LocalSystem, not
-    // reset to inherit the virtual account's grant.
+    // Review 2026-11-12 #64 / fix run 5: the re-own + reset walks run on
+    // EVERY reconfigure (see below); reconfigure trusts no marker.
     const marker = path.join(dataDir, VIRTUAL_TREE_RESET_MARKER);
     // Lock-down first, walks after: planned without the marker, the plan is
     // [lock-down, …walks]; the walks run only if the dir has entries then.
@@ -2216,22 +2210,13 @@ async function reconfigureService(
         assertChainUnchanged();
         await runPlanned(lockDown);
       }
-      // Fix run 5 (R3 #64 follow-up): the marker is judged only AFTER the
-      // lock-down, as a single-link regular file, with no top-level entry a
-      // standard user owns — else the full walk runs.
-      const markerTrusted = treeMarkerTrusted(dataDir, VIRTUAL_TREE_RESET_MARKER, {
-        lstat: (p) => {
-          try {
-            return lstatSync(p);
-          } catch {
-            return null;
-          }
-        },
-        ownerSid: readOwnerSid,
-        readdir: (d) => readdirSync(d),
-      });
+      // Fix run 5 (security review): reconfigure ALWAYS walks. A marker
+      // proves only that a walk ran once — not that no user-owned entry sits
+      // deeper in the tree (a top-level owner scan cannot see that). This is
+      // a rare, elevated, one-time operation; the cost of the walk does not
+      // matter. The marker is still written, but nothing here trusts it.
       const dataDirHasChildren = readdirSync(dataDir).length > 0;
-      if (dataDirHasChildren && !markerTrusted) {
+      if (dataDirHasChildren) {
         for (const cmd of walks) {
           assertChainUnchanged();
           await runPlanned(cmd);
