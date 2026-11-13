@@ -18,6 +18,10 @@ import { RunLogModal } from '../components/RunLogModal.js';
 import { formatBytes, formatDate } from '../utils/format.js';
 import { localDayEnd, localDayStart } from '../utils/local-day.js';
 import { stepLogCodeKey } from '../components/step-log-codes.js';
+import {
+  runStatusI18nKey as statusI18nKey,
+  runStatusIcon as statusIcon,
+} from '../utils/run-status.js';
 
 const PAGE_SIZE = 20;
 // Backend GET /api/runs only supports limit/offset (clamped to
@@ -46,48 +50,6 @@ function filterRuns(runs: Run[], f: RunFilters): Run[] {
   const toTs = f.to ? localDayEnd(f.to) : Number.NaN;
   if (!Number.isNaN(toTs)) filtered = filtered.filter((r) => r.startedAt < toTs);
   return filtered;
-}
-
-function statusIcon(status: RunStatus): string {
-  switch (status) {
-    case RunStatus.Running:
-      return '\u25B6';
-    case RunStatus.Success:
-      return '\u2713';
-    case RunStatus.Warning:
-      return '\u26A0';
-    case RunStatus.Error:
-      return '\u2717';
-    case RunStatus.Cancelled:
-      return '\u2014';
-    case RunStatus.Skipped:
-      return '\u21B7';
-    case RunStatus.Paused:
-      return '\u23F8';
-    default:
-      return '\u25CB';
-  }
-}
-
-function statusI18nKey(status: RunStatus): string {
-  switch (status) {
-    case RunStatus.Running:
-      return 'running';
-    case RunStatus.Success:
-      return 'success';
-    case RunStatus.Warning:
-      return 'warning';
-    case RunStatus.Error:
-      return 'error';
-    case RunStatus.Cancelled:
-      return 'cancelled';
-    case RunStatus.Skipped:
-      return 'skipped';
-    case RunStatus.Paused:
-      return 'paused';
-    default:
-      return 'idle';
-  }
 }
 
 function statusColorClass(status: RunStatus): string {

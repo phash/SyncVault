@@ -2051,4 +2051,73 @@ describe('DashboardPage — run display (review 2026-11-12)', () => {
       /02:00/,
     );
   });
+
+  // #61: the last result is said in words, not only by a dot's colour.
+  it.each([
+    ['error', 'Fehler'],
+    ['warning', 'Warnung'],
+    ['cancelled', 'Abgebrochen'],
+    ['paused', 'Pausiert'],
+    ['success', 'Erfolgreich'],
+  ])('a job whose last run is %s says "%s" in its row (#61)', async (status, word) => {
+    stubUx({ jobs: [uxJob()], runs: [uxRun({ status })] });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const row = jobRow('Praxisdaten');
+    await waitFor(() => expect(within(row).getByText(word)).toBeInTheDocument());
+    expect(row.querySelector('.sv-status-dot--idle')).toBeNull();
+  });
+
+  it('a Sicherung whose last run is a warning says so in its row (#61)', async () => {
+    stubUx({
+      workflows: [
+        {
+          id: 'wf-1',
+          name: 'Fotos sichern',
+          description: '',
+          steps: [],
+          edges: [],
+          triggers: [],
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      runs: [uxRun({ jobId: 'wf-1', kind: 'workflow', status: 'warning' })],
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    await waitFor(() =>
+      expect(within(jobRow('Fotos sichern')).getByText('Warnung')).toBeInTheDocument(),
+    );
+  });
+
+  it('a job that never ran shows no status word (#61)', async () => {
+    stubUx({ jobs: [uxJob()] });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    expect(jobRow('Praxisdaten').querySelector('.sv-dashboard-job__status')).toBeNull();
+  });
+
+  it('a paused job offers "Fortsetzen", which resumes instead of starting afresh (#61)', async () => {
+    stubUx({ jobs: [uxJob()], runs: [uxRun({ status: 'paused', finishedAt: null })] });
+    const fetchMock = vi.mocked(fetch);
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const row = jobRow('Praxisdaten');
+    const resume = await within(row).findByRole('button', { name: 'Fortsetzen: Praxisdaten' });
+    expect(within(row).queryByRole('button', { name: /^Starten/ })).toBeNull();
+    fireEvent.click(resume);
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/jobs/job-1/resume'),
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+    expect(
+      fetchMock.mock.calls.some(
+        ([u]) => typeof u === 'string' && u.endsWith('/api/jobs/job-1/run'),
+      ),
+    ).toBe(false);
+  });
 });

@@ -38,6 +38,7 @@ import { describeWhen } from '../utils/job-summary.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatDate, formatRelativeFromNow, formatTime } from '../utils/format.js';
 import { scrollBehavior } from '../utils/reduced-motion.js';
+import { runStatusIcon, runStatusLabelKey } from '../utils/run-status.js';
 import { isSimpleBackup } from './simple-job-mapping.js';
 
 // ---------------------------------------------------------------------------
@@ -81,6 +82,9 @@ function statusDotClass(status: RunStatus): string {
       return 'sv-status-dot--warning';
     case RunStatus.Error:
       return 'sv-status-dot--error';
+    case RunStatus.Cancelled:
+      // Review 2026-11-12 #61: a cancelled run looked like a job that never ran.
+      return 'sv-status-dot--cancelled';
     case RunStatus.Skipped:
       return 'sv-status-dot--skipped';
     case RunStatus.Paused:
@@ -405,6 +409,21 @@ export function DashboardPage(): React.JSX.Element {
         // this from the start and was never wired up — the TODO that used to
         // sit here outlived several releases.
         setRunError(t(runStartErrorKey(err)));
+      }
+    },
+    [api, t],
+  );
+
+  /**
+   * Review 2026-11-12 #61: a paused job's row offers "Fortsetzen" instead of
+   * "Starten" — a start supersedes the paused run and drops its progress.
+   */
+  const handleQuickResume = useCallback(
+    async (id: string) => {
+      try {
+        await api.resumeJob(id);
+      } catch (err) {
+        setRunError(t(apiErrorKey(err)));
       }
     },
     [api, t],
@@ -811,6 +830,8 @@ export function DashboardPage(): React.JSX.Element {
               const lastStatus = lastJobRun?.status;
               const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
               const isRunning = runningJobIds.has(job.id);
+              const rowStatus = isRunning ? RunStatus.Running : lastStatus;
+              const isPaused = !isRunning && lastStatus === RunStatus.Paused;
 
               const scheduleLabel = row?.scheduleLabel ?? '\u2014';
 
@@ -832,19 +853,31 @@ export function DashboardPage(): React.JSX.Element {
                   </span>
                   <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
                   <span className="sv-dashboard-job__last-run">
+                    {rowStatus !== undefined && <RowStatus status={rowStatus} />}
                     {formatDate(lastJobRun?.startedAt ?? null)}
                   </span>
-                  <button
-                    type="button"
-                    className="sv-btn sv-btn--primary sv-btn--sm"
-                    aria-label={`${t('dashboard.runNow')}: ${job.name}`}
-                    onClick={() => void handleQuickRun(job.id, false)}
-                    // #39: switched off means "no automatic runs"; a start by
-                    // hand stays possible, as on the Jobs page.
-                    disabled={isRunning}
-                  >
-                    {t('dashboard.runNow')}
-                  </button>
+                  {isPaused ? (
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--primary sv-btn--sm"
+                      aria-label={`${t('jobs.cardResume')}: ${job.name}`}
+                      onClick={() => void handleQuickResume(job.id)}
+                    >
+                      {t('jobs.cardResume')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--primary sv-btn--sm"
+                      aria-label={`${t('dashboard.runNow')}: ${job.name}`}
+                      onClick={() => void handleQuickRun(job.id, false)}
+                      // #39: switched off means "no automatic runs"; a start by
+                      // hand stays possible, as on the Jobs page.
+                      disabled={isRunning}
+                    >
+                      {t('dashboard.runNow')}
+                    </button>
+                  )}
                   {lastJobRun && (
                     <button
                       type="button"
@@ -916,6 +949,11 @@ export function DashboardPage(): React.JSX.Element {
                   </span>
                   <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
                   <span className="sv-dashboard-job__last-run">
+                    {wfRunning ? (
+                      <RowStatus status={RunStatus.Running} />
+                    ) : (
+                      lastWfRun && <RowStatus status={lastWfRun.status} />
+                    )}
                     {formatDate(lastWfRun?.startedAt ?? null)}
                   </span>
                   <button
@@ -1081,6 +1119,24 @@ export function DashboardPage(): React.JSX.Element {
         />
       )}
     </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Row status sub-component
+// ---------------------------------------------------------------------------
+
+/**
+ * Review 2026-11-12 #61: the last result in words beside the dot, which is
+ * colour only (and hidden from screen readers).
+ */
+function RowStatus({ status }: { status: RunStatus }): React.JSX.Element {
+  const { t } = useTranslation();
+  return (
+    <span className={`sv-dashboard-job__status sv-dashboard-job__status--${status}`}>
+      <span aria-hidden="true">{runStatusIcon(status)}</span>
+      <span>{t(runStatusLabelKey(status))}</span>
+    </span>
   );
 }
 

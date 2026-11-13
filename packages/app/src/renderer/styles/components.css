@@ -1594,6 +1594,34 @@
 .sv-status-dot--idle .sv-status-dot__indicator {
   background: var(--sv-text-muted);
 }
+.sv-status-dot--cancelled .sv-status-dot__indicator {
+  background: transparent;
+  border: 1.5px solid var(--sv-text-muted);
+}
+
+/* The Dashboard puts the modifier on the indicator itself; the rules above
+   only reach an indicator inside a modified wrapper (review 2026-11-12 #61). */
+.sv-status-dot__indicator.sv-status-dot--running {
+  background: var(--sv-accent);
+}
+.sv-status-dot__indicator.sv-status-dot--success {
+  background: var(--sv-status-success);
+}
+.sv-status-dot__indicator.sv-status-dot--warning,
+.sv-status-dot__indicator.sv-status-dot--paused {
+  background: var(--sv-status-warning);
+}
+.sv-status-dot__indicator.sv-status-dot--error {
+  background: var(--sv-status-error);
+}
+.sv-status-dot__indicator.sv-status-dot--skipped,
+.sv-status-dot__indicator.sv-status-dot--idle {
+  background: var(--sv-text-muted);
+}
+.sv-status-dot__indicator.sv-status-dot--cancelled {
+  background: transparent;
+  border: 1.5px solid var(--sv-text-muted);
+}
 
 /* Service badge */
 .sv-service-badge {
@@ -4063,6 +4091,26 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-dashboard-job__last-run {
   color: var(--sv-text-muted);
   font-size: var(--sv-font-size-sm);
+}
+
+/* Review 2026-11-12 #61: the last result as glyph + word. */
+.sv-dashboard-job__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: var(--sv-space-2);
+  font-weight: 500;
+  color: var(--sv-text-secondary);
+}
+.sv-dashboard-job__status--error {
+  color: var(--sv-status-error);
+}
+.sv-dashboard-job__status--warning,
+.sv-dashboard-job__status--paused {
+  color: var(--sv-status-warning);
+}
+.sv-dashboard-job__status--success {
+  color: var(--sv-status-success);
 }
 
 .sv-dashboard-job__badge {
