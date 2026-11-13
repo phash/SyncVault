@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProgram, revokeGrantsFs, serviceTiming, windowsServiceOptions } from './cli.js';
 import { challengeMac } from '../auth.js';
+import { serviceSid } from '../windows-acl.js';
 
 // Mock node:child_process for service start/stop tests.
 //
@@ -470,6 +471,8 @@ describe('CLI', () => {
           onNet?: (args: string[]) => void;
           /** Sees every PowerShell call before it is answered; may throw. */
           onPowerShell?: (args: string[]) => void;
+          /** Get-Acl report for one target; undefined = the default answer. */
+          acl?: (target: string) => string | undefined;
         } = {},
       ) {
         let state = typeof scm === 'string' ? scm : '';
@@ -497,6 +500,9 @@ describe('CLI', () => {
             return '';
           }
           if (list.some((a) => a.includes('Get-Acl'))) {
+            const target = execOpts?.env?.['SV_ACL_TARGET'];
+            const custom = target === undefined ? undefined : opts.acl?.(target);
+            if (custom !== undefined) return custom;
             return `OWNER ${opts.owner ?? 'S-1-5-32-544'}\r\nPROTECTED True\r\n`;
           }
           if (list.some((a) => a.includes('.StartName'))) {
@@ -1497,6 +1503,111 @@ describe('CLI', () => {
 
           expect(mockExit).not.toHaveBeenCalled();
           expect(removals()).toEqual([]);
+        });
+      });
+
+      // Review 2026-11-12 #92: after "Dienst härten" every packed Sicherung
+      // with a custom work folder failed — reconfigure did not know the work
+      // folder, and its locked `SyncVault` folder (created as LocalSystem,
+      // inheritance removed) admitted only SYSTEM and Administrators.
+      describe('work folder for archives (#92)', () => {
+        async function dbWithStaging(value: string | null): Promise<string> {
+          const dataDir = await emptyServiceDb();
+          const { default: Database } = await import('better-sqlite3');
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          if (value !== null) {
+            db.prepare('INSERT INTO settings VALUES (?, ?)').run('backup_staging_dir', value);
+          }
+          db.close();
+          return dataDir;
+        }
+
+        it('treats the stored work folder like a job folder', async () => {
+          await dbWithStaging('D:\\SyncVault-Temp');
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toContain('D:\\SyncVault-Temp');
+          expect(execCalls().some((c) => c.args.includes('obj='))).toBe(false);
+        });
+
+        it('leaves an unset work folder (the data dir default) alone', async () => {
+          await dbWithStaging('');
+          let running = true;
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools(() => (running ? 'Running' : 'Stopped'), {
+              onNet: (args) => {
+                running = args[0] === 'start';
+              },
+            }),
+          );
+
+          await runCommand(['service', 'reconfigure']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+        });
+
+        it('grants the service account the existing locked SyncVault folder, /L and never /T', async () => {
+          const work = join(tmp, 'work');
+          const lock = join(work, 'SyncVault');
+          mkdirSync(lock, { recursive: true });
+          await dbWithStaging(work);
+          let granted = false;
+          const sid = serviceSid();
+          mockExecFileSync.mockImplementation(
+            (file: string, args?: readonly string[], o?: { env?: Record<string, string> }) => {
+              const list = (args ?? []).map(String);
+              if (/icacls\.exe$/i.test(file) && list[0] === lock && list[1] === '/grant')
+                granted = true;
+              return fakeWindowsTools('Running', {
+                acl: (target) =>
+                  target === lock
+                    ? 'OWNER S-1-5-18\r\nPROTECTED True\r\nACE S-1-5-18 Allow 2032127 0 3\r\n' +
+                      'ACE S-1-5-32-544 Allow 2032127 0 3\r\n' +
+                      (granted ? 'ACE ' + sid + ' Allow 1245631 0 3\r\n' : '')
+                    : undefined,
+              })(file, args, o);
+            },
+          );
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+
+          const grant = execCalls().find(
+            (c) => /icacls\.exe$/i.test(c.file) && c.args[0] === lock && c.args[1] === '/grant',
+          );
+          expect(grant, 'no grant on the locked folder').toBeDefined();
+          expect(grant?.args).toContain('/L');
+          expect(grant?.args).not.toContain('/T');
+          expect(grant?.args.some((a) => /^\*S-1-5-80-[\d-]+:\(OI\)\(CI\)M$/.test(a))).toBe(true);
+          // Granted and verified: the locked folder does not block the switch.
+          expect(consoleErrors.join('\n')).not.toContain(
+            `needs a grant by its owner (SyncVault app): ${lock}`,
+          );
+        });
+
+        it("blocks the switch when the locked folder is not SyncVault's own", async () => {
+          const work = join(tmp, 'work');
+          const lock = join(work, 'SyncVault');
+          mkdirSync(lock, { recursive: true });
+          await dbWithStaging(work);
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              acl: (target) =>
+                target === lock ? 'OWNER S-1-5-21-1-2-3-1001\r\nPROTECTED True\r\n' : undefined,
+            }),
+          );
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toContain(lock);
+          expect(execCalls().some((c) => /icacls\.exe$/i.test(c.file) && c.args[0] === lock)).toBe(
+            false,
+          );
         });
       });
 

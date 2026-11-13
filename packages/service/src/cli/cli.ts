@@ -38,6 +38,7 @@ import {
   aclReportScript,
   createProtectedDirectoryScript,
   grantServiceAccessArgs,
+  grantsModify,
   parseAclReport,
   protectedDirectoryAclScript,
   revokeServiceAccessArgs,
@@ -1688,10 +1689,104 @@ async function readConfiguredFolders(): Promise<string[]> {
     const row = db
       .prepare("SELECT value FROM settings WHERE key = 'file_path_allowed_roots'")
       .get() as { value: string } | undefined;
-    return collectConfiguredFolders({ jobs, workflows, allowedRoots: row?.value ?? null });
+    const folders = collectConfiguredFolders({
+      jobs,
+      workflows,
+      allowedRoots: row?.value ?? null,
+    });
+    // Review 2026-11-12 #92: the work folder for packed Sicherungen is a
+    // folder the service writes, too. Unset means `<data>\staging`, which the
+    // data-dir lock already covers.
+    const staging = readStoredStagingDir(db);
+    if (staging !== null) folders.push(staging);
+    return folders;
   } finally {
     db.close();
   }
+}
+
+/** The stored work folder for packed Sicherungen, or null when unset (#92). */
+function readStoredStagingDir(db: import('better-sqlite3').Database): string | null {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'backup_staging_dir'").get() as
+    | { value: string }
+    | undefined;
+  const value = row?.value.trim() ?? '';
+  return value === '' ? null : value;
+}
+
+/** {@link readStoredStagingDir} from the service DB at `getDbPath()`. */
+async function storedStagingDir(): Promise<string | null> {
+  const dbPath = getDbPath();
+  if (!existsSyncImmediate(dbPath)) return null;
+  const { default: Database } = await import('better-sqlite3');
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    return readStoredStagingDir(db);
+  } finally {
+    db.close();
+  }
+}
+
+const SYSTEM_SID = 'S-1-5-18';
+const ADMINISTRATORS_SID = 'S-1-5-32-544';
+
+/**
+ * Review 2026-11-12 #92: SyncVault's locked folder below a custom work folder
+ * (`<work>\SyncVault`) was created by the service as LocalSystem with
+ * inheritance removed: SYSTEM and Administrators only. The virtual account
+ * cannot change that itself, so every packed Sicherung would fail after the
+ * switch. Grant it here — explicitly, `/L`, never `/T` — if it is a plain
+ * folder SYSTEM or Administrators own, and verify that only those two and
+ * the service account are in its ACL afterwards. Anything else blocks the
+ * switch. Returns the folder when it blocks, else null.
+ */
+async function regrantStagingLockFolder(workDir: string): Promise<string | null> {
+  const lock = path.join(workDir, 'SyncVault');
+  let isLink: boolean;
+  let isDir: boolean;
+  try {
+    const st = lstatSyncImmediate(lock);
+    isLink = st.isSymbolicLink();
+    isDir = st.isDirectory();
+  } catch {
+    return null; // Not there yet: the service creates it under its own account.
+  }
+  const owner = isLink || !isDir ? null : readOwnerSid(lock);
+  if (owner !== SYSTEM_SID && owner !== ADMINISTRATORS_SID) {
+    console.error(
+      chalk.yellow(
+        `  ! the work folder for archives holds a "SyncVault" folder that is not SyncVault's ` +
+          `own (a link, or owned by ${owner ?? 'someone else'}); delete it, then run this again: ${lock}`,
+      ),
+    );
+    return lock;
+  }
+  try {
+    await runPlanned({
+      label: `access to ${lock} (work folder for archives)`,
+      file: system32Binary('icacls.exe'),
+      args: grantServiceAccessArgs(lock),
+    });
+  } catch (err) {
+    console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
+    return lock;
+  }
+  const sid = serviceSid();
+  const after = readSecurity(lock);
+  const verified =
+    after !== null &&
+    (after.owner === SYSTEM_SID || after.owner === ADMINISTRATORS_SID) &&
+    after.aces.some((ace) => ace.sid === sid && grantsModify(ace)) &&
+    after.aces.every(
+      (ace) => ace.sid === sid || ace.sid === SYSTEM_SID || ace.sid === ADMINISTRATORS_SID,
+    );
+  if (!verified) {
+    console.error(
+      chalk.yellow(`  ! the work folder for archives is not private to the service: ${lock}`),
+    );
+    return lock;
+  }
+  return null;
 }
 
 /**
@@ -1855,6 +1950,12 @@ async function reconfigureService(
         result.needsUserGrant.push(folder);
         console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
       }
+    }
+    // #92: SyncVault's own locked folder below a custom work folder.
+    const staging = await storedStagingDir();
+    if (staging !== null) {
+      const blocking = await regrantStagingLockFolder(staging);
+      if (blocking !== null) result.needsUserGrant.push(blocking);
     }
     return result;
   };

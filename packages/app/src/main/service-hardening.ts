@@ -52,6 +52,15 @@ function dataArray(body: unknown): unknown[] {
   return [];
 }
 
+/** `stored` of GET /api/settings/backup-staging, when set. */
+function storedStagingFolder(body: unknown): string | null {
+  if (body === null || typeof body !== 'object') return null;
+  const data = (body as { data?: unknown }).data;
+  if (data === null || typeof data !== 'object') return null;
+  const stored = (data as { stored?: unknown }).stored;
+  return typeof stored === 'string' && stored.trim() !== '' ? stored.trim() : null;
+}
+
 export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningStatus> {
   const health = await deps.getJson('/health');
   const account =
@@ -63,10 +72,13 @@ export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningSta
   const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
   const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));
   const folders: HardeningStatus['folders'] = [];
+  // Review 2026-11-12 #92: a stored work folder for packed Sicherungen is
+  // written by the service too. The default sits in the data dir (prepared).
+  const configured = deps.collectFolders({ jobs, workflows, allowedRoots: null });
+  const staging = storedStagingFolder(await deps.getJson('/api/settings/backup-staging'));
+  if (staging !== null) configured.push(staging);
   // F11: one entry per folder (case-insensitive) — see dedupeFolders.
-  for (const folder of dedupeFolders(
-    deps.collectFolders({ jobs, workflows, allowedRoots: null }),
-  )) {
+  for (const folder of dedupeFolders(configured)) {
     if (/^(\\\\|\/\/)/.test(folder)) {
       folders.push({ path: folder, state: 'network' });
       continue;

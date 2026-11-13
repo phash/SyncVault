@@ -50,6 +50,34 @@ describe('hardeningStatus', () => {
   });
 });
 
+// Review 2026-11-12 #92: the work folder for packed Sicherungen is a folder
+// the service writes; after the switch a Sicherung failed when it was not
+// granted. It is listed like a job folder (the default lives in the data dir).
+describe('hardeningStatus — work folder for archives', () => {
+  it('lists a stored work folder, and nothing for the default', async () => {
+    const answer = (stored: string | null) => async (p: string) => {
+      if (p === '/health') return { serviceAccount: 'localsystem' };
+      if (p === '/api/settings/backup-staging') {
+        return { data: { stored, effective: stored ?? 'C:\\ProgramData\\SyncVault\\staging' } };
+      }
+      return { data: [] };
+    };
+    const withStored = await hardeningStatus({
+      getJson: answer('D:\\SyncVault-Temp'),
+      collectFolders: () => [],
+      hasServiceAce: async () => false,
+    });
+    expect(withStored.folders).toEqual([{ path: 'D:\\SyncVault-Temp', state: 'needs-grant' }]);
+
+    const withDefault = await hardeningStatus({
+      getJson: answer(null),
+      collectFolders: () => [],
+      hasServiceAce: async () => false,
+    });
+    expect(withDefault.folders).toEqual([]);
+  });
+});
+
 // Review 2026-11-12 #80: a drive letter mapped in the user's session (M:)
 // does not exist for the service; offering a grant led to UAC prompts that
 // could never help.
