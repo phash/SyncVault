@@ -42,6 +42,28 @@ async function allowedRootsViaApi(page: import('@playwright/test').Page): Promis
   });
 }
 
+/**
+ * Replaces the whole allowlist (the PUT semantics). `setAllowedRootsViaApi`
+ * MERGES into the stored list, so it can never take a folder away again.
+ */
+async function replaceAllowedRootsViaApi(
+  page: import('@playwright/test').Page,
+  roots: string[],
+): Promise<void> {
+  await page.evaluate(async (next) => {
+    const token = await window.syncvault.service.getAuthToken();
+    const res = await fetch('http://127.0.0.1:7432/api/settings/allowed-roots', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ roots: next }),
+    });
+    if (!res.ok) throw new Error(`PUT /api/settings/allowed-roots: ${res.status}`);
+  }, roots);
+}
+
 test.describe('Folder access — granting a folder from the UI', () => {
   let dirs: RealSyncDirs;
 
@@ -384,8 +406,11 @@ test.describe('Folder access — the settings tab', () => {
     test('a typed folder that is not granted stops the Save with the reason', async () => {
       const { app, page } = await launchRealApp(dirs.userDataDir);
       try {
+        // createJobViaApi grants both folders; take the destination away
+        // again (a merge via setAllowedRootsViaApi would keep it granted).
         await createJobViaApi(page, dirs.sourceDir, dirs.destDir, { name: 'Ungranted' });
-        await setAllowedRootsViaApi(page, [dirs.sourceDir]);
+        await replaceAllowedRootsViaApi(page, [dirs.sourceDir]);
+        expect(await allowedRootsViaApi(page)).not.toContain(dirs.destDir);
         await openInEditor(page, 'Ungranted');
         await page.getByTestId('pipeline-name-input').fill('Ungranted renamed');
         await page.getByTestId('pipeline-save').click();
