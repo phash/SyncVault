@@ -3173,6 +3173,53 @@ describe('eslint.config.mjs and scripts/ci/security.sh', () => {
     expect(dead).toEqual([]);
   }, 60_000);
 
+  // Review 2026-11-12 #110: eslint-plugin-jsx-a11y 6.10.2 declares eslint
+  // up to ^9 while the repo runs ESLint 10 — the one peer conflict that made
+  // every plain `npm install` fail with ERESOLVE. A root `overrides` entry
+  // `{ "<plugin>": { "eslint": "$eslint" } }` resolves it explicitly.
+  it('every root eslint plugin accepts the installed ESLint, or is overridden to', () => {
+    const rootPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
+      devDependencies?: Record<string, string>;
+      overrides?: Record<string, unknown>;
+    };
+    const requireFromRoot = createRequire(path.join(REPO_ROOT, 'package.json'));
+    const semver = requireFromRoot('semver') as {
+      satisfies: (v: string, r: string, o?: object) => boolean;
+    };
+    const eslintVersion = (
+      JSON.parse(
+        readFileSync(path.join(REPO_ROOT, 'node_modules', 'eslint', 'package.json'), 'utf8'),
+      ) as { version: string }
+    ).version;
+    const plugins = Object.keys(rootPkg.devDependencies ?? {}).filter((n) =>
+      n.startsWith('eslint-plugin-'),
+    );
+    expect(plugins.length).toBeGreaterThan(0);
+    const conflicts: string[] = [];
+    for (const name of plugins) {
+      const meta = JSON.parse(
+        readFileSync(path.join(REPO_ROOT, 'node_modules', name, 'package.json'), 'utf8'),
+      ) as { version: string; peerDependencies?: Record<string, string> };
+      const range = meta.peerDependencies?.['eslint'];
+      if (range === undefined || semver.satisfies(eslintVersion, range)) continue;
+      const override = rootPkg.overrides?.[name];
+      const pinned =
+        typeof override === 'object' && override !== null
+          ? (override as Record<string, unknown>)['eslint']
+          : undefined;
+      if (pinned === '$eslint') continue;
+      conflicts.push(`${name}@${meta.version} wants eslint ${range}, installed ${eslintVersion}`);
+    }
+    expect(conflicts).toEqual([]);
+  });
+
+  it('documents no --legacy-peer-deps requirement once no peer conflict is left', () => {
+    for (const rel of ['CLAUDE.md', 'scripts/ci/ci.sh', 'docs/native-modules.md']) {
+      const src = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      expect(src, rel).not.toMatch(/legacy-peer-deps/);
+    }
+  });
+
   it('uses eslint’s own defineConfig, not the deprecated tseslint.config', () => {
     const src = readFileSync(path.join(REPO_ROOT, 'eslint.config.mjs'), 'utf8');
     expect(src).not.toContain('tseslint.config(');

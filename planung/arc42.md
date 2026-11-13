@@ -326,7 +326,7 @@ User closes window OR OS shutdown
 
 ### 7.1 Development
 
-- Node 22.12+, `npm install --legacy-peer-deps`, `npm run dev`
+- Node 24.14+, `npm install`, `npm run dev`
 - Vite HMR on the renderer (port 5173), Fastify service on 7432
 - SQLite databases under `%APPDATA%\SyncVault\` (Windows) or
   `~/.config/SyncVault/` (Linux, via `app.getPath('userData')`)

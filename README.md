@@ -88,7 +88,7 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
 ```bash
 git clone https://github.com/phash/SyncVault.git
 cd SyncVault
-npm install --legacy-peer-deps   # flag required due to Storybook peer dep conflict
+npm install
 npm run dev                      # builds all packages, then starts service + Vite + Electron
 ```
 

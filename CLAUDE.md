@@ -57,7 +57,7 @@ packages/
 ## Commands
 
 ```bash
-npm install --legacy-peer-deps   # Install all deps (flag required — see below)
+npm install              # Install all deps (no peer-deps flag needed — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
 npm test                 # Run all tests (vitest) — 4239 tests
@@ -136,8 +136,11 @@ Renderer libraries (react, i18next, xyflow, cron-parser …) are app
 `devDependencies` — Vite bundles them; a runtime `dependencies` entry must be
 imported by main, service or core (`repo-tooling.spec.ts` checks it).
 
-`--legacy-peer-deps` on `npm install` is required (Storybook peer
-conflict). See `planung/audit-v0.1.9/INSTALL-NOTES.md`.
+A plain `npm install` resolves (review 2026-11-12 #110). The one peer conflict
+left, eslint-plugin-jsx-a11y 6.10.2 capping ESLint at ^9, is settled by the
+root `overrides` entry `"eslint-plugin-jsx-a11y": { "eslint": "$eslint" }`;
+`repo-tooling.spec.ts` checks every root eslint plugin against the installed
+ESLint. History: `planung/audit-v0.1.9/INSTALL-NOTES.md`.
 
 ## Release build
 
@@ -298,7 +301,7 @@ the user first. The re-enable commands are documented in
 - `planung/audit-v0.1.9/phase-3-backlog.md` — deferred items for v0.2.1+
 - `planung/audit-v0.1.9/E2E-SETUP.md` — Playwright runbook
 - `planung/audit-v0.1.9/CODE-SIGNING.md` — signing / release runbook
-- `planung/audit-v0.1.9/INSTALL-NOTES.md` — `--legacy-peer-deps` rationale
+- `planung/audit-v0.1.9/INSTALL-NOTES.md` — why installs once needed a peer-deps flag
 
 ## Development Conventions
 

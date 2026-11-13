@@ -113,8 +113,8 @@ rm -rf packages/app/node_modules/@syncvault \
 npm run rebuild:electron
 ```
 
-## `--legacy-peer-deps`
+## Peer dependencies
 
-`--legacy-peer-deps` is required for `npm install` because Storybook
-8.6.14/8.6.18 have a devDep peer conflict. Production code is
-unaffected. See `planung/audit-v0.1.9/INSTALL-NOTES.md`.
+A plain `npm install` resolves; no peer-deps flag is needed (review
+2026-11-12 #110). eslint-plugin-jsx-a11y's ESLint cap is settled by a root
+`overrides` entry. History: `planung/audit-v0.1.9/INSTALL-NOTES.md`.

@@ -1,5 +1,14 @@
 # Install notes for audit-v0.1.9-phase-1-2
 
+> **Superseded (review 2026-11-12 #110, 2026-11-13):** a plain `npm install`
+> resolves again. Storybook was long since replaced (10.x has no such
+> conflict); the flag had stayed only because eslint-plugin-jsx-a11y 6.10.2
+> declares ESLint up to ^9 while the repo runs ESLint 10. The root
+> `package.json` now settles that with
+> `"overrides": { "eslint-plugin-jsx-a11y": { "eslint": "$eslint" } }`, and
+> `packages/app/src/main/repo-tooling.spec.ts` checks every root eslint plugin
+> against the installed ESLint. The notes below are kept as history.
+
 ## `--legacy-peer-deps` required
 
 On this branch, `npm install` must be run with `--legacy-peer-deps`:
