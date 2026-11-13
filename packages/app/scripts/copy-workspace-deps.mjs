@@ -6,15 +6,16 @@
 // This script replaces the symlinks in the app's local node_modules with
 // physical copies of dist/ + package.json so electron-builder packs them.
 //
-// It also copies dependencies that have version conflicts with the hoisted
-// versions (e.g. core's minimatch vs the hoisted v3).
+// It also copies, under each package's own node_modules, every dependency
+// whose hoisted root copy is not the one the workspace resolves (core's
+// minimatch 11 vs the root's 3, the service's chalk 5 vs the root's 4).
 // ---------------------------------------------------------------------------
 
 import { cpSync, mkdirSync, rmSync, lstatSync, existsSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { rebuildAll } from './native-modules.mjs';
-import { findStaleDist, resolveWorkspaceOverrides } from './workspace-overrides.mjs';
+import { findStaleDist, planWorkspaceCopies } from './workspace-overrides.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = join(__dirname, '..');
@@ -31,11 +32,12 @@ const WORKSPACE_PACKAGES = [
   { name: 'service', src: join(APP_DIR, '..', 'service') },
 ];
 
-// Dependencies of @syncvault/core whose hoisted root copy is the wrong
-// version (minimatch 3 at the root, core needs a newer major). The copy is
-// the one Node resolves from packages/core, checked against core's range, plus
-// its own nested dependencies (workspace-overrides.mjs, review #141).
-const OVERRIDE_DEPS = ['minimatch'];
+// Native modules are copied and rebuilt for Electron below, not planned.
+const NATIVE_MODULES = ['better-sqlite3', 'keytar'];
+
+// Copies this script placed at the app's top level before review #103; they
+// now sit under @syncvault/core and a leftover would shadow the hoisted ones.
+const LEGACY_TOP_LEVEL_COPIES = ['minimatch', 'brace-expansion', 'balanced-match'];
 
 const scopeDir = join(LOCAL_NM, '@syncvault');
 mkdirSync(scopeDir, { recursive: true });
@@ -82,38 +84,39 @@ for (const pkg of WORKSPACE_PACKAGES) {
 }
 
 // --- Fix version-conflicting dependencies ---
-// A missing or out-of-range copy throws: the installer must never carry a
-// version core was not tested with (review #141).
-let overrides;
+// Every declared dependency of core and service is resolved as Node resolves
+// it from the workspace (review #141, #103). A copy that is not the hoisted
+// root one goes under that package's own node_modules. A missing or
+// out-of-range copy throws: the installer must never carry a version the
+// workspace was not tested with. afterPack checks the result in app.asar.
+let copies;
 try {
-  overrides = resolveWorkspaceOverrides({
+  copies = planWorkspaceCopies({
     rootDir: ROOT_DIR,
-    workspaceDir: join(APP_DIR, '..', 'core'),
-    names: OVERRIDE_DEPS,
-    onHoisted: (name, version) => {
-      // A local copy from an earlier build would shadow the right hoisted one.
-      rmSync(join(LOCAL_NM, name), { recursive: true, force: true });
-      console.log(`  ✓ ${name}@${version} already correct (hoisted)`);
-    },
+    appNodeModules: LOCAL_NM,
+    workspaceDirs: WORKSPACE_PACKAGES.map((pkg) => pkg.src),
+    exclude: NATIVE_MODULES,
   });
 } catch (err) {
   console.error(`  ✗ ${err.message} — stopping the build.`);
   process.exit(1);
 }
-for (const dep of overrides) {
-  const localDest = join(LOCAL_NM, dep.name);
-  rmSync(localDest, { recursive: true, force: true });
-  mkdirSync(dirname(localDest), { recursive: true });
-  cpSync(dep.dir, localDest, { recursive: true });
-  console.log(`  ✓ ${dep.name}@${dep.version} → app/node_modules/${dep.name}/ (as core resolves it)`);
+for (const name of LEGACY_TOP_LEVEL_COPIES) {
+  rmSync(join(LOCAL_NM, name), { recursive: true, force: true });
+}
+for (const dep of copies) {
+  rmSync(dep.to, { recursive: true, force: true });
+  mkdirSync(dirname(dep.to), { recursive: true });
+  cpSync(dep.dir, dep.to, { recursive: true });
+  console.log(
+    `  ✓ ${dep.name}@${dep.version} → ${dep.workspace}/node_modules/ (as it resolves it)`,
+  );
 }
 
 // --- Copy native modules that need @electron/rebuild ---
 // Native modules hoisted to root node_modules/ are not found by
 // @electron/rebuild when it runs in packages/app/. Copy them locally
 // so the rebuild targets the correct location.
-const NATIVE_MODULES = ['better-sqlite3', 'keytar'];
-
 for (const mod of NATIVE_MODULES) {
   const rootSrc = join(ROOT_DIR, 'node_modules', mod);
   const localDest = join(LOCAL_NM, mod);

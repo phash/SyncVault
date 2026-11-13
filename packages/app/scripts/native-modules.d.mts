@@ -38,11 +38,26 @@ export declare function verifyPackedContents(args: {
   asarEntries: readonly string[];
 }): string[];
 
+export declare const PACKED_WORKSPACES: readonly string[];
+
+export declare function verifyPackedDependencies(args: {
+  readJson: (
+    asarPath: string,
+  ) => { version?: string; dependencies?: Record<string, string> } | undefined;
+  workspaces?: readonly string[];
+}): string[];
+
 export declare function afterPack(
   context: {
     appOutDir: string;
     electronPlatformName: string;
     packager?: { executableName?: string; appInfo: { productFilename: string } };
   },
-  options?: { abi?: string; asarEntries?: readonly string[] },
+  options?: {
+    abi?: string;
+    asarEntries?: readonly string[];
+    readPackedJson?: (
+      asarPath: string,
+    ) => { version?: string; dependencies?: Record<string, string> } | undefined;
+  },
 ): Promise<void>;

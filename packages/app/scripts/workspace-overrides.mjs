@@ -89,6 +89,49 @@ export function resolveWorkspaceOverrides({ rootDir, workspaceDir, names, onHois
 }
 
 /**
+ * Review 2026-11-12 #103: what to copy into the PACKAGED workspace packages.
+ * Every declared dependency of each workspace (except `@syncvault/*` and the
+ * `exclude`d native modules, which copy-workspace-deps handles itself) is
+ * resolved from the workspace as Node does; a copy that is not the hoisted
+ * root one goes under `<appNodeModules>/<workspace name>/node_modules/`, so
+ * two workspaces can each carry their own major. Before this only core's
+ * minimatch was copied: the 0.10.8 service, which declares chalk ^5 and
+ * fastify-plugin ^6, shipped the dev-only root chalk 4.1.2 and fastify-plugin
+ * 5.1.0. Throws (via resolveWorkspaceOverrides) on a missing or out-of-range
+ * dependency. `onHoisted(workspace, name, version)` is told about the rest.
+ */
+export function planWorkspaceCopies({
+  rootDir,
+  appNodeModules,
+  workspaceDirs,
+  exclude = [],
+  onHoisted,
+}) {
+  const copies = [];
+  for (const workspaceDir of workspaceDirs) {
+    const workspace = readPackage(workspaceDir);
+    const names = Object.keys(workspace.dependencies ?? {}).filter(
+      (name) => !name.startsWith('@syncvault/') && !exclude.includes(name),
+    );
+    const plan = resolveWorkspaceOverrides({
+      rootDir,
+      workspaceDir,
+      names,
+      onHoisted: (name, version) => onHoisted?.(workspace.name, name, version),
+    });
+    const base = join(appNodeModules, ...workspace.name.split('/'), 'node_modules');
+    for (const entry of plan) {
+      copies.push({
+        ...entry,
+        workspace: workspace.name,
+        to: join(base, ...entry.name.split('/')),
+      });
+    }
+  }
+  return copies;
+}
+
+/**
  * Compiled `.js` files under `<pkgDir>/dist` with no `.ts`/`.tsx` source under
  * `<pkgDir>/src` — left behind by an incremental build after the source was
  * deleted (review 2026-11-12 #208). Paths relative to `pkgDir`, sorted.

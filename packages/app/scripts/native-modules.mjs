@@ -18,7 +18,10 @@
 
 import { execSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, relative, sep } from 'node:path';
+
+const semver = createRequire(import.meta.url)('semver');
 
 /** The binaries each rebuilt module must leave in build/Release. */
 export const NATIVE_BINARIES = {
@@ -149,7 +152,8 @@ const BUILD_LEFTOVER = /\.(c|cc|cpp|cxx|h|hh|hpp|o|obj|gyp|mk)$|(^|\/)(obj|obj\.
  * Review 2026-11-12 #174: the service's development server and test helpers.
  * Nothing in the packaged app loads them; copy-workspace-deps leaves them out.
  */
-const DEV_ONLY_SERVICE_FILE = /^\/node_modules\/@syncvault\/service\/dist\/(start|test-helpers)\.(js|d\.ts)$/;
+const DEV_ONLY_SERVICE_FILE =
+  /^\/node_modules\/@syncvault\/service\/dist\/(start|test-helpers)\.(js|d\.ts)$/;
 
 /** Packages nothing in the packaged app loads (review #205, #112). */
 export const FORBIDDEN_PACKAGES = [
@@ -197,7 +201,9 @@ function walkFiles(dir) {
 export function verifyPackedContents({ appOutDir, asarEntries }) {
   const problems = [];
   const unpackedRoot = join(appOutDir, 'resources', 'app.asar.unpacked');
-  const unpacked = walkFiles(unpackedRoot).map((p) => relative(unpackedRoot, p).split(sep).join('/'));
+  const unpacked = walkFiles(unpackedRoot).map((p) =>
+    relative(unpackedRoot, p).split(sep).join('/'),
+  );
   for (const rel of unpacked) {
     if (rel.endsWith('.node') && !ALLOWED_NATIVE.has(rel)) {
       problems.push(`unexpected native addon in the package: ${rel}`);
@@ -226,6 +232,61 @@ export function verifyPackedContents({ appOutDir, asarEntries }) {
     if (hit) problems.push(`${name} is in app.asar but nothing in the app loads it (${hit})`);
   }
   return problems;
+}
+
+/** Workspace packages whose declared dependencies afterPack checks. */
+export const PACKED_WORKSPACES = ['@syncvault/core', '@syncvault/service'];
+
+/**
+ * Review 2026-11-12 #103: every declared dependency of the packed workspace
+ * packages must resolve INSIDE app.asar (Node's lookup from the package: its
+ * own node_modules, then the top level) to a version in the declared range.
+ * electron-builder re-hoists on its own: 0.10.8 shipped the service with the
+ * dev-only root chalk 4.1.2 and fastify-plugin 5.1.0 although it declares ^5
+ * and ^6. `readJson(asarPath)` returns the parsed file or undefined.
+ */
+export function verifyPackedDependencies({ readJson, workspaces = PACKED_WORKSPACES }) {
+  const problems = [];
+  for (const workspace of workspaces) {
+    const meta = readJson(`/node_modules/${workspace}/package.json`);
+    if (meta === undefined) {
+      problems.push(`${workspace} is missing from app.asar`);
+      continue;
+    }
+    for (const [name, range] of Object.entries(meta.dependencies ?? {})) {
+      if (name.startsWith('@syncvault/')) continue;
+      const candidates = [
+        `/node_modules/${workspace}/node_modules/${name}/package.json`,
+        `/node_modules/${name}/package.json`,
+      ];
+      let found;
+      for (const candidate of candidates) {
+        found = readJson(candidate);
+        if (found !== undefined) break;
+      }
+      if (found === undefined) {
+        problems.push(`${workspace} needs ${name}@${range}, which is not in app.asar`);
+      } else if (!semver.satisfies(found.version, range)) {
+        problems.push(
+          `${workspace} resolves ${name}@${found.version} in app.asar but declares ${range}`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/** Parsed JSON file inside app.asar, or undefined when it is not there. */
+async function asarJsonReader(appOutDir) {
+  const asarPath = join(appOutDir, 'resources', 'app.asar');
+  const { extractFile } = await import('@electron/asar');
+  return (entry) => {
+    try {
+      return JSON.parse(extractFile(asarPath, entry.slice(1)).toString('utf8'));
+    } catch {
+      return undefined;
+    }
+  };
 }
 
 /** File list of the packed app.asar, each path starting with '/'. */
@@ -266,7 +327,7 @@ function electronAbi(binary) {
 /** electron-builder afterPack hook: fail the build on a broken package. */
 export async function afterPack(
   context,
-  { abi = electronAbi(packedExecutable(context)), asarEntries } = {},
+  { abi = electronAbi(packedExecutable(context)), asarEntries, readPackedJson } = {},
 ) {
   const problems = [
     ...verifyPackagedNatives({
@@ -280,6 +341,8 @@ export async function afterPack(
     problems.push('resources/app.asar is missing from the package');
   } else {
     problems.push(...verifyPackedContents({ appOutDir: context.appOutDir, asarEntries: entries }));
+    const readJson = readPackedJson ?? (await asarJsonReader(context.appOutDir));
+    problems.push(...verifyPackedDependencies({ readJson }));
   }
   if (problems.length > 0) {
     throw new Error(`the packaged app is broken:\n  ${problems.join('\n  ')}`);

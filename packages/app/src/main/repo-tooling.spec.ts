@@ -2507,6 +2507,156 @@ describe('workspace-overrides.mjs', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Every packaged workspace dependency is the declared version (#103)
+// ---------------------------------------------------------------------------
+// Only core's minimatch used to be copied. The 0.10.8 service declares chalk
+// ^5.6.2 and fastify-plugin ^6.0.0 but shipped the dev-only root chalk 4.1.2
+// and fastify-plugin 5.1.0, which electron-builder picked up on its own.
+describe('packaged workspace dependencies (#103)', () => {
+  const overrides = () => import('../../scripts/workspace-overrides.mjs');
+  const natives = () => import('../../scripts/native-modules.mjs');
+
+  it('plans the service’s own chalk and fastify-plugin under @syncvault/service', async () => {
+    const { planWorkspaceCopies, findPackageDir } = await overrides();
+    const appNm = path.join(APP_DIR, 'node_modules');
+    const copies = planWorkspaceCopies({
+      rootDir: REPO_ROOT,
+      appNodeModules: appNm,
+      workspaceDirs: [path.join(REPO_ROOT, 'packages', 'service')],
+      exclude: ['keytar', 'better-sqlite3'],
+    });
+    const serviceDir = path.join(REPO_ROOT, 'packages', 'service');
+    const version = (dir: string | undefined): string | undefined =>
+      dir === undefined
+        ? undefined
+        : (JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version: string })
+            .version;
+    for (const name of ['chalk', 'fastify-plugin']) {
+      const used = version(findPackageDir(serviceDir, name, REPO_ROOT));
+      const hoisted = version(path.join(REPO_ROOT, 'node_modules', name));
+      const copy = copies.find((c) => c.name === name);
+      // When the root copy is the one the service uses, nothing is copied.
+      if (used === hoisted) {
+        expect(copy).toBeUndefined();
+        continue;
+      }
+      expect(copy?.version).toBe(used);
+      expect(copy?.workspace).toBe('@syncvault/service');
+      expect(copy?.dir.startsWith(path.join(serviceDir, 'node_modules') + path.sep)).toBe(true);
+      expect(copy?.to).toBe(path.join(appNm, '@syncvault', 'service', 'node_modules', name));
+    }
+    expect(copies.map((c) => c.name)).not.toContain('keytar');
+  });
+
+  it('lets two workspaces carry different majors of one package', async () => {
+    const { planWorkspaceCopies } = await overrides();
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-ws-copies-'));
+    const pkg = (dir: string, body: Record<string, unknown>): void => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify(body));
+    };
+    try {
+      pkg(path.join(root, 'node_modules', 'chalk'), { name: 'chalk', version: '4.1.2' });
+      pkg(path.join(root, 'packages', 'core'), {
+        name: '@syncvault/core',
+        dependencies: { chalk: '^3.0.0' },
+      });
+      pkg(path.join(root, 'packages', 'core', 'node_modules', 'chalk'), {
+        name: 'chalk',
+        version: '3.0.0',
+      });
+      pkg(path.join(root, 'packages', 'service'), {
+        name: '@syncvault/service',
+        dependencies: { chalk: '^5.6.2', '@syncvault/core': '*', keytar: '^7.9.0' },
+      });
+      pkg(path.join(root, 'packages', 'service', 'node_modules', 'chalk'), {
+        name: 'chalk',
+        version: '5.6.2',
+      });
+      const appNm = path.join(root, 'packages', 'app', 'node_modules');
+      const copies = planWorkspaceCopies({
+        rootDir: root,
+        appNodeModules: appNm,
+        workspaceDirs: [
+          path.join(root, 'packages', 'core'),
+          path.join(root, 'packages', 'service'),
+        ],
+        exclude: ['keytar'],
+      });
+      expect(copies.map((c) => [c.workspace, `${c.name}@${c.version}`, c.to])).toEqual([
+        [
+          '@syncvault/core',
+          'chalk@3.0.0',
+          path.join(appNm, '@syncvault', 'core', 'node_modules', 'chalk'),
+        ],
+        [
+          '@syncvault/service',
+          'chalk@5.6.2',
+          path.join(appNm, '@syncvault', 'service', 'node_modules', 'chalk'),
+        ],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('copy-workspace-deps.mjs plans every workspace dependency, not a hand-kept list', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toContain('planWorkspaceCopies(');
+    expect(src).not.toMatch(/OVERRIDE_DEPS\s*=/);
+  });
+
+  type Json = { version?: string; dependencies?: Record<string, string> };
+  function reader(files: Record<string, Json>): (p: string) => Json | undefined {
+    return (p) => files[p];
+  }
+  const GOOD: Record<string, Json> = {
+    '/node_modules/@syncvault/core/package.json': {
+      version: '0.10.8',
+      dependencies: { minimatch: '^11.0.8' },
+    },
+    '/node_modules/@syncvault/core/node_modules/minimatch/package.json': { version: '11.0.8' },
+    '/node_modules/minimatch/package.json': { version: '3.1.5' },
+    '/node_modules/@syncvault/service/package.json': {
+      version: '0.10.8',
+      dependencies: { '@syncvault/core': '*', chalk: '^5.6.2', fastify: '^5.12.7' },
+    },
+    '/node_modules/@syncvault/service/node_modules/chalk/package.json': { version: '5.6.2' },
+    '/node_modules/fastify/package.json': { version: '5.12.7' },
+  };
+
+  it('afterPack accepts a package whose workspace dependencies resolve in range', async () => {
+    const { verifyPackedDependencies } = await natives();
+    expect(verifyPackedDependencies({ readJson: reader(GOOD) })).toEqual([]);
+  });
+
+  it('afterPack refuses the 0.10.8 package: service on chalk 4.1.2', async () => {
+    const { verifyPackedDependencies } = await natives();
+    const files = { ...GOOD };
+    files['/node_modules/@syncvault/service/node_modules/chalk/package.json'] = {
+      version: '4.1.2',
+    };
+    const problems = verifyPackedDependencies({ readJson: reader(files) }).join('\n');
+    expect(problems).toMatch(/@syncvault\/service.*chalk@4\.1\.2.*\^5\.6\.2/);
+  });
+
+  it('afterPack refuses a dependency that falls back to a wrong hoisted copy or is missing', async () => {
+    const { verifyPackedDependencies } = await natives();
+    const files = { ...GOOD };
+    delete files['/node_modules/@syncvault/core/node_modules/minimatch/package.json'];
+    delete files['/node_modules/fastify/package.json'];
+    const problems = verifyPackedDependencies({ readJson: reader(files) }).join('\n');
+    expect(problems).toMatch(/@syncvault\/core.*minimatch@3\.1\.5.*\^11\.0\.8/);
+    expect(problems).toMatch(/@syncvault\/service needs fastify@\^5\.12\.7/);
+  });
+
+  it('runs from afterPack', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'native-modules.mjs'), 'utf8');
+    expect(src).toMatch(/\.\.\.verifyPackedDependencies\(/);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Production dependencies are what the packaged main process / service load
 // ---------------------------------------------------------------------------
 // electron-builder packs every `dependencies` tree into app.asar.
