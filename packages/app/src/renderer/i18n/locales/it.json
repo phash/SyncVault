@@ -1260,7 +1260,7 @@
     "anthropicKeyValid": "La API key è valida",
     "anthropicKeyInvalid": "La API key non è valida",
     "setupTitle": "Configura assistente AI",
-    "notConfiguredHint": "Configurare l'assistente AI nelle impostazioni o scaricare direttamente un modello locale.",
+    "notConfiguredHint": "Configurare l'assistente IA nelle impostazioni o scaricare subito un modello locale.",
     "setupOllama": "Scarica modello locale (Ollama)",
     "setupOr": "— oppure —",
     "goToSettingsHint": "Aprire Impostazioni → AI per configurare Anthropic API o altri modelli.",
@@ -1302,7 +1302,9 @@
     "urlInsecure": "L'indirizzo non inizia con https://. Sono ammessi solo indirizzi cifrati su Internet – per un modello su questo PC scegliere “Locale (Ollama)”.",
     "urlPrivate": "L'indirizzo punta a questo PC o alla rete locale. Sono ammessi solo indirizzi su Internet – per un modello su questo PC scegliere “Locale (Ollama)”.",
     "urlDnsFailed": "Il nome del server non è stato trovato. Controllare l'indirizzo e la connessione a Internet.",
-    "urlInvalid": "Questo non è un indirizzo valido. Esempio: https://api.example.com/v1"
+    "urlInvalid": "Questo non è un indirizzo valido. Esempio: https://api.example.com/v1",
+    "pullFailed": "Download non riuscito. Ollama è in esecuzione?",
+    "recheckOllama": "Verifica di nuovo"
   },
   "wizard": {
     "title": "Nuovo workflow",

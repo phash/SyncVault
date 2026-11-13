@@ -1260,7 +1260,7 @@
     "anthropicKeyValid": "API-Schlüssel gültig",
     "anthropicKeyInvalid": "API-Schlüssel ungültig",
     "setupTitle": "KI-Assistent einrichten",
-    "notConfiguredHint": "Konfiguriere den KI-Assistenten in den Einstellungen oder lade direkt ein lokales Modell herunter.",
+    "notConfiguredHint": "Richten Sie den KI-Assistenten in den Einstellungen ein oder laden Sie direkt ein lokales Modell herunter.",
     "setupOllama": "Lokales Modell (Ollama) herunterladen",
     "setupOr": "— oder —",
     "goToSettingsHint": "Öffnen Sie Einstellungen → KI, um Anthropic API oder andere Modelle zu konfigurieren.",
@@ -1302,7 +1302,9 @@
     "urlInsecure": "Die Adresse beginnt nicht mit https://. Erlaubt sind nur verschlüsselte Adressen im Internet – für ein Modell auf diesem PC „Lokal (Ollama)“ wählen.",
     "urlPrivate": "Die Adresse zeigt auf diesen PC oder ins eigene Netz. Erlaubt sind nur Adressen im Internet – für ein Modell auf diesem PC „Lokal (Ollama)“ wählen.",
     "urlDnsFailed": "Der Servername wurde nicht gefunden. Bitte die Adresse prüfen und die Internetverbindung.",
-    "urlInvalid": "Das ist keine gültige Adresse. Beispiel: https://api.example.com/v1"
+    "urlInvalid": "Das ist keine gültige Adresse. Beispiel: https://api.example.com/v1",
+    "pullFailed": "Download fehlgeschlagen. Läuft Ollama?",
+    "recheckOllama": "Erneut prüfen"
   },
   "wizard": {
     "title": "Neuer Workflow",

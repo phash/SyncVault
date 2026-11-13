@@ -56,3 +56,14 @@ export function apiErrorKey(err: unknown, action: ApiErrorAction = 'run-control'
   if (err.status === 404) return 'jobs.errors.notFound';
   return 'jobs.errors.generic';
 }
+
+/**
+ * Review 2026-11-12 #54: the AI chat showed the service's raw body
+ * (`{"error":"Chat failed"}`, the 429 JSON). Never `err.message`.
+ */
+export type AiChatErrorKey = 'jobs.errors.unreachable' | 'jobs.errors.rateLimited' | 'ai.chatError';
+
+export function aiChatErrorKey(err: unknown): AiChatErrorKey {
+  if (!(err instanceof ServiceApiError)) return 'jobs.errors.unreachable';
+  return err.status === 429 ? 'jobs.errors.rateLimited' : 'ai.chatError';
+}

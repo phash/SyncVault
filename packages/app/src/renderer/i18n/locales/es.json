@@ -1260,7 +1260,7 @@
     "anthropicKeyValid": "La clave API es válida",
     "anthropicKeyInvalid": "La clave API no es válida",
     "setupTitle": "Configurar Asistente de IA",
-    "notConfiguredHint": "Configure el asistente de IA en los ajustes o descargue un modelo local directamente.",
+    "notConfiguredHint": "Configure el asistente de IA en los ajustes o descargue aquí mismo un modelo local.",
     "setupOllama": "Descargar modelo local (Ollama)",
     "setupOr": "— o —",
     "goToSettingsHint": "Abra Configuración → IA para configurar Anthropic API u otros modelos.",
@@ -1302,7 +1302,9 @@
     "urlInsecure": "La dirección no empieza por https://. Solo se permiten direcciones cifradas en Internet; para un modelo en este PC, elija «Local (Ollama)».",
     "urlPrivate": "La dirección apunta a este PC o a la red local. Solo se permiten direcciones en Internet; para un modelo en este PC, elija «Local (Ollama)».",
     "urlDnsFailed": "No se encontró el nombre del servidor. Compruebe la dirección y la conexión a Internet.",
-    "urlInvalid": "No es una dirección válida. Ejemplo: https://api.example.com/v1"
+    "urlInvalid": "No es una dirección válida. Ejemplo: https://api.example.com/v1",
+    "pullFailed": "La descarga ha fallado. ¿Está Ollama en ejecución?",
+    "recheckOllama": "Comprobar de nuevo"
   },
   "wizard": {
     "title": "Nuevo flujo de trabajo",

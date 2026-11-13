@@ -3,7 +3,9 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { ServiceApiError } from '../../hooks/useServiceApi.js';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../../i18n/index.js';
@@ -39,7 +41,8 @@ const stableMockApi = {
   testProvider: mockTestProvider,
 };
 
-vi.mock('../../hooks/useServiceApi.js', () => ({
+vi.mock('../../hooks/useServiceApi.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../hooks/useServiceApi.js')>()),
   useServiceApi: () => stableMockApi,
 }));
 
@@ -134,7 +137,7 @@ describe('AiJobChatPanel', () => {
   });
 
   it('calls startOllamaPull when download button is clicked', async () => {
-    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false, running: true }));
     mockStartOllamaPull.mockResolvedValue({ pullId: 'pull-123' });
     mockGetPullStatus.mockResolvedValue({
       model: 'phi3:mini',
@@ -144,7 +147,7 @@ describe('AiJobChatPanel', () => {
     });
     // After pull, re-check shows configured + running
     mockFetchOllamaStatus
-      .mockResolvedValueOnce(ollamaStatus({ configured: false }))
+      .mockResolvedValueOnce(ollamaStatus({ configured: false, running: true }))
       .mockResolvedValue(ollamaStatus({ running: true }));
 
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
@@ -295,7 +298,7 @@ describe('AiJobChatPanel', () => {
   it('polls the pull status no faster than every 2 s and reports a failed poll', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
+      mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false, running: true }));
       mockStartOllamaPull.mockResolvedValue({ pullId: 'p1' });
       mockGetPullStatus
         .mockResolvedValueOnce({ model: 'm', status: 'dl', percent: 1, done: false })
@@ -317,7 +320,7 @@ describe('AiJobChatPanel', () => {
   it('stops polling when the panel unmounts', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
+      mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false, running: true }));
       mockStartOllamaPull.mockResolvedValue({ pullId: 'p1' });
       mockGetPullStatus.mockResolvedValue({ model: 'm', status: 'dl', percent: 1, done: false });
       const { unmount } = render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
@@ -365,5 +368,121 @@ describe('AiJobChatPanel — reduced motion (#179)', () => {
     fireEvent.click(screen.getByTestId('ai-chat-send'));
     await screen.findByText('Got it!');
     expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({ behavior });
+  });
+});
+
+// Review 2026-11-12 #54: raw JSON / English server text and no next step.
+describe('AiJobChatPanel — plain messages (#54)', () => {
+  const onClose = vi.fn();
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  async function sendOne(error: unknown): Promise<HTMLElement> {
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
+    mockProviderChat.mockRejectedValue(error);
+    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+    fireEvent.change(await screen.findByTestId('ai-chat-input'), { target: { value: 'Hallo' } });
+    fireEvent.click(screen.getByTestId('ai-chat-send'));
+    return screen.findByTestId('ai-message-assistant');
+  }
+
+  it('says "too many requests" instead of the 429 body', async () => {
+    const bubble = await sendOne(
+      new ServiceApiError(
+        '{"statusCode":429,"error":"Too Many Requests","message":"Rate limit exceeded. Retry after 5s."}',
+        429,
+      ),
+    );
+    expect(bubble).toHaveTextContent(/Zu viele Anfragen/);
+    expect(bubble.textContent).not.toContain('{');
+    expect(bubble).not.toHaveTextContent('Too Many Requests');
+  });
+
+  it('says the AI answer failed instead of {"error":"Chat failed"}', async () => {
+    const bubble = await sendOne(new ServiceApiError('{"error":"Chat failed"}', 500));
+    expect(bubble).toHaveTextContent(/Fehler bei der KI-Antwort/);
+    expect(bubble.textContent).not.toContain('{');
+  });
+
+  it('says the service is unreachable when the request never arrived', async () => {
+    const bubble = await sendOne(new TypeError('Failed to fetch'));
+    expect(bubble).toHaveTextContent(/nicht erreichbar/);
+  });
+
+  it('when Ollama does not run, says so, links the install and offers a re-check, not a download', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false, running: false }));
+    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+    expect(await screen.findByText(/Ollama läuft nicht/)).toBeInTheDocument();
+    expect(screen.getByText(/ollama\.com/)).toBeInTheDocument();
+    expect(screen.queryByTestId('ai-setup-pull-btn')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Erneut prüfen/ }));
+    await waitFor(() => expect(mockFetchOllamaStatus).toHaveBeenCalledTimes(2));
+  });
+
+  it('names a failed download plainly, never the raw "Pull failed"', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false, running: true }));
+    mockStartOllamaPull.mockResolvedValue({ pullId: 'p1' });
+    mockGetPullStatus.mockResolvedValue({
+      model: 'm',
+      status: '',
+      percent: 0,
+      done: true,
+      error: 'Pull failed',
+    });
+    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('ai-setup-pull-btn'));
+    const error = await screen.findByTestId('ai-setup-pull-error');
+    expect(error).toHaveTextContent(/Download fehlgeschlagen/);
+    expect(error).not.toHaveTextContent('Pull failed');
+  });
+
+  it('speaks "Sie" in the setup hint', () => {
+    expect(i18n.t('ai.notConfiguredHint', { lng: 'de' })).not.toMatch(/\b(Konfiguriere|lade)\b/);
+  });
+});
+
+// Review 2026-11-12 #172: aria-modal without a focus trap or focus return.
+describe('AiJobChatPanel — dialog focus (#172)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
+  });
+
+  function Host(): React.JSX.Element {
+    const [open, setOpen] = useState(false);
+    return (
+      <I18nextProvider i18n={i18n}>
+        <button type="button" onClick={() => setOpen(true)}>
+          opener
+        </button>
+        {open && <AiJobChatPanel onClose={() => setOpen(false)} />}
+      </I18nextProvider>
+    );
+  }
+
+  it('moves focus into the panel, keeps Tab inside, and returns it to the opener', async () => {
+    render(<Host />);
+    const opener = screen.getByRole('button', { name: 'opener' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+
+    const input = await screen.findByTestId('ai-chat-input');
+    fireEvent.change(input, { target: { value: 'x' } });
+    const send = screen.getByTestId('ai-chat-send');
+    const close = screen.getByTestId('ai-chat-close');
+    send.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(send);
+
+    act(() => {
+      fireEvent.keyDown(document, { key: 'Escape' });
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(opener);
   });
 });
