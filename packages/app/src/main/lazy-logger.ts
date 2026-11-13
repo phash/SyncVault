@@ -29,3 +29,27 @@ export function lineLogger(write: (message: string, detail: string) => void): St
       write(`${level} ${msg}`, meta === undefined ? '' : JSON.stringify(meta));
   return { info: () => undefined, warn: line('WARN'), error: line('ERROR') };
 }
+
+/**
+ * Review 2026-11-12 #76: the config restore's logger. Warnings and errors go
+ * synchronously to service-error.log (`write`) — independent of the server
+ * the restore tears down — and every line also to the file logger while one
+ * exists. A sink that throws (a closed winston stream) never stops the other.
+ */
+export function restoreLogger(
+  getFileLogger: () => StructuredLogger | null,
+  write: (message: string, detail: string) => void,
+): StructuredLogger {
+  const line = lineLogger(write);
+  const both =
+    (level: 'info' | 'warn' | 'error') =>
+    (msg: string, meta?: Record<string, unknown>): void => {
+      try {
+        getFileLogger()?.[level](msg, meta);
+      } catch {
+        // The file logger may be closed with the server; the line below lands.
+      }
+      line[level](msg, meta);
+    };
+  return { info: both('info'), warn: both('warn'), error: both('error') };
+}

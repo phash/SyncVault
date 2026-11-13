@@ -7,15 +7,14 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
   ConfigBackupService,
-  createConsoleLogger,
   findSevenZip,
   resolveAllowedRootsForSync,
   resolveSafePath,
 } from '@syncvault/core';
-import type { BackupResult } from '@syncvault/core';
+import type { BackupResult, StructuredLogger } from '@syncvault/core';
 import { RATE_LIMIT_BACKUP_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 import { createScrubbedBackup } from '../scrubbed-backup.js';
-import { logRouteError } from '../logger.js';
+import { getFileLogger, logRouteError } from '../logger.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -31,7 +30,13 @@ const CreateBackupBody = z.object({
 // ---------------------------------------------------------------------------
 
 export default function backupRoutes(app: FastifyInstance): void {
-  const logger = createConsoleLogger('backup-routes');
+  // Review 2026-11-12 #76: the service's file log (app-*.log), not a console
+  // that goes nowhere in the packaged app. Paths and reasons only.
+  const logger: StructuredLogger = {
+    info: (msg, meta) => getFileLogger().info(msg, meta),
+    warn: (msg, meta) => getFileLogger().warn(msg, meta),
+    error: (msg, meta) => getFileLogger().error(msg, meta),
+  };
 
   // ── POST /backup ──────────────────────────────────────────────────────────
   // Creates a consistent hot snapshot of the operational SQLite DB (jobs,

@@ -2,10 +2,10 @@
 // SyncVault — a logger that follows the current target (review 2026-11-12 #19)
 // ---------------------------------------------------------------------------
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { lazyLogger, lineLogger } from './lazy-logger.js';
+import { lazyLogger, lineLogger, restoreLogger } from './lazy-logger.js';
 
 const fake = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
 
@@ -54,5 +54,50 @@ describe('the auto-updater wiring in electron-main', () => {
     const call = /setupAutoUpdater\(([\s\S]*?)\);\n/.exec(main)?.[1] ?? '';
     expect(call).toMatch(/updaterLogger/);
     expect(call).not.toMatch(/getFileLogger\(\)/);
+  });
+});
+
+// Review 2026-11-12 #76: the config restore logged to console only — in the
+// packaged app nothing kept the path of a moved-aside database.
+describe('restoreLogger', () => {
+  it('writes errors to service-error.log also without a file logger', () => {
+    const write = vi.fn();
+    const logger = restoreLogger(() => null, write);
+    logger.error('Restore rollback failed', {
+      movedAsidePath: 'C:\\x\\syncvault.db.pre-restore-1',
+    });
+    expect(write).toHaveBeenCalledWith(
+      'ERROR Restore rollback failed',
+      expect.stringContaining('pre-restore-1'),
+    );
+  });
+
+  it('writes to the file logger as well, and survives one that throws', () => {
+    const write = vi.fn();
+    const file = fake();
+    file.error.mockImplementation(() => {
+      throw new Error('write after end');
+    });
+    const logger = restoreLogger(() => file, write);
+    expect(() => logger.error('x', { movedAsidePath: 'p' })).not.toThrow();
+    logger.info('Config restored', { preRestoreBackup: 'b' });
+    expect(file.error).toHaveBeenCalled();
+    expect(file.info).toHaveBeenCalledWith('Config restored', { preRestoreBackup: 'b' });
+    expect(write).toHaveBeenCalledWith('ERROR x', expect.stringContaining('"movedAsidePath"'));
+  });
+});
+
+describe('no console logger in production paths (#76)', () => {
+  const ROOTS = [__dirname, path.resolve(__dirname, '..', '..', '..', 'service', 'src', 'routes')];
+  it('main process and service routes never log through createConsoleLogger', () => {
+    const offenders: string[] = [];
+    for (const dir of ROOTS) {
+      for (const f of readdirSync(dir)) {
+        if (!f.endsWith('.ts') || f.endsWith('.spec.ts')) continue;
+        const src = readFileSync(path.join(dir, f), 'utf8');
+        if (/\b(const|let)\s+\w+\s*=\s*createConsoleLogger\(/.test(src)) offenders.push(f);
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });

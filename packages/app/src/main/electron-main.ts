@@ -73,7 +73,7 @@ import {
 } from './shutdown-drain.js';
 import { runConfigRestore } from './restore-config.js';
 import type { ConfigRestoreOutcome } from './restore-config.js';
-import { lazyLogger, lineLogger } from './lazy-logger.js';
+import { lazyLogger, lineLogger, restoreLogger } from './lazy-logger.js';
 import type { StructuredLogger } from '@syncvault/core';
 import { confirmWhileJobsRunning } from './confirm-running.js';
 import { migrateLegacyLoginItem, readStartupPrefs, shouldStartHidden } from './startup-mode.js';
@@ -579,7 +579,7 @@ function startEmbeddedServiceAsync(): Promise<StartResult> {
  * after a start that failed on a damaged database (#99).
  */
 async function restoreConfigFrom(source: string): Promise<ConfigRestoreOutcome> {
-  const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
+  const { ConfigBackupService } = await import('@syncvault/core');
   const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
   // APP-22: never swap the DB under a running sync. Wait (bounded) for
   // the engine to go idle; still busy → refuse with a stable code and
@@ -614,7 +614,12 @@ async function restoreConfigFrom(source: string): Promise<ConfigRestoreOutcome> 
   // again once the restore settled, with the new server's token.
   serviceManager.disconnect();
   await releaseServer();
-  const logger = createConsoleLogger('restore');
+  // Review 2026-11-12 #76: on disk, not on a console nobody sees — the path
+  // of a moved-aside database must survive a failed rollback.
+  const logger = restoreLogger(
+    () => fileLogger,
+    (message, detail) => logServiceError(message, detail),
+  );
   // Review 2026-11-12 #73: the service is brought back up in every case —
   // on a failed restore with the rolled-back data — and a start that
   // fails on the restored database puts the previous one back.
