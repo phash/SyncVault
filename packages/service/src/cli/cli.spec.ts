@@ -1297,6 +1297,123 @@ describe('CLI', () => {
         });
       });
 
+      // Review 2026-11-12 #91: `service start` printed "Service started." as
+      // soon as net start exited 0 — over a crash-looping service — and never
+      // created the winsw log folder winsw refuses to start without.
+      describe('service start / stop (#91)', () => {
+        function netStartCalls(): number {
+          return execCalls().filter((c) => /net\.exe$/i.test(c.file) && c.args[0] === 'start')
+            .length;
+        }
+
+        it('creates the winsw log folder before net start, and confirms the service', async () => {
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          let logsAtStart: boolean | null = null;
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Stopped', {
+              onNet: (args) => {
+                if (args[0] === 'start') logsAtStart = existsSync(join(dataDir, 'logs', 'winsw'));
+              },
+            }),
+          );
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'start']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(logsAtStart).toBe(true);
+          expect(consoleLogs.join('\n')).toMatch(/Service is running/);
+          // SEC-21: `net` from System32, not whatever `net.exe` the CWD holds.
+          const net = execCalls().find((c) => /net\.exe$/i.test(c.file));
+          expect(net?.file).toMatch(/System32\\net\.exe$/i);
+        });
+
+        it('does not report success when the started service does not answer as itself', async () => {
+          mkdirSync(join(tmp, 'data'), { recursive: true });
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped'));
+          mockFetch.mockImplementation((input: string) =>
+            String(input).endsWith('/health')
+              ? Promise.resolve(jsonResponse(200, { status: 'ok', mode: 'app', uptime: 0 }))
+              : Promise.reject(new TypeError('fetch failed')),
+          );
+
+          await expect(runCommand(['service', 'start'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(consoleLogs.join('\n')).not.toMatch(/Service (is running|started)/);
+          expect(consoleErrors.join('\n')).toMatch(/logs/);
+        });
+
+        it('names the log folder, not only "Run as Administrator", when net start fails', async () => {
+          mkdirSync(join(tmp, 'data'), { recursive: true });
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Stopped', {
+              onNet: (args) => {
+                if (args[0] === 'start') throw Object.assign(new Error('1069'), { status: 2 });
+              },
+            }),
+          );
+
+          await expect(runCommand(['service', 'start'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(consoleErrors.join('\n')).toContain(join(tmp, 'data', 'logs', 'winsw'));
+        });
+
+        it('says an already running service is running, without starting it again', async () => {
+          mkdirSync(join(tmp, 'data'), { recursive: true });
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Running'));
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'start']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(netStartCalls()).toBe(0);
+          expect(consoleLogs.join('\n')).toMatch(/already running/);
+        });
+
+        it('stop: a service that was not running is "not running", exit 0', async () => {
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Stopped', {
+              onNet: (args) => {
+                if (args[0] === 'stop')
+                  throw Object.assign(new Error('not started'), { status: 2 });
+              },
+            }),
+          );
+
+          await runCommand(['service', 'stop']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(consoleLogs.join('\n')).toMatch(/not running/);
+        });
+
+        it('stop: reports success once Windows says Stopped', async () => {
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Running'));
+
+          await runCommand(['service', 'stop']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(consoleLogs.join('\n')).toMatch(/Service stopped/);
+        });
+
+        it('stop: exits 1 while the service still runs', async () => {
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools(() => 'Running', {
+              onNet: () => {
+                throw Object.assign(new Error('could not stop'), { status: 2 });
+              },
+            }),
+          );
+
+          await expect(runCommand(['service', 'stop'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(consoleErrors.join('\n')).toMatch(/still running/);
+        });
+      });
+
       // Review 2026-11-12 #189: the remedy for a user-owned data dir is pasted
       // into an elevated prompt — its recursive walk must not follow links.
       it('reconfigure prints an ownership remedy that does not follow junctions', async () => {
@@ -1907,52 +2024,6 @@ describe('CLI', () => {
   });
 
   // ── service start / stop ───────────────────────────────────────
-
-  describe('service start', () => {
-    it('should print success when net start succeeds', async () => {
-      mockExecFileSync.mockReturnValueOnce(undefined);
-
-      await runCommand(['service', 'start']);
-
-      const output = consoleLogs.join('\n');
-      expect(output).toContain('started');
-      // SEC-21: `net` from System32, not whatever `net.exe` the CWD holds.
-      expect(String(mockExecFileSync.mock.calls.at(-1)?.[0])).toMatch(/System32\\net\.exe$/i);
-    });
-
-    it('should exit with code 1 when net start fails', async () => {
-      mockExecFileSync.mockImplementationOnce(() => {
-        throw new Error('Access denied');
-      });
-
-      await expect(runCommand(['service', 'start'])).rejects.toThrow('process.exit');
-
-      const output = consoleErrors.join('\n');
-      expect(output).toContain('Failed to start');
-    });
-  });
-
-  describe('service stop', () => {
-    it('should print success when net stop succeeds', async () => {
-      mockExecFileSync.mockReturnValueOnce(undefined);
-
-      await runCommand(['service', 'stop']);
-
-      const output = consoleLogs.join('\n');
-      expect(output).toContain('stopped');
-    });
-
-    it('should exit with code 1 when net stop fails', async () => {
-      mockExecFileSync.mockImplementationOnce(() => {
-        throw new Error('Service not found');
-      });
-
-      await expect(runCommand(['service', 'stop'])).rejects.toThrow('process.exit');
-
-      const output = consoleErrors.join('\n');
-      expect(output).toContain('Failed to stop');
-    });
-  });
 
   describe('service status (not responding)', () => {
     it('should print not responding when health returns no data', async () => {

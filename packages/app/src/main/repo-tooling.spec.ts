@@ -1551,6 +1551,42 @@ describe('build/installer.nsh service-mode update', () => {
     expect(macroBody('svRestoreDaemonAndService')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
   });
 
+  // Review 2026-11-12 #91: `net start` exits 0 as soon as the winsw WRAPPER
+  // runs, so a new service-main that crashed on start went unnoticed after an
+  // update. The restart goes through the CLI's `service start`, which creates
+  // the log folder and waits for the service itself to answer.
+  describe('service restart after an update is confirmed (#91)', () => {
+    const restore = (): string => macroBody('svRestoreDaemonAndService');
+
+    it('starts the service through the installed CLI, judged by its exit code', () => {
+      expect(restore()).toMatch(
+        /nsExec::Exec `"\$INSTDIR\\SyncVault\.exe" "\$INSTDIR\\resources\\app\.asar\\node_modules\\@syncvault\\service\\dist\\cli\\cli\.js" service start`/,
+      );
+      expect(restore()).not.toMatch(/ExecToStack/);
+    });
+
+    it('runs the CLI in Node mode without the caller environment hooks, then clears the flag', () => {
+      const body = restore();
+      const cli = body.indexOf('service start`');
+      const setNode = body.indexOf('SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")');
+      const clearOptions = body.indexOf('SetEnvironmentVariable(t "NODE_OPTIONS", p 0)');
+      const unsetNode = body.indexOf('SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)');
+      expect(setNode).toBeGreaterThan(-1);
+      expect(setNode).toBeLessThan(cli);
+      expect(clearOptions).toBeGreaterThan(-1);
+      expect(clearOptions).toBeLessThan(cli);
+      // The finish page may launch the GUI: it must not inherit Node mode.
+      expect(unsetNode).toBeGreaterThan(cli);
+    });
+
+    it('still tries net start when the CLI is missing or fails, and says so', () => {
+      const body = restore();
+      expect(body).toMatch(/net\.exe" start/);
+      expect(body.indexOf('net.exe" start')).toBeGreaterThan(body.indexOf('service start`'));
+      expect(body).toMatch(/MessageBox[^\n]*logs\\winsw[^\n]*\/SD IDOK/);
+    });
+  });
+
   // A real user hit "SyncVault kann nicht geschlossen werden" on a 0.10.0 →
   // 0.10.1 update, and nobody could tell WHICH process blocked it. The dialog
   // now names them (at most five), found with the very rule FIND_PROCESS uses.

@@ -2186,6 +2186,119 @@ async function startAndConfirm(scmName: string): Promise<void> {
 }
 
 /**
+ * The data dir of the INSTALLED service (its winsw XML), else what this
+ * prompt's environment names.
+ */
+function installedServiceDataDir(): string {
+  const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
+  const fromXml =
+    daemonRoot === null ? null : dataDirOfInstalledService(path.join(daemonRoot, 'daemon'));
+  return fromXml ?? serviceDataDir(process.env);
+}
+
+/**
+ * `syncvault service start`. Review 2026-11-12 #91: winsw refuses to start
+ * without its `<logpath>` folder (created here, as install does), and `net
+ * start` exiting 0 only means the WRAPPER runs — success needs the service
+ * itself answering, still, after the stability window (F1).
+ */
+async function startWindowsService(): Promise<void> {
+  if (process.platform !== 'win32') {
+    console.error(chalk.red('Only the Windows Service can be started with this command.'));
+    process.exit(EXIT_ERROR);
+  }
+  const scmName = WINDOWS_SERVICE_KEY;
+  const dataDir = installedServiceDataDir();
+  const logDir = winswLogDir(dataDir);
+  if ((await readScmState(scmName)) === 'running') {
+    console.log(chalk.green('Service is already running.'));
+    return;
+  }
+  console.log(chalk.yellow('Starting Windows service...'));
+  try {
+    ensureWinswLogDirAt(dataDir);
+  } catch (err) {
+    console.error(
+      chalk.red(
+        `Cannot create the service log folder: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  const startedAt = Date.now();
+  try {
+    execFileSync(system32Binary('net.exe'), ['start', scmName], {
+      stdio: 'inherit',
+      windowsHide: true,
+    });
+  } catch (err) {
+    const status =
+      err !== null && typeof err === 'object' && 'status' in err ? String(err.status) : '?';
+    console.error(chalk.red(`Failed to start the service ("net start" exit code ${status}).`));
+    console.error(
+      chalk.gray(
+        `  Check the service log in ${logDir} and the Windows event log. If this prompt is not ` +
+          'elevated, run it as Administrator.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  const verdict = await confirmRunningService(scmName, startedAt);
+  if (!verdict.ok) {
+    console.error(chalk.red(`The service did not start: ${verdict.reason}.`));
+    console.error(
+      chalk.gray(
+        `  Check the service log in ${logDir} and that no other program (the SyncVault ` +
+          'desktop app) uses port 7432.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green('Service is running.'));
+  if (verdict.scm === 'unknown') {
+    console.log(
+      chalk.yellow(
+        `  Could not read the state of "${scmName}" from Windows — it answers on its port; ` +
+          'check Services (services.msc) if in doubt.',
+      ),
+    );
+  }
+}
+
+/**
+ * `syncvault service stop`. `net stop` exits 2 both for "not started" and
+ * for "could not be stopped" — the SCM state decides (#91).
+ */
+async function stopWindowsService(): Promise<void> {
+  if (process.platform !== 'win32') {
+    console.error(chalk.red('Only the Windows Service can be stopped with this command.'));
+    process.exit(EXIT_ERROR);
+  }
+  const scmName = WINDOWS_SERVICE_KEY;
+  const before = readScmRawState(scmName);
+  if (before === '') {
+    console.error(chalk.red(`Windows does not know a "${scmName}" service.`));
+    process.exit(EXIT_ERROR);
+  }
+  if (before === 'Stopped') {
+    console.log(chalk.green('Service is not running.'));
+    return;
+  }
+  console.log(chalk.yellow('Stopping Windows service...'));
+  if (await stopServiceAndWait(scmName)) {
+    console.log(chalk.green('Service stopped.'));
+    return;
+  }
+  console.error(
+    chalk.red(
+      'Failed to stop the service: it is still running. A running backup may be finishing — ' +
+        'try again in a minute. If this prompt is not elevated, run it as Administrator.',
+    ),
+  );
+  process.exit(EXIT_ERROR);
+}
+
+/**
  * `syncvault service grant <folder...>` — let the service account read and
  * write folders a user wants to back up (elevated; the desktop app runs it
  * through UAC when a folder check says the service cannot reach it).
@@ -2404,27 +2517,11 @@ async function manageService(
       break;
     }
     case 'start': {
-      console.log(chalk.yellow('Starting Windows service...'));
-      try {
-        const { execFileSync } = await import('node:child_process');
-        execFileSync(system32Binary('net.exe'), ['start', 'SyncVault'], { stdio: 'inherit' });
-        console.log(chalk.green('Service started.'));
-      } catch {
-        console.error(chalk.red('Failed to start service. Run as Administrator.'));
-        process.exit(EXIT_ERROR);
-      }
+      await startWindowsService();
       break;
     }
     case 'stop': {
-      console.log(chalk.yellow('Stopping Windows service...'));
-      try {
-        const { execFileSync } = await import('node:child_process');
-        execFileSync(system32Binary('net.exe'), ['stop', 'SyncVault'], { stdio: 'inherit' });
-        console.log(chalk.green('Service stopped.'));
-      } catch {
-        console.error(chalk.red('Failed to stop service. Run as Administrator.'));
-        process.exit(EXIT_ERROR);
-      }
+      await stopWindowsService();
       break;
     }
     default:

@@ -109,10 +109,27 @@ Var pid
   ${EndIf}
   ${If} $SvServiceWasRunning == "1"
     DetailPrint "Starting the SyncVault service"
-    nsExec::Exec `"$SYSDIR\net.exe" start ${SYNCVAULT_SERVICE_KEY}`
-    Pop $0
+    ; Review 2026-11-12 #91: `net start` exits 0 as soon as the winsw WRAPPER
+    ; runs — a service that crashes on start went unnoticed. The installed
+    ; CLI's `service start` creates the winsw log folder, starts the service
+    ; and waits until it answers as itself (judged by exit code only). Node
+    ; mode is set for this one call and NODE_OPTIONS dropped: this process is
+    ; elevated and its environment comes from the user (#149).
+    StrCpy $0 "1"
+    ${If} ${FileExists} "$INSTDIR\SyncVault.exe"
+    ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+      System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
+      nsExec::Exec `"$INSTDIR\SyncVault.exe" "$INSTDIR\resources\app.asar\node_modules\@syncvault\service\dist\cli\cli.js" service start`
+      Pop $0
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
+    ${EndIf}
     ${If} $0 != 0
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Der SyncVault-Dienst konnte nicht wieder gestartet werden (Code $0). Geplante Sicherungen laufen erst wieder, wenn er läuft: als Administrator 'syncvault service start' ausführen.$\r$\n$\r$\nThe SyncVault service could not be started again (code $0). Scheduled backups will not run until it is: run 'syncvault service start' as administrator." /SD IDOK
+      ; The CLI is missing or failed: at least try the plain start (exit 2 when
+      ; it already runs, harmless), and say that it may not be running.
+      nsExec::Exec `"$SYSDIR\net.exe" start ${SYNCVAULT_SERVICE_KEY}`
+      Pop $1
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Der SyncVault-Dienst ist nach dem Update nicht sicher gestartet (Code $0). Geplante Sicherungen laufen erst wieder, wenn er läuft. Das Protokoll liegt in %ProgramData%\SyncVault\logs\winsw. Danach als Administrator 'syncvault service start' ausführen.$\r$\n$\r$\nThe SyncVault service did not start reliably after the update (code $0). Scheduled backups will not run until it does. Its log is in %ProgramData%\SyncVault\logs\winsw. Then run 'syncvault service start' as administrator." /SD IDOK
     ${EndIf}
     StrCpy $SvServiceWasRunning "0"
   ${EndIf}
