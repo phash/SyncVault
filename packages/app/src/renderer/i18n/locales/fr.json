@@ -842,6 +842,8 @@
     "manualDownload": "Télécharger manuellement depuis le site web",
     "trustCertificate": "Installer le certificat (guide)",
     "manualDownloadHint": "Un problème avec la mise à jour automatique ?",
+    "autoCheck": "Rechercher automatiquement les mises à jour",
+    "autoCheckHint": "SyncVault recherche une nouvelle version environ toutes les 6 heures. Sans accès à Internet, vous pouvez désactiver cette option et vérifier ici manuellement.",
     "availableBadge": "Mise à jour {{version}} disponible",
     "backupFailedNotice": "La sauvegarde de la configuration avant la mise à jour a échoué : {{message}}. La mise à jour continue quand même — créez une sauvegarde manuellement dans Paramètres › Sauvegarde."
   },

@@ -143,6 +143,10 @@ contextBridge.exposeInMainWorld('syncvault', {
     getStatus: () => ipcRenderer.invoke('update:getStatus'),
     checkForUpdates: (): Promise<void> => ipcRenderer.invoke('update:check'),
     downloadUpdate: (): Promise<void> => ipcRenderer.invoke('update:download'),
+    /** Review 2026-11-12 #153: whether the app looks for updates by itself. */
+    getAutoCheck: (): Promise<boolean> => ipcRenderer.invoke('update:getAutoCheck'),
+    setAutoCheck: (enabled: boolean): Promise<void> =>
+      ipcRenderer.invoke('update:setAutoCheck', enabled),
     /**
      * APP-30: resolves `{ installed: false }` when the user declined the
      * "syncs are running" confirmation shown by the main process.

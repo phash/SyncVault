@@ -31,10 +31,39 @@ export { isUpdateInstallInProgress };
 
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours between successful checks
 const STARTUP_CHECK_DELAY_MS = 30_000; // 30 s after app ready
-const RETRY_DELAY_MS = 5 * 60 * 1000; // after a failed check
+/**
+ * Review 2026-11-12 #153: after consecutive failed background checks — an
+ * offline domain controller or a blocking proxy retried every 5 min forever.
+ * After the third retry the normal 6 h interval applies.
+ */
+const RETRY_DELAYS_MS = [5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000];
 const MAX_SLEEP_MS = 30 * 60 * 1000; // re-evaluate at least this often
 /** A check that has not answered by then is reported as a network failure. */
 export const CHECK_TIMEOUT_MS = 30_000;
+
+function getAutoCheckFile(): string {
+  return path.join(app.getPath('userData'), 'update-prefs.json');
+}
+
+/**
+ * Review 2026-11-12 #153: whether the app looks for updates by itself
+ * (default on). A per-user app preference next to the check stamp — the
+ * service's settings are shared by every paired user. The manual check on
+ * the Update page works either way.
+ */
+export function getAutoUpdateCheck(): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(getAutoCheckFile(), 'utf-8')) as { autoCheck?: unknown };
+    return parsed.autoCheck !== false;
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoUpdateCheck(enabled: boolean): void {
+  writeFileSync(getAutoCheckFile(), JSON.stringify({ autoCheck: enabled }));
+  if (enabled && _scheduleLogger !== null) startCheckSchedule(_scheduleLogger);
+}
 
 function getLastCheckFile(): string {
   return path.join(app.getPath('userData'), 'last-update-check.json');
@@ -148,12 +177,36 @@ export function categorizeUpdateError(error: unknown): UpdateErrorCategory {
 let _status: UpdateStatus = { kind: 'idle' };
 let _window: BrowserWindow | null = null;
 let _scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+let _scheduleLogger: StructuredLogger | null = null;
+/** #153: background checks that failed in a row; reset on success and on a manual check. */
+let consecutiveFailures = 0;
+/** #153: no background check before this time (the back-off). */
+let nextRetryAt = 0;
+/**
+ * #153: set while a SCHEDULED check runs, with the status before it. A
+ * failure then keeps an 'available' / 'not-available' status instead of
+ * replacing it with an error card the user did not ask for.
+ */
+let backgroundCheck: { before: UpdateStatus } | null = null;
+
+/** #153: the status a failed background check falls back to, or null. */
+function statusToKeep(): UpdateStatus | null {
+  const before = backgroundCheck?.before;
+  return before !== undefined && (before.kind === 'available' || before.kind === 'not-available')
+    ? before
+    : null;
+}
 
 export function getUpdateStatus(): UpdateStatus {
   return _status;
 }
 
 function reportError(message: string, category: UpdateErrorCategory): void {
+  const keep = statusToKeep();
+  if (keep !== null) {
+    _status = keep;
+    return;
+  }
   _status = { kind: 'error', message, category };
   if (_window && !_window.isDestroyed()) {
     _window.webContents.send('update:error', { message, category });
@@ -193,6 +246,10 @@ async function runCheck(): Promise<void> {
 }
 
 export async function triggerUpdateCheck(): Promise<void> {
+  // #153: the user asked — a failure is reported, and the back-off restarts.
+  backgroundCheck = null;
+  consecutiveFailures = 0;
+  nextRetryAt = 0;
   _status = { kind: 'checking' };
   await runCheck();
 }
@@ -521,10 +578,18 @@ export function setupAutoUpdater(
   autoUpdater.on('error', (error: Error) => {
     const category = categorizeUpdateError(error);
     const message = error.message;
+    // #153: a scheduled check that cannot reach the server is logged once
+    // per run of failures by the schedule — not twice per attempt here.
+    const quietNetworkFailure = backgroundCheck !== null && category === 'network';
     // Persist the real failure — the UI may only show a friendly summary, so
     // without this the actual cause (e.g. signature rejection) was invisible in
     // app-*.log, which is what made this class of bug so hard to diagnose.
-    logger.error('Update failed', { category, message });
+    if (!quietNetworkFailure) logger.error('Update failed', { category, message });
+    const keep = statusToKeep();
+    if (keep !== null) {
+      _status = keep;
+      return;
+    }
     _status = { kind: 'error', message, category };
     if (!mainWindow.isDestroyed()) {
       mainWindow.webContents.send('update:error', { message, category });
@@ -548,9 +613,15 @@ function schedule(fn: () => void, delayMs: number): void {
  * schedule rather than adding a second one.
  */
 function startCheckSchedule(logger: StructuredLogger): void {
+  _scheduleLogger = logger;
   const tick = (): void => {
+    // #153: switched off — look again later; the manual check still works.
+    if (!getAutoUpdateCheck()) {
+      schedule(tick, MAX_SLEEP_MS);
+      return;
+    }
     const now = Date.now();
-    const due = getLastCheckTime() + CHECK_INTERVAL_MS;
+    const due = Math.max(getLastCheckTime() + CHECK_INTERVAL_MS, nextRetryAt);
     if (now < due) {
       schedule(tick, Math.min(due - now, MAX_SLEEP_MS));
       return;
@@ -560,15 +631,31 @@ function startCheckSchedule(logger: StructuredLogger): void {
       schedule(tick, MAX_SLEEP_MS);
       return;
     }
+    backgroundCheck = { before: _status };
     runCheck().then(
-      () => schedule(tick, MAX_SLEEP_MS),
+      () => {
+        backgroundCheck = null;
+        if (consecutiveFailures > 0) {
+          logger.info('Scheduled update check works again', { failedBefore: consecutiveFailures });
+        }
+        consecutiveFailures = 0;
+        nextRetryAt = 0;
+        schedule(tick, MAX_SLEEP_MS);
+      },
       (err: unknown) => {
+        backgroundCheck = null;
+        consecutiveFailures += 1;
+        const delay = RETRY_DELAYS_MS[consecutiveFailures - 1] ?? CHECK_INTERVAL_MS;
+        nextRetryAt = Date.now() + delay;
         // CODE-C2: routed through the injected logger so the failure lands in
-        // app-*.log. The user can still check manually on the Update page.
-        logger.warn('Scheduled update check failed — retrying in 5 min', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-        schedule(tick, RETRY_DELAY_MS);
+        // app-*.log. #153: once per run of failures, not on every retry. The
+        // user can still check manually on the Update page.
+        if (consecutiveFailures === 1) {
+          logger.warn('Scheduled update check failed — retrying with back-off', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        schedule(tick, Math.min(delay, MAX_SLEEP_MS));
       },
     );
   };

@@ -100,6 +100,8 @@ const CHANNELS = [
   'update:check',
   'update:download',
   'update:install',
+  'update:getAutoCheck',
+  'update:setAutoCheck',
   'dialog:openDirectory',
   'fs:existsForUser',
   'backup:restore',
@@ -400,6 +402,16 @@ export function registerIpcHandlers(
 
   ipcMainHandle('update:download', async () => {
     await (await updater()).triggerUpdateDownload();
+  });
+
+  // Review 2026-11-12 #153: automatic update checks can be switched off.
+  ipcMainHandle('update:getAutoCheck', async () => {
+    return (await updater()).getAutoUpdateCheck();
+  });
+
+  ipcMainHandle('update:setAutoCheck', async (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('autoCheck must be a boolean');
+    (await updater()).setAutoUpdateCheck(enabled);
   });
 
   ipcMainHandle('update:install', async () => {

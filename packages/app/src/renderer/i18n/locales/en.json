@@ -842,6 +842,8 @@
     "manualDownload": "Download manually from the website",
     "trustCertificate": "Set up the certificate (guide)",
     "manualDownloadHint": "Trouble with the automatic update?",
+    "autoCheck": "Check for updates automatically",
+    "autoCheckHint": "SyncVault looks for a new version about every 6 hours. Without internet access you can switch this off and check by hand here.",
     "availableBadge": "Update {{version}} available",
     "backupFailedNotice": "Backing up the configuration before the update failed: {{message}}. The update still proceeds — please create a backup manually under Settings › Backup."
   },

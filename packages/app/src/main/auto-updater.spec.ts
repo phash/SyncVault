@@ -749,6 +749,104 @@ describe('auto-updater', () => {
     });
   });
 
+  // Review 2026-11-12 #153: an offline machine retried every 5 min forever
+  // and wrote two log lines per attempt; a failed background check replaced
+  // the "Update verfügbar" card with an error.
+  describe('offline machines (#153)', () => {
+    const MIN = 60 * 1000;
+    function failOffline(): void {
+      mockAutoUpdater.checkForUpdates.mockImplementation(async () => {
+        mockAutoUpdater.emit('checking-for-update');
+        const err = Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+        mockAutoUpdater.emit('error', err);
+        throw err;
+      });
+    }
+
+    it('backs off 5, 15, 60 min, then waits 6 h', async () => {
+      vi.useFakeTimers();
+      failOffline();
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never, quietLogger());
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(15 * MIN);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(60 * MIN);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(5 * 60 * MIN);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(60 * MIN + 1000);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(5);
+    });
+
+    it('logs a run of network failures once, and the recovery once', async () => {
+      vi.useFakeTimers();
+      failOffline();
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never, logger);
+      await vi.advanceTimersByTimeAsync(30_001 + 80 * MIN);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(4);
+      expect(logger.warn.mock.calls.length + logger.error.mock.calls.length).toBe(1);
+      mockAutoUpdater.checkForUpdates.mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(6 * 60 * MIN + 1000);
+      expect(logger.info).toHaveBeenCalledTimes(1);
+    });
+
+    it('a failed background check keeps "Update verfügbar"', async () => {
+      vi.useFakeTimers();
+      mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+        mockAutoUpdater.emit('checking-for-update');
+        mockAutoUpdater.emit('update-available', { version: '2.0.0', releaseDate: '' });
+      });
+      const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never, quietLogger());
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(getUpdateStatus()).toMatchObject({ kind: 'available', version: '2.0.0' });
+      failOffline();
+      await vi.advanceTimersByTimeAsync(6 * 60 * MIN + 1000);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+      expect(getUpdateStatus()).toMatchObject({ kind: 'available', version: '2.0.0' });
+      expect(mockWindow.webContents.send).not.toHaveBeenCalledWith(
+        'update:error',
+        expect.anything(),
+      );
+    });
+
+    it('a failed manual check still reports its error', async () => {
+      failOffline();
+      const { setupAutoUpdater, triggerUpdateCheck, getUpdateStatus } =
+        await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never, quietLogger());
+      await expect(triggerUpdateCheck()).rejects.toThrow();
+      expect(getUpdateStatus()).toMatchObject({ kind: 'error', category: 'network' });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith(
+        'update:error',
+        expect.objectContaining({ category: 'network' }),
+      );
+    });
+
+    it('checks nothing in the background while automatic checks are off', async () => {
+      vi.useFakeTimers();
+      const updater = await import('./auto-updater.js');
+      updater.setAutoUpdateCheck(false);
+      expect(updater.getAutoUpdateCheck()).toBe(false);
+      updater.setupAutoUpdater(mockWindow as never, quietLogger());
+      await vi.advanceTimersByTimeAsync(7 * 60 * MIN);
+      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+      // The manual check stays available.
+      await updater.triggerUpdateCheck();
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+      // Switched on again: the schedule looks at once (after the start delay).
+      updater.setAutoUpdateCheck(true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(updater.getAutoUpdateCheck()).toBe(true);
+    });
+  });
+
   describe('check timeout', () => {
     it('a manual check that never answers ends after 30 s with a network error', async () => {
       vi.useFakeTimers();

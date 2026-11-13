@@ -80,6 +80,9 @@ export interface SyncVaultAPI {
     getStatus: () => Promise<UpdateStatusResult>;
     checkForUpdates: () => Promise<void>;
     downloadUpdate: () => Promise<void>;
+    /** Review 2026-11-12 #153: whether the app looks for updates by itself. */
+    getAutoCheck: () => Promise<boolean>;
+    setAutoCheck: (enabled: boolean) => Promise<void>;
     /** Resolves `{ installed: false }` when the user declined the confirmation (APP-30). */
     installAndRestart: () => Promise<{ installed: boolean }>;
     /** APP-21: returns an unsubscribe that removes only this listener. */

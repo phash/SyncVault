@@ -44,6 +44,8 @@ function makeSyncvaultMock(
       checkForUpdates: vi.fn().mockResolvedValue(undefined),
       downloadUpdate: vi.fn().mockResolvedValue(undefined),
       installAndRestart: vi.fn().mockResolvedValue({ installed: true }),
+      getAutoCheck: vi.fn().mockResolvedValue(true),
+      setAutoCheck: vi.fn().mockResolvedValue(undefined),
       onAvailable: subscribe('update:available'),
       onDownloaded: subscribe('update:downloaded'),
       ...((extraProps['update'] as Record<string, unknown> | undefined) ?? {}),
@@ -467,6 +469,18 @@ describe('UpdatePage', () => {
     expect(
       await screen.findByRole('button', { name: /Download-Seite öffnen/i }),
     ).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #153: an offline machine can switch the checks off.
+  it('switches automatic update checks off and on', async () => {
+    const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    const box = await screen.findByRole('checkbox', { name: /Automatisch nach Updates suchen/i });
+    await waitFor(() => expect(box).toBeChecked());
+    fireEvent.click(box);
+    expect(syncvaultMock.update.setAutoCheck).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(box).not.toBeChecked());
   });
 
   it('offers a manual download link to the website on the update page', async () => {

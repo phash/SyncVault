@@ -192,6 +192,28 @@ export function UpdatePage(): React.JSX.Element {
 
   const [status, setStatus] = useState<UpdateStatus>({ kind: 'idle' });
   const [currentVersion, setCurrentVersion] = useState<string>('');
+  /** #153: null until the main process answered (or without the bridge). */
+  const [autoCheck, setAutoCheck] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void window.syncvault?.update
+      ?.getAutoCheck?.()
+      .then((value) => {
+        if (alive) setAutoCheck(value);
+      })
+      .catch(() => undefined);
+    return (): void => {
+      alive = false;
+    };
+  }, []);
+
+  const handleAutoCheck = useCallback((enabled: boolean): void => {
+    setAutoCheck(enabled);
+    void window.syncvault?.update?.setAutoCheck?.(enabled).catch(() => {
+      setAutoCheck(!enabled);
+    });
+  }, []);
 
   // -- Initialise & event wiring ------------------------------------------
 
@@ -569,6 +591,25 @@ export function UpdatePage(): React.JSX.Element {
             );
           })()}
       </div>
+
+      {/* #153: an offline machine (air-gapped DC, blocking proxy) can stop
+          looking by itself; the manual check above stays. */}
+      {autoCheck !== null && (
+        <div className="sv-form-group">
+          <label className="sv-checkbox-label">
+            <input
+              type="checkbox"
+              checked={autoCheck}
+              aria-describedby="update-auto-check-hint"
+              onChange={(e) => handleAutoCheck(e.target.checked)}
+            />
+            <span>{t('update.autoCheck')}</span>
+          </label>
+          <p id="update-auto-check-hint" className="sv-help-text">
+            {t('update.autoCheckHint')}
+          </p>
+        </div>
+      )}
 
       {/* Persistent manual-download escape hatch — always reachable, e.g. when
           the auto-updater can't finish (signature rejection, server down). */}

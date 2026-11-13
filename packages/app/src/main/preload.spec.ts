@@ -314,3 +314,20 @@ describe('preload window bridge', () => {
     expect(Object.keys(win).sort()).toEqual(declared);
   });
 });
+
+// Review 2026-11-12 #153
+describe('preload update auto-check bridge', () => {
+  it('maps getAutoCheck / setAutoCheck to their IPC channels', async () => {
+    vi.resetModules();
+    await import('./preload.js');
+    const update = (
+      ipc.exposed.value as {
+        update: { getAutoCheck: () => unknown; setAutoCheck: (v: boolean) => unknown };
+      }
+    ).update;
+    void update.getAutoCheck();
+    expect(ipc.invoke).toHaveBeenLastCalledWith('update:getAutoCheck');
+    void update.setAutoCheck(false);
+    expect(ipc.invoke).toHaveBeenLastCalledWith('update:setAutoCheck', false);
+  });
+});

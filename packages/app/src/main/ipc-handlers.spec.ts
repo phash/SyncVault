@@ -43,6 +43,8 @@ vi.mock('./auto-updater.js', () => ({
   triggerUpdateCheck: vi.fn().mockResolvedValue(undefined),
   triggerUpdateDownload: vi.fn().mockResolvedValue(undefined),
   triggerInstall: vi.fn(),
+  getAutoUpdateCheck: vi.fn().mockReturnValue(true),
+  setAutoUpdateCheck: vi.fn(),
 }));
 
 vi.mock('./auth-state.js', () => ({
@@ -299,8 +301,9 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
-    // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92).
-    expect(ipcMain.handle).toHaveBeenCalledTimes(31);
+    // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92),
+    // update:getAutoCheck + update:setAutoCheck (#153).
+    expect(ipcMain.handle).toHaveBeenCalledTimes(33);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -931,6 +934,22 @@ describe('registerIpcHandlers', () => {
     });
   });
 
+  // Review 2026-11-12 #153: automatic update checks can be switched off.
+  it('update:getAutoCheck / update:setAutoCheck read and store the preference', async () => {
+    const { getAutoUpdateCheck, setAutoUpdateCheck } = await import('./auto-updater.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('update:getAutoCheck'))()).toBe(true);
+    expect(getAutoUpdateCheck).toHaveBeenCalled();
+    await (
+      await getHandler('update:setAutoCheck')
+    )(undefined, false);
+    expect(setAutoUpdateCheck).toHaveBeenCalledWith(false);
+    await expect((await getHandler('update:setAutoCheck'))(undefined, 'no')).rejects.toThrow(
+      TypeError,
+    );
+  });
+
   it('update:install calls triggerInstall', async () => {
     const { triggerInstall } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -1242,7 +1261,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(31);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(33);
   });
 
   it('removes each expected channel', async () => {
@@ -1270,6 +1289,8 @@ describe('removeIpcHandlers', () => {
       'update:check',
       'update:download',
       'update:install',
+      'update:getAutoCheck',
+      'update:setAutoCheck',
       'dialog:openDirectory',
       'backup:restore',
     ];
