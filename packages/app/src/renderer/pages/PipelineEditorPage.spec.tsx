@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { useEffect } from 'react';
 import { PipelineEditorPage } from './PipelineEditorPage.js';
 import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
@@ -580,5 +580,70 @@ describe('PipelineEditorPage — a conflict choice a job cannot carry out (#47)'
     fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
     expect(await screen.findByText(/gibt es nur in einem Workflow/i)).toBeInTheDocument();
     expect(mockUpdateJob).not.toHaveBeenCalled();
+  });
+});
+
+// Review 2026-11-12 (2) #68 / #171: the Delete key removed a node with no
+// question, no undo entry and no dirty flag; the question itself kept the
+// focus behind it and ignored Escape.
+describe('PipelineEditorPage — deleting a node (#68 / #171)', () => {
+  const realNodeIds = (): string[] =>
+    Array.from(document.querySelectorAll('.react-flow__node'))
+      .map((n) => n.getAttribute('data-id') ?? '')
+      .filter((id) => !id.startsWith('add-node'));
+
+  async function loadJob(): Promise<string> {
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    await screen.findByDisplayValue('Test Job');
+    await waitFor(() => expect(realNodeIds().length).toBeGreaterThanOrEqual(2));
+    const last = realNodeIds()[realNodeIds().length - 1];
+    if (!last) throw new Error('no node');
+    return last;
+  }
+
+  function selectAndPressDelete(id: string): void {
+    const node = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`);
+    if (!node) throw new Error(`node ${id} not rendered`);
+    fireEvent.click(node);
+    fireEvent.keyDown(document.body, { key: 'Delete', code: 'Delete' });
+  }
+
+  it('the Delete key asks first, and the deletion can be undone', async () => {
+    const id = await loadJob();
+    const before = realNodeIds().length;
+    selectAndPressDelete(id);
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(realNodeIds()).toContain(id);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Löschen' }));
+    await waitFor(() => expect(realNodeIds()).not.toContain(id));
+    // Dirty: the toolbar no longer offers a plain "Schließen".
+    expect(screen.queryByRole('button', { name: /^Schließen$/ })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true });
+    await waitFor(() => expect(realNodeIds()).toHaveLength(before));
+  });
+
+  it('cancelling keeps the node and the page clean', async () => {
+    const id = await loadJob();
+    selectAndPressDelete(id);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(realNodeIds()).toContain(id);
+    expect(screen.getByRole('button', { name: /^Schließen$/ })).toBeInTheDocument();
+  });
+
+  it('the question is modal, takes the focus and closes on Escape', async () => {
+    const id = await loadJob();
+    selectAndPressDelete(id);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Abbrechen' })).toHaveFocus(),
+    );
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(realNodeIds()).toContain(id);
   });
 });

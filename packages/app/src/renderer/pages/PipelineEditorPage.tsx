@@ -16,7 +16,7 @@ import {
   Background,
   BackgroundVariant,
 } from '@xyflow/react';
-import type { Node, Edge, Connection, NodeTypes, EdgeTypes } from '@xyflow/react';
+import type { Node, Edge, Connection, NodeTypes, EdgeTypes, OnBeforeDelete } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useTranslation } from 'react-i18next';
 import type { Job, Workflow } from '@syncvault/core';
@@ -24,6 +24,8 @@ import { JobType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { Toast } from '../components/ui/Toast.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { EdgeOptionsPopup } from '../pipeline/components/EdgeOptionsPopup.js';
 import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { useNodeFrequency } from '../hooks/useNodeFrequency.js';
 import {
@@ -58,7 +60,7 @@ import type {
   NodeDefinition,
   NodeCategory,
   PipelineMetadata,
-  EdgeTrigger,
+  PipelineEdgeData,
 } from '../pipeline/types.js';
 import { DEFAULT_SCHEDULE_CRON } from '../pipeline/types.js';
 
@@ -689,6 +691,30 @@ function PipelineEditorInner(): React.JSX.Element {
     setDeleteConfirmNodeId(nodeId);
   }, []);
 
+  // Review 2026-11-12 (2) #68: the Delete key goes the same way as the ×
+  // button — a node is asked about (and then undoable and dirty); an edge
+  // goes at once, with an undo entry and the dirty flag. React Flow's own
+  // removal never runs for a node, so nothing vanishes unrecorded.
+  const handleBeforeDelete = useCallback<OnBeforeDelete<Node, Edge>>(
+    ({ nodes: doomedNodes, edges: doomedEdges }) => {
+      const realNode = doomedNodes.find((n) => n.type !== 'addNode');
+      if (realNode) {
+        handleDeleteNodeRequest(realNode.id);
+        return Promise.resolve(false);
+      }
+      if (doomedNodes.length > 0) return Promise.resolve(false);
+      const realEdges = doomedEdges.filter(
+        (e) => !e.source.startsWith('add-node') && !e.target.startsWith('add-node'),
+      );
+      if (realEdges.length === 0) return Promise.resolve(false);
+      history.push({ nodes: [...nodes], edges: [...edges] });
+      setIsDirty(true);
+      setSelectedEdgeId((prev) => (prev && realEdges.some((e) => e.id === prev) ? null : prev));
+      return Promise.resolve({ nodes: [], edges: realEdges });
+    },
+    [handleDeleteNodeRequest, history, nodes, edges],
+  );
+
   // Confirmed deletion
   const handleDeleteNodeConfirm = useCallback(() => {
     if (!deleteConfirmNodeId) return;
@@ -851,6 +877,10 @@ function PipelineEditorInner(): React.JSX.Element {
     );
   }
 
+  const selectedEdgeData: Partial<PipelineEdgeData> | undefined = selectedEdgeId
+    ? edges.find((e) => e.id === selectedEdgeId)?.data
+    : undefined;
+
   return (
     <div className="sv-page sv-pipeline-editor" data-testid="pipeline-editor">
       {runError !== null && (
@@ -962,6 +992,7 @@ function PipelineEditorInner(): React.JSX.Element {
               maxZoom={1.5}
               proOptions={{ hideAttribution: true }}
               deleteKeyCode="Delete"
+              onBeforeDelete={handleBeforeDelete}
             >
               <Background
                 variant={BackgroundVariant.Dots}
@@ -984,44 +1015,18 @@ function PipelineEditorInner(): React.JSX.Element {
         actionTypes={actionTypes}
       />
 
-      {/* Delete confirmation dialog */}
+      {/* Delete confirmation — (2) #171: the shared dialog, modal, with
+          the focus inside, a focus trap and Escape. */}
       {deleteConfirmNodeId && (
-        <div
-          className="sv-confirm-dialog"
-          role="alertdialog"
-          aria-labelledby="sv-confirm-title"
-          aria-describedby="sv-confirm-desc"
-        >
-          <div
-            className="sv-confirm-dialog__backdrop"
-            onClick={() => setDeleteConfirmNodeId(null)}
-            aria-hidden="true"
-          />
-          <div className="sv-confirm-dialog__box">
-            <h4 id="sv-confirm-title" className="sv-confirm-dialog__title">
-              {t('pipeline.deleteNodeTitle')}
-            </h4>
-            <p id="sv-confirm-desc" className="sv-confirm-dialog__desc">
-              {t('pipeline.deleteNodeDesc')}
-            </p>
-            <div className="sv-confirm-dialog__actions">
-              <button
-                type="button"
-                className="sv-btn sv-btn--ghost"
-                onClick={() => setDeleteConfirmNodeId(null)}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="sv-btn sv-btn--danger"
-                onClick={handleDeleteNodeConfirm}
-              >
-                {t('common.delete')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          variant="danger"
+          title={t('pipeline.deleteNodeTitle')}
+          message={t('pipeline.deleteNodeDesc')}
+          confirmLabel={t('common.delete')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={handleDeleteNodeConfirm}
+          onCancel={() => setDeleteConfirmNodeId(null)}
+        />
       )}
 
       {/* Suggestion popup */}
@@ -1035,86 +1040,32 @@ function PipelineEditorInner(): React.JSX.Element {
         />
       )}
 
-      {/* Edge condition + trigger selector */}
+      {/* Edge condition + trigger selector — (2) #171: a modal dialog */}
       {selectedEdgeId && (
-        <div
-          className="sv-edge-condition-selector"
-          role="dialog"
-          aria-label={t('pipeline.config.edgeCondition')}
-        >
-          <div
-            className="sv-edge-condition-selector__backdrop"
-            onClick={() => setSelectedEdgeId(null)}
-            aria-hidden="true"
-          />
-          <div className="sv-edge-condition-selector__popup">
-            <p className="sv-edge-condition-selector__title">
-              {t('pipeline.config.edgeCondition')}
-            </p>
-            {(['always', 'on-success', 'on-failure'] as const).map((cond) => (
-              <button
-                key={cond}
-                type="button"
-                className={`sv-btn sv-btn--ghost sv-edge-condition-selector__option sv-edge-condition-selector__option--${cond}`}
-                onClick={() => handleEdgeConditionChange(selectedEdgeId, cond)}
-              >
-                {cond === 'always' && t('pipeline.config.edgeConditionAlways')}
-                {cond === 'on-success' && `✓ ${t('pipeline.config.edgeConditionOnSuccess')}`}
-                {cond === 'on-failure' && `✗ ${t('pipeline.config.edgeConditionOnFailure')}`}
-              </button>
-            ))}
-
-            {/* Edge trigger section */}
-            <hr
-              style={{
-                border: 'none',
-                borderTop: '1px solid var(--sv-border-subtle)',
-                margin: '8px 0',
-              }}
-            />
-            <p className="sv-edge-condition-selector__title">{t('trigger.title')}</p>
-            {(() => {
-              const selectedEdge = edges.find((e) => e.id === selectedEdgeId);
-              const currentTrigger = selectedEdge?.data?.['trigger'] as EdgeTrigger | undefined;
-              return (
-                <>
-                  {[
-                    { type: '', label: t('trigger.noTriggerOnEdge', 'Kein Trigger') },
-                    { type: 'manual', label: t('trigger.manual') },
-                    { type: 'schedule', label: t('trigger.schedule') },
-                    { type: 'file-watcher', label: t('trigger.file-watcher') },
-                  ].map((opt) => (
-                    <button
-                      key={opt.type}
-                      type="button"
-                      className={`sv-btn sv-btn--ghost sv-edge-condition-selector__option${currentTrigger?.type === opt.type || (!currentTrigger && opt.type === '') ? ' sv-edge-condition-selector__option--active' : ''}`}
-                      onClick={() => {
-                        setEdges((eds) =>
-                          eds.map((e) => {
-                            if (e.id !== selectedEdgeId) return e;
-                            const data = { ...((e.data as Record<string, unknown>) ?? {}) };
-                            if (opt.type === '') {
-                              delete data['trigger'];
-                            } else {
-                              data['trigger'] = {
-                                type: opt.type,
-                                cron: opt.type === 'schedule' ? DEFAULT_SCHEDULE_CRON : undefined,
-                              };
-                            }
-                            return { ...e, data };
-                          }),
-                        );
-                        setIsDirty(true);
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </>
-              );
-            })()}
-          </div>
-        </div>
+        <EdgeOptionsPopup
+          condition={selectedEdgeData?.condition ?? 'always'}
+          trigger={selectedEdgeData?.trigger}
+          onConditionChange={(cond) => handleEdgeConditionChange(selectedEdgeId, cond)}
+          onTriggerChange={(type) => {
+            setEdges((eds) =>
+              eds.map((e) => {
+                if (e.id !== selectedEdgeId) return e;
+                const data = { ...((e.data as Record<string, unknown>) ?? {}) };
+                if (type === '') {
+                  delete data['trigger'];
+                } else {
+                  data['trigger'] = {
+                    type,
+                    cron: type === 'schedule' ? DEFAULT_SCHEDULE_CRON : undefined,
+                  };
+                }
+                return { ...e, data };
+              }),
+            );
+            setIsDirty(true);
+          }}
+          onClose={() => setSelectedEdgeId(null)}
+        />
       )}
     </div>
   );
