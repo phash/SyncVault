@@ -514,6 +514,34 @@ describe('Workflow Routes', () => {
       });
       expect(res.statusCode).toBe(400);
     });
+
+    it('refuses an empty step list and keeps the stored steps (review 2026-11-12 #204)', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload(),
+      });
+      const id = created.json<{ data: { id: string; steps: unknown[] } }>().data.id;
+      const before = created.json<{ data: { steps: unknown[] } }>().data.steps;
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/workflows/${id}`,
+        payload: { steps: [], edges: [] },
+      });
+      expect(res.statusCode).toBe(400);
+
+      const after = await app.inject({ method: 'GET', url: `/api/workflows/${id}` });
+      expect(after.json<{ data: { steps: unknown[] } }>().data.steps).toEqual(before);
+
+      // Toggling without a `steps` key keeps working.
+      const toggle = await app.inject({
+        method: 'PATCH',
+        url: `/api/workflows/${id}`,
+        payload: { enabled: false },
+      });
+      expect(toggle.statusCode).toBe(200);
+    });
   });
 
   // ── DELETE /api/workflows/:id ──────────────────────────────────────────

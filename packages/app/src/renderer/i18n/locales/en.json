@@ -113,6 +113,7 @@
       "copyDestInsideSource": "The target lies inside the source folder — every run would copy the previous copy into it again until the drive is full. Nothing was written. Please choose a target outside the source.",
       "workflowAborted": "The run was cancelled before all steps had finished.",
       "workflowCycle": "This step waits for itself (the connections form a loop) and never ran. Please remove the loop in the editor and save again.",
+      "workflowEmpty": "This backup has no steps, so nothing was backed up. Please add steps in the editor and save again.",
       "verifyMismatch": "The backup did not arrive at the destination unchanged: the checksum of the file on the destination does not match the archive that was built. Nothing was recorded and older backups are untouched. Please check the destination drive or network share, then start the run again.",
       "transferFailed": "The archive was built locally but could not be copied to the destination, even after several attempts. Nothing was recorded and older backups are untouched. Please check the connection to the destination drive or network share.",
       "stagingNoSpace": "There is not enough free space in the work folder for archives. Nothing was written. Please free up space or choose another work folder under Settings › Folders & access.",

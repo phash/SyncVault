@@ -104,6 +104,8 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   WORKFLOW_ABORTED: 'simpleJob.error.workflowAborted',
   // A stored workflow whose connections loop back on themselves.
   WORKFLOW_CYCLE: 'simpleJob.error.workflowCycle',
+  // A stored workflow without any step: the run fails instead of going green.
+  WORKFLOW_EMPTY: 'simpleJob.error.workflowEmpty',
   // More than 65,535 files for the classic ZIP format.
   PACK_TOO_MANY_ENTRIES: 'simpleJob.error.tooManyEntries',
 

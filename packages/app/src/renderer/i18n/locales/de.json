@@ -113,6 +113,7 @@
       "copyDestInsideSource": "Das Ziel liegt innerhalb des Quellordners — jeder Lauf würde die vorherige Kopie erneut hineinkopieren, bis das Laufwerk voll ist. Es wurde nichts geschrieben. Bitte ein Ziel außerhalb der Quelle wählen.",
       "workflowAborted": "Der Lauf wurde abgebrochen, bevor alle Schritte fertig waren.",
       "workflowCycle": "Dieser Schritt wartet auf sich selbst (die Verbindungen bilden eine Schleife) und wurde nie ausgeführt. Bitte die Schleife im Editor entfernen und erneut speichern.",
+      "workflowEmpty": "Diese Sicherung hat keine Schritte, es wurde nichts gesichert. Bitte im Editor Schritte hinzufügen und erneut speichern.",
       "verifyMismatch": "Die Sicherung ist am Ziel nicht unverändert angekommen: Die Prüfsumme der Datei auf dem Ziel stimmt nicht mit dem gebauten Archiv überein. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte das Ziellaufwerk bzw. die Netzwerkfreigabe prüfen und den Lauf erneut starten.",
       "transferFailed": "Das Archiv wurde lokal erstellt, ließ sich aber auch nach mehreren Versuchen nicht vollständig zum Ziel übertragen. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte die Verbindung zum Ziellaufwerk bzw. zur Netzwerkfreigabe prüfen.",
       "stagingNoSpace": "Im Arbeitsordner für Archive ist nicht genug Platz frei. Es wurde nichts geschrieben. Bitte Platz schaffen oder unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",

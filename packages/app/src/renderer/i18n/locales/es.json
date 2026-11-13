@@ -113,6 +113,7 @@
       "copyDestInsideSource": "El destino está dentro de la carpeta de origen: cada ejecución volvería a copiar en él la copia anterior hasta llenar el disco. No se escribió nada. Elija un destino fuera del origen.",
       "workflowAborted": "La ejecución se canceló antes de que terminaran todos los pasos.",
       "workflowCycle": "Este paso se espera a sí mismo (las conexiones forman un bucle) y nunca se ejecutó. Elimine el bucle en el editor y vuelva a guardar.",
+      "workflowEmpty": "Esta copia de seguridad no tiene pasos, así que no se guardó nada. Añada pasos en el editor y vuelva a guardar.",
       "verifyMismatch": "La copia de seguridad no llegó intacta al destino: la suma de comprobación del archivo en el destino no coincide con el archivo creado. No se registró nada y las copias anteriores están intactas. Comprueba la unidad de destino o el recurso compartido de red y vuelve a iniciar la ejecución.",
       "transferFailed": "El archivo se creó localmente pero no se pudo copiar al destino, ni siquiera tras varios intentos. No se registró nada y las copias anteriores están intactas. Comprueba la conexión con la unidad de destino o el recurso compartido de red.",
       "stagingNoSpace": "No hay suficiente espacio libre en la carpeta de trabajo para archivos. No se escribió nada. Libera espacio o elige otra carpeta de trabajo en Configuración › Carpetas y acceso.",

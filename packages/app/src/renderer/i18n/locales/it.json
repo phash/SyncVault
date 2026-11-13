@@ -113,6 +113,7 @@
       "copyDestInsideSource": "La destinazione si trova all’interno della cartella di origine: ogni esecuzione copierebbe di nuovo la copia precedente finché il disco non è pieno. Non è stato scritto nulla. Scegliere una destinazione esterna all’origine.",
       "workflowAborted": "L’esecuzione è stata annullata prima che tutti i passaggi fossero completati.",
       "workflowCycle": "Questo passaggio attende se stesso (i collegamenti formano un ciclo) e non è mai stato eseguito. Rimuovere il ciclo nell’editor e salvare di nuovo.",
+      "workflowEmpty": "Questo backup non ha passaggi, quindi non è stato salvato nulla. Aggiungere i passaggi nell’editor e salvare di nuovo.",
       "verifyMismatch": "Il backup non è arrivato integro nella destinazione: il checksum del file nella destinazione non corrisponde all’archivio creato. Non è stato registrato nulla e i backup precedenti sono intatti. Controlla l’unità di destinazione o la condivisione di rete, poi riavvia l’esecuzione.",
       "transferFailed": "L’archivio è stato creato in locale ma non è stato possibile copiarlo nella destinazione, nemmeno dopo diversi tentativi. Non è stato registrato nulla e i backup precedenti sono intatti. Controlla la connessione all’unità di destinazione o alla condivisione di rete.",
       "stagingNoSpace": "Non c’è abbastanza spazio libero nella cartella di lavoro per gli archivi. Non è stato scritto nulla. Libera spazio o scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",

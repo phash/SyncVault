@@ -874,8 +874,21 @@ export class WorkflowExecutor extends EventEmitter {
       this.emitStepLog(runId, step.id, message, 'error', 'WORKFLOW_CYCLE');
     }
 
+    // Review 2026-11-12 #204: `[].every(...)` is true, so a workflow without
+    // steps (a row stored before PATCH refused an empty list) was a green run
+    // that had backed up nothing. The routes refuse it; this is the backstop.
+    if (workflow.steps.length === 0) {
+      this.emitStepLog(
+        runId,
+        '',
+        'The workflow has no steps; nothing was backed up. Add steps and save it again.',
+        'error',
+        'WORKFLOW_EMPTY',
+      );
+    }
+
     const results = Array.from(stepResults.values());
-    const success = results.every((r) => r.success);
+    const success = results.length > 0 && results.every((r) => r.success);
     const partial = results.some((r) => r.partial === true);
     const finishedAt = Date.now();
 

@@ -113,6 +113,7 @@
       "copyDestInsideSource": "La cible se trouve à l’intérieur du dossier source — chaque exécution y recopierait la copie précédente jusqu’à saturer le disque. Rien n’a été écrit. Choisissez une cible en dehors de la source.",
       "workflowAborted": "L’exécution a été annulée avant la fin de toutes les étapes.",
       "workflowCycle": "Cette étape s’attend elle-même (les liaisons forment une boucle) et ne s’est jamais exécutée. Supprimez la boucle dans l’éditeur et enregistrez à nouveau.",
+      "workflowEmpty": "Cette sauvegarde n’a aucune étape, rien n’a donc été sauvegardé. Ajoutez des étapes dans l’éditeur et enregistrez à nouveau.",
       "verifyMismatch": "La sauvegarde n’est pas arrivée intacte à destination : la somme de contrôle du fichier sur la destination ne correspond pas à l’archive créée. Rien n’a été enregistré et les sauvegardes précédentes sont intactes. Vérifiez le disque de destination ou le partage réseau, puis relancez l’exécution.",
       "transferFailed": "L’archive a été créée localement mais n’a pas pu être copiée vers la destination, même après plusieurs tentatives. Rien n’a été enregistré et les sauvegardes précédentes sont intactes. Vérifiez la connexion au disque de destination ou au partage réseau.",
       "stagingNoSpace": "Il n’y a pas assez d’espace libre dans le dossier de travail pour les archives. Rien n’a été écrit. Libérez de l’espace ou choisissez un autre dossier de travail dans Paramètres › Dossiers et accès.",

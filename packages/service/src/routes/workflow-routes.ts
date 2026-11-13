@@ -128,7 +128,9 @@ const CreateWorkflowBodySchema = z.object({
 const UpdateWorkflowBodySchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),
-  steps: z.array(WorkflowStepSchema).max(MAX_WORKFLOW_STEPS).optional(),
+  // `.min(1)` like the create schema (review 2026-11-12 #204): an empty list
+  // turned a Sicherung into a green run that backed up nothing.
+  steps: z.array(WorkflowStepSchema).min(1).max(MAX_WORKFLOW_STEPS).optional(),
   edges: z.array(WorkflowEdgeSchema).max(MAX_WORKFLOW_EDGES).optional(),
   triggers: z.array(TriggerSchema).optional(),
   enabled: z.boolean().optional(),

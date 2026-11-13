@@ -2710,6 +2710,22 @@ describe('WorkflowExecutor — multi-predecessor join', () => {
     expect(result.success).toBe(false);
     expect(readdirSync(destDir)).toEqual([]);
   });
+
+  it('a workflow without steps is a failed run, not a green one (review 2026-11-12 #204)', async () => {
+    const executor = new WorkflowExecutor([tempDir]);
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    let finishedSuccess: boolean | undefined;
+    executor.onFinished((e) => {
+      finishedSuccess = e.success;
+    });
+
+    const result = await executor.execute(makeWorkflow({ steps: [], edges: [] }), 'run-empty');
+
+    expect(result.success).toBe(false);
+    expect(finishedSuccess).toBe(false);
+    expect(logs.some((l) => l.level === 'error' && l.code === 'WORKFLOW_EMPTY')).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
