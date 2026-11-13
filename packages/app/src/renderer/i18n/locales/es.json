@@ -726,7 +726,12 @@
     "ownerAll": "Todas las tareas",
     "ownerOption": "{{name}} ({{n}})",
     "ownerGone": "Tarea elegida (ya sin entradas)",
-    "noMatchOwner": "Esta tarea no tiene entradas."
+    "noMatchOwner": "Esta tarea no tiene entradas.",
+    "cleanupLoadError": "No se pudieron cargar los valores de limpieza guardados. Solo se puede guardar cuando estén cargados.",
+    "confirmCleanupTitle": "¿Eliminar copias de restauración?",
+    "confirmCleanupMessage": "Con el valor más bajo, las copias de restauración más antiguas se eliminan al instante y de forma definitiva. Después ya no se podrán recuperar esos archivos.",
+    "confirmCleanupSize": "Ahora hay {{current}} guardados; se elimina todo lo que supere {{limit}}, empezando por las copias más antiguas.",
+    "confirmCleanupOk": "Guardar y eliminar"
   },
   "emptyStates": {
     "onboardingTitle": "Bienvenido a SyncVault",
@@ -738,7 +743,7 @@
     "noLogsTitle": "Aún no hay registros",
     "noLogsDescription": "Una vez que se ejecuten los trabajos, sus resultados aparecerán aquí.",
     "noUndoTitle": "No hay entradas para deshacer",
-    "noUndoDescription": "Los archivos restaurables aparecerán aquí tras una operación de sincronización.",
+    "noUndoDescription": "Aquí aparece la versión anterior de cada archivo que una tarea sobrescribió o eliminó en el destino. Mientras no se haya sobrescrito ni eliminado nada, la lista sigue vacía.",
     "serviceUnavailableTitle": "Servicio no disponible",
     "serviceUnavailableDescription": "El servicio de SyncVault no está en ejecución. Inicia el servicio para continuar.",
     "startService": "Iniciar servicio",

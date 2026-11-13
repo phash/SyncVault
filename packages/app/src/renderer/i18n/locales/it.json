@@ -726,7 +726,12 @@
     "ownerAll": "Tutti i lavori",
     "ownerOption": "{{name}} ({{n}})",
     "ownerGone": "Lavoro scelto (nessuna voce rimasta)",
-    "noMatchOwner": "Questo lavoro non ha voci."
+    "noMatchOwner": "Questo lavoro non ha voci.",
+    "cleanupLoadError": "Non è stato possibile caricare i valori di pulizia salvati. Il salvataggio è possibile solo dopo averli caricati.",
+    "confirmCleanupTitle": "Eliminare le copie di ripristino?",
+    "confirmCleanupMessage": "Con il valore più basso, le copie di ripristino più vecchie vengono eliminate subito e definitivamente. Questi file non potranno più essere recuperati.",
+    "confirmCleanupSize": "Attualmente sono memorizzati {{current}}; tutto ciò che supera {{limit}} viene rimosso, a partire dalle copie più vecchie.",
+    "confirmCleanupOk": "Salva ed elimina"
   },
   "emptyStates": {
     "onboardingTitle": "Benvenuti in SyncVault",
@@ -738,7 +743,7 @@
     "noLogsTitle": "Nessun record ancora",
     "noLogsDescription": "Una volta eseguiti i job, i risultati appariranno qui.",
     "noUndoTitle": "Nessuna voce di annullamento",
-    "noUndoDescription": "I file ripristinabili appariranno qui dopo un'operazione di sincronizzazione.",
+    "noUndoDescription": "Qui compare la versione precedente di ogni file che un job ha sovrascritto o eliminato nella destinazione. Finché nulla è stato sovrascritto o eliminato, l'elenco resta vuoto.",
     "serviceUnavailableTitle": "Servizio non disponibile",
     "serviceUnavailableDescription": "Il servizio SyncVault non è in esecuzione. Avvia il servizio per continuare.",
     "startService": "Avvia servizio",

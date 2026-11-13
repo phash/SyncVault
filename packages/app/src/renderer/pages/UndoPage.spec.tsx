@@ -602,6 +602,157 @@ describe('UndoPage', () => {
     expect(await screen.findByTestId('undo-status')).toHaveTextContent(/gespeichert/);
   });
 
+  // -------------------------------------------------------------------------
+  // Review 2026-11-12 #42 / #77 — a lower limit deletes restore copies at
+  // once: confirmed first, and never saved over values that were not loaded
+  // -------------------------------------------------------------------------
+
+  function cleanupFetch(opts: {
+    settings?: Record<string, string>;
+    totalSize?: number;
+    settingsFailures?: number;
+  }) {
+    const puts: Array<Record<string, string>> = [];
+    let failures = opts.settingsFailures ?? 0;
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/api/undo')) {
+        return undoResponse(sampleUndoItems, url, { totalSize: opts.totalSize });
+      }
+      if (url.includes('/api/settings') && init?.method === 'PUT') {
+        puts.push(JSON.parse(init.body as string) as Record<string, string>);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: {} }),
+        });
+      }
+      if (url.includes('/api/settings')) {
+        if (failures > 0) {
+          failures -= 1;
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: opts.settings ?? {} }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    });
+    return { fetchMock, puts };
+  }
+
+  async function renderCleanup(): Promise<void> {
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+    await waitFor(() => expect(screen.getByLabelText('Maximalalter (Tage)')).toBeEnabled());
+  }
+
+  const GB = 1024 * 1024 * 1024;
+
+  it('asks before a size limit below the stored copies deletes them, naming both sizes', async () => {
+    const { fetchMock, puts } = cleanupFetch({
+      settings: { undoAgeLimitDays: '30' },
+      totalSize: 2 * GB,
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderCleanup();
+    fireEvent.change(screen.getByLabelText('Maximalgröße (MB)'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/2[,.]0 GB/);
+    expect(dialog).toHaveTextContent(/100[,.]0 MB/);
+    expect(puts).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole('button', { name: /löschen/i }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ undoAgeLimitDays: '30', undoMaxSizeMb: '100' });
+  });
+
+  it('keeps the typed values and saves nothing when the question is cancelled', async () => {
+    const { fetchMock, puts } = cleanupFetch({
+      settings: { undoAgeLimitDays: '30' },
+      totalSize: 2 * GB,
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderCleanup();
+    fireEvent.change(screen.getByLabelText('Maximalgröße (MB)'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(puts).toHaveLength(0);
+    expect(screen.getByLabelText<HTMLInputElement>('Maximalgröße (MB)').value).toBe('100');
+  });
+
+  it('asks before a lower maximum age', async () => {
+    const { fetchMock, puts } = cleanupFetch({ settings: { undoAgeLimitDays: '30' } });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderCleanup();
+    fireEvent.change(screen.getByLabelText('Maximalalter (Tage)'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(/endgültig/);
+    expect(puts).toHaveLength(0);
+  });
+
+  it.each([
+    ['a higher age', { undoAgeLimitDays: '30' }, 'Maximalalter (Tage)', '60'],
+    [
+      'removing the size limit',
+      { undoAgeLimitDays: '30', undoMaxSizeMb: '500' },
+      'Maximalgröße (MB)',
+      '',
+    ],
+    ['a size limit above what is stored', { undoAgeLimitDays: '30' }, 'Maximalgröße (MB)', '5000'],
+  ])('saves %s without a question', async (_label, settings, field, value) => {
+    const { fetchMock, puts } = cleanupFetch({ settings, totalSize: 2 * GB });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderCleanup();
+    fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('does not offer saving defaults when the stored limits could not be read', async () => {
+    const { fetchMock, puts } = cleanupFetch({
+      settings: { undoAgeLimitDays: '365', undoMaxSizeMb: '2000' },
+      settingsFailures: 1,
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+
+    const card = screen.getByTestId('undo-cleanup');
+    expect(await within(card).findByRole('alert')).toHaveTextContent(/nicht geladen/);
+    const save = within(card).getByRole('button', { name: 'Speichern' });
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(puts).toHaveLength(0);
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Erneut versuchen' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>('Maximalalter (Tage)').value).toBe('365'),
+    );
+    expect(screen.getByLabelText<HTMLInputElement>('Maximalgröße (MB)').value).toBe('2000');
+    expect(within(card).getByRole('button', { name: 'Speichern' })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Maximalgröße (MB)'), { target: { value: '5000' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ undoAgeLimitDays: '365', undoMaxSizeMb: '5000' });
+  });
+
+  // Review 2026-11-12 #122: copies appear only once a run overwrote or
+  // deleted a file in the destination — not after every sync.
+  it('explains when restore copies appear', async () => {
+    vi.stubGlobal('fetch', createMockFetch([]));
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+    const page = screen.getByTestId('page-undo');
+    await waitFor(() => expect(page).toHaveTextContent(/überschrieben oder gelöscht/));
+    expect(page).not.toHaveTextContent(/nach einer Synchronisation/);
+  });
+
   it('refuses a cleanup value the service could not apply, without sending it', async () => {
     const fetchMock = createMockFetch();
     vi.stubGlobal('fetch', fetchMock);

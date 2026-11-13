@@ -726,7 +726,12 @@
     "ownerAll": "All jobs",
     "ownerOption": "{{name}} ({{n}})",
     "ownerGone": "Selected job (no entries left)",
-    "noMatchOwner": "This job has no entries."
+    "noMatchOwner": "This job has no entries.",
+    "cleanupLoadError": "The stored cleanup values could not be loaded. Saving is possible only once they are loaded.",
+    "confirmCleanupTitle": "Delete restore copies?",
+    "confirmCleanupMessage": "With the lower value, older restore copies are deleted at once and for good. Those files can no longer be brought back afterwards.",
+    "confirmCleanupSize": "{{current}} are stored right now; everything above {{limit}} is removed, oldest copies first.",
+    "confirmCleanupOk": "Save and delete"
   },
   "emptyStates": {
     "onboardingTitle": "Welcome to SyncVault",
@@ -738,7 +743,7 @@
     "noLogsTitle": "No records yet",
     "noLogsDescription": "Once jobs have been run, their results will appear here.",
     "noUndoTitle": "No undo entries",
-    "noUndoDescription": "Restorable files will appear here after a sync operation.",
+    "noUndoDescription": "The previous version of every file a job overwrote or deleted in the destination appears here. As long as nothing was overwritten or deleted, the list stays empty.",
     "serviceUnavailableTitle": "Service unavailable",
     "serviceUnavailableDescription": "The SyncVault service is not running. Please start the service to continue.",
     "startService": "Start Service",

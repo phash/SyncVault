@@ -26,6 +26,9 @@ import { formatBytes, formatDate } from '../utils/format.js';
 // time. Fetching the first 200 rows and paging them here left every entry
 // past 200, the newest ones included, on no page.
 const PAGE_SIZE = 20;
+
+/** The service's unit for the size cap (core undo-retention). */
+const MB = 1024 * 1024;
 /** The longest search `GET /api/undo` accepts (`q`, maxLength 200). */
 const UNDO_SEARCH_MAX_LENGTH = 200;
 
@@ -223,6 +226,19 @@ export function UndoPage(): React.JSX.Element {
   const [ageLimitDays, setAgeLimitDays] = useState('30');
   const [sizeLimitMb, setSizeLimitMb] = useState('');
   const [savingCleanup, setSavingCleanup] = useState(false);
+  // Review 2026-11-12 #77: the fields show the STORED limits only once they
+  // were read — saving defaults over unread values deleted restore copies.
+  const [cleanupLoad, setCleanupLoad] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  /** The limits as stored, to tell a lowering save from a harmless one (#42). */
+  const savedCleanupRef = useRef({ age: '30', size: '' });
+  /** Bytes of all restore copies, from the last unfiltered load; null = unknown. */
+  const allCopiesSizeRef = useRef<number | null>(null);
+  const [pendingCleanup, setPendingCleanup] = useState<{
+    age: string;
+    size: string;
+    /** Bytes the size cap would cut from, when it cuts at all. */
+    over: number | null;
+  } | null>(null);
 
   // -- Data fetching --------------------------------------------------------
 
@@ -261,6 +277,8 @@ export function UndoPage(): React.JSX.Element {
         setItems(result.items);
         setTotal(result.total);
         setTotalSize(result.totalSize);
+        // #42: the size of ALL copies — the shown total follows the search.
+        if (q === '' && jobId === '') allCopiesSizeRef.current = result.totalSize;
         setPage(pageToShow);
         loadedOnce.current = true;
         // #57: a restore changes the owners' counts; the list is optional.
@@ -292,14 +310,16 @@ export function UndoPage(): React.JSX.Element {
   const loadCleanupSettings = useCallback(async () => {
     try {
       const settings = await api.fetchSettings();
-      const age = settings[UNDO_AGE_LIMIT_KEY];
-      if (age) setAgeLimitDays(age);
+      const age = settings[UNDO_AGE_LIMIT_KEY] || '30';
       // The size cap's own key: the old page's `undoSizeLimitMb` was never
       // applied and is not shown as if it were.
-      const size = settings[UNDO_SIZE_LIMIT_KEY];
-      if (size) setSizeLimitMb(size);
+      const size = settings[UNDO_SIZE_LIMIT_KEY] ?? '';
+      setAgeLimitDays(age);
+      setSizeLimitMb(size);
+      savedCleanupRef.current = { age, size };
+      setCleanupLoad('loaded');
     } catch {
-      // Use defaults
+      setCleanupLoad('failed');
     }
   }, [api]);
 
@@ -479,7 +499,27 @@ export function UndoPage(): React.JSX.Element {
     [api, loadItems, page, t],
   );
 
-  const handleSaveCleanup = useCallback(async () => {
+  const saveCleanup = useCallback(
+    async (age: string, size: string) => {
+      setPendingCleanup(null);
+      setSavingCleanup(true);
+      try {
+        await api.updateSettings({ [UNDO_AGE_LIMIT_KEY]: age, [UNDO_SIZE_LIMIT_KEY]: size });
+        savedCleanupRef.current = { age, size };
+        setStatusMessage({ text: t('undo.cleanupSaved'), isError: false });
+        // The service removes what no longer fits right away; show the result.
+        void loadItems(page);
+      } catch {
+        setStatusMessage({ text: t('undo.cleanupSaveError'), isError: true });
+      } finally {
+        setSavingCleanup(false);
+      }
+    },
+    [api, loadItems, page, t],
+  );
+
+  const handleSaveCleanup = useCallback(() => {
+    if (cleanupLoad !== 'loaded') return;
     const age = ageLimitDays.trim();
     const size = sizeLimitMb.trim();
     const whole = (v: string, max: number): boolean =>
@@ -488,18 +528,23 @@ export function UndoPage(): React.JSX.Element {
       setStatusMessage({ text: t('undo.cleanupInvalid'), isError: true });
       return;
     }
-    setSavingCleanup(true);
-    try {
-      await api.updateSettings({ [UNDO_AGE_LIMIT_KEY]: age, [UNDO_SIZE_LIMIT_KEY]: size });
-      setStatusMessage({ text: t('undo.cleanupSaved'), isError: false });
-      // The service removes what no longer fits right away; show the result.
-      void loadItems(page);
-    } catch {
-      setStatusMessage({ text: t('undo.cleanupSaveError'), isError: true });
-    } finally {
-      setSavingCleanup(false);
+    // Review 2026-11-12 #42: a lower limit deletes restore copies at once
+    // and for good — asked first. A tighter size cap that still holds all
+    // copies deletes nothing and is saved without a question.
+    const saved = savedCleanupRef.current;
+    const allCopies = allCopiesSizeRef.current;
+    const lowersAge = Number(age) < Number(saved.age);
+    const lowersSize =
+      size !== '' &&
+      (saved.size === '' || Number(size) < Number(saved.size)) &&
+      !(allCopies !== null && Number(size) * MB >= allCopies);
+    if (lowersAge || lowersSize) {
+      const cuts = size !== '' && allCopies !== null && Number(size) * MB < allCopies;
+      setPendingCleanup({ age, size, over: cuts ? allCopies : null });
+      return;
     }
-  }, [api, ageLimitDays, sizeLimitMb, loadItems, page, t]);
+    void saveCleanup(age, size);
+  }, [ageLimitDays, sizeLimitMb, cleanupLoad, saveCleanup, t]);
 
   // -- Derived data ---------------------------------------------------------
 
@@ -577,6 +622,28 @@ export function UndoPage(): React.JSX.Element {
           </div>
         )}
       </div>
+
+      {pendingCleanup !== null && (
+        <ConfirmDialog
+          title={t('undo.confirmCleanupTitle')}
+          message={[
+            t('undo.confirmCleanupMessage'),
+            pendingCleanup.over !== null
+              ? t('undo.confirmCleanupSize', {
+                  current: formatBytes(pendingCleanup.over),
+                  limit: formatBytes(Number(pendingCleanup.size) * MB),
+                })
+              : '',
+          ]
+            .filter((part) => part !== '')
+            .join(' ')}
+          confirmLabel={t('undo.confirmCleanupOk')}
+          cancelLabel={t('common.cancel')}
+          variant="danger"
+          onConfirm={() => void saveCleanup(pendingCleanup.age, pendingCleanup.size)}
+          onCancel={() => setPendingCleanup(null)}
+        />
+      )}
 
       {pendingBatch !== null && (
         <ConfirmDialog
@@ -814,6 +881,7 @@ export function UndoPage(): React.JSX.Element {
               min={1}
               max={365}
               value={ageLimitDays}
+              disabled={cleanupLoad !== 'loaded'}
               onChange={(e) => setAgeLimitDays(e.target.value)}
               aria-label={t('undo.ageLimitDays')}
             />
@@ -830,6 +898,7 @@ export function UndoPage(): React.JSX.Element {
               min={1}
               max={102400}
               value={sizeLimitMb}
+              disabled={cleanupLoad !== 'loaded'}
               placeholder={t('undo.sizeUnlimited')}
               onChange={(e) => setSizeLimitMb(e.target.value)}
               aria-label={t('undo.sizeLimitMb')}
@@ -839,12 +908,28 @@ export function UndoPage(): React.JSX.Element {
 
         <p className="sv-help-text">{t('undo.cleanupHint')}</p>
 
+        {cleanupLoad === 'failed' && (
+          <p className="sv-status-message sv-status-message--warning" role="alert">
+            <span aria-hidden="true">⚠</span> {t('undo.cleanupLoadError')}{' '}
+            <button
+              type="button"
+              className="sv-btn sv-btn--secondary sv-btn--sm"
+              onClick={() => {
+                setCleanupLoad('loading');
+                void loadCleanupSettings();
+              }}
+            >
+              {t('common.retry')}
+            </button>
+          </p>
+        )}
+
         <div className="sv-btn-group">
           <button
             type="button"
             className="sv-btn sv-btn--secondary"
-            onClick={() => void handleSaveCleanup()}
-            disabled={savingCleanup}
+            onClick={handleSaveCleanup}
+            disabled={savingCleanup || cleanupLoad !== 'loaded'}
             aria-busy={savingCleanup}
           >
             {savingCleanup ? (

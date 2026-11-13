@@ -726,7 +726,12 @@
     "ownerAll": "Alle Jobs",
     "ownerOption": "{{name}} ({{n}})",
     "ownerGone": "Gewählter Job (keine Einträge mehr)",
-    "noMatchOwner": "Für diesen Job gibt es keine Einträge."
+    "noMatchOwner": "Für diesen Job gibt es keine Einträge.",
+    "cleanupLoadError": "Die gespeicherten Bereinigungswerte konnten nicht geladen werden. Speichern ist erst möglich, wenn sie geladen sind.",
+    "confirmCleanupTitle": "Wiederherstellungskopien löschen?",
+    "confirmCleanupMessage": "Mit dem niedrigeren Wert werden ältere Wiederherstellungskopien sofort und endgültig gelöscht. Diese Dateien lassen sich danach nicht mehr zurückholen.",
+    "confirmCleanupSize": "Derzeit sind {{current}} gespeichert; alles über {{limit}} wird entfernt, die ältesten Kopien zuerst.",
+    "confirmCleanupOk": "Speichern und löschen"
   },
   "emptyStates": {
     "onboardingTitle": "Willkommen bei SyncVault",
@@ -738,7 +743,7 @@
     "noLogsTitle": "Keine Aufzeichnungen",
     "noLogsDescription": "Sobald Jobs ausgeführt werden, erscheinen hier die Ergebnisse.",
     "noUndoTitle": "Keine Wiederherstellungseinträge",
-    "noUndoDescription": "Wiederherstellbare Dateien erscheinen hier nach einer Synchronisation.",
+    "noUndoDescription": "Hier erscheint der vorherige Stand jeder Datei, die ein Job im Ziel überschrieben oder gelöscht hat. Solange nichts überschrieben oder gelöscht wurde, bleibt die Liste leer.",
     "serviceUnavailableTitle": "Dienst nicht erreichbar",
     "serviceUnavailableDescription": "Der SyncVault-Dienst ist nicht gestartet. Bitte starten Sie den Dienst, um fortzufahren.",
     "startService": "Dienst starten",

@@ -726,7 +726,12 @@
     "ownerAll": "Toutes les tâches",
     "ownerOption": "{{name}} ({{n}})",
     "ownerGone": "Tâche choisie (plus aucune entrée)",
-    "noMatchOwner": "Cette tâche n'a aucune entrée."
+    "noMatchOwner": "Cette tâche n'a aucune entrée.",
+    "cleanupLoadError": "Les valeurs de nettoyage enregistrées n'ont pas pu être chargées. L'enregistrement n'est possible qu'une fois qu'elles sont chargées.",
+    "confirmCleanupTitle": "Supprimer des copies de restauration ?",
+    "confirmCleanupMessage": "Avec la valeur plus basse, les anciennes copies de restauration sont supprimées immédiatement et définitivement. Ces fichiers ne pourront plus être récupérés.",
+    "confirmCleanupSize": "{{current}} sont actuellement stockés ; tout ce qui dépasse {{limit}} est supprimé, en commençant par les copies les plus anciennes.",
+    "confirmCleanupOk": "Enregistrer et supprimer"
   },
   "emptyStates": {
     "onboardingTitle": "Bienvenue dans SyncVault",
@@ -738,7 +743,7 @@
     "noLogsTitle": "Aucun enregistrement pour l’instant",
     "noLogsDescription": "Une fois les tâches exécutées, leurs résultats apparaîtront ici.",
     "noUndoTitle": "Aucune entrée d’annulation",
-    "noUndoDescription": "Les fichiers restaurables apparaîtront ici après une opération de synchronisation.",
+    "noUndoDescription": "La version précédente de chaque fichier qu'une tâche a écrasé ou supprimé dans la destination apparaît ici. Tant que rien n'a été écrasé ni supprimé, la liste reste vide.",
     "serviceUnavailableTitle": "Service indisponible",
     "serviceUnavailableDescription": "Le service SyncVault n’est pas en cours d’exécution. Veuillez démarrer le service pour continuer.",
     "startService": "Démarrer le service",
