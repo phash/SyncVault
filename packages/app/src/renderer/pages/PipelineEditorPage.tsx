@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Workflow } from '@syncvault/core';
 import { JobType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useWorkflowRuns } from '../hooks/useWebSocket.js';
 import { Toast } from '../components/ui/Toast.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { EdgeOptionsPopup } from '../pipeline/components/EdgeOptionsPopup.js';
@@ -81,6 +81,12 @@ const nodeTypes: NodeTypes = {
 const edgeTypes: EdgeTypes = {
   pipelineEdge: PipelineEdge,
 };
+
+// Review 2026-11-12 (3) #98: one object each, so a re-render of the editor
+// does not make React Flow write them into its store again.
+const SNAP_GRID: [number, number] = [20, 20];
+const FIT_VIEW_OPTIONS = { padding: 0.3, maxZoom: 1 };
+const PRO_OPTIONS = { hideAttribution: true };
 
 // ── Helper to create add-node data ─────────────────────────────────────────
 
@@ -182,8 +188,9 @@ function PipelineEditorInner(): React.JSX.Element {
   const { recordEdge } = useNodeFrequency();
   // APP-12/APP-18: the step tracker lives in the shared WebSocket provider,
   // so events are never lost to React batching and a run that started before
-  // this page opened is still shown.
-  const { workflowRuns: runs } = useWebSocket();
+  // this page opened is still shown. (3) #98: only the runs — a plain job's
+  // progress frames must not re-render the editor.
+  const runs = useWorkflowRuns();
 
   // The running run of THIS workflow — the tracker holds every run of the
   // session, so an unfiltered "any running run" would paint another
@@ -1057,12 +1064,12 @@ function PipelineEditorInner(): React.JSX.Element {
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
               snapToGrid
-              snapGrid={[20, 20]}
+              snapGrid={SNAP_GRID}
               fitView
-              fitViewOptions={{ padding: 0.3, maxZoom: 1 }}
+              fitViewOptions={FIT_VIEW_OPTIONS}
               minZoom={0.2}
               maxZoom={1.5}
-              proOptions={{ hideAttribution: true }}
+              proOptions={PRO_OPTIONS}
               deleteKeyCode="Delete"
               onBeforeDelete={handleBeforeDelete}
             >

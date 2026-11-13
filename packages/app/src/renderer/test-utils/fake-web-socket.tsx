@@ -14,6 +14,7 @@ import type { SyncProgress } from '@syncvault/core';
 import {
   WebSocketSharedContext,
   WebSocketStatusContext,
+  WebSocketWorkflowRunsContext,
 } from '../hooks/websocket-shared-context.js';
 import { anyRunActiveIn } from '../hooks/useWebSocket.js';
 import type {
@@ -73,16 +74,18 @@ export function FakeWebSocketProvider({
 }): React.JSX.Element {
   const { isConnected, subscribe, jobProgress, workflowRuns } = socket.value;
   const anyRunActive = anyRunActiveIn(jobProgress, workflowRuns);
-  // Both contexts, like the real provider (Review 2026-11-12 #24).
+  // All three contexts, like the real provider (Review 2026-11-12 #24, (3) #98).
   const status = useMemo(
     () => ({ isConnected, subscribe, anyRunActive }),
     [isConnected, subscribe, anyRunActive],
   );
   return (
     <WebSocketStatusContext.Provider value={status}>
-      <WebSocketSharedContext.Provider value={socket.value}>
-        {children}
-      </WebSocketSharedContext.Provider>
+      <WebSocketWorkflowRunsContext.Provider value={workflowRuns}>
+        <WebSocketSharedContext.Provider value={socket.value}>
+          {children}
+        </WebSocketSharedContext.Provider>
+      </WebSocketWorkflowRunsContext.Provider>
     </WebSocketStatusContext.Provider>
   );
 }

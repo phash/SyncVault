@@ -16,6 +16,7 @@ import {
   useServiceEvents,
   useWebSocket,
   useWebSocketStatus,
+  useWorkflowRuns,
   WS_COMMIT_INTERVAL_MS,
 } from './useWebSocket.js';
 import type { UseWebSocketReturn, WebSocketStatus } from './useWebSocket.js';
@@ -350,5 +351,48 @@ describe('hidden window (Review 2026-11-12 #130)', () => {
     expect(h.full.current?.isConnected).toBe(false);
     expect(h.full.current?.jobProgress.size).toBe(0);
     expect(h.full.current?.workflowRuns.get('wr')?.isRunning).toBe(false);
+  });
+});
+
+// Review 2026-11-12 (3) #98: the pipeline editor reads only the workflow runs.
+describe('workflow runs context (#98)', () => {
+  it('a runs consumer renders on step events, not on job progress frames', async () => {
+    const probe = { renders: 0, current: null as Map<string, unknown> | null };
+    function RunsProbe(): null {
+      probe.current = useWorkflowRuns();
+      probe.renders++;
+      return null;
+    }
+    render(
+      <WebSocketProvider>
+        <RunsProbe />
+      </WebSocketProvider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    act(() => {
+      mockWs.emit('open');
+      mockWs.emit('message', msg('job:started', { runId: 'r1', jobId: 'job-1' }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(WS_COMMIT_INTERVAL_MS);
+    });
+    const before = probe.renders;
+    const runsBefore = probe.current;
+
+    for (let i = 0; i < 20; i++) {
+      act(() => mockWs.emit('message', progressFrame('r1', i % 10)));
+      act(() => {
+        vi.advanceTimersByTime(WS_COMMIT_INTERVAL_MS);
+      });
+    }
+    expect(probe.renders).toBe(before);
+    expect(probe.current).toBe(runsBefore);
+
+    act(() => mockWs.emit('message', stepStarted));
+    act(() => {
+      vi.advanceTimersByTime(WS_COMMIT_INTERVAL_MS);
+    });
+    expect(probe.renders).toBeGreaterThan(before);
+    expect(probe.current?.has('wr')).toBe(true);
   });
 });

@@ -23,7 +23,11 @@ import type {
   StepLogEvent,
   RunSummaryEvent,
 } from '@syncvault/core';
-import { WebSocketSharedContext, WebSocketStatusContext } from './websocket-shared-context.js';
+import {
+  WebSocketSharedContext,
+  WebSocketStatusContext,
+  WebSocketWorkflowRunsContext,
+} from './websocket-shared-context.js';
 import { SERVICE_WS_BASE_URL } from '../../shared/service-endpoint.js';
 import { EndedRuns } from '../../shared/ended-runs.js';
 import { markRunsDisconnected, reduceWorkflowEvent } from './useWorkflowProgress.js';
@@ -182,6 +186,7 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
 interface WebSocketState {
   full: UseWebSocketReturn;
   status: WebSocketStatus;
+  workflowRuns: Map<string, WorkflowRunProgress>;
 }
 
 function useWebSocketState(enabled: boolean): WebSocketState {
@@ -505,7 +510,7 @@ function useWebSocketState(enabled: boolean): WebSocketState {
     () => ({ isConnected, subscribe, anyRunActive }),
     [isConnected, subscribe, anyRunActive],
   );
-  return useMemo(() => ({ full, status }), [full, status]);
+  return useMemo(() => ({ full, status, workflowRuns }), [full, status, workflowRuns]);
 }
 
 /**
@@ -554,6 +559,19 @@ export function useWebSocketStatus(): WebSocketStatus {
     [isConnected, subscribe, anyRunActive],
   );
   return status ?? derived ?? local;
+}
+
+/**
+ * Review 2026-11-12 (3) #98: the workflow runs alone, for a component that
+ * reads nothing else of the live state (the pipeline editor). Its value keeps
+ * its identity across job progress frames. Falls back like
+ * `useWebSocketStatus`: the full context, then an own connection.
+ */
+export function useWorkflowRuns(): Map<string, WorkflowRunProgress> {
+  const runs = useContext(WebSocketWorkflowRunsContext);
+  const shared = runs === null ? use(WebSocketSharedContext) : null;
+  const local = useWebSocketState(runs === null && shared === null).workflowRuns;
+  return runs ?? shared?.workflowRuns ?? local;
 }
 
 /**

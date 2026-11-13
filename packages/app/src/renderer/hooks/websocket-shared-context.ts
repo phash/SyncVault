@@ -7,6 +7,7 @@
 
 import { createContext } from 'react';
 import type { UseWebSocketReturn, WebSocketStatus } from './useWebSocket.js';
+import type { WorkflowRunProgress } from './useWorkflowProgress.js';
 
 /**
  * Holds the single shared WebSocket state when a `WebSocketProvider` is
@@ -22,3 +23,13 @@ export const WebSocketSharedContext = createContext<UseWebSocketReturn | null>(n
  * re-render on each progress or log frame. `null` without a provider.
  */
 export const WebSocketStatusContext = createContext<WebSocketStatus | null>(null);
+
+/**
+ * Review 2026-11-12 (3) #98: only the workflow runs. The map keeps its
+ * identity across job progress frames, so a reader (the pipeline editor) is
+ * not re-rendered by a plain job running in the background. `null` without a
+ * provider.
+ */
+export const WebSocketWorkflowRunsContext = createContext<Map<string, WorkflowRunProgress> | null>(
+  null,
+);

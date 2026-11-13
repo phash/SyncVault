@@ -18,6 +18,7 @@ import { useWebSocketProviderValues } from '../hooks/useWebSocket.js';
 import {
   WebSocketSharedContext,
   WebSocketStatusContext,
+  WebSocketWorkflowRunsContext,
 } from '../hooks/websocket-shared-context.js';
 
 export interface WebSocketProviderProps {
@@ -28,12 +29,15 @@ export interface WebSocketProviderProps {
  * Owns the single shared WebSocket connection. Mount once near the app root.
  */
 export function WebSocketProvider({ children }: WebSocketProviderProps): React.JSX.Element {
-  const { full, status } = useWebSocketProviderValues();
-  // Two contexts (Review 2026-11-12 #24): the status one changes only when
-  // the connection or "anything running" does, not on every frame.
+  const { full, status, workflowRuns } = useWebSocketProviderValues();
+  // Three contexts (Review 2026-11-12 #24, (3) #98): the status one changes
+  // only when the connection or "anything running" does, the runs one only
+  // on workflow events — not on every job frame.
   return (
     <WebSocketStatusContext.Provider value={status}>
-      <WebSocketSharedContext.Provider value={full}>{children}</WebSocketSharedContext.Provider>
+      <WebSocketWorkflowRunsContext.Provider value={workflowRuns}>
+        <WebSocketSharedContext.Provider value={full}>{children}</WebSocketSharedContext.Provider>
+      </WebSocketWorkflowRunsContext.Provider>
     </WebSocketStatusContext.Provider>
   );
 }

@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Profiler } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -132,5 +133,72 @@ describe('PipelineEditorPage — live step status (Review 2026-11-12 #128)', () 
 
     await waitFor(() => expect(validateSpy.mock.calls.length).toBeGreaterThan(before));
     expect(document.querySelector('.sv-pipeline-node--success')).not.toBeNull();
+  });
+});
+
+// Review 2026-11-12 (3) #98: the editor read the full WebSocket context, so a
+// plain job running in the background re-rendered it ~10 times/s although
+// the workflow runs did not change.
+describe('PipelineEditorPage — frames of other jobs (#98)', () => {
+  it('does not render again on job progress frames', async () => {
+    const run: WorkflowRunProgress = {
+      runId: 'run-1',
+      workflowId: 'wf-1',
+      steps: new Map([['s1', step('s1', 'running', 1)]]),
+      summary: null,
+      isRunning: true,
+      startedAt: 1,
+      lastEventAt: 1,
+      currentStepId: 's1',
+      currentStepIndex: 0,
+      totalSteps: 2,
+      finalStatus: null,
+      cancelled: false,
+    };
+    const runs = new Map([['run-1', run]]);
+    const onRender = vi.fn();
+    // One element for the page: a re-render of the providers alone reaches
+    // it only through a context it reads.
+    const page = (
+      <NavigationProvider initialPage="job-editor" initialParams={{ workflowId: 'wf-1' }}>
+        <Profiler id="editor" onRender={onRender}>
+          <PipelineEditorPage />
+        </Profiler>
+      </NavigationProvider>
+    );
+    const frame = (n: number): React.JSX.Element => (
+      <I18nextProvider i18n={i18n}>
+        <FakeWebSocketProvider
+          socket={createFakeWebSocket({
+            workflowRuns: runs,
+            jobProgress: new Map([
+              [
+                'other-run',
+                {
+                  jobId: 'job-x',
+                  runId: 'other-run',
+                  phase: 'copying',
+                  filesTotal: 100,
+                  filesProcessed: n,
+                  bytesTotal: 0,
+                  bytesProcessed: 0,
+                  currentFile: `f${n}`,
+                } as never,
+              ],
+            ]),
+          })}
+        >
+          {page}
+        </FakeWebSocketProvider>
+      </I18nextProvider>
+    );
+    const { rerender } = render(frame(0));
+    await screen.findByDisplayValue('Fotos sichern');
+    await waitFor(() => expect(validateSpy).toHaveBeenCalled());
+    const before = onRender.mock.calls.length;
+
+    for (let i = 1; i <= 20; i++) rerender(frame(i));
+
+    expect(onRender.mock.calls.length).toBe(before);
   });
 });
