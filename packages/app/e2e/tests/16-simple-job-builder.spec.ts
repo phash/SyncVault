@@ -125,7 +125,9 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
       await page.getByTestId('simple-name').fill(JOB_NAME);
       await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
       await page.getByTestId('simple-destination').fill(dirs.destDir);
-      // The option is offered, and off for a new copy job.
+      // The option is offered (under "Erweiterte Optionen"), and off for a
+      // new copy job.
+      await page.locator('details.sv-simple-job__advanced > summary').click();
       await expect(
         page.getByRole('checkbox', { name: /Punkt am Anfang|mit einem Punkt beginnt/ }),
       ).not.toBeChecked();
