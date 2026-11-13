@@ -47,7 +47,10 @@ export async function listOllamaModels(): Promise<string[]> {
  * `llama3:latest` are the same model.
  */
 export function isModelInstalled(model: string, models: readonly string[]): boolean {
-  const withTag = (name: string): string => (name.includes(':') ? name : `${name}:latest`);
+  // The tag lives in the last path segment: a registry host with a port
+  // (`localhost:5000/team/model`) carries a ':' that is not a tag.
+  const withTag = (name: string): string =>
+    name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : `${name}:latest`;
   const wanted = withTag(model.trim());
   return models.some((m) => withTag(m.trim()) === wanted);
 }
