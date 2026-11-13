@@ -250,3 +250,76 @@ describe.skipIf(process.platform === 'win32')('moveFiles unlink phase (#2)', () 
     expect(await readFile(join(destDir, 'x', 'sys.dll'), 'utf8')).toBe('SAME BYTES');
   });
 });
+
+// Review 2026-11-12 #165: the cleanup of emptied folders ran only for a
+// single-string root, which the executor never passes — `2024/01..12` stayed
+// behind as empty folders after every move.
+describe('moveFiles — prunes emptied subfolders, never roots (#165)', () => {
+  let dir: string;
+  let src: string;
+  let dest: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-move-prune-'));
+    src = join(dir, 'src');
+    dest = join(dir, 'dest');
+    await mkdir(src, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function present(p: string): Promise<boolean> {
+    return access(p).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  it.each([
+    ['an array', (s: string): string[] => [s]],
+    ['a string', (s: string): string => s],
+  ])('removes the folders a moved file left empty (root given as %s)', async (_n, rootOf) => {
+    const { moveFiles } = await import('./move.js');
+    await mkdir(join(src, 'a', 'b'), { recursive: true });
+    await writeFile(join(src, 'a', 'b', 'x.txt'), 'x');
+    await moveFiles([join(src, 'a', 'b', 'x.txt')], dest, rootOf(src));
+    expect(await readFile(join(dest, 'a', 'b', 'x.txt'), 'utf8')).toBe('x');
+    expect(await present(join(src, 'a'))).toBe(false);
+    expect(await present(src)).toBe(true);
+  });
+
+  it('keeps a folder that still holds a file the move did not take', async () => {
+    const { moveFiles } = await import('./move.js');
+    await mkdir(join(src, 'a', 'keep'), { recursive: true });
+    await writeFile(join(src, 'a', 'x.txt'), 'x');
+    await writeFile(join(src, 'a', 'keep', 'y.txt'), 'y');
+    await moveFiles([join(src, 'a', 'x.txt')], dest, [src]);
+    expect(await present(join(src, 'a', 'keep', 'y.txt'))).toBe(true);
+  });
+
+  it('keeps a folder that was empty before the move', async () => {
+    const { moveFiles } = await import('./move.js');
+    await mkdir(join(src, 'empty'), { recursive: true });
+    await mkdir(join(src, 'a'), { recursive: true });
+    await writeFile(join(src, 'a', 'x.txt'), 'x');
+    await moveFiles([join(src, 'a', 'x.txt')], dest, [src]);
+    expect(await present(join(src, 'empty'))).toBe(true);
+    expect(await present(join(src, 'a'))).toBe(false);
+  });
+
+  it('leaves the folders alone when the move was cancelled', async () => {
+    const { moveFiles } = await import('./move.js');
+    await mkdir(join(src, 'a'), { recursive: true });
+    await writeFile(join(src, 'a', 'x.txt'), 'x');
+    const controller = new AbortController();
+    await expect(
+      moveFiles([join(src, 'a', 'x.txt')], dest, [src], {
+        signal: controller.signal,
+        onFileCopied: () => controller.abort(),
+      }),
+    ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+    expect(await present(join(src, 'a'))).toBe(true);
+  });
+});
