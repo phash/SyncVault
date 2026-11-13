@@ -3,7 +3,16 @@
 // one, and pruning is per kind.
 // ---------------------------------------------------------------------------
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  mkdirSync,
+  utimesSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -18,6 +27,7 @@ import {
   createScrubbedBackup,
   PRE_UPDATE_BACKUP_KEEP,
   scrubSnapshotOffThread,
+  sweepStagingLeftovers,
 } from './scrubbed-backup.js';
 import { SENSITIVE_KEYS } from './settings-keys.js';
 
@@ -230,5 +240,55 @@ describe('scrubSnapshotOffThread (#167)', () => {
       live.close();
     }
     expect(readdirSync(dataDir).filter((n) => n.startsWith('.backup-staging-'))).toEqual([]);
+  });
+});
+
+// Review 2026-11-12 #166: a kill during "Konfiguration sichern" or a
+// pre-update snapshot left the UNSCRUBBED staged copy in the data folder for
+// good. The start removes such folders (and nothing else).
+describe('sweepStagingLeftovers', () => {
+  let dataDir: string;
+  const now = new Date('2026-11-13T12:00:00Z').getTime();
+  const old = new Date(now - 60 * 60 * 1000);
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'svault-staging-sweep-'));
+  });
+  afterEach(() => {
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  function stagingDir(name: string, mtime: Date): string {
+    const d = join(dataDir, name);
+    mkdirSync(join(d, 'snap'), { recursive: true });
+    writeFileSync(join(d, 'snap', 'syncvault.db'), 'unscrubbed');
+    utimesSync(d, mtime, mtime);
+    return d;
+  }
+
+  it('removes an old staging folder, keeps a fresh one, a link and anything else', async () => {
+    stagingDir('.backup-staging-old123', old);
+    stagingDir('.backup-staging-new456', new Date(now - 1000));
+    const outside = mkdtempSync(join(tmpdir(), 'svault-staging-target-'));
+    try {
+      writeFileSync(join(outside, 'keep.txt'), 'x');
+      symlinkSync(outside, join(dataDir, '.backup-staging-link'));
+      utimesSync(outside, old, old);
+      stagingDir('backup-staging-noDot', old);
+
+      const removed = await sweepStagingLeftovers(dataDir, logger, { now });
+
+      expect(removed).toEqual(['.backup-staging-old123']);
+      expect(readdirSync(dataDir).sort()).toEqual(
+        ['.backup-staging-link', '.backup-staging-new456', 'backup-staging-noDot'].sort(),
+      );
+      expect(readFileSync(join(outside, 'keep.txt'), 'utf-8')).toBe('x');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('does nothing without a data folder', async () => {
+    expect(await sweepStagingLeftovers('', logger, { now })).toEqual([]);
   });
 });

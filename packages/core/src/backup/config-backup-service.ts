@@ -231,7 +231,8 @@ function quoteIdent(name: string): string {
  * and the restore before this one carried them along unchecked as well.
  */
 function copyDataFromStage(stage: string, target: string, logger: StructuredLogger): void {
-  const db = createDatabase(target);
+  // #168: a new, empty file — nothing to check.
+  const db = createDatabase(target, { skipHealthCheck: true });
   try {
     const tables = (
       db
@@ -310,9 +311,13 @@ function carryOverOperationalState(
 ): OperationalState {
   let rows: { artifacts: Row[]; undo: Row[]; runs: Map<string, Row> };
   // Reading a WAL database creates a -shm (and maybe an empty -wal) beside
-  // it. The moved-aside database must stay exactly as it was — undoRestore
-  // puts it back with its own sidecars — so whatever the read created goes.
+  // it, and rewrites a -shm that was there. The live database must stay
+  // exactly as it was — it stays live when the restore fails, and undoRestore
+  // puts it back with its own sidecars — so whatever the read created goes
+  // and a -shm that was there gets its bytes back. A read-only connection
+  // never writes the -wal.
   const createdSidecars = SIDECARS.filter((ext) => !fssync.existsSync(`${live}${ext}`));
+  const shmBefore = createdSidecars.includes('-shm') ? null : fssync.readFileSync(`${live}-shm`);
   try {
     const source = new Database(live, { readonly: true, fileMustExist: true });
     try {
@@ -348,9 +353,11 @@ function carryOverOperationalState(
     return 'kept-from-snapshot';
   } finally {
     for (const ext of createdSidecars) fssync.rmSync(`${live}${ext}`, { force: true });
+    if (shmBefore !== null) fssync.writeFileSync(`${live}-shm`, shmBefore);
   }
 
-  const db = createDatabase(target);
+  // #168: written by copyDataFromStage in this same restore.
+  const db = createDatabase(target, { skipHealthCheck: true });
   try {
     const artifactColumns = tableColumns(db, 'backup_artifacts');
     const undoColumns = tableColumns(db, 'undo_items');
@@ -435,6 +442,43 @@ function stamp(d: Date = new Date()): string {
     `-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
   );
 }
+
+/** Beside the database while a restore has the live file moved aside (#72). */
+function restoreJournalPath(dbPath: string): string {
+  return `${dbPath}.restore-pending`;
+}
+
+/** A RegExp source for `text`, every special character escaped. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const STAMP = '\\d{8}-\\d{6}';
+
+/**
+ * #72: name the moved-aside file and the temp copy before the live file
+ * moves. Basenames only — the next start resolves them beside `dbPath` and
+ * accepts nothing else. Flushed to disk, or a power loss could keep the
+ * renames and lose the journal.
+ */
+async function writeRestoreJournal(dbPath: string, preRestore: string, tmp: string): Promise<void> {
+  const handle = await fsp.open(restoreJournalPath(dbPath), 'w');
+  try {
+    await handle.writeFile(
+      JSON.stringify({ preRestore: path.basename(preRestore), tmp: path.basename(tmp) }),
+    );
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function removeRestoreJournal(dbPath: string): Promise<void> {
+  await fsp.rm(restoreJournalPath(dbPath), { force: true });
+}
+
+/** What {@link ConfigBackupService.recoverInterruptedRestore} found. */
+export type InterruptedRestoreOutcome = 'none' | 'finished' | 'rolled-back' | 'unusable-journal';
 
 /** List backup folders under `dir`, newest first (by manifest.createdAt, mtime fallback). */
 function listBackupsIn(dir: string): BackupEntry[] {
@@ -596,8 +640,11 @@ export class ConfigBackupService {
    * No DDL of the snapshot ever goes live: a temp file is created fresh by
    * SyncVault's own migrations and only the stage's DATA is copied into it.
    * The service token and paired clients are removed from it (#45) and
-   * proved gone, the current DB (+ -wal/-shm) is renamed aside, and the temp
-   * file is renamed into place. The stage is removed on every path.
+   * proved gone, the live backup ledger and undo rows are carried into it
+   * (#96 — read-only, before anything moves), a journal is written, the
+   * current DB (+ -wal/-shm) is renamed aside, and the temp file is renamed
+   * into place (#72: a kill in between is undone at the next start by
+   * {@link recoverInterruptedRestore}). The stage is removed on every path.
    */
   static async restoreBackup(opts: {
     source: string;
@@ -611,6 +658,7 @@ export class ConfigBackupService {
       throw new ConfigBackupError('restore', 'A network path is not accepted as a restore source');
     }
     let preRestore: string | null = null;
+    let journal = false;
     const tmp = `${dbPath}.restore-tmp-${stamp()}`;
     const stage = `${dbPath}.restore-stage-${stamp()}`;
     try {
@@ -645,7 +693,8 @@ export class ConfigBackupService {
       } finally {
         staged.close();
       }
-      const migrated = createDatabase(stage);
+      // #168: a page copy of the snapshot integrity_check just passed.
+      const migrated = createDatabase(stage, { skipHealthCheck: true });
       try {
         migrated.pragma('journal_mode = DELETE');
       } finally {
@@ -686,13 +735,26 @@ export class ConfigBackupService {
         copy.close();
       }
 
+      // #96: the backup ledger and the undo table describe the disk as it is
+      // NOW — they come from the live database, not from the snapshot. A
+      // failure here (other than an unreadable live DB) leaves the live DB
+      // untouched. #72: done BEFORE the live DB is moved aside, so the time
+      // without a syncvault.db shrinks to a few renames.
+      const liveExists = fssync.existsSync(dbPath);
+      const operationalState = liveExists ? carryOverOperationalState(dbPath, tmp, logger) : 'none';
+
       // Move the current DB (+ WAL/SHM) aside. CORE-25: the WAL holds
       // committed transactions not yet checkpointed into the main file, so it
       // is NEVER deleted. A sidecar that cannot be moved aborts the restore
       // (the catch below puts everything back) — leaving it beside the new
       // DB would make SQLite replay it onto the restored file.
-      if (fssync.existsSync(dbPath)) {
-        preRestore = `${dbPath}.pre-restore-${stamp()}`;
+      if (liveExists) {
+        const movedAside = `${dbPath}.pre-restore-${stamp()}`;
+        // #72: a kill between here and the final rename leaves no
+        // syncvault.db; the journal lets the next start put this one back.
+        await writeRestoreJournal(dbPath, movedAside, tmp);
+        journal = true;
+        preRestore = movedAside;
         await fsp.rename(dbPath, preRestore);
         for (const ext of SIDECARS) {
           const side = `${dbPath}${ext}`;
@@ -702,14 +764,9 @@ export class ConfigBackupService {
         }
       }
 
-      // #96: the backup ledger and the undo table describe the disk as it is
-      // NOW — they come from the live database, not from the snapshot. A
-      // failure here (other than an unreadable live DB) rolls back below.
-      const operationalState =
-        preRestore === null ? 'none' : carryOverOperationalState(preRestore, tmp, logger);
-
       // Same directory: the restored file appears whole or not at all.
       await fsp.rename(tmp, dbPath);
+      if (journal) await removeRestoreJournal(dbPath);
       logger.info('Config restored', { source: snapshot, dbPath, preRestore, operationalState });
       return {
         restoredFrom: snapshot,
@@ -725,6 +782,7 @@ export class ConfigBackupService {
       if (preRestore && fssync.existsSync(preRestore)) {
         await ConfigBackupService.rollBackRestore(dbPath, preRestore, logger);
       }
+      if (journal && fssync.existsSync(dbPath)) await removeRestoreJournal(dbPath);
       if (err instanceof ConfigBackupError || err instanceof ConfigRestoreRefusedError) throw err;
       throw new ConfigBackupError('restore', err instanceof Error ? err.message : String(err));
     } finally {
@@ -732,6 +790,153 @@ export class ConfigBackupService {
         await fsp.rm(`${stage}${ext}`, { force: true }).catch(() => undefined);
       }
     }
+  }
+
+  /**
+   * Review 2026-11-12 #72: run BEFORE the database is opened at start. A
+   * restore that was killed after it moved the live database aside left no
+   * `syncvault.db` — the start would have created an empty one and the real
+   * configuration sat in an unlisted `.pre-restore-*` file. With the
+   * restore's journal beside it, the moved-aside database (and its sidecars)
+   * is put back and the temp copy removed. A journal beside a database that
+   * is in place only goes away (the restore finished, or never moved
+   * anything). Without a journal nothing is ever reinstated, and a journal
+   * that names anything but this restore's own files is ignored.
+   */
+  static async recoverInterruptedRestore(
+    dbPath: string,
+    logger: StructuredLogger,
+  ): Promise<InterruptedRestoreOutcome> {
+    const journalPath = restoreJournalPath(dbPath);
+    let raw: string;
+    try {
+      raw = await fsp.readFile(journalPath, 'utf-8');
+    } catch {
+      return 'none';
+    }
+    const dir = path.dirname(dbPath);
+    const base = escapeRegExp(path.basename(dbPath));
+    let names: { preRestore: string; tmp: string } | null = null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'object' && parsed !== null) {
+        const { preRestore, tmp } = parsed as Record<string, unknown>;
+        if (
+          typeof preRestore === 'string' &&
+          typeof tmp === 'string' &&
+          new RegExp(`^${base}\\.pre-restore-${STAMP}$`).test(preRestore) &&
+          new RegExp(`^${base}\\.restore-tmp-${STAMP}$`).test(tmp)
+        ) {
+          names = { preRestore, tmp };
+        }
+      }
+    } catch {
+      names = null;
+    }
+    if (names === null) {
+      logger.error('Config restore journal unusable; nothing was moved', { journalPath });
+      await fsp.rm(journalPath, { force: true });
+      return 'unusable-journal';
+    }
+    const preRestore = path.join(dir, names.preRestore);
+    const tmp = path.join(dir, names.tmp);
+    const removeTmp = async (): Promise<void> => {
+      for (const ext of ['', ...SIDECARS, '-journal']) {
+        await fsp.rm(`${tmp}${ext}`, { force: true });
+      }
+    };
+
+    if (fssync.existsSync(dbPath)) {
+      await removeTmp();
+      await fsp.rm(journalPath, { force: true });
+      return 'finished';
+    }
+    if (!fssync.existsSync(preRestore)) {
+      logger.error('Config restore was interrupted and the previous database is missing', {
+        dbPath,
+        preRestore,
+      });
+      await fsp.rm(journalPath, { force: true });
+      return 'unusable-journal';
+    }
+    await ConfigBackupService.rollBackRestore(dbPath, preRestore, logger);
+    if (!fssync.existsSync(dbPath)) return 'unusable-journal';
+    await removeTmp();
+    await fsp.rm(journalPath, { force: true });
+    logger.warn('An interrupted config restore was taken back; the previous database is in place', {
+      dbPath,
+    });
+    return 'rolled-back';
+  }
+
+  /**
+   * Review 2026-11-12 #166: remove what earlier restores left beside
+   * `dbPath` — stage and temp copies of a restore that was killed (older than
+   * `minAgeMs`, so a running restore keeps its own), and every
+   * `.pre-restore-*` copy (with its sidecars) but the newest `keepPreRestore`.
+   * Each one is a full copy of an earlier database, settings included. Run at
+   * start, after the database opened — never inside a restore: #73's undo
+   * needs this restore's pre-restore copy, and it is always the newest.
+   * Only regular files matching the exact names are touched (no link is
+   * followed); nothing is pruned while a restore journal is pending.
+   */
+  static async sweepRestoreLeftovers(
+    dbPath: string,
+    logger: StructuredLogger,
+    opts: { now?: number; keepPreRestore?: number; minAgeMs?: number } = {},
+  ): Promise<string[]> {
+    const now = opts.now ?? Date.now();
+    const keep = opts.keepPreRestore ?? 2;
+    const minAgeMs = opts.minAgeMs ?? 10 * 60 * 1000;
+    const dir = path.dirname(dbPath);
+    const base = escapeRegExp(path.basename(dbPath));
+    const transient = new RegExp(
+      `^${base}\\.restore-(stage|tmp)-${STAMP}(-wal|-shm|-journal|\\.clean-shutdown)?$`,
+    );
+    const moved = new RegExp(`^${base}\\.pre-restore-(${STAMP})(-wal|-shm)?$`);
+    const removed: string[] = [];
+
+    const oldRegularFile = async (name: string): Promise<boolean> => {
+      try {
+        const st = await fsp.lstat(path.join(dir, name));
+        return st.isFile() && now - st.mtimeMs >= minAgeMs;
+      } catch {
+        return false;
+      }
+    };
+    const remove = async (name: string): Promise<void> => {
+      try {
+        await fsp.rm(path.join(dir, name));
+        removed.push(name);
+        logger.info('Removed a leftover of an earlier config restore', { file: name });
+      } catch (err) {
+        logger.warn('Could not remove a leftover of an earlier config restore', {
+          file: name,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    };
+
+    const entries = await fsp.readdir(dir);
+    for (const name of entries) {
+      if (transient.test(name) && (await oldRegularFile(name))) await remove(name);
+    }
+
+    if (fssync.existsSync(restoreJournalPath(dbPath))) return removed;
+    const groups = new Map<string, string[]>();
+    for (const name of entries) {
+      const m = moved.exec(name);
+      if (m?.[1] === undefined) continue;
+      groups.set(m[1], [...(groups.get(m[1]) ?? []), name]);
+    }
+    const stamps = [...groups.keys()].sort().reverse();
+    for (const s of stamps.slice(keep)) {
+      const members = groups.get(s) ?? [];
+      const all = await Promise.all(members.map(oldRegularFile));
+      if (!all.every(Boolean)) continue;
+      for (const name of members) await remove(name);
+    }
+    return removed;
   }
 
   /**

@@ -694,6 +694,12 @@ export interface CreateDatabaseOptions {
    * so a slow start can be seen in the field log.
    */
   onHealthCheck?: (result: { ran: boolean; ms: number }) => void;
+  /**
+   * Review 2026-11-12 #168: skip the start check. ONLY for a file this
+   * process just produced from verified content (the config restore's stage
+   * and temp copies). Migrations still run. Never for the live database.
+   */
+  skipHealthCheck?: boolean;
 }
 
 /**
@@ -728,7 +734,8 @@ export function createDatabase(
         `the folder ${path.dirname(dbPath)} does not exist`,
       );
     }
-    const cleanStart = isFileDb(dbPath) && consumeCleanShutdown(dbPath);
+    const cleanStart =
+      isFileDb(dbPath) && (options.skipHealthCheck === true || consumeCleanShutdown(dbPath));
     db = new Database(dbPath);
     configure(db);
     if (isFileDb(dbPath)) {

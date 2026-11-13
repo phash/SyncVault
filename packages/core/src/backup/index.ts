@@ -9,4 +9,5 @@ export type {
   BackupResult,
   BackupEntry,
   RestoreResult,
+  InterruptedRestoreOutcome,
 } from './config-backup-service.js';

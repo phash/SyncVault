@@ -11,6 +11,7 @@ import websocket from '@fastify/websocket';
 import { scrubTokenFromUrl, withRedactDefaults } from './logger-config.js';
 import { RATE_LIMIT_GLOBAL_MAX, RATE_LIMIT_WINDOW_MS, SERVICE_BASE_URL } from './constants.js';
 import {
+  ConfigBackupService,
   createDatabase,
   markCleanShutdown,
   JobRepository,
@@ -22,7 +23,8 @@ import {
   KnownHostsRepository,
   BackupArtifactRepository,
 } from '@syncvault/core';
-import type { Database, DamagedRowInfo } from '@syncvault/core';
+import type { Database, DamagedRowInfo, StructuredLogger } from '@syncvault/core';
+import { sweepStagingLeftovers } from './scrubbed-backup.js';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import { migrateLegacyEmailSettings } from './settings-keys.js';
 import { attachEmailNotifications } from './services/email-notifier.js';
@@ -317,11 +319,35 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // Follow-up of #99: the start check's duration goes to the field log, so a
   // slow start can be told apart; it is skipped after a clean shutdown.
   const dbPath = options?.dbPath ?? ':memory:';
+  const startLogger: StructuredLogger = {
+    info: (msg, meta) => getFileLogger().info(msg, meta),
+    warn: (msg, meta) => getFileLogger().warn(msg, meta),
+    error: (msg, meta) => getFileLogger().error(msg, meta),
+  };
+  // Review 2026-11-12 #72: a restore killed after it moved the live database
+  // aside left no syncvault.db; without this the open below would create an
+  // empty one. Only acts on the restore's own journal.
+  if (dbPath !== ':memory:') {
+    await ConfigBackupService.recoverInterruptedRestore(dbPath, startLogger);
+  }
   const db = createDatabase(dbPath, {
     onHealthCheck: ({ ran, ms }) => {
       getFileLogger().info('Database start check', { ran, ms: Math.round(ms) });
     },
   });
+  // Review 2026-11-12 #166: copies earlier restores and killed snapshots left
+  // beside the database. After the open, so #73's undo still finds this
+  // start's restore copy (always the newest, and kept). Best effort.
+  if (dbPath !== ':memory:') {
+    try {
+      await ConfigBackupService.sweepRestoreLeftovers(dbPath, startLogger);
+      await sweepStagingLeftovers(path.dirname(dbPath), startLogger);
+    } catch (err) {
+      startLogger.warn('Could not sweep the leftovers of earlier config restores', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
 
   // Review 2026-11-12 #195: a job or Sicherung whose JSON cannot be read is
   // left out of every list (the others still run) and named here, in the

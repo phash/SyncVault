@@ -48,6 +48,9 @@ const JOB_CREDENTIAL_SCRUBS: readonly string[] = ['source', 'destination'].flatM
 /** Pre-update snapshots kept in the app's backups folder (#122). */
 export const PRE_UPDATE_BACKUP_KEEP = 3;
 
+/** Prefix of the private folder `createScrubbedBackup` stages a snapshot in. */
+const STAGING_PREFIX = '.backup-staging-';
+
 /**
  * The scrub (sensitive settings rows, legacy job credentials, VACUUM) in a
  * worker thread (review 2026-11-12 #167), so the VACUUM of a large copy no
@@ -136,7 +139,7 @@ export interface ScrubbedBackupOptions {
 export async function createScrubbedBackup(opts: ScrubbedBackupOptions): Promise<BackupResult> {
   let staging: string | undefined;
   try {
-    staging = await fs.mkdtemp(path.join(opts.dataDir || os.tmpdir(), '.backup-staging-'));
+    staging = await fs.mkdtemp(path.join(opts.dataDir || os.tmpdir(), STAGING_PREFIX));
     const svc = new ConfigBackupService(opts.db, opts.logger);
     const staged = await svc.createBackup({
       destDir: staging,
@@ -172,6 +175,42 @@ export async function createScrubbedBackup(opts: ScrubbedBackupOptions): Promise
       await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
     }
   }
+}
+
+/**
+ * Review 2026-11-12 #166: `createScrubbedBackup` removes its staging folder
+ * on every path it returns or throws through — but not when the process is
+ * killed. Such a folder holds the UNSCRUBBED snapshot (token, SMTP password)
+ * for good. Run at start: removes staging folders in `dataDir` older than
+ * `minAgeMs` (a running backup keeps its own). Real folders only — a link
+ * named like one is left alone and never followed. Returns the removed names.
+ */
+export async function sweepStagingLeftovers(
+  dataDir: string,
+  logger: StructuredLogger,
+  opts: { now?: number; minAgeMs?: number } = {},
+): Promise<string[]> {
+  if (dataDir === '') return [];
+  const now = opts.now ?? Date.now();
+  const minAgeMs = opts.minAgeMs ?? 10 * 60 * 1000;
+  const removed: string[] = [];
+  for (const name of await fs.readdir(dataDir)) {
+    if (!name.startsWith(STAGING_PREFIX)) continue;
+    const full = path.join(dataDir, name);
+    try {
+      const st = await fs.lstat(full);
+      if (!st.isDirectory() || now - st.mtimeMs < minAgeMs) continue;
+      await fs.rm(full, { recursive: true, force: true });
+      removed.push(name);
+      logger.info('Removed the staging folder of an interrupted config backup', { folder: name });
+    } catch (err) {
+      logger.warn('Could not remove the staging folder of an interrupted config backup', {
+        folder: name,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return removed;
 }
 
 /**

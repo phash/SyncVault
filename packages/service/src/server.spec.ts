@@ -504,3 +504,53 @@ describe('createServer on an unusable database', () => {
     }
   });
 });
+
+// Review 2026-11-12 #72 / #166: a restore killed after it moved the live
+// database aside left no syncvault.db, and the start created an empty one.
+// Leftover restore copies and unscrubbed staging folders stayed for good.
+describe('createServer on a data folder an interrupted restore left', () => {
+  it('puts the previous database back, then sweeps old leftovers', async () => {
+    const fs = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createDatabase } = await import('@syncvault/core');
+    const dir = fs.mkdtempSync(join(tmpdir(), 'svault-srv-restore-'));
+    let app: FastifyInstance | undefined;
+    try {
+      const dbPath = join(dir, 'syncvault.db');
+      const pre = `${dbPath}.pre-restore-20261101-120000`;
+      const seed = createDatabase(pre);
+      seed.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('theme', 'LIVE');
+      seed.pragma('journal_mode = DELETE');
+      seed.close();
+      fs.writeFileSync(`${dbPath}.restore-tmp-20261101-120000`, 'half-written copy');
+      fs.writeFileSync(
+        `${dbPath}.restore-pending`,
+        JSON.stringify({
+          preRestore: 'syncvault.db.pre-restore-20261101-120000',
+          tmp: 'syncvault.db.restore-tmp-20261101-120000',
+        }),
+      );
+      const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+      const stage = `${dbPath}.restore-stage-20261001-100000`;
+      fs.writeFileSync(stage, 'stage');
+      fs.utimesSync(stage, hourAgo, hourAgo);
+      const staging = join(dir, '.backup-staging-abc123');
+      fs.mkdirSync(staging);
+      fs.writeFileSync(join(staging, 'syncvault.db'), 'unscrubbed');
+      fs.utimesSync(staging, hourAgo, hourAgo);
+
+      app = await createServer({ dbPath, logger: false });
+
+      expect(app.repos.settings.get('theme')).toBe('LIVE');
+      const left = fs.readdirSync(dir);
+      expect(left).not.toContain('syncvault.db.restore-pending');
+      expect(left).not.toContain('syncvault.db.restore-tmp-20261101-120000');
+      expect(left).not.toContain('syncvault.db.restore-stage-20261001-100000');
+      expect(left).not.toContain('.backup-staging-abc123');
+    } finally {
+      await app?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

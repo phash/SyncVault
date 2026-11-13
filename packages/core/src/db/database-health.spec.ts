@@ -320,3 +320,29 @@ describe('database that cannot be opened or written (#30, #170)', () => {
     check.close();
   });
 });
+
+// Review 2026-11-12 #168: the config restore's own stage and temp copies are
+// not read in full a second time; every other open still is.
+describe('skipHealthCheck (#168)', () => {
+  it('skips the start check only when asked', () => {
+    const p = dbFile();
+    seed(p, 3000);
+    const probe = new Database(p, { readonly: true });
+    const pageSize = probe.pragma('page_size', { simple: true }) as number;
+    const { rootpage } = probe
+      .prepare(`SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'logs'`)
+      .get() as { rootpage: number };
+    probe.close();
+    const fd = openSync(p, 'r+');
+    writeSync(fd, Buffer.alloc(16, 0xff), 0, 16, (rootpage - 1) * pageSize);
+    closeSync(fd);
+    const seen: boolean[] = [];
+
+    createDatabase(p, {
+      skipHealthCheck: true,
+      onHealthCheck: ({ ran }) => seen.push(ran),
+    }).close();
+    expect(seen).toEqual([false]);
+    expect(() => createDatabase(p)).toThrow(DatabaseCorruptError);
+  });
+});

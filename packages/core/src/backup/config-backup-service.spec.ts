@@ -8,6 +8,8 @@ import {
   readdirSync,
   mkdirSync,
   writeFileSync,
+  utimesSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1026,5 +1028,312 @@ describe('ConfigBackupService.restoreBackup', () => {
     expect(readFileSync(`${dbPath}-wal`, 'utf-8')).toBe('uncheckpointed-transactions');
     expect(existsSync(dbPath)).toBe(true);
     expect(leftovers()).toEqual([]);
+  });
+
+  function addArtifact(d: Database.Database, id: string): void {
+    d.prepare(
+      `INSERT INTO backup_artifacts (id, workflow_id, run_id, path, kind, name_prefix, dest_dir, size, created_at)
+       VALUES (?, 'w1', 'r-x', ?, 'archive', 'x_', '/d', 1, 1)`,
+    ).run(id, `/d/${id}.7z`);
+  }
+
+  function liveWithArtifact(dbPath: string, value: string): void {
+    seedDb(dbPath, value);
+    const d = new Database(dbPath);
+    addArtifact(d, 'a-live');
+    d.close();
+  }
+
+  // Review 2026-11-12 #72: the live DB was moved aside first and only then
+  // the restored copy opened, quick_checked, migrated and rewritten — seconds
+  // without any syncvault.db. A kill in that window left the next start an
+  // empty database and the real configuration in an unlisted file.
+  describe('a restore that is killed half-way (#72)', () => {
+    it('carries the live state over BEFORE the live DB is moved aside', async () => {
+      const snap = join(tempDir, 'snap.db');
+      seedDb(snap, 'SNAP');
+      const dbPath = join(tempDir, 'syncvault.db');
+      liveWithArtifact(dbPath, 'LIVE');
+
+      const tmpArtifactsAtMove: number[] = [];
+      const realRename = fsp.rename.bind(fsp);
+      const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === dbPath) {
+          const tmpName = readdirSync(tempDir).find((n) => /\.restore-tmp-\d{8}-\d{6}$/.test(n));
+          expect(tmpName).toBeDefined();
+          const t = new Database(join(tempDir, tmpName!), { readonly: true });
+          tmpArtifactsAtMove.push(
+            (t.prepare('SELECT COUNT(*) AS n FROM backup_artifacts').get() as { n: number }).n,
+          );
+          t.close();
+        }
+        return realRename(from, to);
+      });
+      try {
+        await ConfigBackupService.restoreBackup({
+          source: snap,
+          dbPath,
+          logger: createConsoleLogger('test-restore'),
+        });
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(tmpArtifactsAtMove).toEqual([1]);
+      expect(readSetting(dbPath, 'theme')).toBe('SNAP');
+      expect(existsSync(`${dbPath}.restore-pending`)).toBe(false);
+    });
+
+    /**
+     * Runs a restore and copies the data folder the moment the restored copy
+     * is about to be renamed into place — what a kill right then leaves.
+     */
+    async function crashStateBeforeFinalRename(): Promise<{ crashDir: string; dbPath: string }> {
+      const snap = join(tempDir, 'snap.db');
+      seedDb(snap, 'SNAP');
+      const dbPath = join(tempDir, 'syncvault.db');
+      liveWithArtifact(dbPath, 'LIVE');
+      const crashDir = mkdtempSync(join(tmpdir(), 'svault-crash-'));
+      const realRename = fsp.rename.bind(fsp);
+      const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from).includes('.restore-tmp-') && String(to) === dbPath) {
+          for (const n of readdirSync(tempDir)) {
+            if (n.startsWith('syncvault.db'))
+              await fsp.copyFile(join(tempDir, n), join(crashDir, n));
+          }
+          throw Object.assign(new Error('killed'), { code: 'EKILLED' });
+        }
+        return realRename(from, to);
+      });
+      try {
+        await expect(
+          ConfigBackupService.restoreBackup({
+            source: snap,
+            dbPath,
+            logger: createConsoleLogger('test-restore'),
+          }),
+        ).rejects.toThrow();
+      } finally {
+        spy.mockRestore();
+      }
+      return { crashDir, dbPath: join(crashDir, 'syncvault.db') };
+    }
+
+    it('the next start puts the previous database back from the journal', async () => {
+      const { crashDir, dbPath } = await crashStateBeforeFinalRename();
+      try {
+        expect(existsSync(dbPath)).toBe(false);
+        expect(existsSync(`${dbPath}.restore-pending`)).toBe(true);
+
+        const outcome = await ConfigBackupService.recoverInterruptedRestore(
+          dbPath,
+          createConsoleLogger('test-restore'),
+        );
+
+        expect(outcome).toBe('rolled-back');
+        expect(readSetting(dbPath, 'theme')).toBe('LIVE');
+        const left = readdirSync(crashDir);
+        expect(
+          left.filter((n) => n.includes('.restore-tmp-') || n.includes('.pre-restore-')),
+        ).toEqual([]);
+        expect(left).not.toContain('syncvault.db.restore-pending');
+      } finally {
+        rmSync(crashDir, { recursive: true, force: true });
+      }
+    });
+
+    it('a journal beside a database that is in place only goes away', async () => {
+      const dbPath = join(tempDir, 'syncvault.db');
+      seedDb(dbPath, 'RESTORED');
+      const pre = `${dbPath}.pre-restore-20261101-120000`;
+      seedDb(pre, 'OLD');
+      writeFileSync(
+        `${dbPath}.restore-pending`,
+        JSON.stringify({
+          preRestore: 'syncvault.db.pre-restore-20261101-120000',
+          tmp: 'syncvault.db.restore-tmp-20261101-120000',
+        }),
+      );
+
+      const outcome = await ConfigBackupService.recoverInterruptedRestore(
+        dbPath,
+        createConsoleLogger('test-restore'),
+      );
+
+      expect(outcome).toBe('finished');
+      expect(readSetting(dbPath, 'theme')).toBe('RESTORED');
+      expect(existsSync(pre)).toBe(true);
+      expect(existsSync(`${dbPath}.restore-pending`)).toBe(false);
+    });
+
+    it('never reinstates a pre-restore file without a journal', async () => {
+      const dbPath = join(tempDir, 'syncvault.db');
+      seedDb(`${dbPath}.pre-restore-20261101-120000`, 'OLD');
+
+      const outcome = await ConfigBackupService.recoverInterruptedRestore(
+        dbPath,
+        createConsoleLogger('test-restore'),
+      );
+
+      expect(outcome).toBe('none');
+      expect(existsSync(dbPath)).toBe(false);
+    });
+
+    it('ignores a journal that names files outside the restore pattern', async () => {
+      const dbPath = join(tempDir, 'syncvault.db');
+      const outside = join(tempDir, 'elsewhere.db');
+      seedDb(outside, 'STRANGER');
+      writeFileSync(
+        `${dbPath}.restore-pending`,
+        JSON.stringify({ preRestore: '../elsewhere.db', tmp: 'elsewhere.db' }),
+      );
+
+      const outcome = await ConfigBackupService.recoverInterruptedRestore(
+        dbPath,
+        createConsoleLogger('test-restore'),
+      );
+
+      expect(outcome).toBe('unusable-journal');
+      expect(existsSync(dbPath)).toBe(false);
+      expect(readSetting(outside, 'theme')).toBe('STRANGER');
+    });
+  });
+
+  // Review 2026-11-12 #168: the stage (a page copy of a snapshot that
+  // integrity_check had just passed) and the restored copy (written by this
+  // very call) were each quick_checked again — two more full reads of the
+  // database on the main thread. The start after the restore still checks.
+  it('reads the database in full only once: the integrity_check of the snapshot', async () => {
+    const snap = join(tempDir, 'snap.db');
+    seedDb(snap, 'SNAP');
+    const dbPath = join(tempDir, 'syncvault.db');
+    liveWithArtifact(dbPath, 'LIVE');
+
+    const checks: string[] = [];
+    const realPragma = Database.prototype.pragma;
+    const spy = vi.spyOn(Database.prototype, 'pragma').mockImplementation(function (
+      this: Database.Database,
+      ...args: Parameters<typeof realPragma>
+    ) {
+      if (/^(quick|integrity)_check/.test(args[0])) checks.push(args[0]);
+      return realPragma.apply(this, args);
+    });
+    try {
+      await ConfigBackupService.restoreBackup({
+        source: snap,
+        dbPath,
+        logger: createConsoleLogger('test-restore'),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(checks).toEqual(['integrity_check']);
+    const seen: boolean[] = [];
+    createDatabase(dbPath, { onHealthCheck: ({ ran }) => seen.push(ran) }).close();
+    expect(seen).toEqual([true]);
+  });
+});
+
+// Review 2026-11-12 #166: every restore left a full copy of the previous
+// database (with that era's SMTP password) for good, and a kill left the
+// stage and temp copies too. The start sweeps them.
+describe('ConfigBackupService.sweepRestoreLeftovers', () => {
+  let dir: string;
+  const now = new Date('2026-11-13T12:00:00Z').getTime();
+  const old = new Date(now - 60 * 60 * 1000);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'svault-sweep-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function file(name: string, mtime: Date = old): string {
+    const p = join(dir, name);
+    writeFileSync(p, name);
+    utimesSync(p, mtime, mtime);
+    return p;
+  }
+
+  it('keeps the newest two pre-restore copies, removes old stage/tmp files, touches nothing else', async () => {
+    file('syncvault.db');
+    file('syncvault.db-wal');
+    file('syncvault.db.pre-restore-20261001-100000');
+    file('syncvault.db.pre-restore-20261001-100000-wal');
+    file('syncvault.db.pre-restore-20261101-100000');
+    file('syncvault.db.pre-restore-20261101-100000-wal');
+    file('syncvault.db.pre-restore-20261110-100000');
+    file('syncvault.db.pre-restore-20261110-100000-shm');
+    file('syncvault.db.restore-tmp-20261001-100000');
+    file('syncvault.db.restore-tmp-20261001-100000-journal');
+    file('syncvault.db.restore-stage-20261001-100000');
+    file('syncvault.db.restore-stage-20261113-115959', new Date(now - 1000));
+    file('other.db.pre-restore-20261001-100000');
+    file('syncvault.db.pre-restore-notes.txt');
+
+    const removed = await ConfigBackupService.sweepRestoreLeftovers(
+      join(dir, 'syncvault.db'),
+      createConsoleLogger('test-sweep'),
+      { now },
+    );
+
+    expect(removed.sort()).toEqual(
+      [
+        'syncvault.db.pre-restore-20261001-100000',
+        'syncvault.db.pre-restore-20261001-100000-wal',
+        'syncvault.db.restore-stage-20261001-100000',
+        'syncvault.db.restore-tmp-20261001-100000',
+        'syncvault.db.restore-tmp-20261001-100000-journal',
+      ].sort(),
+    );
+    expect(readdirSync(dir).sort()).toEqual(
+      [
+        'other.db.pre-restore-20261001-100000',
+        'syncvault.db',
+        'syncvault.db-wal',
+        'syncvault.db.pre-restore-20261101-100000',
+        'syncvault.db.pre-restore-20261101-100000-wal',
+        'syncvault.db.pre-restore-20261110-100000',
+        'syncvault.db.pre-restore-20261110-100000-shm',
+        'syncvault.db.pre-restore-notes.txt',
+        'syncvault.db.restore-stage-20261113-115959',
+      ].sort(),
+    );
+  });
+
+  it('never follows a link named like a leftover', async () => {
+    const target = join(dir, 'target');
+    mkdirSync(target);
+    writeFileSync(join(target, 'keep.db'), 'x');
+    file('syncvault.db.pre-restore-20261110-100000');
+    file('syncvault.db.pre-restore-20261111-100000');
+    symlinkSync(join(target, 'keep.db'), join(dir, 'syncvault.db.pre-restore-20261001-100000'));
+    symlinkSync(target, join(dir, 'syncvault.db.restore-tmp-20261001-100000'));
+
+    await ConfigBackupService.sweepRestoreLeftovers(
+      join(dir, 'syncvault.db'),
+      createConsoleLogger('test-sweep'),
+      { now },
+    );
+
+    expect(readFileSync(join(target, 'keep.db'), 'utf-8')).toBe('x');
+    expect(existsSync(join(dir, 'syncvault.db.restore-tmp-20261001-100000'))).toBe(true);
+  });
+
+  it('leaves the pre-restore copies alone while a restore journal is pending', async () => {
+    for (const s of ['20261001-100000', '20261002-100000', '20261003-100000']) {
+      file(`syncvault.db.pre-restore-${s}`);
+    }
+    file('syncvault.db.restore-pending');
+
+    const removed = await ConfigBackupService.sweepRestoreLeftovers(
+      join(dir, 'syncvault.db'),
+      createConsoleLogger('test-sweep'),
+      { now },
+    );
+
+    expect(removed).toEqual([]);
   });
 });
