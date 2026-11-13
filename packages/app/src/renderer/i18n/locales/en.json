@@ -384,12 +384,6 @@
     "phaseDone": "{{phase}}: done in {{duration}}, avg {{speed}}",
     "bytesOf": "{{done}} of {{total}}"
   },
-  "jobEditor": {
-    "step2": {
-      "source": "Source",
-      "destination": "Destination"
-    }
-  },
   "logs": {
     "title": "History",
     "subtitle_one": "{{count}} entry",
@@ -743,19 +737,6 @@
     "noLogsFilteredDescription": "The history is there, but no run matches the filters. Change the filters or reset them.",
     "noLogsFilteredAction": "Reset filters"
   },
-  "contextMenu": {
-    "title": "Explorer Context Menu",
-    "description": "Add a \"Sync with SyncVault\" entry to the Windows Explorer right-click menu for folders.",
-    "register": "Register Context Menu",
-    "unregister": "Remove Context Menu",
-    "registered": "Context menu entry is registered.",
-    "notRegistered": "Context menu entry is not registered.",
-    "registerSuccess": "Context menu entry registered successfully.",
-    "unregisterSuccess": "Context menu entry removed successfully.",
-    "registerError": "Failed to register context menu entry.",
-    "unregisterError": "Failed to remove context menu entry.",
-    "notWindows": "This feature is only available on Windows."
-  },
   "photoSync": {
     "title": "Photo Sync",
     "subtitle": "Organize photos by EXIF date",
@@ -884,7 +865,6 @@
       "filter": "Filter",
       "filterDesc": "Filter files by pattern, size, or attributes.",
       "encrypt": "Encrypt",
-      "encryptDesc": "Encrypt files with AES-256-GCM.",
       "localDest": "Local Folder",
       "localDestDesc": "Write files to a local directory.",
       "ftpDest": "FTP Server",
@@ -959,15 +939,6 @@
       "conflictOverwriteIfNewer": "Overwrite if newer",
       "conflictCopyWithTimestamp": "Copy with timestamp (e.g. file_20240101T120000.txt)",
       "conflictSkip": "Skip",
-      "encryptKeyMode": "Key management",
-      "encryptKeyGenerateSave": "Generate and save key internally",
-      "encryptKeyGenerateExport": "Generate and export key to file",
-      "encryptKeyImport": "Import existing key from file",
-      "encryptKeyPath": "Key file path",
-      "encryptKeyExportPath": "Export key to path",
-      "encryptAlgorithm": "Algorithm",
-      "encryptAlgAes256Gcm": "AES-256-GCM (recommended)",
-      "encryptAlgAes256Cbc": "AES-256-CBC",
       "edgeCondition": "Edge condition",
       "edgeConditionAlways": "Always",
       "edgeConditionOnSuccess": "On success",
@@ -1350,35 +1321,6 @@
     "urlInvalid": "This is not a valid address. Example: https://api.example.com/v1",
     "pullFailed": "Download failed. Is Ollama running?",
     "recheckOllama": "Check again"
-  },
-  "wizard": {
-    "title": "New Workflow",
-    "chooseTemplate": "Choose Template",
-    "templateBackup": "Simple Backup",
-    "templateBackupDesc": "Backs up a folder to a destination",
-    "templateSync": "Two-Way Sync",
-    "templateSyncDesc": "Synchronizes two folders bidirectionally",
-    "templatePhoto": "Photo Archive",
-    "templatePhotoDesc": "Organizes photos by EXIF date",
-    "templateEncrypted": "Encrypted Backup",
-    "templateEncryptedDesc": "Backup with AES-256 encryption",
-    "templateBlank": "Start Blank",
-    "templateBlankDesc": "Empty pipeline editor",
-    "stepConfigure": "Configure",
-    "name": "Name",
-    "namePlaceholder": "e.g. Daily Backup",
-    "source": "Source Folder",
-    "destination": "Destination Folder",
-    "browse": "Browse",
-    "schedule": "Schedule",
-    "scheduleManual": "Manual",
-    "scheduleDaily": "Daily",
-    "scheduleWeekly": "Weekly",
-    "scheduleTime": "Time",
-    "back": "Back",
-    "openInEditor": "Open in Editor",
-    "save": "Save",
-    "next": "Next"
   },
   "liveLog": {
     "title": "Live Log",

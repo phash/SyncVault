@@ -180,7 +180,7 @@ unrelated string.
 
 ## Adding or removing a workflow step type
 
-Touches **8** files. Missing any creates silent drift (UI offers a node
+Touches **7** files. Missing any creates silent drift (UI offers a node
 the API rejects, or legacy DB rows no longer save). Checklist from
 the B4 removal of `compare`/`encrypt`/`version-backup`/`email`, plus
 the v0.9 Sicherung addition of `backup`/`retention`:
@@ -192,8 +192,8 @@ the v0.9 Sicherung addition of `backup`/`retention`:
 5. `packages/app/src/renderer/pipeline/types.ts` — `ActionType` union
 6. `packages/app/src/renderer/pipeline/node-registry.ts` — `NodeDefinition`
 7. `packages/app/src/renderer/pipeline/compiler.ts` — `mapNodeTypeToStepType`
-   - any template-emitter code that adds nodes of that type
-8. `packages/app/src/renderer/pipeline/templates.ts` — any template that uses it
+   - any template-emitter code that adds nodes of that type (e.g.
+     `pages/simple-job-mapping.ts`)
 
 Plus: all 5 locale JSON files if the node has labels. For REMOVALS,
 `GET /api/workflows` annotates responses with `legacyStepTypes[]`

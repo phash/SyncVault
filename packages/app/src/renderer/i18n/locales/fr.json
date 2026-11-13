@@ -384,12 +384,6 @@
     "phaseDone": "{{phase}} : terminé en {{duration}}, moy. {{speed}}",
     "bytesOf": "{{done}} sur {{total}}"
   },
-  "jobEditor": {
-    "step2": {
-      "source": "Source",
-      "destination": "Destination"
-    }
-  },
   "logs": {
     "title": "Historique",
     "subtitle_one": "{{count}} entrée",
@@ -743,19 +737,6 @@
     "noLogsFilteredDescription": "L’historique est bien là, mais aucune exécution ne correspond aux filtres. Modifiez les filtres ou réinitialisez-les.",
     "noLogsFilteredAction": "Réinitialiser les filtres"
   },
-  "contextMenu": {
-    "title": "Menu contextuel de l’Explorateur",
-    "description": "Ajoute une entrée « Synchroniser avec SyncVault » au menu clic-droit de l’Explorateur Windows pour les dossiers.",
-    "register": "Enregistrer le menu contextuel",
-    "unregister": "Supprimer le menu contextuel",
-    "registered": "L’entrée du menu contextuel est enregistrée.",
-    "notRegistered": "L’entrée du menu contextuel n’est pas enregistrée.",
-    "registerSuccess": "Entrée du menu contextuel enregistrée avec succès.",
-    "unregisterSuccess": "Entrée du menu contextuel supprimée avec succès.",
-    "registerError": "Échec de l’enregistrement de l’entrée du menu contextuel.",
-    "unregisterError": "Échec de la suppression de l’entrée du menu contextuel.",
-    "notWindows": "Cette fonctionnalité n’est disponible que sur Windows."
-  },
   "photoSync": {
     "title": "Synchronisation photo",
     "subtitle": "Organisez les photos par date EXIF",
@@ -884,7 +865,6 @@
       "filter": "Filtre",
       "filterDesc": "Filtrer les fichiers par motif, taille ou attributs.",
       "encrypt": "Chiffrer",
-      "encryptDesc": "Chiffrer les fichiers avec AES-256-GCM.",
       "localDest": "Dossier local",
       "localDestDesc": "Écrire des fichiers dans un répertoire local.",
       "ftpDest": "Serveur FTP",
@@ -959,15 +939,6 @@
       "conflictOverwriteIfNewer": "Écraser si plus récent",
       "conflictCopyWithTimestamp": "Copier avec horodatage (ex. fichier_20240101T120000.txt)",
       "conflictSkip": "Ignorer",
-      "encryptKeyMode": "Gestion de la clé",
-      "encryptKeyGenerateSave": "Générer et enregistrer la clé en interne",
-      "encryptKeyGenerateExport": "Générer et exporter la clé dans un fichier",
-      "encryptKeyImport": "Importer une clé existante depuis un fichier",
-      "encryptKeyPath": "Chemin du fichier de clé",
-      "encryptKeyExportPath": "Exporter la clé vers le chemin",
-      "encryptAlgorithm": "Algorithme",
-      "encryptAlgAes256Gcm": "AES-256-GCM (recommandé)",
-      "encryptAlgAes256Cbc": "AES-256-CBC",
       "edgeCondition": "Condition d’arête",
       "edgeConditionAlways": "Toujours",
       "edgeConditionOnSuccess": "En cas de succès",
@@ -1350,35 +1321,6 @@
     "urlInvalid": "Ce n'est pas une adresse valide. Exemple : https://api.example.com/v1",
     "pullFailed": "Le téléchargement a échoué. Ollama est-il lancé ?",
     "recheckOllama": "Vérifier à nouveau"
-  },
-  "wizard": {
-    "title": "Nouveau workflow",
-    "chooseTemplate": "Choisir un modèle",
-    "templateBackup": "Sauvegarde simple",
-    "templateBackupDesc": "Sauvegarde un dossier vers une destination",
-    "templateSync": "Synchronisation bidirectionnelle",
-    "templateSyncDesc": "Synchronise deux dossiers dans les deux sens",
-    "templatePhoto": "Archive photo",
-    "templatePhotoDesc": "Organise les photos par date EXIF",
-    "templateEncrypted": "Sauvegarde chiffrée",
-    "templateEncryptedDesc": "Sauvegarde avec chiffrement AES-256",
-    "templateBlank": "Démarrer à vide",
-    "templateBlankDesc": "Éditeur de pipeline vide",
-    "stepConfigure": "Configurer",
-    "name": "Nom",
-    "namePlaceholder": "ex. Sauvegarde quotidienne",
-    "source": "Dossier source",
-    "destination": "Dossier de destination",
-    "browse": "Parcourir",
-    "schedule": "Planification",
-    "scheduleManual": "Manuel",
-    "scheduleDaily": "Quotidien",
-    "scheduleWeekly": "Hebdomadaire",
-    "scheduleTime": "Heure",
-    "back": "Retour",
-    "openInEditor": "Ouvrir dans l’éditeur",
-    "save": "Enregistrer",
-    "next": "Suivant"
   },
   "liveLog": {
     "title": "Journal en direct",

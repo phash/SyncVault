@@ -384,12 +384,6 @@
     "phaseDone": "{{phase}}: completata in {{duration}}, Ø {{speed}}",
     "bytesOf": "{{done}} di {{total}}"
   },
-  "jobEditor": {
-    "step2": {
-      "source": "Origine",
-      "destination": "Destinazione"
-    }
-  },
   "logs": {
     "title": "Cronologia",
     "subtitle_one": "{{count}} voce",
@@ -743,19 +737,6 @@
     "noLogsFilteredDescription": "La cronologia c’è, ma nessuna esecuzione corrisponde ai filtri. Modificare i filtri o reimpostarli.",
     "noLogsFilteredAction": "Reimposta filtri"
   },
-  "contextMenu": {
-    "title": "Menu contestuale di Explorer",
-    "description": "Aggiunge una voce \"Sincronizza con SyncVault\" al menu di scelta rapida di Esplora risorse per le cartelle.",
-    "register": "Registra menu contestuale",
-    "unregister": "Rimuovi menu contestuale",
-    "registered": "La voce del menu contestuale è registrata.",
-    "notRegistered": "La voce del menu contestuale non è registrata.",
-    "registerSuccess": "Voce del menu contestuale registrata con successo.",
-    "unregisterSuccess": "Voce del menu contestuale rimossa con successo.",
-    "registerError": "Impossibile registrare la voce del menu contestuale.",
-    "unregisterError": "Impossibile rimuovere la voce del menu contestuale.",
-    "notWindows": "Questa funzionalità è disponibile solo su Windows."
-  },
   "photoSync": {
     "title": "Sincronizzazione foto",
     "subtitle": "Organizzare le foto per data EXIF",
@@ -884,7 +865,6 @@
       "filter": "Filtro",
       "filterDesc": "Filtra i file per pattern, dimensione o attributi.",
       "encrypt": "Cifra",
-      "encryptDesc": "Cifra i file con AES-256-GCM.",
       "localDest": "Cartella locale",
       "localDestDesc": "Scrive i file in una directory locale.",
       "ftpDest": "Server FTP",
@@ -959,15 +939,6 @@
       "conflictOverwriteIfNewer": "Sovrascrivi se più recente",
       "conflictCopyWithTimestamp": "Copia con timestamp (es. file_20240101T120000.txt)",
       "conflictSkip": "Salta",
-      "encryptKeyMode": "Gestione chiavi",
-      "encryptKeyGenerateSave": "Genera e salva chiave internamente",
-      "encryptKeyGenerateExport": "Genera ed esporta chiave su file",
-      "encryptKeyImport": "Importa chiave esistente da file",
-      "encryptKeyPath": "Percorso file chiave",
-      "encryptKeyExportPath": "Esporta chiave nel percorso",
-      "encryptAlgorithm": "Algoritmo",
-      "encryptAlgAes256Gcm": "AES-256-GCM (consigliato)",
-      "encryptAlgAes256Cbc": "AES-256-CBC",
       "edgeCondition": "Condizione dell'arco",
       "edgeConditionAlways": "Sempre",
       "edgeConditionOnSuccess": "In caso di successo",
@@ -1350,35 +1321,6 @@
     "urlInvalid": "Questo non è un indirizzo valido. Esempio: https://api.example.com/v1",
     "pullFailed": "Download non riuscito. Ollama è in esecuzione?",
     "recheckOllama": "Verifica di nuovo"
-  },
-  "wizard": {
-    "title": "Nuovo workflow",
-    "chooseTemplate": "Scegli un modello",
-    "templateBackup": "Backup semplice",
-    "templateBackupDesc": "Esegue il backup di una cartella in una destinazione",
-    "templateSync": "Sincronizzazione bidirezionale",
-    "templateSyncDesc": "Sincronizza due cartelle in entrambe le direzioni",
-    "templatePhoto": "Archivio foto",
-    "templatePhotoDesc": "Organizza le foto per data EXIF",
-    "templateEncrypted": "Backup cifrato",
-    "templateEncryptedDesc": "Backup con cifratura AES-256",
-    "templateBlank": "Parti da zero",
-    "templateBlankDesc": "Editor pipeline vuoto",
-    "stepConfigure": "Configura",
-    "name": "Nome",
-    "namePlaceholder": "es. Backup giornaliero",
-    "source": "Cartella di origine",
-    "destination": "Cartella di destinazione",
-    "browse": "Sfoglia",
-    "schedule": "Pianificazione",
-    "scheduleManual": "Manuale",
-    "scheduleDaily": "Giornaliero",
-    "scheduleWeekly": "Settimanale",
-    "scheduleTime": "Ora",
-    "back": "Indietro",
-    "openInEditor": "Apri nell'editor",
-    "save": "Salva",
-    "next": "Avanti"
   },
   "liveLog": {
     "title": "Log in tempo reale",

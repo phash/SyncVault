@@ -384,12 +384,6 @@
     "phaseDone": "{{phase}}: terminado en {{duration}}, media {{speed}}",
     "bytesOf": "{{done}} de {{total}}"
   },
-  "jobEditor": {
-    "step2": {
-      "source": "Origen",
-      "destination": "Destino"
-    }
-  },
   "logs": {
     "title": "Historial",
     "subtitle_one": "{{count}} entrada",
@@ -743,19 +737,6 @@
     "noLogsFilteredDescription": "El historial está ahí, pero ninguna ejecución coincide con los filtros. Cambie los filtros o restablézcalos.",
     "noLogsFilteredAction": "Restablecer filtros"
   },
-  "contextMenu": {
-    "title": "Menú contextual del Explorador",
-    "description": "Añadir una entrada «Sincronizar con SyncVault» al menú contextual del Explorador de Windows para carpetas.",
-    "register": "Registrar menú contextual",
-    "unregister": "Quitar menú contextual",
-    "registered": "La entrada del menú contextual está registrada.",
-    "notRegistered": "La entrada del menú contextual no está registrada.",
-    "registerSuccess": "Entrada del menú contextual registrada correctamente.",
-    "unregisterSuccess": "Entrada del menú contextual eliminada correctamente.",
-    "registerError": "Error al registrar la entrada del menú contextual.",
-    "unregisterError": "Error al eliminar la entrada del menú contextual.",
-    "notWindows": "Esta función solo está disponible en Windows."
-  },
   "photoSync": {
     "title": "Sincronización de fotos",
     "subtitle": "Organizar fotos por fecha EXIF",
@@ -884,7 +865,6 @@
       "filter": "Filtro",
       "filterDesc": "Filtrar archivos por patrón, tamaño o atributos.",
       "encrypt": "Cifrar",
-      "encryptDesc": "Cifrar archivos con AES-256-GCM.",
       "localDest": "Carpeta local",
       "localDestDesc": "Escribir archivos en un directorio local.",
       "ftpDest": "Servidor FTP",
@@ -959,15 +939,6 @@
       "conflictOverwriteIfNewer": "Sobrescribir si es más reciente",
       "conflictCopyWithTimestamp": "Copiar con marca de tiempo (p. ej. archivo_20240101T120000.txt)",
       "conflictSkip": "Omitir",
-      "encryptKeyMode": "Gestión de claves",
-      "encryptKeyGenerateSave": "Generar y guardar la clave internamente",
-      "encryptKeyGenerateExport": "Generar y exportar la clave a un archivo",
-      "encryptKeyImport": "Importar clave existente desde un archivo",
-      "encryptKeyPath": "Ruta del archivo de clave",
-      "encryptKeyExportPath": "Exportar clave a la ruta",
-      "encryptAlgorithm": "Algoritmo",
-      "encryptAlgAes256Gcm": "AES-256-GCM (recomendado)",
-      "encryptAlgAes256Cbc": "AES-256-CBC",
       "edgeCondition": "Condición de la conexión",
       "edgeConditionAlways": "Siempre",
       "edgeConditionOnSuccess": "En caso de éxito",
@@ -1350,35 +1321,6 @@
     "urlInvalid": "No es una dirección válida. Ejemplo: https://api.example.com/v1",
     "pullFailed": "La descarga ha fallado. ¿Está Ollama en ejecución?",
     "recheckOllama": "Comprobar de nuevo"
-  },
-  "wizard": {
-    "title": "Nuevo flujo de trabajo",
-    "chooseTemplate": "Elegir plantilla",
-    "templateBackup": "Copia de seguridad simple",
-    "templateBackupDesc": "Hace una copia de seguridad de una carpeta en un destino",
-    "templateSync": "Sincronización bidireccional",
-    "templateSyncDesc": "Sincroniza dos carpetas bidireccionalmente",
-    "templatePhoto": "Archivo de fotos",
-    "templatePhotoDesc": "Organiza fotos por fecha EXIF",
-    "templateEncrypted": "Copia de seguridad cifrada",
-    "templateEncryptedDesc": "Copia de seguridad con cifrado AES-256",
-    "templateBlank": "Empezar en blanco",
-    "templateBlankDesc": "Editor de canalización vacío",
-    "stepConfigure": "Configurar",
-    "name": "Nombre",
-    "namePlaceholder": "p. ej. Copia de seguridad diaria",
-    "source": "Carpeta de origen",
-    "destination": "Carpeta de destino",
-    "browse": "Examinar",
-    "schedule": "Programación",
-    "scheduleManual": "Manual",
-    "scheduleDaily": "Diario",
-    "scheduleWeekly": "Semanal",
-    "scheduleTime": "Hora",
-    "back": "Atrás",
-    "openInEditor": "Abrir en el editor",
-    "save": "Guardar",
-    "next": "Siguiente"
   },
   "liveLog": {
     "title": "Registro en vivo",
