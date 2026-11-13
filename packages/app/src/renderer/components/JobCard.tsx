@@ -22,7 +22,11 @@ import {
   useNow,
   useSyncTrack,
 } from '../utils/live-transfer.js';
-import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+import type {
+  StepProgress,
+  StepStatus,
+  WorkflowRunProgress,
+} from '../hooks/useWorkflowProgress.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
 import { formatBytes, formatCount, formatDate, formatRunDuration } from '../utils/format.js';
@@ -115,6 +119,41 @@ const SUMMARY_LINES = ['what', 'when', 'details'] as const;
 
 /** The log of a card that shows none — one shared empty array. */
 const NO_LOGS: LogEntry[] = [];
+
+type StepLogs = StepProgress['logs'];
+
+function sameArrays<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+/**
+ * Review 2026-11-12 #95: the card's merged live log, rebuilt only when a
+ * step's log array changed. Every step:progress frame (10 Hz) hands the card
+ * a new run object with the SAME log arrays; flattening and sorting up to
+ * 1000 lines per step then, and re-rendering every row, was pure waste.
+ * Adjusted while rendering when the arrays change (no effect + setState).
+ */
+function useMergedLogs(arrays: readonly StepLogs[] | null): LogEntry[] {
+  const [cache, setCache] = useState<{ arrays: readonly StepLogs[]; merged: LogEntry[] }>({
+    arrays: [],
+    merged: NO_LOGS,
+  });
+  if (arrays === null) return NO_LOGS;
+  if (sameArrays(cache.arrays, arrays)) return cache.merged;
+  const merged = arrays.flat().sort((a, b) => a.timestamp - b.timestamp);
+  setCache({ arrays, merged });
+  return merged;
+}
+
+/** #95: the same Map while no step's status changed, so the step list skips. */
+function useStableStatuses(next: Map<string, StepStatus>): Map<string, StepStatus> {
+  const [kept, setKept] = useState(next);
+  if (kept === next) return kept;
+  const same = kept.size === next.size && [...next].every(([id, st]) => kept.get(id) === st);
+  if (same) return kept;
+  setKept(next);
+  return next;
+}
 
 /**
  * 0.10.4 §A.4: every run status has its own class. Warning, cancelled and
@@ -383,13 +422,14 @@ function JobCardImpl({
   // UI-05: build the step-status map once per runProgress change instead of
   // on every render (it was previously rebuilt inline in the JSX, handing
   // LivePipelineGraph a brand-new Map each render and defeating its memo).
-  const stepStatuses = useMemo(() => {
+  const freshStatuses = useMemo(() => {
     const map = new Map<string, StepStatus>();
     if (runProgress?.steps) {
       for (const [k, v] of runProgress.steps.entries()) map.set(k, v.status);
     }
     return map;
   }, [runProgress]);
+  const stepStatuses = useStableStatuses(freshStatuses);
 
   // #57: a plain sync job has no step graph, and its live log / summary
   // come only from a Sicherung's step events — nothing to expand. A toggle
@@ -405,15 +445,12 @@ function JobCardImpl({
   // UI-05: collect all logs from all steps for the live log view — memoized
   // so it only recomputes when the run progress object changes, and only for
   // a card that shows its body (Review 2026-11-12 #26).
-  const allLogs = useMemo(
+  const logArrays = useMemo(
     () =>
-      showExpanded && runProgress
-        ? Array.from(runProgress.steps.values())
-            .flatMap((s) => s.logs)
-            .sort((a, b) => a.timestamp - b.timestamp)
-        : NO_LOGS,
+      showExpanded && runProgress ? Array.from(runProgress.steps.values(), (s) => s.logs) : null,
     [runProgress, showExpanded],
   );
+  const allLogs = useMergedLogs(logArrays);
 
   // #57: why the last run failed or warned, in one line under the meta row.
   // A known code is said in the user's language (as in Verlauf); the stored

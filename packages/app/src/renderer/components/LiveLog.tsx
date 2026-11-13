@@ -18,7 +18,14 @@ interface LiveLogProps {
   maxHeight?: number;
 }
 
-export function LiveLog({ logs, maxHeight = 200 }: LiveLogProps): React.JSX.Element {
+/**
+ * Review 2026-11-12 #95: memoised — a card re-rendered by a progress frame
+ * hands over the same `logs` array, and then no row is rebuilt.
+ */
+export const LiveLog = React.memo(function LiveLog({
+  logs,
+  maxHeight = 200,
+}: LiveLogProps): React.JSX.Element {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   // Review 2026-11-12 #82: follow new lines only while the reader is at the
@@ -90,4 +97,4 @@ export function LiveLog({ logs, maxHeight = 200 }: LiveLogProps): React.JSX.Elem
       })}
     </div>
   );
-}
+});

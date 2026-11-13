@@ -33,15 +33,16 @@ const STATUS_ICONS: Record<StepStatus, string> = {
  * screen reader heard only "Live Log". Now a list: one item per step, the
  * status spelled out in a visually hidden span.
  */
-export function LivePipelineGraph({
+export const LivePipelineGraph = React.memo(function LivePipelineGraph({
   steps,
   edges,
   stepStatuses,
   ended = false,
 }: LivePipelineGraphProps): React.JSX.Element {
   const { t } = useTranslation();
-  // `edges` is kept in the props for the card's memo; the list follows the
-  // step order, which is the order the executor reports them in.
+  // `edges` stays in the props for callers; the list follows the step order,
+  // which is the order the executor reports them in. Memoised (#95): the
+  // card hands over the same status Map while no status changed.
   void edges;
 
   return (
@@ -74,4 +75,4 @@ export function LivePipelineGraph({
       })}
     </ol>
   );
-}
+});
