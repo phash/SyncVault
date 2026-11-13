@@ -452,6 +452,16 @@ the user first. The re-enable commands are documented in
   shows a ghost active job and `GET /api/runs` returns non-
   terminating runs. When adding new terminal statuses or changing
   `RunStatus`, update the sweep SQL.
+- **Database lifecycle (review 2026-11-12 #99/#194/#96/#37/#15).**
+  `createDatabase` runs `quick_check` on a file DB before any migration and
+  throws `DatabaseCorruptError` (DB_CORRUPT) or, for a schema above
+  `LATEST_SCHEMA_VERSION`, `DatabaseTooNewError` — never writing, moving or
+  deleting the file; the app then offers the newest snapshot through the
+  ordinary restore. A config restore takes `backup_artifacts` and
+  `undo_items` from the LIVE database, never the snapshot. The history prune
+  (`pruneHistoryChunk`, setting `historyRetentionDays`) names the finished
+  statuses explicitly: a new `RunStatus` is decided there too, like the
+  orphan sweep. A pause lifts itself 24 h after `runs.paused_at`.
 - **A workflow step with several incoming edges runs ONCE, after all
   of them resolve.** `WorkflowExecutor` counts each step's incoming
   edges (`buildJoinState`) and `resolveOutgoingEdges` decrements that
