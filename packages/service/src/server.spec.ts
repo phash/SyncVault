@@ -160,6 +160,72 @@ describe('global error handler (A-3 / B-3)', () => {
   });
 });
 
+// Review 2026-11-12 #152: a malformed JSON body was a 500 whose log line
+// carried a V8 excerpt of the body, and `__proto__` keys were accepted.
+describe('JSON body parser (#152)', () => {
+  async function serverWithLog(): Promise<{ app: FastifyInstance; lines: string[] }> {
+    const lines: string[] = [];
+    const { Writable } = await import('node:stream');
+    const stream = new Writable({
+      write(chunk: Buffer, _enc, cb) {
+        lines.push(chunk.toString());
+        cb();
+      },
+    });
+    const app = await createServer({
+      dbPath: ':memory:',
+      enableAuth: false,
+      logger: { level: 'error', stream },
+    });
+    server = app;
+    app.post('/test-json', (req) => ({ got: req.body ?? null }));
+    app.delete('/test-json', () => ({ deleted: true }));
+    await app.ready();
+    return { app, lines };
+  }
+
+  it('answers a malformed body with 400 and never echoes or logs it', async () => {
+    const { app, lines } = await serverWithLog();
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/email',
+      headers: { 'content-type': 'application/json' },
+      payload: '{"smtp_host":"x","smtp_pass":hunter2secret}',
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.body).not.toContain('hunter2');
+    expect(lines.join('')).not.toContain('hunter2');
+  });
+
+  it('refuses a __proto__ key with 400', async () => {
+    const { app } = await serverWithLog();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/test-json',
+      headers: { 'content-type': 'application/json' },
+      payload: '{"__proto__":{"x":1}}',
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('still parses a valid body and still accepts an empty one', async () => {
+    const { app } = await serverWithLog();
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/test-json',
+      headers: { 'content-type': 'application/json' },
+      payload: '{"a":1}',
+    });
+    expect(ok.json()).toEqual({ got: { a: 1 } });
+    const del = await app.inject({
+      method: 'DELETE',
+      url: '/test-json',
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(del.statusCode).toBe(200);
+  });
+});
+
 describe('global error handler log line (SVC-19)', () => {
   it('never writes a ?token= query value into the log', async () => {
     const lines: string[] = [];

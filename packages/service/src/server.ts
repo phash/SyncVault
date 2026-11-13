@@ -201,17 +201,19 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     logger: withRedactDefaults(options?.logger),
   });
 
-  // Tolerate empty body with Content-Type: application/json (e.g. DELETE requests)
-  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+  // Tolerate empty body with Content-Type: application/json (e.g. DELETE
+  // requests). Every other body goes to Fastify's own parser (review
+  // 2026-11-12 #152): a malformed body is a 400 with a generic message —
+  // the raw SyntaxError was a 500 whose log line quoted part of the body —
+  // and `__proto__` / `constructor` keys are refused.
+  const defaultJsonParser = app.getDefaultJsonParser('error', 'error');
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     if (typeof body === 'string' && body.length === 0) {
       done(null, undefined);
       return;
     }
-    try {
-      done(null, JSON.parse(body as string));
-    } catch (err) {
-      done(err as Error, undefined);
-    }
+    // With a `done` callback the parser returns nothing; the type also allows a promise.
+    void defaultJsonParser(req, typeof body === 'string' ? body : body.toString('utf8'), done);
   });
 
   // Initialise file logger (when logDir is provided)
