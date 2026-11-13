@@ -1010,6 +1010,19 @@ describe('registerIpcHandlers', () => {
         count: 3,
         error: expect.any(String),
       });
+      // Review 2026-11-12 #133: a real plural, no "Synchronisierung(en)".
+      expect((result as { error: string }).error).toContain('3 Jobs laufen');
+    });
+
+    it('names a single running job in the singular', async () => {
+      const { JobsRunningError } = await import('./shutdown-drain.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(new JobsRunningError(1));
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      const text = (result as { error: string }).error;
+      expect(text).toContain('noch ein Job läuft');
+      expect(text).not.toContain('{count}');
     });
 
     // Review 2026-11-12 #73: the service did not start on the restored DB.

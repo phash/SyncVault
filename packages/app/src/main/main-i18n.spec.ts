@@ -43,4 +43,22 @@ describe('mt', () => {
       for (const v of Object.values(MAIN_STRINGS[lang])) expect(v.length).toBeGreaterThan(0);
     }
   });
+
+  // Review 2026-11-12 #133
+  it('the install confirmation says a Sicherung in progress is discarded, like the quit one', () => {
+    expect(MAIN_STRINGS.de['confirm.installDetail']).toContain('verworfen');
+    expect(MAIN_STRINGS.en['confirm.installDetail']).toContain('discarded');
+    for (const lang of ['de', 'en', 'it', 'fr', 'es'] as const) {
+      const strings = MAIN_STRINGS[lang];
+      expect(strings['confirm.installDetail']).toContain(strings['confirm.quitDetail']);
+    }
+  });
+
+  it('uses no "(en)" / "(s)" / "/i" plural hacks in any locale', () => {
+    for (const lang of ['de', 'en', 'it', 'fr', 'es'] as const) {
+      for (const v of Object.values(MAIN_STRINGS[lang])) {
+        expect(v).not.toMatch(/\((en|s|i|es)\)|\/i\b/);
+      }
+    }
+  });
 });

@@ -540,7 +540,9 @@ export function registerIpcHandlers(
           success: false,
           code: err.code,
           count: err.count,
-          error: mt('restore.jobsRunning', { count: err.count }),
+          error: mt(err.count === 1 ? 'restore.jobsRunningOne' : 'restore.jobsRunningMany', {
+            count: err.count,
+          }),
         };
       }
       // Review 2026-11-12 #73: the service did not start on the restored

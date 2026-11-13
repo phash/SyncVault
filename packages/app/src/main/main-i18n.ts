@@ -40,10 +40,12 @@ const DE = {
   'confirm.installMessageOne': 'Ein Job läuft gerade.',
   'confirm.installMessageMany': '{count} Jobs laufen gerade.',
   'confirm.installDetail':
-    'Für die Installation wird SyncVault beendet. Laufende Synchronisierungen werden nach der aktuellen Datei abgebrochen.',
+    'Für die Installation wird SyncVault beendet. Laufende Jobs werden nach der aktuellen Datei abgebrochen. Eine Sicherung, die gerade erstellt wird, wird verworfen und erst beim nächsten Lauf neu erstellt – Jobs ohne Zeitplan müssen Sie dann selbst wieder starten.',
   'confirm.installAction': 'Trotzdem installieren',
-  'restore.jobsRunning':
-    'Die Wiederherstellung wurde nicht gestartet, weil noch {count} Synchronisierung(en) laufen. Warten Sie, bis sie fertig sind, oder brechen Sie sie ab.',
+  'restore.jobsRunningOne':
+    'Die Wiederherstellung wurde nicht gestartet, weil noch ein Job läuft. Warten Sie, bis er fertig ist, oder brechen Sie ihn ab.',
+  'restore.jobsRunningMany':
+    'Die Wiederherstellung wurde nicht gestartet, weil noch {count} Jobs laufen. Warten Sie, bis sie fertig sind, oder brechen Sie sie ab.',
   'restore.trackingLost':
     'Wiederhergestellt. Die bisherige Datenbank war nicht lesbar, deshalb stammt die Liste Ihrer Sicherungsarchive aus der zurückgespielten Sicherung: Archive, die danach entstanden sind, fehlen darin und werden nicht mehr automatisch aufgeräumt. Prüfen Sie den Zielordner Ihrer Sicherungen und löschen Sie nicht mehr benötigte Archive dort selbst.',
   'restore.startFailed':
@@ -133,10 +135,12 @@ const EN: StringTable = {
   'confirm.installMessageOne': 'One job is running right now.',
   'confirm.installMessageMany': '{count} jobs are running right now.',
   'confirm.installDetail':
-    'SyncVault quits to install the update. Running syncs are stopped after the current file.',
+    'SyncVault quits to install the update. Running jobs stop after the current file. A backup that is being created is discarded and only created again on the next run – jobs without a schedule you then have to start yourself.',
   'confirm.installAction': 'Install anyway',
-  'restore.jobsRunning':
-    'The restore was not started because {count} sync(s) are still running. Please wait for them to finish or cancel them.',
+  'restore.jobsRunningOne':
+    'The restore was not started because a job is still running. Please wait for it to finish or cancel it.',
+  'restore.jobsRunningMany':
+    'The restore was not started because {count} jobs are still running. Please wait for them to finish or cancel them.',
   'restore.trackingLost':
     'Restored. The previous database could not be read, so the list of your backup archives comes from the restored backup: archives made after it are missing from it and are no longer cleaned up automatically. Check the destination folder of your backups and delete archives you no longer need there yourself.',
   'restore.startFailed':
@@ -222,10 +226,12 @@ const IT: StringTable = {
   'confirm.installMessageOne': 'Un job è in esecuzione.',
   'confirm.installMessageMany': '{count} job sono in esecuzione.',
   'confirm.installDetail':
-    "Per l'installazione SyncVault viene chiuso. Le sincronizzazioni in corso vengono interrotte dopo il file attuale.",
+    "Per l'installazione SyncVault viene chiuso. I job in corso vengono interrotti dopo il file attuale. Un backup in fase di creazione viene scartato e ricreato solo all'esecuzione successiva – i job senza pianificazione dovrai avviarli di nuovo tu.",
   'confirm.installAction': 'Installa comunque',
-  'restore.jobsRunning':
-    'Il ripristino non è stato avviato perché {count} sincronizzazione/i sono ancora in corso. Attendi che terminino o annullale.',
+  'restore.jobsRunningOne':
+    'Il ripristino non è stato avviato perché un job è ancora in corso. Attendi che termini o annullalo.',
+  'restore.jobsRunningMany':
+    'Il ripristino non è stato avviato perché {count} job sono ancora in corso. Attendi che terminino o annullali.',
   'restore.trackingLost':
     'Ripristinato. Il database precedente non era leggibile, quindi l’elenco degli archivi di backup proviene dal backup ripristinato: gli archivi creati dopo mancano e non vengono più eliminati automaticamente. Controlla la cartella di destinazione dei backup ed elimina tu stesso gli archivi non più necessari.',
   'restore.startFailed':
@@ -311,10 +317,12 @@ const FR: StringTable = {
   'confirm.installMessageOne': 'Une tâche est en cours.',
   'confirm.installMessageMany': '{count} tâches sont en cours.',
   'confirm.installDetail':
-    'SyncVault se ferme pour installer la mise à jour. Les synchronisations en cours sont arrêtées après le fichier actuel.',
+    "SyncVault se ferme pour installer la mise à jour. Les tâches en cours s'arrêtent après le fichier actuel. Une sauvegarde en cours de création est abandonnée et ne sera recréée qu'à la prochaine exécution – les tâches sans planification devront alors être relancées par vous.",
   'confirm.installAction': 'Installer quand même',
-  'restore.jobsRunning':
-    "La restauration n'a pas été lancée car {count} synchronisation(s) sont encore en cours. Attendez qu'elles se terminent ou annulez-les.",
+  'restore.jobsRunningOne':
+    "La restauration n'a pas été lancée car une tâche est encore en cours. Attendez qu'elle se termine ou annulez-la.",
+  'restore.jobsRunningMany':
+    "La restauration n'a pas été lancée car {count} tâches sont encore en cours. Attendez qu'elles se terminent ou annulez-les.",
   'restore.trackingLost':
     'Restauré. L’ancienne base de données était illisible, la liste de vos archives de sauvegarde provient donc de la sauvegarde restaurée : les archives créées ensuite n’y figurent pas et ne sont plus nettoyées automatiquement. Vérifiez le dossier de destination de vos sauvegardes et supprimez-y vous-même les archives devenues inutiles.',
   'restore.startFailed':
@@ -401,10 +409,12 @@ const ES: StringTable = {
   'confirm.installMessageOne': 'Hay un trabajo en curso.',
   'confirm.installMessageMany': 'Hay {count} trabajos en curso.',
   'confirm.installDetail':
-    'SyncVault se cierra para instalar la actualización. Las sincronizaciones en curso se detienen tras el archivo actual.',
+    'SyncVault se cierra para instalar la actualización. Los trabajos en curso se detienen tras el archivo actual. Una copia de seguridad que se está creando se descarta y solo se vuelve a crear en la próxima ejecución – los trabajos sin programación tendrás que iniciarlos tú.',
   'confirm.installAction': 'Instalar de todos modos',
-  'restore.jobsRunning':
-    'La restauración no se inició porque todavía hay {count} sincronización(es) en curso. Espera a que terminen o cancélalas.',
+  'restore.jobsRunningOne':
+    'La restauración no se inició porque todavía hay un trabajo en curso. Espera a que termine o cancélalo.',
+  'restore.jobsRunningMany':
+    'La restauración no se inició porque todavía hay {count} trabajos en curso. Espera a que terminen o cancélalos.',
   'restore.trackingLost':
     'Restaurado. La base de datos anterior no se podía leer, por eso la lista de sus archivos de copia procede de la copia restaurada: los archivos creados después no aparecen y ya no se limpian automáticamente. Revise la carpeta de destino de sus copias y elimine usted mismo los archivos que ya no necesite.',
   'restore.startFailed':
