@@ -1,16 +1,5 @@
 import { EventEmitter } from 'node:events';
-import {
-  copyFile,
-  lstat,
-  mkdir,
-  open,
-  rm,
-  rmdir,
-  stat,
-  rename,
-  unlink,
-  utimes,
-} from 'node:fs/promises';
+import { copyFile, lstat, mkdir, rm, rmdir, stat, rename, unlink, utimes } from 'node:fs/promises';
 import { constants as fsConstants, type Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { dirname, join, relative, isAbsolute, resolve } from 'node:path';
@@ -30,6 +19,7 @@ import type { PauseController } from './pause-controller.js';
 import { executorTempPath } from './temp-files.js';
 import { SPEED_WINDOW_MS } from '../models/transfer-speed.js';
 import { defaultHandleOps, flushStagedFile, type HandleOps } from './plain-file.js';
+import { copyFileNoFollow, moveFileAcrossVolumes, reserveFreePath } from './undo-move.js';
 
 /**
  * Filesystem seam for the executor's commit path. Production uses
@@ -94,45 +84,6 @@ const defaultExecutorFs: SyncExecutorFsOps = {
  */
 export interface SyncExecutorResult extends SyncResult {
   conflicts: string[];
-}
-
-/**
- * Copy `from` to a NEW file `to` without following a link at either end.
- *
- * Security review of CORE-4: the EXDEV fallback runs in the (privileged)
- * service, so a plain `copyFile` there would read whatever a link planted at
- * `from` points to and copy it into the trash. The source is opened with
- * `O_NOFOLLOW` where the platform has it (POSIX; on Windows the constant is
- * absent and the caller's `lstat` refusal is the guard) and the target with
- * `O_EXCL`, which refuses to open through an existing link.
- */
-async function copyFileNoFollow(from: string, to: string): Promise<void> {
-  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
-  const src = await open(from, fsConstants.O_RDONLY | noFollow);
-  try {
-    if (!(await src.stat()).isFile()) {
-      throw new Error(`refusing to copy ${from}: not a regular file`);
-    }
-    const dst = await open(to, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
-    try {
-      // Plain read/write loop on the two handles: bounded memory, and the
-      // handles stay ours to close (no stream auto-close interplay).
-      const buf = Buffer.allocUnsafe(1024 * 1024);
-      for (;;) {
-        const { bytesRead } = await src.read(buf, 0, buf.length, null);
-        if (bytesRead === 0) break;
-        let off = 0;
-        while (off < bytesRead) {
-          const { bytesWritten } = await dst.write(buf, off, bytesRead - off);
-          off += bytesWritten;
-        }
-      }
-    } finally {
-      await dst.close();
-    }
-  } finally {
-    await src.close();
-  }
 }
 
 function errorCode(err: unknown): string | undefined {
@@ -942,18 +893,7 @@ export class SyncExecutor extends EventEmitter {
    * win32, so concurrent workers cannot pick the same name) and the disk.
    */
   private async reserveBackupPath(base: string): Promise<string> {
-    for (let i = 0; ; i++) {
-      const candidate = i === 0 ? base : `${base}~${i}`;
-      const key = this.fold(candidate);
-      if (this.reservedBackups.has(key)) continue;
-      this.reservedBackups.add(key);
-      try {
-        await lstat(candidate);
-        continue; // taken on disk (case-insensitively on NTFS)
-      } catch {
-        return candidate;
-      }
-    }
+    return reserveFreePath(base, this.reservedBackups, (p) => this.fold(p));
   }
 
   /**
@@ -966,34 +906,11 @@ export class SyncExecutor extends EventEmitter {
    * the same size, and a short copy is removed again and reported.
    */
   private async moveFile(from: string, to: string, signal?: AbortSignal): Promise<void> {
-    try {
-      await this.renameWithRetry(from, to, signal);
-      return;
-    } catch (err) {
-      if (errorCode(err) !== 'EXDEV') throw err;
-    }
-    // Security review: the fallback copies bytes, so it must not be steered
-    // through a link (rename above moves a link itself, harmlessly).
-    const before = await lstat(from);
-    if (before.isSymbolicLink() || !before.isFile()) {
-      throw new Error(`refusing cross-volume move of ${from}: not a regular file`);
-    }
-    await this.fs.copyNoFollow(from, to);
-    const [src, copied] = await Promise.all([lstat(from), lstat(to)]);
-    if (src.size !== copied.size) {
-      await rm(to, { force: true }).catch(() => undefined);
-      throw new Error(
-        `cross-volume move of ${from} failed verification: ${src.size} bytes, copied ${copied.size}; original left in place`,
-      );
-    }
-    try {
-      await this.fs.unlink(from);
-    } catch (err) {
-      // The copy is good but the original cannot be removed: drop the copy so
-      // the caller does not proceed as if the move happened.
-      await rm(to, { force: true }).catch(() => undefined);
-      throw err;
-    }
+    await moveFileAcrossVolumes(from, to, {
+      rename: (a, b) => this.renameWithRetry(a, b, signal),
+      copyNoFollow: (a, b) => this.fs.copyNoFollow(a, b),
+      unlink: (p) => this.fs.unlink(p),
+    });
   }
 
   /**
