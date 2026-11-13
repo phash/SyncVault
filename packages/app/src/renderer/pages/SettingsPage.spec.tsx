@@ -1206,6 +1206,20 @@ describe('SettingsPage', () => {
       expect(puts(fetchMock)).toHaveLength(0);
       expect(screen.queryByText('Einstellungen gespeichert.')).toBeNull();
     });
+
+    // Review of fix run 4: the bar shows on other tabs too, where the history
+    // field is not mounted — the refusal was silent there.
+    it('refused from another tab: goes back to the field and says why', async () => {
+      const { fetchMock, input } = await renderGeneral({ historyRetentionDays: '90' });
+      fireEvent.change(input, { target: { value: '' } });
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      await waitFor(() => expect(screen.queryByTestId('history-retention-days')).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      const field = await screen.findByTestId('history-retention-days');
+      await waitFor(() => expect(field).toHaveFocus());
+      expect(screen.getByRole('status')).toHaveTextContent(i18n.t('settings.history.invalid'));
+      expect(puts(fetchMock)).toHaveLength(0);
+    });
   });
 
   describe('e-mail notifications use the dedicated routes (APP-9)', () => {

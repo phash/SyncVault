@@ -712,8 +712,12 @@ export function SettingsPage(): React.JSX.Element {
       const history = historyDays.trim();
       if (!isHistoryRetentionDays(history)) {
         setHistoryInvalid(true);
-        setSaveMessage(null);
-        historyInputRef.current?.focus();
+        // The bar shows on other tabs too, where the field is not mounted:
+        // go back to it, focus it once rendered, and say why in the bar.
+        setActiveSection('general');
+        setFocusRequest((prev) => ({ id: 'settings-history-days', n: (prev?.n ?? 0) + 1 }));
+        setSaveMessage(t('settings.history.invalid'));
+        setSaveError(true);
         return;
       }
       setHistoryInvalid(false);
