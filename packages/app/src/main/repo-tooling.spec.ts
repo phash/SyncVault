@@ -2372,6 +2372,23 @@ describe('scripts/ci/check-npm-audit.mjs', () => {
     const src = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'check-npm-audit.mjs'), 'utf8');
     expect(src).toContain("runAudit(['--omit=dev'])");
   });
+
+  // Review 2026-11-12 #109: `shell: true` plus an args array is Node's
+  // DEP0190, printed on every security run and a future hard error.
+  it('never spawns npm with a shell AND an args array (DEP0190)', async () => {
+    const { auditCommand } = await load();
+    const viaNpm = auditCommand(['--omit=dev'], { npm_execpath: '/x/npm-cli.js' });
+    expect(viaNpm).toEqual({
+      file: process.execPath,
+      args: ['/x/npm-cli.js', 'audit', '--omit=dev', '--json'],
+      shell: false,
+    });
+    const bare = auditCommand(['--omit=dev'], {});
+    expect(bare).toEqual({ file: 'npm audit --omit=dev --json', args: [], shell: true });
+    for (const spec of [viaNpm, bare]) {
+      expect(spec.shell && spec.args.length > 0).toBe(false);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

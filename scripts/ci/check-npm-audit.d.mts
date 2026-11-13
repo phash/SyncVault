@@ -39,3 +39,8 @@ export declare function evaluateBundledAudit(
   offending: Array<{ id: string; title?: string; url?: string; severity?: string }>;
   accepted: Set<string>;
 };
+
+export declare function auditCommand(
+  args: readonly string[],
+  env?: Record<string, string | undefined>,
+): { file: string; args: string[]; shell: boolean };

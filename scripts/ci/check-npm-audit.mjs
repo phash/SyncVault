@@ -116,14 +116,29 @@ export function evaluateBundledAudit(report, { bundled, blocking, allowlist }) {
   return evaluateAudit({ vulnerabilities: reached }, { blocking, allowlist });
 }
 
+/**
+ * How to start `npm audit <args> --json`. Review 2026-11-12 #109: `shell:
+ * true` together with an args array is Node's DEP0190 (a warning on every
+ * run today, an error in a later Node). Under `npm run` — how the gate runs —
+ * npm's own CLI script is run with this Node, no shell. Otherwise one command
+ * string goes through the shell (needed on Windows for npm.cmd); the args are
+ * static constants of this file, never user input, so joining them is safe.
+ */
+export function auditCommand(args, env = process.env) {
+  const npmCli = env.npm_execpath;
+  if (npmCli) {
+    return { file: process.execPath, args: [npmCli, 'audit', ...args, '--json'], shell: false };
+  }
+  return { file: ['npm', 'audit', ...args, '--json'].join(' '), args: [], shell: true };
+}
+
 // npm audit exits non-zero whenever vulnerabilities exist, so we read stdout
 // regardless of exit code (spawnSync does not throw on a non-zero status).
-// `shell: true` is required on Windows to launch npm.cmd; the args are static
-// constants (no user input), so there is no shell-injection surface.
 function runAudit(args) {
-  const audit = spawnSync('npm', ['audit', ...args, '--json'], {
+  const command = auditCommand(args);
+  const audit = spawnSync(command.file, command.args, {
     encoding: 'utf8',
-    shell: true,
+    shell: command.shell,
     maxBuffer: 32 * 1024 * 1024,
   });
   const raw = audit.stdout ?? '';
