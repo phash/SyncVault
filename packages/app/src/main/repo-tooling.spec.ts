@@ -2806,6 +2806,10 @@ describe('electron-builder.yml package content', () => {
       '!node_modules/better-sqlite3/build/Release/{obj,obj.target,.deps}/**',
       '!node_modules/better-sqlite3/build/Release/test_extension.node',
       '!node_modules/keytar/src/**',
+      // The Windows build (MSBuild) leaves obj/**/*.tlog and *.recipe next to
+      // keytar.node; afterPack refused 0.11.0's first VM build for them.
+      '!node_modules/keytar/build/Release/{obj,obj.target,.deps}/**',
+      '!node_modules/keytar/build/{deps,Makefile,config.gypi,*.mk,*.sln,*.vcxproj*}',
     ]) {
       expect(config.files).toContain(pattern);
     }
