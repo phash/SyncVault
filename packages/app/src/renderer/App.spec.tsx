@@ -463,6 +463,22 @@ describe('App deep links', () => {
     );
   });
 
+  // Review 2026-11-12 #128: the red tray opens the Verlauf with the problem filter.
+  it('opens the Verlauf with a whitelisted status filter', async () => {
+    stubDeepLink([{ action: 'logs', params: { status: 'problems' } }]);
+    renderApp();
+    await waitFor(() =>
+      expect(screen.getByTestId('page-probe')).toHaveTextContent('logs:{"status":"problems"}'),
+    );
+  });
+
+  it('drops an unknown status value for the Verlauf', async () => {
+    stubDeepLink([{ action: 'logs', params: { status: '<script>', other: 'x' } }]);
+    renderApp();
+    await waitFor(() => expect(screen.getByTestId('page-probe')).toHaveTextContent(/^logs:/));
+    expect(screen.getByTestId('page-probe')).not.toHaveTextContent('script');
+  });
+
   it('ignores a payload that is not a link', async () => {
     const { bridge } = stubDeepLink([{ action: 42 }]);
     renderApp();

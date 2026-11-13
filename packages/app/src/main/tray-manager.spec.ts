@@ -321,6 +321,43 @@ describe('TrayManager', () => {
     );
   });
 
+  // Review 2026-11-12 #128: the red status line leads to the failed run.
+  describe('status line opens the problems (#128)', () => {
+    async function statusItem(
+      status: 'idle' | 'running' | 'error',
+      detailKey: 'tray.statusServiceUnreachable' | null,
+      onShowProblems = vi.fn(),
+    ): Promise<{
+      item: { enabled?: boolean; click?: () => void };
+      onShowProblems: typeof onShowProblems;
+    }> {
+      const electron = await import('electron');
+      const { TrayManager } = await import('./tray-manager.js');
+      const manager = new TrayManager({ onShowProblems });
+      manager.create(mockWindow as never);
+      manager.updateStatus(status, mockWindow as never, detailKey, {
+        name: 'Praxisdaten',
+        count: 1,
+      });
+      const calls = vi.mocked(electron.Menu.buildFromTemplate).mock.calls;
+      const template = calls.at(-1)?.[0] as Array<{ enabled?: boolean; click?: () => void }>;
+      return { item: template[1] ?? {}, onShowProblems };
+    }
+
+    it('is clickable on a red tray and opens the problems', async () => {
+      const { item, onShowProblems } = await statusItem('error', null);
+      expect(item.enabled).toBe(true);
+      item.click?.();
+      expect(onShowProblems).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays plain text when idle, running or for a backend problem', async () => {
+      expect((await statusItem('idle', null)).item.enabled).toBe(false);
+      expect((await statusItem('running', null)).item.enabled).toBe(false);
+      expect((await statusItem('error', 'tray.statusServiceUnreachable')).item.enabled).toBe(false);
+    });
+  });
+
   // Review 2026-11-12 #127: a paused job is not "Bereit".
   it('a paused job gets its own text, with the job name when known', async () => {
     setMainLocaleProvider(() => 'de');

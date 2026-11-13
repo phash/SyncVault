@@ -22,6 +22,7 @@ import {
 } from './startup-timing.js';
 import type { StartupBreadcrumbs } from './startup-timing.js';
 import { setupDeepLinks, setPendingDeepLink, toDeepLinkPayload } from './deep-links.js';
+import type { DeepLinkPayload } from './deep-links.js';
 import { startEmbedded } from './embedded-start.js';
 import { startFailureKeyFor, startupResultFor } from './startup-adoption.js';
 import { reportServiceStartFailure } from './service-start-failure.js';
@@ -95,7 +96,12 @@ const serviceManager = new ServiceManager(SERVICE_BASE, () => currentServiceToke
 serviceManager.setDisconnectListener(markServiceIdentityUnverified);
 // APP-30: tray "Quit" asks first while syncs run, then goes through
 // app.quit() (→ before-quit drain) instead of destroying the window.
-const trayManager = new TrayManager({ onQuit: (): void => void requestQuit() });
+const trayManager = new TrayManager({
+  onQuit: (): void => void requestQuit(),
+  // Review 2026-11-12 #128: the red status line opens the failed runs.
+  onShowProblems: (): void =>
+    dispatchNavigation({ action: 'logs', params: { status: 'problems' } }),
+});
 
 // Review 2026-11-12 #43: developer flags count only in an unpackaged app.
 const runMode = resolveRunMode({ isPackaged: app.isPackaged, env: process.env });
@@ -821,6 +827,11 @@ function findDeepLinkArg(argv: readonly string[]): string | undefined {
 function dispatchDeepLink(url: string): void {
   const payload = toDeepLinkPayload(url);
   if (!payload) return;
+  dispatchNavigation(payload);
+}
+
+/** Open a page in the renderer, the way a deep link does. */
+function dispatchNavigation(payload: DeepLinkPayload): void {
   // Kept until the renderer fetches it (`deep-link:consumePending`): a push
   // alone is lost when no listener is attached yet — on a cold start React
   // attaches its listener after `did-finish-load`, and on macOS `open-url`

@@ -1,4 +1,5 @@
 import React, { Suspense, useEffect, useRef } from 'react';
+import { RunStatus } from '@syncvault/core';
 import { AppShell } from './layout/AppShell.js';
 import { useNavigation } from './context/NavigationContext.js';
 import type { Page } from './context/NavigationContext.js';
@@ -77,6 +78,12 @@ function prefetchPages(): () => void {
 // FUNC-S-57: map a deep-link action (`syncvault://<host>/<path>`, parsed in
 // the main process to `action = host + pathname`) to an in-app page +
 // optional params. Unknown actions fall back to the dashboard.
+/** The Verlauf status filters a link may preselect: every RunStatus and 'problems'. */
+const LOGS_STATUS_FILTERS: ReadonlySet<string> = new Set([
+  'problems',
+  ...(Object.values(RunStatus) as string[]),
+]);
+
 function resolveDeepLink(
   action: string,
   params: Record<string, string>,
@@ -100,6 +107,15 @@ function resolveDeepLink(
   if (action === 'open/workflow' || action === 'workflow') {
     const id = params['id'];
     return id ? { page: 'job-editor', params: { workflowId: id } } : { page: 'jobs' };
+  }
+
+  // Review 2026-11-12 #128: the red tray opens the Verlauf filtered to the
+  // problems. Only a known status filter passes; LogsPage validates it again.
+  if (action === 'logs') {
+    const status = params['status'];
+    return status !== undefined && LOGS_STATUS_FILTERS.has(status)
+      ? { page: 'logs', params: { status } }
+      : { page: 'logs' };
   }
 
   const page = known[action];

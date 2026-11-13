@@ -92,6 +92,12 @@ export interface TrayManagerOptions {
    * pre-APP-30 behaviour, kept for standalone use.
    */
   onQuit?: () => void;
+  /**
+   * Review 2026-11-12 #128: what the red status line does when clicked —
+   * electron-main opens the Verlauf filtered to the problems. Without it the
+   * line stays plain text.
+   */
+  onShowProblems?: () => void;
 }
 
 export class TrayManager {
@@ -104,9 +110,11 @@ export class TrayManager {
   /** #74: each icon is read from disk once, not on every status report. */
   private readonly icons = new Map<TrayStatus, NativeImage>();
   private readonly onQuit: (() => void) | undefined;
+  private readonly onShowProblems: (() => void) | undefined;
 
   constructor(options: TrayManagerOptions = {}) {
     this.onQuit = options.onQuit;
+    this.onShowProblems = options.onShowProblems;
   }
 
   private buildMenu(mainWindow: BrowserWindow): Menu {
@@ -125,7 +133,11 @@ export class TrayManager {
         label: mt('tray.status', {
           status: statusLabel(this.status, this.detailKey, this.failed),
         }),
-        enabled: false,
+        // #128: a red tray for failed runs leads to them; a backend problem
+        // (detailKey) and every other state stay plain text.
+        enabled:
+          this.status === 'error' && this.detailKey === null && this.onShowProblems !== undefined,
+        click: (): void => this.onShowProblems?.(),
       },
       { type: 'separator' },
       {
