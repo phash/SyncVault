@@ -89,7 +89,41 @@ export const BUDGETS = [
   // every counted German text (_one/_other), the titlebar's maximized
   // state, one term each for Freigabe/Sicherung/Abgleichen, and the
   // locale-aware size formatter (1309 -> 1324 keys). 132.04 KB.
-  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 133 },
+  // 133 -> 97 — review 2026-11-12 #124: every page but Dashboard and Jobs is
+  // a lazy chunk now (rows below), prefetched once the app is idle. 94.02 KB.
+  // Shared code the entry imports statically (useServiceApi, useWebSocket …)
+  // may sit in its own small chunk; it still loads at start.
+  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 97 },
+
+  // Lazy page chunks (#124). Measured + ~2 KB headroom each.
+  {
+    name: 'settings page',
+    pattern: /^SettingsPage\.js$/,
+    sample: 'SettingsPage.js',
+    maxKbGzip: 13,
+  },
+  {
+    name: 'job builder page',
+    pattern: /^SimpleJobBuilderPage\.js$/,
+    sample: 'SimpleJobBuilderPage.js',
+    maxKbGzip: 8,
+  },
+  { name: 'logs page', pattern: /^LogsPage\.js$/, sample: 'LogsPage.js', maxKbGzip: 6 },
+  { name: 'undo page', pattern: /^UndoPage\.js$/, sample: 'UndoPage.js', maxKbGzip: 6 },
+  {
+    name: 'photo sync page',
+    pattern: /^PhotoSyncPage\.js$/,
+    sample: 'PhotoSyncPage.js',
+    maxKbGzip: 5,
+  },
+  { name: 'update page', pattern: /^UpdatePage\.js$/, sample: 'UpdatePage.js', maxKbGzip: 5 },
+  {
+    name: 'compare view page',
+    pattern: /^CompareViewPage\.js$/,
+    sample: 'CompareViewPage.js',
+    maxKbGzip: 5,
+  },
+  { name: 'help page', pattern: /^HelpPage\.js$/, sample: 'HelpPage.js', maxKbGzip: 4 },
 
   // Lazy locale chunks — one per non-default language, loaded only when the
   // user actually selects that language. German is NOT here: it is bundled

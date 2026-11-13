@@ -35,6 +35,13 @@ vi.mock('./pages/UndoPage.js', () => ({
   },
 }));
 
+// Review 2026-11-12 #124: pages are lazy chunks now. A chunk that does not
+// load (a broken install, a file locked by a scanner) must land in the page
+// boundary as well.
+vi.mock('./pages/PhotoSyncPage.js', () => {
+  throw new Error('Failed to fetch dynamically imported module');
+});
+
 vi.mock('./pages/HelpPage.js', () => ({
   HelpPage: (): React.JSX.Element => <p>Hilfe-Seite</p>,
 }));
@@ -59,7 +66,7 @@ describe('App — a page fails to render', () => {
     vi.restoreAllMocks();
   });
 
-  it('keeps shell, titlebar and navigation and explains the page', () => {
+  it('keeps shell, titlebar and navigation and explains the page', async () => {
     render(
       <I18nextProvider i18n={i18n}>
         <NavigationProvider initialPage="undo">
@@ -69,6 +76,7 @@ describe('App — a page fails to render', () => {
     );
 
     // Before the fix the container was empty: React had unmounted the root.
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(screen.getByTestId('app-shell')).toBeInTheDocument();
     expect(screen.getByTestId('titlebar')).toBeInTheDocument();
     expect(screen.getByRole('navigation')).toBeInTheDocument();
@@ -78,7 +86,7 @@ describe('App — a page fails to render', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('items.map is not a function');
   });
 
-  it('going to another page leaves the error behind', () => {
+  it('going to another page leaves the error behind', async () => {
     render(
       <I18nextProvider i18n={i18n}>
         <NavigationProvider initialPage="undo">
@@ -86,11 +94,26 @@ describe('App — a page fails to render', () => {
         </NavigationProvider>
       </I18nextProvider>,
     );
-    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('nav-help'));
 
-    expect(screen.getByText('Hilfe-Seite')).toBeInTheDocument();
+    expect(await screen.findByText('Hilfe-Seite')).toBeInTheDocument();
     expect(screen.queryByTestId('error-boundary-page')).toBeNull();
+  });
+
+  it('a page chunk that does not load lands in the page boundary, the shell stays', async () => {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <NavigationProvider initialPage="photo-sync">
+          <App />
+        </NavigationProvider>
+      </I18nextProvider>,
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Diese Seite konnte nicht angezeigt werden',
+    );
+    expect(screen.getByTestId('titlebar')).toBeInTheDocument();
+    expect(screen.getByRole('navigation')).toBeInTheDocument();
   });
 });

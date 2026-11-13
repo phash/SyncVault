@@ -10,6 +10,8 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from './i18n/index.js';
 import { NavigationProvider, useNavigation } from './context/NavigationContext.js';
 import { App } from './App.js';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -68,6 +70,8 @@ vi.mock('./hooks/useServiceApi.js', () => ({
     // throwing api method to its empty state (defense-in-depth), but the
     // mock should still describe the real hook surface.
     fetchWorkflowBackups: vi.fn().mockResolvedValue([]),
+    // The builder asks whether 7-Zip is available for a Sicherung.
+    fetchBackupCapabilities: vi.fn().mockResolvedValue({ sevenZip: true }),
     fetchSettings: vi.fn().mockResolvedValue({}),
     // SimpleJobBuilderPage renders <FolderAccessNotice> under every folder
     // field, which checks the chosen path on mount. Same rationale as the
@@ -234,7 +238,7 @@ describe('App', () => {
     expect(screen.getByTestId('app-shell')).toBeInTheDocument();
   });
 
-  it('renders the SimpleJobBuilder for a new job (job-editor, no params)', () => {
+  it('renders the SimpleJobBuilder for a new job (job-editor, no params)', async () => {
     render(
       <Wrapper>
         <NavigationProvider initialPage="job-editor">
@@ -242,7 +246,29 @@ describe('App', () => {
         </NavigationProvider>
       </Wrapper>,
     );
-    expect(screen.getByTestId('simple-job-builder')).toBeInTheDocument();
+    expect(await screen.findByTestId('simple-job-builder')).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #124: only the landing pages (Dashboard, Jobs) belong in
+  // the entry chunk. Every other page is a lazy chunk, so a cold start does
+  // not parse Settings, Logs, Undo … before the Dashboard can paint.
+  it('loads every page but Dashboard and Jobs lazily', () => {
+    const src = readFileSync(path.join(__dirname, 'App.tsx'), 'utf8');
+    for (const page of [
+      'LogsPage',
+      'SettingsPage',
+      'CompareViewPage',
+      'UndoPage',
+      'PhotoSyncPage',
+      'UpdatePage',
+      'HelpPage',
+      'SimpleJobBuilderPage',
+    ]) {
+      expect(src, page).not.toMatch(new RegExp(`^import \\{[^}]*\\b${page}\\b`, 'm'));
+      expect(src, page).toContain(`import('./pages/${page}.js')`);
+    }
+    expect(src).toMatch(/^import \{ DashboardPage \}/m);
+    expect(src).toMatch(/^import \{ JobsPage \}/m);
   });
 
   it('renders the Pipeline editor lazily when advanced=1', async () => {

@@ -4,14 +4,6 @@ import { useNavigation } from './context/NavigationContext.js';
 import type { Page } from './context/NavigationContext.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { JobsPage } from './pages/JobsPage.js';
-import { LogsPage } from './pages/LogsPage.js';
-import { SettingsPage } from './pages/SettingsPage.js';
-import { CompareViewPage } from './pages/CompareViewPage.js';
-import { UndoPage } from './pages/UndoPage.js';
-import { PhotoSyncPage } from './pages/PhotoSyncPage.js';
-import { UpdatePage } from './pages/UpdatePage.js';
-import { HelpPage } from './pages/HelpPage.js';
-import { SimpleJobBuilderPage } from './pages/SimpleJobBuilderPage.js';
 import { PageSkeleton } from './components/PageSkeleton.js';
 import { AppErrorBoundary } from './components/AppErrorBoundary.js';
 
@@ -20,6 +12,65 @@ import { AppErrorBoundary } from './components/AppErrorBoundary.js';
 const PipelineEditorPage = lazy(() =>
   import('./pages/PipelineEditorPage.js').then((m) => ({ default: m.PipelineEditorPage })),
 );
+
+// Review 2026-11-12 #124: only the landing pages (Dashboard, Jobs) are in the
+// entry chunk. The others are parsed when first opened — and fetched in the
+// background once the app is idle (prefetchPages), so a warm navigation
+// stays instant. The start/recovery paths (error boundary, slow-start notice,
+// start-failure screen) stay in the entry: main.tsx needs them before mount.
+const loadLogs = (): Promise<typeof import('./pages/LogsPage.js')> => import('./pages/LogsPage.js');
+const loadSettings = (): Promise<typeof import('./pages/SettingsPage.js')> =>
+  import('./pages/SettingsPage.js');
+const loadCompareView = (): Promise<typeof import('./pages/CompareViewPage.js')> =>
+  import('./pages/CompareViewPage.js');
+const loadUndo = (): Promise<typeof import('./pages/UndoPage.js')> => import('./pages/UndoPage.js');
+const loadPhotoSync = (): Promise<typeof import('./pages/PhotoSyncPage.js')> =>
+  import('./pages/PhotoSyncPage.js');
+const loadUpdate = (): Promise<typeof import('./pages/UpdatePage.js')> =>
+  import('./pages/UpdatePage.js');
+const loadHelp = (): Promise<typeof import('./pages/HelpPage.js')> => import('./pages/HelpPage.js');
+const loadSimpleJobBuilder = (): Promise<typeof import('./pages/SimpleJobBuilderPage.js')> =>
+  import('./pages/SimpleJobBuilderPage.js');
+
+const LogsPage = lazy(() => loadLogs().then((m) => ({ default: m.LogsPage })));
+const SettingsPage = lazy(() => loadSettings().then((m) => ({ default: m.SettingsPage })));
+const CompareViewPage = lazy(() => loadCompareView().then((m) => ({ default: m.CompareViewPage })));
+const UndoPage = lazy(() => loadUndo().then((m) => ({ default: m.UndoPage })));
+const PhotoSyncPage = lazy(() => loadPhotoSync().then((m) => ({ default: m.PhotoSyncPage })));
+const UpdatePage = lazy(() => loadUpdate().then((m) => ({ default: m.UpdatePage })));
+const HelpPage = lazy(() => loadHelp().then((m) => ({ default: m.HelpPage })));
+const SimpleJobBuilderPage = lazy(() =>
+  loadSimpleJobBuilder().then((m) => ({ default: m.SimpleJobBuilderPage })),
+);
+
+const PREFETCH_DELAY_MS = 1500;
+
+/**
+ * Fetches the lazy page chunks once the first paint is done, so the first
+ * visit to each page does not wait for a chunk. A failed prefetch is
+ * harmless: the page loads (or shows its error boundary) when opened.
+ */
+function prefetchPages(): () => void {
+  const run = (): void => {
+    for (const load of [
+      loadSimpleJobBuilder,
+      loadLogs,
+      loadSettings,
+      loadHelp,
+      loadUndo,
+      loadPhotoSync,
+      loadUpdate,
+      loadCompareView,
+    ]) {
+      load().catch(() => undefined);
+    }
+  };
+  const timer = setTimeout(() => {
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run);
+    else run();
+  }, PREFETCH_DELAY_MS);
+  return (): void => clearTimeout(timer);
+}
 
 // FUNC-S-57: map a deep-link action (`syncvault://<host>/<path>`, parsed in
 // the main process to `action = host + pathname`) to an in-app page +
@@ -80,6 +131,7 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     navigateRef.current = navigate;
   }, [navigate]);
+  useEffect(() => prefetchPages(), []);
   useEffect(() => {
     mountedRef.current = true;
     return (): void => {
@@ -123,20 +175,21 @@ export function App(): React.JSX.Element {
           load) must not take the shell with it: the window is frameless, and
           without the titlebar there is nothing left to move or close it. */}
       <AppErrorBoundary variant="page" resetKey={currentPage}>
-        {currentPage === 'dashboard' && <DashboardPage />}
-        {currentPage === 'jobs' && <JobsPage />}
-        {currentPage === 'logs' && <LogsPage />}
-        {currentPage === 'settings' && <SettingsPage />}
-        {currentPage === 'compare-view' && <CompareViewPage />}
-        {currentPage === 'undo' && <UndoPage />}
-        {currentPage === 'photo-sync' && <PhotoSyncPage />}
-        {currentPage === 'update' && <UpdatePage />}
-        {/* K1 (audit v0.4.2): HelpPage was orphaned — NavigationContext's
+        <Suspense fallback={<PageSkeleton />}>
+          {currentPage === 'dashboard' && <DashboardPage />}
+          {currentPage === 'jobs' && <JobsPage />}
+          {currentPage === 'logs' && <LogsPage />}
+          {currentPage === 'settings' && <SettingsPage />}
+          {currentPage === 'compare-view' && <CompareViewPage />}
+          {currentPage === 'undo' && <UndoPage />}
+          {currentPage === 'photo-sync' && <PhotoSyncPage />}
+          {currentPage === 'update' && <UpdatePage />}
+          {/* K1 (audit v0.4.2): HelpPage was orphaned — NavigationContext's
           Page union did not include 'help', there was no App-level render
           case, and neither sidebar nor titlebar exposed a link. Fixed here
           along with the Page-union + sidebar entry. */}
-        {currentPage === 'help' && <HelpPage />}
-        {/* STABILITY (fix round 4): `navigate()` replaces `params` wholesale
+          {currentPage === 'help' && <HelpPage />}
+          {/* STABILITY (fix round 4): `navigate()` replaces `params` wholesale
           rather than merging, and this element has no key tied to the id
           it edits — without one, a deep link or any other navigate() call
           arriving for a DIFFERENT id while this same page is already
@@ -147,10 +200,9 @@ export function App(): React.JSX.Element {
           from the PREVIOUS entity could pair with the NEW entity's id for
           one paintable frame. Keying on the id forces a clean remount on
           every id change, so no state can ever cross that boundary. */}
-        {currentPage === 'job-editor' && !useAdvancedEditor && (
-          <SimpleJobBuilderPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
-        )}
-        <Suspense fallback={<PageSkeleton />}>
+          {currentPage === 'job-editor' && !useAdvancedEditor && (
+            <SimpleJobBuilderPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
+          )}
           {/* APP-11: keyed by entity id like the simple builder, so a new id
             always mounts a fresh editor (the editor also keys itself). */}
           {currentPage === 'job-editor' && useAdvancedEditor && (
