@@ -11,6 +11,7 @@ import {
   mkdirSync,
   rmSync,
   existsSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +19,7 @@ import {
   createProgram,
   EXIT_UNINSTALL_BACKUP_NOTHING,
   resourcesDirVetDeps,
+  pairingDirCleanup,
   revokeGrantsFs,
   serviceMainOverride,
   serviceTiming,
@@ -1742,6 +1744,87 @@ describe('CLI', () => {
           expect(mockExit).not.toHaveBeenCalled();
           expect(consoleLogs.join('\n')).toMatch(/Service uninstalled/);
           expect(execCalls().some((c) => c.args[0] === 'delete')).toBe(false);
+        });
+
+        // Review 2026-11-12 #162: `service uninstall` left every folder grant
+        // and the pairing hand-over folder. A later install computes the same
+        // service SID and silently regained write access to all of them.
+        describe('cleans up like the uninstaller (#162)', () => {
+          const realIsFolder = revokeGrantsFs.isFolder;
+          const realDir = pairingDirCleanup.dir;
+          let pairing: string;
+          beforeEach(async () => {
+            const { default: Database } = await import('better-sqlite3');
+            const dataDir = join(tmp, 'data');
+            mkdirSync(dataDir, { recursive: true });
+            const db = new Database(join(dataDir, 'syncvault.db'));
+            db.exec(
+              'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+                'CREATE TABLE workflows (steps_json TEXT); ' +
+                'CREATE TABLE settings (key TEXT, value TEXT);',
+            );
+            db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+              JSON.stringify({ type: 'local', path: 'D:\\Praxisdaten' }),
+              JSON.stringify({ type: 'local', path: 'M:\\Backup' }),
+            );
+            db.close();
+            revokeGrantsFs.isFolder = () => true;
+            pairing = join(tmp, 'SyncVault-pairing');
+            mkdirSync(pairing);
+            writeFileSync(join(pairing, 'S-1-5-21-1-2-3-1001.json'), '{}');
+            pairingDirCleanup.dir = () => pairing;
+          });
+          afterEach(() => {
+            revokeGrantsFs.isFolder = realIsFolder;
+            pairingDirCleanup.dir = realDir;
+          });
+
+          it('revokes every folder grant before the registration goes, then removes the pairing folder', async () => {
+            registeredService({ deleteWorks: false, nwRemoves: true });
+            const order: string[] = [];
+            const base = mockExecFileSync.getMockImplementation();
+            mockExecFileSync.mockImplementation(
+              (file: string, args?: readonly string[], o?: { env?: Record<string, string> }) => {
+                if (/icacls\.exe$/i.test(file) && args?.includes('/remove:g')) {
+                  order.push(`revoke ${args[0]}`);
+                }
+                return base?.(file, args, o);
+              },
+            );
+            const push = nodeWindowsLifecycle.push;
+            nodeWindowsLifecycle.push = (...items: string[]): number => {
+              if (items.includes('uninstall')) order.push('uninstall');
+              return push(...items);
+            };
+
+            await runCommand(['service', 'uninstall']);
+
+            expect(order).toEqual(['revoke D:\\Praxisdaten', 'revoke M:\\Backup', 'uninstall']);
+            expect(existsSync(pairing)).toBe(false);
+            expect(consoleLogs.join('\n')).toMatch(/Service uninstalled/);
+          });
+
+          it('keeps the pairing folder while the service is still registered', async () => {
+            registeredService({ deleteWorks: false });
+            nodeWindowsUninstallEvents.push('alreadyuninstalled');
+
+            await expect(runCommand(['service', 'uninstall'])).rejects.toThrow('process.exit');
+
+            expect(existsSync(pairing)).toBe(true);
+          });
+
+          it('never follows a pairing folder that is a link', async () => {
+            registeredService({ deleteWorks: false, nwRemoves: true });
+            const target = join(tmp, 'elsewhere');
+            mkdirSync(target);
+            writeFileSync(join(target, 'keep.txt'), 'x');
+            rmSync(pairing, { recursive: true });
+            symlinkSync(target, pairing, 'dir');
+
+            await runCommand(['service', 'uninstall']);
+
+            expect(existsSync(join(target, 'keep.txt'))).toBe(true);
+          });
         });
 
         it('install fails loudly when the re-registration never reports a result', async () => {

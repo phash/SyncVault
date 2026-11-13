@@ -15,6 +15,7 @@ import {
   readdirSync as readdirSyncImmediate,
   readFileSync as readFileSyncImmediate,
   realpathSync as realpathSyncImmediate,
+  rmSync as rmSyncImmediate,
   unlinkSync as unlinkSyncImmediate,
   writeFileSync as writeFileSyncImmediate,
 } from 'node:fs';
@@ -1635,6 +1636,12 @@ async function uninstallWindowsService(): Promise<void> {
   const scriptPath = resolveServiceMainPath();
   console.log(chalk.yellow('Uninstalling SyncVault Windows Service...'));
 
+  // Review 2026-11-12 #162: like the NSIS uninstaller (#190) — take the
+  // service account's grant off every configured folder while the winsw XML
+  // still names the data dir. A later install computes the same SID and
+  // would regain them all silently. Best effort; never blocks the uninstall.
+  if (process.platform === 'win32') await revokeServiceGrants();
+
   await useDirectElevation(nw);
   // Same options as install, so `_directory` (and therefore the daemon folder
   // this has to delete) resolves to the same place it was created in.
@@ -1679,6 +1686,7 @@ async function uninstallWindowsService(): Promise<void> {
     }
   }
   if (after === 'not-installed') {
+    removePairingDir();
     console.log(chalk.green('Service uninstalled.'));
     return;
   }
@@ -2986,6 +2994,41 @@ const EXIT_SUBFOLDERS_NOT_READY = 4;
  * 2026-11-12 #1). The app maps it to "harden first".
  */
 export const EXIT_PAIR_HARDEN_FIRST = 7;
+
+/** Where the pairing hand-over folder is — a seam for the specs (#162). */
+export const pairingDirCleanup = { dir: (): string => pairingDir() };
+
+/**
+ * Review 2026-11-12 #162: once the service is gone, its pairing hand-over
+ * folder goes too (as in the NSIS uninstaller). Never through a link, and
+ * only a folder SYSTEM or Administrators own — one a user planted is theirs.
+ */
+function removePairingDir(): void {
+  const dir = pairingDirCleanup.dir();
+  let stat: ReturnType<typeof lstatSyncImmediate>;
+  try {
+    stat = lstatSyncImmediate(dir);
+  } catch {
+    return;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    console.error(chalk.yellow(`  ! Not removing ${dir}: it is not a plain folder.`));
+    return;
+  }
+  const owner = readOwnerSid(dir);
+  if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
+    console.error(
+      chalk.yellow(`  ! Not removing ${dir}: it is owned by ${owner ?? 'an unknown owner'}.`),
+    );
+    return;
+  }
+  try {
+    rmSyncImmediate(dir, { recursive: true, force: true });
+    console.log(chalk.gray(`  Removed the pairing folder ${dir}.`));
+  } catch (err) {
+    console.error(chalk.yellow(`  ! ${err instanceof Error ? err.message : String(err)}`));
+  }
+}
 
 /**
  * `syncvault service pair --user-sid <SID>` — run elevated, with an
