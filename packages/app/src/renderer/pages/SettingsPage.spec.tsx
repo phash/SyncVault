@@ -696,6 +696,11 @@ describe('SettingsPage', () => {
       createFailure?: { status: number; body: Record<string, unknown> };
       /** Answer of POST /api/settings/allowed-roots/check (#82). */
       pathStatus?: string;
+      /** #157: the `access` of each check, in order (the last one repeats). */
+      pathAccess?: string[];
+      /** #157: the service link (default: embedded). */
+      link?: string;
+      grant?: ReturnType<typeof vi.fn>;
       openDirectory?: ReturnType<typeof vi.fn>;
       restore?: ReturnType<typeof vi.fn>;
     }
@@ -710,12 +715,22 @@ describe('SettingsPage', () => {
       const openDirectoryMock = opts.openDirectory ?? vi.fn().mockResolvedValue(null);
       const restoreMock = opts.restore ?? vi.fn().mockResolvedValue({ success: true });
 
+      let checks = 0;
       const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
         if (url.includes('/api/settings/allowed-roots/check')) {
+          const accessList = opts.pathAccess ?? [];
+          const access = accessList[Math.min(checks, accessList.length - 1)];
+          checks++;
           return Promise.resolve({
             ok: true,
             status: 200,
-            json: () => Promise.resolve({ data: { status: opts.pathStatus ?? 'allowed' } }),
+            json: () =>
+              Promise.resolve({
+                data: {
+                  status: opts.pathStatus ?? 'allowed',
+                  ...(access !== undefined ? { access } : {}),
+                },
+              }),
           });
         }
         if (url.includes('/api/settings/allowed-roots')) {
@@ -757,7 +772,11 @@ describe('SettingsPage', () => {
       // section depends on (the global beforeEach stub omits them).
       Object.defineProperty(window, 'syncvault', {
         value: {
-          service: { getStatus: vi.fn().mockResolvedValue('running') },
+          service: {
+            getStatus: vi.fn().mockResolvedValue('running'),
+            getLink: vi.fn().mockResolvedValue(opts.link ?? 'embedded'),
+            ...(opts.grant ? { grant: opts.grant } : {}),
+          },
           window: {
             minimize: vi.fn(),
             maximize: vi.fn(),
@@ -891,6 +910,74 @@ describe('SettingsPage', () => {
         expect(await screen.findByTestId('backup-msg')).toHaveTextContent(
           /darf SyncVault nicht schreiben/,
         );
+      });
+
+      // Review 2026-11-12 #157: the hardened service cannot write into the
+      // user's profile; the export failed with the generic text.
+      it('offers the service grant instead of a doomed export, then exports', async () => {
+        const grant = vi.fn().mockResolvedValue({ ok: true });
+        const { fetchMock } = await renderBackupTab({
+          link: 'paired',
+          pathStatus: 'allowed',
+          pathAccess: ['no-access', 'ok'],
+          grant,
+          openDirectory: vi.fn().mockResolvedValue('C:\\Users\\admin\\Desktop'),
+          createResult: { backupDir: 'C:\\Users\\admin\\Desktop\\manual-x', sizeBytes: 1 },
+        });
+        fireEvent.click(screen.getByTestId('backup-export-btn'));
+        expect(await screen.findByTestId('backup-msg')).toHaveTextContent(
+          i18n.t('simpleJob.access.serviceNoAccess'),
+        );
+        expect(postsTo(fetchMock)).toHaveLength(0);
+        fireEvent.click(screen.getByTestId('backup-export-service-grant'));
+        await vi.waitFor(() => expect(grant).toHaveBeenCalledWith(['C:\\Users\\admin\\Desktop']));
+        await vi.waitFor(() => expect(postsTo(fetchMock)).toHaveLength(1));
+        expect(await screen.findByTestId('backup-msg')).toHaveTextContent(
+          /Konfiguration gesichert/,
+        );
+        expect(screen.queryByTestId('backup-export-service-grant')).toBeNull();
+      });
+
+      it('asks again after granting a new folder, and offers the service grant', async () => {
+        const { fetchMock } = await renderBackupTab({
+          link: 'paired',
+          pathStatus: 'not-allowed',
+          pathAccess: ['unknown', 'no-access'],
+          grant: vi.fn(),
+          openDirectory: vi.fn().mockResolvedValue('C:\\Users\\admin\\Desktop'),
+        });
+        fireEvent.click(screen.getByTestId('backup-export-btn'));
+        expect(await screen.findByTestId('backup-export-service-grant')).toBeInTheDocument();
+        expect(postsTo(fetchMock)).toHaveLength(0);
+      });
+
+      it('names a cancelled service grant', async () => {
+        await renderBackupTab({
+          link: 'paired',
+          pathAccess: ['no-access'],
+          grant: vi.fn().mockResolvedValue({ ok: false, error: 'cancelled' }),
+          openDirectory: vi.fn().mockResolvedValue('C:\\Users\\admin\\Desktop'),
+        });
+        fireEvent.click(screen.getByTestId('backup-export-btn'));
+        fireEvent.click(await screen.findByTestId('backup-export-service-grant'));
+        expect(await screen.findByTestId('backup-msg')).toHaveTextContent(
+          i18n.t('simpleJob.access.serviceGrantCancelled'),
+        );
+      });
+
+      it.each([
+        ['paired', 'simpleJob.access.serviceNoAccess', true],
+        ['embedded', 'simpleJob.access.noPermission', false],
+      ])('explains an EACCES from the export (%s)', async (link, key, offersGrant) => {
+        await renderBackupTab({
+          link,
+          grant: vi.fn(),
+          openDirectory: vi.fn().mockResolvedValue('D:\\Export'),
+          createFailure: { status: 500, body: { error: 'Internal server error', code: 'EACCES' } },
+        });
+        fireEvent.click(screen.getByTestId('backup-export-btn'));
+        expect(await screen.findByTestId('backup-msg')).toHaveTextContent(i18n.t(key));
+        expect(screen.queryByTestId('backup-export-service-grant') !== null).toBe(offersGrant);
       });
 
       it('restores a backup picked from a folder after confirmation', async () => {

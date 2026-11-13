@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { ANNOUNCE_INTERVAL_MS, useThrottledText } from '../components/WorkflowLiveStatus.js';
+import { isUncPath } from '../utils/folders.js';
 import { grantFolder } from '../hooks/folder-access.js';
 import type {
   BackupListItem,
@@ -323,6 +324,8 @@ export function SettingsPage(): React.JSX.Element {
   const [backups, setBackups] = useState<BackupListItem[]>([]);
   const [backupMsg, setBackupMsg] = useState<string>('');
   const [backupBusy, setBackupBusy] = useState(false);
+  /** #157: the export folder the service still needs a grant for. */
+  const [exportGrantDir, setExportGrantDir] = useState<string | null>(null);
   /** A restore needs the user to read a notice before the app reloads. */
   const [reloadPending, setReloadPending] = useState(false);
   const [restoreConfirm, setRestoreConfirm] = useState<{
@@ -816,35 +819,94 @@ export function SettingsPage(): React.JSX.Element {
    * folder outside the allowlist is granted (the service decides membership,
    * never the renderer). Cancel creates nothing.
    */
+  const exportBackupTo = useCallback(
+    async (dir: string) => {
+      setExportGrantDir(null);
+      setBackupBusy(true);
+      setBackupMsg(t('settings.backup.creating'));
+      try {
+        let check = await api.checkPath(dir);
+        // Review 2026-11-12 #0: the folder's drive did not reply.
+        if (check.status === 'unreachable') {
+          setBackupMsg(t('simpleJob.access.driveUnreachable'));
+          return;
+        }
+        if (check.status === 'denied') {
+          setBackupMsg(t('settings.backup.folderNotAllowed'));
+          return;
+        }
+        if (check.status === 'not-allowed') {
+          await grantFolder(api, dir);
+          // #157: whether the service may write there shows only once the
+          // folder is allowed.
+          if (serviceMode) check = await api.checkPath(dir);
+        }
+        // Review 2026-11-12 #157: the hardened service account cannot write
+        // into the user's profile. Said, with the explicit grant, instead of
+        // a POST that fails with the generic text.
+        if (serviceMode && check.access === 'no-access' && !isUncPath(dir)) {
+          setBackupMsg(t('simpleJob.access.serviceNoAccess'));
+          setExportGrantDir(dir);
+          return;
+        }
+        const res = await api.createBackup(dir);
+        setBackupMsg(t('settings.backup.exported', { dir: res.backupDir }));
+      } catch (err) {
+        const denied =
+          err instanceof ServiceApiError && (err.code === 'EACCES' || err.code === 'EPERM');
+        if (denied && serviceMode && !isUncPath(dir)) {
+          setBackupMsg(t('simpleJob.access.serviceNoAccess'));
+          setExportGrantDir(dir);
+        } else {
+          setBackupMsg(
+            err instanceof ServiceApiError && err.code === 'PATH_POLICY'
+              ? t('settings.backup.folderNotAllowed')
+              : denied
+                ? t('simpleJob.access.noPermission')
+                : t('settings.backup.createError'),
+          );
+        }
+      } finally {
+        setBackupBusy(false);
+      }
+    },
+    [api, serviceMode, t],
+  );
+
   const handleExportBackup = useCallback(async () => {
     const dir = await window.syncvault?.dialog?.openDirectory?.();
     if (!dir) return;
+    await exportBackupTo(dir);
+  }, [exportBackupTo]);
+
+  /** #157: the explicit service grant for an export folder, then the export. */
+  const handleExportServiceGrant = useCallback(async () => {
+    const dir = exportGrantDir;
+    if (dir === null) return;
     setBackupBusy(true);
-    setBackupMsg(t('settings.backup.creating'));
+    setBackupMsg(t('simpleJob.access.serviceGranting'));
+    let result: { ok: boolean; error?: string } | undefined;
     try {
-      const check = await api.checkPath(dir);
-      // Review 2026-11-12 #0: the folder's drive did not reply.
-      if (check.status === 'unreachable') {
-        setBackupMsg(t('simpleJob.access.driveUnreachable'));
-        return;
-      }
-      if (check.status === 'denied') {
-        setBackupMsg(t('settings.backup.folderNotAllowed'));
-        return;
-      }
-      if (check.status === 'not-allowed') await grantFolder(api, dir);
-      const res = await api.createBackup(dir);
-      setBackupMsg(t('settings.backup.exported', { dir: res.backupDir }));
-    } catch (err) {
-      setBackupMsg(
-        err instanceof ServiceApiError && err.code === 'PATH_POLICY'
-          ? t('settings.backup.folderNotAllowed')
-          : t('settings.backup.createError'),
-      );
+      result = await window.syncvault?.service?.grant?.([dir]);
+    } catch {
+      result = undefined;
     } finally {
       setBackupBusy(false);
     }
-  }, [api, t]);
+    if (result?.ok === true) {
+      await exportBackupTo(dir);
+      return;
+    }
+    setBackupMsg(
+      result?.error === 'cancelled'
+        ? t('simpleJob.access.serviceGrantCancelled')
+        : result?.error === 'refused'
+          ? t('simpleJob.access.serviceGrantRefused')
+          : result?.error === 'mapped-drive'
+            ? t('simpleJob.access.serviceCannotSeeDrive')
+            : t('simpleJob.access.grantError'),
+    );
+  }, [exportGrantDir, exportBackupTo, t]);
 
   /** #82: an exported backup is not in the list — restore it by folder. */
   const handleRestoreFromFolder = useCallback(async () => {
@@ -2246,6 +2308,17 @@ export function SettingsPage(): React.JSX.Element {
               >
                 {backupMsg}
               </p>
+            )}
+            {exportGrantDir !== null && (
+              <button
+                type="button"
+                className="sv-btn sv-btn--secondary"
+                data-testid="backup-export-service-grant"
+                disabled={backupBusy}
+                onClick={() => void handleExportServiceGrant()}
+              >
+                {t('simpleJob.access.serviceGrant')}
+              </button>
             )}
             {reloadPending && (
               <button
