@@ -110,9 +110,10 @@ describe('WorkflowExecutor — a drive that does not answer (review 2026-11-12 #
     const failed = result.stepResults.find((r) => r.stepId === 'source-1');
     expect(failed?.success).toBe(false);
     expect(failed?.error).toContain(ROOT_UNREACHABLE_CODE);
-    // The code reaches the live log, so the UI can explain it — and exactly
-    // once: the drive will not come back between two attempts of one run.
-    expect(logs.filter((l) => l.code === ROOT_UNREACHABLE_CODE)).toHaveLength(1);
+    // The code reaches the live log, so the UI can explain it — once per
+    // attempt: review 2026-11-12 #85 asks the drive again before each one
+    // (retryCount 2 → 3 attempts), and it stayed silent every time.
+    expect(logs.filter((l) => l.code === ROOT_UNREACHABLE_CODE)).toHaveLength(3);
     expect(await readdir(dest)).toEqual([]);
   });
 
@@ -273,5 +274,108 @@ describe('WorkflowExecutor — a drive that does not answer (review 2026-11-12 #
 
     expect(result.success).toBe(false);
     expect(await readdir(dest)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #85: a NAS that wakes after the probe. The verdict used to
+// hold for the whole run and 'root-unreachable' was never retried, so a drive
+// that answered ten seconds late still failed every later step.
+// ---------------------------------------------------------------------------
+
+/** Dead for the first `deadCalls` calls, answering afterwards. */
+function proberWakingAfter(deadCalls: number): { probe: RootProber; calls: () => number } {
+  let n = 0;
+  const below = (p: string): boolean => p === offline || p.startsWith(offline + sep);
+  const probe: RootProber = async (paths) => {
+    n++;
+    const dead = n <= deadCalls;
+    return {
+      unreachable: dead && paths.some(below) ? [offline] : [],
+      isReachable: (p) => !dead || !below(p),
+    };
+  };
+  return { probe, calls: () => n };
+}
+
+function srcToOffline(retryCount: number): Workflow {
+  return makeWorkflow(
+    [
+      { ...step('source-1', 'source', { path: src }), retryCount: 0 },
+      { ...step('dest-1', 'destination', { path: join(offline, 'nas') }), retryCount },
+    ],
+    [{ id: 'e1', from: 'source-1', to: 'dest-1', condition: 'on-success' }],
+  );
+}
+
+describe('WorkflowExecutor — a drive that wakes up later (review 2026-11-12 #85)', () => {
+  it('asks the drive again before the step and writes there once it answers', async () => {
+    const { probe } = proberWakingAfter(1);
+    const executor = new WorkflowExecutor([tempDir], undefined, { probeRoots: probe });
+
+    const result = await executor.execute(srcToOffline(0), 'run-wake');
+
+    expect(result.success).toBe(true);
+    expect(await readdir(join(offline, 'nas'))).toEqual(['a.txt']);
+  });
+
+  it('retries a step whose drive is still asleep, and succeeds once it answers', async () => {
+    const { probe } = proberWakingAfter(2);
+    const executor = new WorkflowExecutor([tempDir], undefined, { probeRoots: probe });
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+    const result = await executor.execute(srcToOffline(1), 'run-wake-retry');
+
+    expect(result.success).toBe(true);
+    expect(logs.filter((l) => l.code === ROOT_UNREACHABLE_CODE)).toHaveLength(1);
+    expect(await readdir(join(offline, 'nas'))).toEqual(['a.txt']);
+  });
+
+  it('an allowed folder on the drive that woke up is allowed again', async () => {
+    const { probe } = proberWakingAfter(1);
+    const executor = new WorkflowExecutor([src, offline], undefined, { probeRoots: probe });
+
+    const result = await executor.execute(srcToOffline(0), 'run-wake-allowlist');
+
+    expect(result.success).toBe(true);
+    expect(await readdir(join(offline, 'nas'))).toEqual(['a.txt']);
+  });
+
+  it('a drive that never answers still fails loudly, without a synchronous resolve', async () => {
+    const { probe } = proberWithOfflineVolume();
+    const executor = new WorkflowExecutor([tempDir], undefined, { probeRoots: probe });
+    const realpath = vi.spyOn(fs.realpathSync, 'native');
+
+    const result = await executor.execute(srcToOffline(1), 'run-never');
+
+    expect(result.success).toBe(false);
+    expect(result.stepResults.find((r) => r.stepId === 'dest-1')?.error).toContain(
+      ROOT_UNREACHABLE_CODE,
+    );
+    expect(realpathCallsBelowOffline(realpath)).toEqual([]);
+  });
+
+  it('a cancel while the drive is asked again ends the step at once', async () => {
+    let n = 0;
+    const controller = new AbortController();
+    const below = (p: string): boolean => p === offline || p.startsWith(offline + sep);
+    const probe: RootProber = (paths) => {
+      n++;
+      if (n === 1) {
+        return Promise.resolve({
+          unreachable: paths.some(below) ? [offline] : [],
+          isReachable: (p: string) => !below(p),
+        });
+      }
+      setTimeout(() => controller.abort(), 5);
+      return new Promise(() => undefined);
+    };
+    const executor = new WorkflowExecutor([tempDir], undefined, { probeRoots: probe });
+
+    const result = await executor.execute(srcToOffline(3), 'run-cancel-reprobe', controller.signal);
+
+    expect(result.success).toBe(false);
+    expect(n).toBe(2);
   });
 });

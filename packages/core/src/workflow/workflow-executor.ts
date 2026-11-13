@@ -129,9 +129,11 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // attempt; the remedy is another format (7z) or less data per Sicherung.
   'PACK_TOO_LARGE',
   'PACK_TOO_MANY_ENTRIES',
-  // The drive did not answer when the run started. It is asked once per run
-  // (see `execute`), so a second attempt gets the same answer.
-  'root-unreachable',
+  // DELIBERATELY ABSENT: 'root-unreachable' (review 2026-11-12 #85). A drive
+  // that did not answer is asked again before every attempt
+  // (`refreshReachability`), so a NAS waking from hibernation after the
+  // run's first probe is used once it answers — the retry delay gives it
+  // the time.
   // The name template can never expand to a legal filename.
   'INVALID_NAME_TEMPLATE',
   // Review 2026-11-12 #7: the path policy refused a destination, or every
@@ -972,6 +974,64 @@ export class WorkflowExecutor extends EventEmitter {
    * Only for a workflow with a retention step; a ledger that cannot be read
    * adds nothing (the step itself reports that).
    */
+  /**
+   * Review 2026-11-12 #85: before each attempt of `step`, ask again about the
+   * drives of its folders that did not answer so far. A NAS that needs 40 s
+   * to wake from hibernation misses the run's first 30 s probe; with the
+   * verdict fixed for the whole run, every later step failed although the
+   * drive had long answered.
+   *
+   * Asks on the thread pool, like the first probe, and stops waiting on a
+   * cancel. Only drives this step needs are asked, so a dead drive of
+   * another branch does not hold this step up. A drive that answers now is
+   * reachable again, and the configured allowed folders on it are allowed
+   * again — never more than the configured list.
+   */
+  private async refreshReachability(
+    step: WorkflowStep,
+    workflow: Workflow,
+    runId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const current = this.rootProbe;
+    if (current === undefined || current.unreachable.length === 0) return;
+    const silent = this.stepFolderPaths(step, workflow).filter((p) => !current.isReachable(p));
+    if (silent.length === 0) return;
+    const volumes = new Set(silent.map((p) => volumeRootOf(p)));
+    const allowedThere = (this.configuredAllowedRoots ?? []).filter((r) =>
+      volumes.has(volumeRootOf(r)),
+    );
+    const probe = this.executorOptions.probeRoots ?? defaultProbeRoots;
+    const fresh = await probeUnlessAborted(probe, [...silent, ...allowedThere], signal);
+    if (fresh === undefined) return;
+    const answers = (p: string): boolean => volumes.has(volumeRootOf(p)) && fresh.isReachable(p);
+    const back = silent.filter(answers);
+    if (back.length === 0) return;
+    this.rootProbe = {
+      unreachable: current.unreachable.filter((v) => !answers(v)),
+      isReachable: (p) => current.isReachable(p) || answers(p),
+    };
+    const merged = this.rootProbe;
+    this.allowedRoots = this.configuredAllowedRoots?.filter((root) => merged.isReachable(root));
+    this.emitStepLog(
+      runId,
+      step.id,
+      `The drive of ${[...new Set(back.map((p) => volumeRootOf(p)))].join(', ')} answers again`,
+    );
+  }
+
+  /** Every folder `step` reads or writes: its own and its upstream steps' config paths. */
+  private stepFolderPaths(step: WorkflowStep, workflow: Workflow): string[] {
+    const cone = [step, ...this.collectUpstreamSteps(step.id, workflow)];
+    const paths = workflowFolderPaths({ ...workflow, steps: cone });
+    if (step.type === 'copy' || step.type === 'move') {
+      const dest = this.resolveDestPath(step, workflow);
+      if (dest) paths.push(dest);
+    }
+    if (step.type === 'retention') paths.push(...this.recordedDestDirs(workflow));
+    return paths;
+  }
+
   private recordedDestDirs(workflow: Workflow): string[] {
     if (!this.backupArtifacts || !workflow.steps.some((s) => s.type === 'retention')) return [];
     try {
@@ -1097,6 +1157,10 @@ export class WorkflowExecutor extends EventEmitter {
         // like any other failed final attempt.
         if (isAborted(signal)) {
           throw new SyncVaultError('Step not retried: the run was cancelled', 'WORKFLOW_ABORTED');
+        }
+        await this.refreshReachability(step, workflow, runId, signal);
+        if (isAborted(signal)) {
+          throw new SyncVaultError('Step not started: the run was cancelled', 'WORKFLOW_ABORTED');
         }
         const inputPaths = collectInputPaths(workflow.edges, step.id, outputs);
         const outputPaths = await this.runStep(
