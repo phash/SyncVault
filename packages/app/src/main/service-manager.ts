@@ -306,8 +306,12 @@ export class ServiceManager {
         // of this socket. Until the reconnect verifies again, no lookup may
         // send it to whatever listens on the port now.
         if (this.connection?.gen === gen) this.connection = null;
-        // Always: whichever socket closed, the listener may have changed.
-        this.onDisconnect?.();
+        // Whichever socket closed, the listener may have changed — except one
+        // disconnect() closed itself (quit, update install): that close says
+        // nothing about the listener, and marking it unverified then broke the
+        // install-time pre-update snapshot's verification (#150).
+        const closedByUs = this.stopped && gen !== this.generation;
+        if (!closedByUs) this.onDisconnect?.();
         // A socket closed by disconnect() or superseded by a newer connect
         // must not schedule a reconnect of its own.
         if (gen !== this.generation) return;

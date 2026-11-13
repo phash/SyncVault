@@ -327,6 +327,20 @@ describe('ServiceManager', () => {
       expect(lost).toHaveBeenCalledTimes(1);
     });
 
+    // Review of fix run 4: the install-time pre-update snapshot runs after the
+    // drain's disconnect(). That socket's close marked the identity
+    // unverified mid-verification, and the snapshot failed for "service not
+    // reachable". A socket WE closed says nothing about the listener.
+    it('does not report the close of a socket disconnect() closed itself', () => {
+      const lost = vi.fn();
+      tokenManager.setDisconnectListener(lost);
+      tokenManager.connectWebSocket();
+      mockWs.emit('open');
+      tokenManager.disconnect();
+      mockWs.emit('close');
+      expect(lost).not.toHaveBeenCalled();
+    });
+
     it('waits for an async (verified) token before connecting', async () => {
       const asyncManager = new ServiceManager('http://127.0.0.1:7432', async () => 'verified-tok');
       asyncManager.connectWebSocket();
