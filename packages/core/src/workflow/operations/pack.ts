@@ -120,15 +120,34 @@ export class PackTooManyEntriesError extends SyncVaultError {
  * the run is partial), and as a thrown error when nobody does.
  */
 export class PackEntryIncompleteError extends SyncVaultError {
-  constructor(absolutePath: string, expected: number, actual: number) {
+  /** Review 2026-11-12 #67: the read error that cut the body short, if any. */
+  readonly readError: unknown;
+
+  constructor(absolutePath: string, expected: number, actual: number, readError?: unknown) {
+    const why =
+      readError === undefined
+        ? 'shrank while it was being archived'
+        : `could not be read to the end (${readError instanceof Error ? readError.message : 'read error'})`;
     super(
-      `"${absolutePath}" shrank while it was being archived (${actual} of ${expected} bytes ` +
+      `"${absolutePath}" ${why} (${actual} of ${expected} bytes ` +
         `read). The copy inside the archive is incomplete — back it up again.`,
       'PACK_ENTRY_INCOMPLETE',
-      { absolutePath, expected, actual },
+      {
+        absolutePath,
+        expected,
+        actual,
+        ...(readError === undefined ? {} : { readErrorCode: errorCodeOf(readError) }),
+      },
     );
     this.name = 'PackEntryIncompleteError';
+    this.readError = readError;
   }
+}
+
+function errorCodeOf(err: unknown): string | undefined {
+  return err instanceof Error && 'code' in err && typeof err.code === 'string'
+    ? err.code
+    : undefined;
 }
 
 export interface PackOptions {
@@ -385,14 +404,20 @@ async function writeTarEntries(
       // reported as a success. Bounding the read with `end` archives the file
       // as it was measured, a consistent snapshot.
       //
-      // PERF-08: the body is still streamed through `pipeline`, so a large
-      // file is never buffered whole and the read honours the compressor's
-      // backpressure. `end:false` keeps `output` open for the next entry.
+      // PERF-08: the body is streamed chunk by chunk, so a large file is
+      // never buffered whole, and the read honours the compressor's
+      // backpressure (`drain`). `output` stays open for the next entry.
       //
-      // A read ERROR is not swallowed and not reported through `onSkip`: the
-      // header promised bytes the stream can no longer deliver, and the error
-      // propagates out of `packEntries`, which removes the partial archive.
+      // Review 2026-11-12 #67: a READ error (a byte-range lock, an SMB read
+      // failing part-way) is a fault of THIS entry, not of the archive. With
+      // a listener it is treated like a file that shrank: zero-padded below
+      // and reported as incomplete, with the read error as its cause — the
+      // ZIP writer already skipped just that file, while tar.gz failed the
+      // whole Sicherung every night. Without a listener it is thrown as
+      // before. An error on the archive side (`output`, the compressor), a
+      // cancel and PackTooLargeError stay fatal.
       let written = 0;
+      let readError: unknown;
       if (stat.size > 0) {
         const body = fs.createReadStream(filePath, {
           fd: handle.fd,
@@ -400,27 +425,38 @@ async function writeTarEntries(
           end: stat.size - 1,
           autoClose: false,
         });
-        await pipeline(
-          body,
-          async function* count(source: AsyncIterable<Buffer>) {
-            for await (const chunk of source) {
-              written += chunk.length;
-              yield chunk;
+        let archiveSideError: unknown;
+        try {
+          for await (const chunk of body as AsyncIterable<Buffer>) {
+            if (signal?.aborted) throw new WorkflowAbortedError(done - 1, entries.length);
+            written += chunk.length;
+            if (!output.write(chunk)) {
+              try {
+                await drained(output, signal);
+              } catch (err) {
+                archiveSideError = err;
+                throw err;
+              }
             }
-          },
-          output,
-          { end: false },
-        );
+          }
+        } catch (err) {
+          body.destroy();
+          if (archiveSideError !== undefined || err instanceof WorkflowAbortedError) throw err;
+          if (!onSkip) throw err;
+          readError = err;
+        }
+        if (signal?.aborted) throw new WorkflowAbortedError(done - 1, entries.length);
       }
 
-      // CORE-5, the other direction: the file SHRANK. Zero-pad to the size
-      // the header promised so every later entry stays aligned, then report
-      // the entry as incomplete. Padding SILENTLY was rejected (a file that
-      // restores with a zero tail and nobody told); padding and reporting
-      // keeps the rest of the archive and says exactly which file is bad.
+      // CORE-5, the other direction: the file SHRANK (or, #67, its read
+      // failed). Zero-pad to the size the header promised so every later
+      // entry stays aligned, then report the entry as incomplete. Padding
+      // SILENTLY was rejected (a file that restores with a zero tail and
+      // nobody told); padding and reporting keeps the rest of the archive
+      // and says exactly which file is bad.
       if (written < stat.size) {
         output.write(Buffer.alloc(stat.size - written));
-        const incomplete = new PackEntryIncompleteError(filePath, stat.size, written);
+        const incomplete = new PackEntryIncompleteError(filePath, stat.size, written, readError);
         if (!onSkip) throw incomplete;
         onSkip(filePath, incomplete);
       }
@@ -437,6 +473,46 @@ async function writeTarEntries(
 
   // End-of-archive: two 512-byte zero blocks
   output.write(Buffer.alloc(1024));
+}
+
+/**
+ * Wait until `output` takes more data. Rejects when the archive side fails
+ * or closes first, so a broken compressor can never leave the writer
+ * waiting forever; resolves on a cancel (the caller checks the signal).
+ */
+function drained(output: PassThrough, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = (): void => {
+      output.off('drain', onDrain);
+      output.off('error', onError);
+      output.off('close', onClose);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onDrain = (): void => {
+      cleanup();
+      resolve();
+    };
+    const onError = (err: unknown): void => {
+      cleanup();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const onClose = (): void => {
+      cleanup();
+      reject(new Error('The archive stream closed before the entry was written'));
+    };
+    const onAbort = (): void => {
+      cleanup();
+      resolve();
+    };
+    if (output.destroyed) {
+      reject(new Error('The archive stream closed before the entry was written'));
+      return;
+    }
+    output.once('drain', onDrain);
+    output.once('error', onError);
+    output.once('close', onClose);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /** The ustar `name` field: 100 bytes, and the last one has to be the NUL. */

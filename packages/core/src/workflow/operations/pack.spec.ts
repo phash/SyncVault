@@ -35,6 +35,25 @@ async function readZipEntryNames(archivePath: string): Promise<string[]> {
   return names;
 }
 
+/** Entries (name + body) of a gzip'd TAR with short ustar names. */
+function readTarGz(gz: Buffer): Array<{ name: string; body: Buffer }> {
+  const tar = zlib.gunzipSync(gz);
+  const out: Array<{ name: string; body: Buffer }> = [];
+  for (let off = 0; off + 512 <= tar.length; ) {
+    const block = tar.subarray(off, off + 512);
+    if (block.every((b) => b === 0)) break;
+    const size = parseInt(block.toString('ascii', 124, 135).replace(/\0/g, '').trim(), 8) || 0;
+    const raw = block.subarray(0, 100);
+    const end = raw.indexOf(0);
+    out.push({
+      name: raw.toString('utf8', 0, end === -1 ? raw.length : end),
+      body: Buffer.from(tar.subarray(off + 512, off + 512 + size)),
+    });
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}
+
 describe('packFiles', () => {
   let dir: string;
   let dest: string;
@@ -654,22 +673,95 @@ describe('packFiles', () => {
       expect(existsSync(join(dest, 'misaligned.tar.gz'))).toBe(false);
     });
 
-    it('does not report the failure through onSkip — a corrupt archive is not a skipped file', async () => {
-      const failing = join(dir, 'failing2.bin');
-      await writeFile(failing, Buffer.alloc(256 * 1024, 0x42));
-      failReadMidBody(failing);
-      const skipped: string[] = [];
+    // Review 2026-11-12 #67: with a listener, a read error mid-body no longer
+    // costs the whole archive (a byte-range-locked .accdb failed every
+    // nightly tar.gz Sicherung while ZIP skipped just that file). The body is
+    // zero-padded to the size the header promised, so every later entry stays
+    // aligned, and the entry is REPORTED as incomplete with the read error as
+    // its cause. Without a listener it still throws, as above.
+    it('with onSkip, pads the failed entry, reports it, and keeps the archive readable', async () => {
+      const one = join(dir, 'one.txt');
+      const two = join(dir, 'two.txt');
+      const big = join(dir, 'big.bin');
+      const three = join(dir, 'three.txt');
+      await writeFile(one, 'eins');
+      await writeFile(two, 'zwei');
+      await writeFile(big, Buffer.alloc(256 * 1024, 0x42));
+      await writeFile(three, 'drei, das letzte');
+      failReadMidBody(big);
+      const skipped: Array<{ path: string; err: unknown }> = [];
 
-      await expect(
-        packEntries([{ absolutePath: failing, entryName: 'a/failing2.bin' }], {
+      const archive = await packEntries(
+        [
+          { absolutePath: one, entryName: 'one.txt' },
+          { absolutePath: two, entryName: 'two.txt' },
+          { absolutePath: big, entryName: 'big.bin' },
+          { absolutePath: three, entryName: 'three.txt' },
+        ],
+        {
           format: 'tar.gz',
-          outputName: 'notaskip',
+          outputName: 'locked',
           destDir: dest,
-          onSkip: (p) => skipped.push(p),
-        }),
-      ).rejects.toThrow();
+          onSkip: (p, err) => skipped.push({ path: p, err }),
+        },
+      );
 
-      expect(skipped).toEqual([]);
+      expect(skipped).toHaveLength(1);
+      expect(skipped[0]?.path).toBe(big);
+      expect(skipped[0]?.err).toMatchObject({ code: 'PACK_ENTRY_INCOMPLETE' });
+      expect(String((skipped[0]?.err as Error).message)).toMatch(/simulated mid-read failure/);
+      const entries = readTarGz(await readFile(archive));
+      expect(entries.map((e) => e.name)).toEqual(['one.txt', 'two.txt', 'big.bin', 'three.txt']);
+      expect(entries[0]?.body.toString()).toBe('eins');
+      expect(entries[1]?.body.toString()).toBe('zwei');
+      expect(entries[2]?.body.length).toBe(256 * 1024);
+      expect(entries[3]?.body.toString()).toBe('drei, das letzte');
+    });
+
+    it('a read error in the LAST entry still ends the archive properly', async () => {
+      const one = join(dir, 'one.txt');
+      const big = join(dir, 'big-last.bin');
+      await writeFile(one, 'eins');
+      await writeFile(big, Buffer.alloc(256 * 1024, 0x44));
+      failReadMidBody(big);
+      const skipped: string[] = [];
+      const archive = await packEntries(
+        [
+          { absolutePath: one, entryName: 'one.txt' },
+          { absolutePath: big, entryName: 'big-last.bin' },
+        ],
+        { format: 'tar.gz', outputName: 'last', destDir: dest, onSkip: (p) => skipped.push(p) },
+      );
+      expect(skipped).toEqual([big]);
+      const raw = zlib.gunzipSync(await readFile(archive));
+      expect(raw.length % 512).toBe(0);
+      expect(raw.subarray(raw.length - 1024).every((b) => b === 0)).toBe(true);
+      expect(readTarGz(await readFile(archive)).map((e) => e.name)).toEqual([
+        'one.txt',
+        'big-last.bin',
+      ]);
+    });
+
+    it('an abort during a body read still stops the pack and leaves no temp file', async () => {
+      const big = join(dir, 'big-abort.bin');
+      await writeFile(big, Buffer.alloc(512 * 1024, 0x45));
+      const controller = new AbortController();
+      const original = fs.createReadStream;
+      vi.spyOn(fs, 'createReadStream').mockImplementation((p, opts) => {
+        const stream = original(p, opts);
+        if (String(p) === big) stream.once('data', () => controller.abort());
+        return stream;
+      });
+      await expect(
+        packEntries([{ absolutePath: big, entryName: 'big.bin' }], {
+          format: 'tar.gz',
+          outputName: 'aborted',
+          destDir: dest,
+          onSkip: () => undefined,
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+      expect(fs.readdirSync(dest)).toEqual([]);
     });
 
     it('propagates through packFiles too (legacy pack step: throw, never corrupt output)', async () => {
