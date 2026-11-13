@@ -654,6 +654,46 @@ describe('installShutdownHandlers — orphan guard', () => {
   });
 });
 
+// Review 2026-11-12 #56: the handlers came last in main(). A forked child
+// whose wrapper died DURING startup found the channel already closed, so no
+// 'disconnect' was ever registered — it bound 7432 and lived on as an orphan.
+describe('installShutdownHandlers — wrapper gone before the handlers (#56)', () => {
+  it("shuts down as 'parent-lost' when forked but already disconnected", async () => {
+    const { EventEmitter } = await import('node:events');
+    const { installShutdownHandlers } = await import('./service-main.js');
+    const proc = Object.assign(new EventEmitter(), { connected: false, send: () => true });
+    const reasons: string[] = [];
+    installShutdownHandlers(proc, (r) => reasons.push(r));
+    await Promise.resolve();
+    expect(reasons).toEqual(['parent-lost']);
+  });
+});
+
+// Review 2026-11-12 #56: a stop that arrives while the service is still
+// starting is remembered, ends the start, and is never dropped.
+describe('createStopLatch (#56)', () => {
+  it('remembers the first stop requested before the service is armed', async () => {
+    const { createStopLatch } = await import('./service-main.js');
+    const latch = createStopLatch();
+    latch.request('ipc');
+    latch.request('SIGTERM');
+    expect(latch.requested()).toBe('ipc');
+    const seen: string[] = [];
+    latch.arm((r) => seen.push(r));
+    // Armed with a stop pending: shut down at once, never sit on it.
+    expect(seen).toEqual(['ipc']);
+  });
+
+  it('passes stops straight through once armed', async () => {
+    const { createStopLatch } = await import('./service-main.js');
+    const latch = createStopLatch();
+    const seen: string[] = [];
+    latch.arm((r) => seen.push(r));
+    latch.request('parent-lost');
+    expect(seen).toEqual(['parent-lost']);
+  });
+});
+
 // A predecessor that is still shutting down (or an orphan the guard above is
 // about to end) holds the port for a few seconds; failing at once burned
 // node-windows' few restarts and left the service stopped.
@@ -685,6 +725,27 @@ describe('listenWithRetry', () => {
       ),
     ).rejects.toBe(inUse);
     expect(calls).toBeGreaterThan(1);
+  });
+
+  // Review 2026-11-12 #56: a stop during the wait ends the retrying.
+  it('stops retrying once shouldAbort says so', async () => {
+    const { listenWithRetry, StartupAbortedError } = await import('./service-main.js');
+    let calls = 0;
+    await expect(
+      listenWithRetry(
+        async () => {
+          calls++;
+          throw inUse;
+        },
+        {
+          timeoutMs: 10_000,
+          intervalMs: 1,
+          sleep: async () => undefined,
+          shouldAbort: () => calls >= 1,
+        },
+      ),
+    ).rejects.toBeInstanceOf(StartupAbortedError);
+    expect(calls).toBe(1);
   });
 
   it('does not retry other errors', async () => {

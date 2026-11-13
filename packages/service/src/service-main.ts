@@ -762,6 +762,12 @@ export function portConflictMessage(port: number, dataDir: string): string {
 // ── Main ─────────────────────────────────────────────────────────────────
 
 export async function main(): Promise<void> {
+  // Review 2026-11-12 #56: wired FIRST. A `net stop` (IPC 'shutdown') or a
+  // wrapper that dies while the data dir is hardened, the database opened or
+  // the port awaited used to be dropped — and a child whose wrapper was
+  // already gone then bound 7432 as an orphan nothing could stop.
+  const stopLatch = createStopLatch();
+  installShutdownHandlers(process, (reason) => stopLatch.request(reason));
   const dataDir = resolveDataDir();
   const dbPath = path.join(dataDir, 'syncvault.db');
   const logDir = path.join(dataDir, 'logs');
@@ -891,6 +897,20 @@ export async function main(): Promise<void> {
     });
   }
 
+  // #56: once the database is open, a stop ends the start through the
+  // listen's catch below, which closes it first.
+  const startupStop = (): void => {
+    const reason = stopLatch.requested();
+    if (reason === null) return;
+    log.info(`Received ${reason} while starting; not starting`);
+    throw new StartupAbortedError(reason);
+  };
+  // A stop asked for while the data dir was being prepared: nothing is open yet.
+  if (stopLatch.requested() !== null) {
+    log.info(`Received ${stopLatch.requested()} while starting; not starting`);
+    process.exit(0);
+  }
+
   let app: Awaited<ReturnType<typeof createServer>>;
   try {
     app = await createServer({
@@ -928,10 +948,18 @@ export async function main(): Promise<void> {
     // A predecessor still shutting down — or an orphan about to notice its
     // wrapper is gone (see installShutdownHandlers) — holds the port for a few
     // seconds. Failing at once used up node-windows' restarts.
-    await listenWithRetry(() =>
-      app.listen({ port: SERVICE_PORT, host: SERVICE_HOST }).then(() => undefined),
+    // #56: the database is open now — a stop still ends the start cleanly.
+    startupStop();
+    await listenWithRetry(
+      () => app.listen({ port: SERVICE_PORT, host: SERVICE_HOST }).then(() => undefined),
+      { shouldAbort: () => stopLatch.requested() !== null },
     );
+    startupStop();
   } catch (err) {
+    if (err instanceof StartupAbortedError) {
+      await app.close().catch(() => undefined);
+      process.exit(0);
+    }
     if (!isAddressInUse(err)) throw err;
     const conflict = new PortInUseError(SERVICE_PORT, dataDir);
     log.error(conflict.message, { port: SERVICE_PORT, dataDir });
@@ -996,13 +1024,55 @@ export async function main(): Promise<void> {
     process.exit(0);
   }
 
-  installShutdownHandlers(process, (signal) => void shutdown(signal));
+  // #56: from here on a stop runs the full shutdown — at once, when one came
+  // in between the last startup check and now.
+  stopLatch.arm((signal) => void shutdown(signal));
+}
+
+/** A stop request ended the service start (review 2026-11-12 #56). */
+export class StartupAbortedError extends Error {
+  constructor(readonly reason: string) {
+    super(`Service start aborted: ${reason}`);
+    this.name = 'StartupAbortedError';
+  }
+}
+
+/**
+ * Holds a stop request until the service is ready to shut down properly
+ * (review 2026-11-12 #56): before `arm`, the first request is remembered for
+ * the start to check; `arm` hands a pending one over at once, and every later
+ * request goes straight through.
+ */
+export function createStopLatch(): {
+  request: (reason: string) => void;
+  requested: () => string | null;
+  arm: (handler: (reason: string) => void) => void;
+} {
+  let pending: string | null = null;
+  let handler: ((reason: string) => void) | null = null;
+  return {
+    request: (reason): void => {
+      if (handler !== null) handler(reason);
+      else pending ??= reason;
+    },
+    requested: () => pending,
+    arm: (h): void => {
+      handler = h;
+      if (pending !== null) h(pending);
+    },
+  };
 }
 
 /** The slice of `process` the shutdown wiring needs — injectable for tests. */
 export interface ShutdownSignalSource {
   /** True when forked with an IPC channel (node-windows' wrapper.js). */
   connected?: boolean;
+  /**
+   * Present only on a process forked with an IPC channel — and still present
+   * after that channel closed. Tells a fork whose parent already died apart
+   * from a console run (review 2026-11-12 #56).
+   */
+  send?: (...args: never[]) => unknown;
   on(event: 'SIGTERM' | 'SIGINT' | 'SIGBREAK' | 'disconnect', listener: () => void): unknown;
   on(event: 'message', listener: (message: unknown) => void): unknown;
 }
@@ -1036,6 +1106,10 @@ export function installShutdownHandlers(
   // closes whenever the parent dies, however it dies.
   if (proc.connected === true) {
     proc.on('disconnect', () => shutdown('parent-lost'));
+  } else if (typeof proc.send === 'function') {
+    // #56: forked, but the channel is already closed — the wrapper died
+    // before this ran. No 'disconnect' will ever come.
+    queueMicrotask(() => shutdown('parent-lost'));
   }
 }
 
@@ -1050,6 +1124,8 @@ export async function listenWithRetry(
     timeoutMs?: number;
     intervalMs?: number;
     sleep?: (ms: number) => Promise<void>;
+    /** Review 2026-11-12 #56: a stop request ends the waiting. */
+    shouldAbort?: () => boolean;
   } = {},
 ): Promise<void> {
   const timeoutMs = options.timeoutMs ?? 20_000;
@@ -1063,6 +1139,7 @@ export async function listenWithRetry(
     } catch (err) {
       if (!isAddressInUse(err) || waited >= timeoutMs) throw err;
     }
+    if (options.shouldAbort?.() === true) throw new StartupAbortedError('stop requested');
     await sleep(intervalMs);
   }
 }
