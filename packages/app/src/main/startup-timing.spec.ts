@@ -193,6 +193,55 @@ describe('startup breadcrumbs', () => {
     expect(h.text()).not.toContain('phase0\n');
   });
 
+  // Review 2026-11-12 #92: trimming to exactly KEEP lines meant every start
+  // after the ~19th rewrote the whole file again.
+  it('does not rewrite a file that is only slightly over the kept size', () => {
+    const old = Array.from({ length: 210 }, (_, i) => `t ok phase${i}`).join('\n') + '\n';
+    const h = harness(old);
+    expect(h.write).not.toHaveBeenCalled();
+  });
+
+  it('trims a file over twice the kept size down to the last KEEP lines', () => {
+    const count = 2 * STARTUP_LOG_KEEP_LINES + 1;
+    const old = Array.from({ length: count }, (_, i) => `t ok phase${i}`).join('\n') + '\n';
+    const h = harness(old);
+    expect(h.write).toHaveBeenCalledTimes(1);
+    const written = String(h.write.mock.calls[0]?.[1])
+      .split('\n')
+      .filter((l) => l !== '');
+    expect(written).toHaveLength(STARTUP_LOG_KEEP_LINES);
+    expect(written[0]).toBe(`t ok phase${count - STARTUP_LOG_KEEP_LINES}`);
+    expect(written.at(-1)).toBe(`t ok phase${count - 1}`);
+  });
+
+  it('rewrites the file only on a small share of many starts', () => {
+    let text = '';
+    let writes = 0;
+    for (let start = 0; start < 100; start++) {
+      const crumbs = createStartupBreadcrumbs({
+        file: '/x/startup.log',
+        append: (_f, data) => {
+          text += data;
+        },
+        write: (_f, data) => {
+          writes++;
+          text = data;
+        },
+        read: () => text,
+        now: () => 't',
+      });
+      for (const phase of ['import', 'createServer', 'listen', 'ready', 'window']) {
+        crumbs.begin(phase);
+        crumbs.ok(phase);
+      }
+      expect(text.split('\n').filter((l) => l !== '').length).toBeLessThanOrEqual(
+        2 * STARTUP_LOG_KEEP_LINES + 11,
+      );
+    }
+    expect(writes).toBeGreaterThan(0);
+    expect(writes).toBeLessThanOrEqual(10);
+  });
+
   it('current() is null once every phase is closed', () => {
     const h = harness();
     h.crumbs.begin('listen');

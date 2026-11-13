@@ -96,6 +96,12 @@ export function watchMainThreadStalls(options: StallWatchOptions): () => void {
 // ---------------------------------------------------------------------------
 
 export const STARTUP_LOG_KEEP_LINES = 200;
+/**
+ * Trim only once the file has grown to twice the kept size (review
+ * 2026-11-12 #92): trimming at KEEP itself rewrote the whole file on every
+ * start once it was full.
+ */
+export const STARTUP_LOG_TRIM_AT = 2 * STARTUP_LOG_KEEP_LINES;
 
 const START_MARK = 'start';
 
@@ -179,7 +185,7 @@ export function createStartupBreadcrumbs(options: StartupBreadcrumbOptions): Sta
     const previous = read(options.file);
     previousUnfinished = lastUnfinishedPhase(previous);
     const lines = previous.split('\n').filter((l) => l !== '');
-    if (lines.length > STARTUP_LOG_KEEP_LINES) {
+    if (lines.length > STARTUP_LOG_TRIM_AT) {
       write(options.file, lines.slice(-STARTUP_LOG_KEEP_LINES).join('\n') + '\n');
     }
   } catch {
