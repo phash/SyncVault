@@ -1,0 +1,125 @@
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 — DiffCalculator findings (#9 case twins, #135 blind
+// paths at scale).
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect } from 'vitest';
+import { DiffCalculator } from './diff-calculator.js';
+import { ScannedFileTree } from './file-scanner.js';
+import type { FileTree, FileInfo } from '../models/types.js';
+import { JobType, ConflictStrategy } from '../models/types.js';
+
+function tree(...files: Array<[string, number, number?]>): FileTree {
+  return new Map(
+    files.map(([rel, size, mtime]): [string, FileInfo] => [
+      rel,
+      { relativePath: rel, size, mtime: mtime ?? 1_000_000 },
+    ]),
+  );
+}
+
+// ── #9 ──────────────────────────────────────────────────────────────────────
+// A case-sensitive share holding `Rechnung.pdf` and `rechnung.pdf`: on
+// Windows both twins were copied onto ONE destination file, one replacing
+// the other on every run, and the run was green.
+describe('#9 — names that differ only in case (win32)', () => {
+  const win = new DiffCalculator({ platform: 'win32' });
+
+  it('copies neither source twin and reports both', () => {
+    const plan = win.calculate(
+      tree(['Rechnung.pdf', 1], ['rechnung.pdf', 2], ['other.txt', 3]),
+      tree(),
+      JobType.Backup,
+      ConflictStrategy.SourceWins,
+    );
+    expect(plan.toCopy.map((a) => a.fileInfo.relativePath)).toEqual(['other.txt']);
+    expect(plan.toSkip.map((a) => a.fileInfo.relativePath).sort()).toEqual([
+      'Rechnung.pdf',
+      'rechnung.pdf',
+    ]);
+    expect(plan.scanErrors.map((e) => e.relativePath).sort()).toEqual([
+      'Rechnung.pdf',
+      'rechnung.pdf',
+    ]);
+    expect(plan.scanErrors.every((e) => e.kind === 'case-collision')).toBe(true);
+    expect(plan.scanErrors[0]!.message).toMatch(/upper\/lower case/);
+  });
+
+  it('neither copies nor deletes at that name in a mirror', () => {
+    const plan = win.calculate(
+      tree(['Rechnung.pdf', 1], ['rechnung.pdf', 2]),
+      tree(['Rechnung.pdf', 1, 5_000_000]),
+      JobType.SyncOne,
+      ConflictStrategy.SourceWins,
+      true,
+    );
+    expect(plan.toCopy).toEqual([]);
+    expect(plan.toDelete).toEqual([]);
+    expect(plan.scanErrors).toHaveLength(2);
+  });
+
+  it('does not copy back in a two-way sync with a newer destination', () => {
+    const plan = win.calculate(
+      tree(['Rechnung.pdf', 1], ['rechnung.pdf', 2]),
+      tree(['rechnung.pdf', 9, 9_000_000]),
+      JobType.SyncTwo,
+      ConflictStrategy.NewerWins,
+    );
+    expect(plan.toCopy).toEqual([]);
+  });
+
+  it('catches folder twins', () => {
+    const plan = win.calculate(
+      tree(['Docs/a.txt', 1], ['docs/a.txt', 2]),
+      tree(),
+      JobType.Backup,
+      ConflictStrategy.SourceWins,
+    );
+    expect(plan.toCopy).toEqual([]);
+    expect(plan.scanErrors).toHaveLength(2);
+  });
+
+  it('reports destination twins it leaves alone', () => {
+    const plan = win.calculate(
+      tree(['Rechnung.pdf', 1]),
+      tree(['Rechnung.pdf', 1], ['rechnung.pdf', 7]),
+      JobType.SyncOne,
+      ConflictStrategy.SourceWins,
+    );
+    expect(plan.toCopy).toEqual([]);
+    expect(plan.toDelete).toEqual([]);
+    expect(plan.scanErrors.map((e) => e.relativePath)).toEqual(['rechnung.pdf']);
+  });
+
+  it('does not copy two destination-only twins back onto one source file (two-way)', () => {
+    const plan = win.calculate(
+      tree(),
+      tree(['Rechnung.pdf', 1], ['rechnung.pdf', 2]),
+      JobType.SyncTwo,
+      ConflictStrategy.NewerWins,
+    );
+    expect(plan.toCopy).toEqual([]);
+    expect(plan.scanErrors).toHaveLength(2);
+  });
+
+  it('copies both twins normally on a case-sensitive platform', () => {
+    const plan = new DiffCalculator({ platform: 'linux' }).calculate(
+      tree(['Rechnung.pdf', 1], ['rechnung.pdf', 2]),
+      tree(),
+      JobType.Backup,
+      ConflictStrategy.SourceWins,
+    );
+    expect(plan.toCopy).toHaveLength(2);
+    expect(plan.scanErrors).toEqual([]);
+  });
+
+  it('keeps scan errors a scanned tree already carried', () => {
+    const src = new ScannedFileTree([
+      ['A.txt', { relativePath: 'A.txt', size: 1, mtime: 1 }],
+      ['a.txt', { relativePath: 'a.txt', size: 1, mtime: 1 }],
+    ]);
+    src.scanErrors.push({ path: '/x', relativePath: 'x', kind: 'readdir', message: 'EACCES' });
+    const plan = win.calculate(src, tree(), JobType.Backup, ConflictStrategy.SourceWins);
+    expect(plan.scanErrors).toHaveLength(3);
+  });
+});

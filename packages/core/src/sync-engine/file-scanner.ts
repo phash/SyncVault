@@ -71,8 +71,11 @@ export interface ScanError {
    * Which scanner phase hit the error. `unsupported` (ENG-3): an entry that is
    * neither a regular file, a folder nor a link — a FIFO, socket or device —
    * which the engine cannot copy. Reported, never dropped silently.
+   * `case-collision` (review 2026-11-12 #9): set by the diff, not the scan —
+   * two names that differ only in upper/lower case, which a Windows folder
+   * cannot hold side by side; neither is synced.
    */
-  kind: 'readdir' | 'stat' | 'hash' | 'unsupported';
+  kind: 'readdir' | 'stat' | 'hash' | 'unsupported' | 'case-collision';
   /** Error message from the underlying `fs` call. */
   message: string;
 }

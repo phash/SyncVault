@@ -489,3 +489,22 @@ describe('#28 — the path checks of one run resolve the roots once', () => {
     expect(await readFile(join(dst, 'sub', 'f49.txt'), 'utf-8')).toBe('x');
   });
 });
+
+// ── #9 (executor safety net) ────────────────────────────────────────────────
+describe('#9 — two copies onto one Windows name in one run', () => {
+  it('runs the first and refuses the second', async () => {
+    await put(src, 'Rechnung.pdf', 'A');
+    await put(src, 'rechnung.pdf', 'B');
+    const result = await new SyncExecutor({ platform: 'win32', concurrency: 4 }).execute(
+      plan(copyAction('Rechnung.pdf', 1), copyAction('rechnung.pdf', 1)),
+      src,
+      dst,
+      'run-twins',
+    );
+    expect(result.filesCopied).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.path).toBe('rechnung.pdf');
+    expect(result.errors[0]!.error).toMatch(/upper\/lower case/);
+    expect(await readdir(dst)).toEqual(['Rechnung.pdf']);
+  });
+});

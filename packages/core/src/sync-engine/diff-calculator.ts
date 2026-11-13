@@ -41,6 +41,18 @@ function isAtOrBelow(rel: string, prefix: string): boolean {
   return prefix === '' || rel === prefix || rel.startsWith(`${prefix}/`);
 }
 
+/** #9: the scan issue reported for each name of a case-twin set. */
+function caseCollision(rel: string, names: string[]): ScanError {
+  return {
+    path: rel,
+    relativePath: rel,
+    kind: 'case-collision',
+    message:
+      `names differ only in upper/lower case (${names.join(', ')}) — ` +
+      'Windows cannot keep both in one folder; not synced. Rename one of them.',
+  };
+}
+
 function basenameOf(rel: string): string {
   const idx = rel.lastIndexOf('/');
   return idx === -1 ? rel : rel.slice(idx + 1);
@@ -130,9 +142,24 @@ export class DiffCalculator {
     }
     const sourceKeys = new Set<string>();
 
+    // #9: on win32 two SOURCE names can fold to one key too (`Rechnung.pdf` +
+    // `rechnung.pdf` on a case-sensitive share). Both would be written onto
+    // ONE destination file — each run replacing the other, the run green.
+    // Neither is synced and both are reported; nothing at that key is copied
+    // or deleted on either side.
+    const sourceTwins = this.twinKeys(source.keys());
+    for (const [key, names] of sourceTwins) {
+      sourceKeys.add(key);
+      for (const rel of names) {
+        plan.toSkip.push(this.makeSkipAction(source.get(rel)!));
+        plan.scanErrors.push(caseCollision(rel, names));
+      }
+    }
+
     // Process all files present in the source tree.
     for (const [relativePath, sourceInfo] of source) {
       const key = this.fold(relativePath);
+      if (sourceTwins.has(key)) continue;
       sourceKeys.add(key);
       if (filtered.has(key)) {
         plan.toSkip.push(this.makeSkipAction(sourceInfo));
@@ -174,7 +201,26 @@ export class DiffCalculator {
     // Process files only in the destination tree.
     for (const [key, bucket] of destByKey) {
       if (sourceKeys.has(key)) {
-        continue; // Already handled above (other same-key names are left alone).
+        // Already handled above. #9: other same-key names on the destination
+        // are left alone — and said so, not silently.
+        if (bucket.length > 1 && !sourceTwins.has(key)) {
+          const names = bucket.map((d) => d.relativePath);
+          const handled = bucket.find((d) => source.has(d.relativePath)) ?? bucket[0];
+          for (const d of bucket) {
+            if (d !== handled) plan.scanErrors.push(caseCollision(d.relativePath, names));
+          }
+        }
+        continue;
+      }
+      if (jobType === JobType.SyncTwo && bucket.length > 1) {
+        // #9: two destination-only twins would be copied back onto ONE source
+        // file. Left alone on both sides and reported.
+        const names = bucket.map((d) => d.relativePath);
+        for (const d of bucket) {
+          plan.toSkip.push(this.makeSkipAction(d));
+          plan.scanErrors.push(caseCollision(d.relativePath, names));
+        }
+        continue;
       }
       for (const destInfo of bucket) {
         if (filtered.has(key)) {
@@ -207,6 +253,19 @@ export class DiffCalculator {
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
+
+  /** #9: folded keys shared by two or more names (only ever on win32). */
+  private twinKeys(names: Iterable<string>): Map<string, string[]> {
+    const byKey = new Map<string, string[]>();
+    for (const rel of names) {
+      const key = this.fold(rel);
+      const list = byKey.get(key);
+      if (list) list.push(rel);
+      else byKey.set(key, [rel]);
+    }
+    for (const [key, list] of byKey) if (list.length < 2) byKey.delete(key);
+    return byKey;
+  }
 
   /**
    * Decide whether two files are identical.

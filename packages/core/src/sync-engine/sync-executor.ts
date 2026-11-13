@@ -338,8 +338,23 @@ export class SyncExecutor extends EventEmitter {
     // live in copyOne().
     {
       const inFlight = new Set<Promise<void>>();
+      // #9 safety net: two copies in one run whose targets are ONE file on
+      // this platform (names differing only in case, on win32) would replace
+      // each other — or, running concurrently, share one temp file. The diff
+      // already refuses such twins; a plan built elsewhere is caught here.
+      const targets = new Set<string>();
       const runCopy = async (action: SyncCopyAction): Promise<void> => {
         const relPath = action.fileInfo.relativePath;
+        const targetKey = `${action.direction === 'reverse' ? 'r' : 'f'}:${this.fold(relPath)}`;
+        if (targets.has(targetKey)) {
+          const message =
+            `${relPath}: another file in this run has the same name apart from upper/lower ` +
+            'case; Windows keeps only one of them, so this one was not copied';
+          errors.push({ path: relPath, error: message });
+          this.emit('file-error', { path: relPath, error: message });
+          return;
+        }
+        targets.add(targetKey);
         // Reporting only: tell listeners a large file is about to take a
         // while, before its bytes count. Never alters the copy itself.
         if (action.fileInfo.size >= BIG_FILE_BYTES) {
