@@ -118,6 +118,18 @@ function keepStillRunning(prev: ReadonlySet<string>, runs: readonly Run[]): Read
   return keep.length === prev.size ? prev : new Set(keep);
 }
 
+/**
+ * Review 2026-11-12 #97: `next`, or the previous Set when it holds the same
+ * members. Adjusted while rendering (no effect + setState).
+ */
+function useStableSet(next: ReadonlySet<string>): ReadonlySet<string> {
+  const [kept, setKept] = useState(next);
+  if (kept === next) return kept;
+  if (kept.size === next.size && [...next].every((id) => kept.has(id))) return kept;
+  setKept(next);
+  return next;
+}
+
 export function DashboardPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
@@ -256,7 +268,7 @@ export function DashboardPage(): React.JSX.Element {
     );
   }, [isConnected, runs, jobs, jobProgress, settledRunIds]);
 
-  const runningJobIds = useMemo(() => {
+  const freshRunningJobIds = useMemo(() => {
     const ids = new Set<string>();
     for (const progress of jobProgress.values()) {
       // #88: also a run outside the newest-200 list.
@@ -266,6 +278,9 @@ export function DashboardPage(): React.JSX.Element {
     for (const run of pendingJobRuns) ids.add(run.jobId);
     return ids;
   }, [jobProgress, runs, latestByOwner, pendingJobRuns]);
+  // #97: the same Set while the same jobs run — a progress frame must not
+  // re-render the job list.
+  const runningJobIds = useStableSet(freshRunningJobIds);
 
   // 0.10.4: a running Sicherung was invisible here — the section below was
   // built from plain-job `job:progress` only.
@@ -279,9 +294,8 @@ export function DashboardPage(): React.JSX.Element {
   );
   // #42: the live tracker knows a Sicherung runs before its run row is in
   // the (REST) list — the row's dot and start button follow it.
-  const runningWorkflowIds = useMemo(
-    () => new Set(runningWorkflows.map(({ wf }) => wf.id)),
-    [runningWorkflows],
+  const runningWorkflowIds = useStableSet(
+    useMemo(() => new Set(runningWorkflows.map(({ wf }) => wf.id)), [runningWorkflows]),
   );
   const runningCount = jobProgress.size + pendingJobRuns.length + runningWorkflows.length;
   // Rows that stalled report here so the section's live region can name them.
@@ -512,6 +526,346 @@ export function DashboardPage(): React.JSX.Element {
       setLogModalJobName(run ? (nameMap.get(run.jobId) ?? '') : '');
     },
     [runs, latestByOwner, nameMap],
+  );
+
+  // Review 2026-11-12 #97: every live frame (10 Hz) re-rendered the whole
+  // page. The job list and the activity feed are built only when their own
+  // inputs change — the running sets above are stable by content — so a
+  // frame re-renders the running section alone. (React skips a memoised
+  // element when it is the same object.)
+  const jobListSection = useMemo(
+    () => (
+      <>
+        {/* ── Jobs & Workflows ────────────────────────────────── */}
+        {/* Review 2026-11-12 #55: above the activity feed, so the Start buttons
+      sit near the running section and the start-error toast. */}
+        <div className="sv-section-card">
+          <div className="sv-section-card__header">
+            <h3 className="sv-section-card__title">{t('dashboard.jobs')}</h3>
+            <button
+              type="button"
+              className="sv-btn sv-btn--sm sv-btn--secondary"
+              onClick={() => navigate('jobs')}
+            >
+              {t('dashboard.allJobs')}
+            </button>
+          </div>
+          {jobs.length === 0 && workflows.length === 0 ? (
+            // The welcome at the top of the page carries the one CTA.
+            <p className="sv-help-text" data-testid="dashboard-no-jobs">
+              {t('emptyStates.noJobsDescription')}
+            </p>
+          ) : (
+            <ul className="sv-dashboard-jobs" aria-label={t('dashboard.jobs')}>
+              {jobs.map((job) => {
+                const row = listRows.get(job.id);
+                const lastJobRun = row?.lastRun;
+                const lastStatus = lastJobRun?.status;
+                const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
+                const isRunning = runningJobIds.has(job.id);
+                const rowStatus = isRunning ? RunStatus.Running : lastStatus;
+                const isPaused = !isRunning && lastStatus === RunStatus.Paused;
+
+                const scheduleLabel = row?.scheduleLabel ?? '\u2014';
+
+                return (
+                  <li key={job.id} className="sv-dashboard-job">
+                    <span
+                      className={`sv-status-dot__indicator ${dotClass}`}
+                      aria-hidden="true"
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        display: 'inline-block',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span className="sv-dashboard-job__name" title={job.name}>
+                      {job.name}
+                    </span>
+                    <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
+                    <span className="sv-dashboard-job__last-run">
+                      {rowStatus !== undefined && <RowStatus status={rowStatus} />}
+                      {formatDate(lastJobRun?.startedAt ?? null)}
+                    </span>
+                    {isPaused ? (
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--primary sv-btn--sm"
+                        aria-label={`${t('jobs.cardResume')}: ${job.name}`}
+                        onClick={() => void handleQuickResume(job.id)}
+                      >
+                        {t('jobs.cardResume')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--primary sv-btn--sm"
+                        aria-label={`${t('dashboard.runNow')}: ${job.name}`}
+                        onClick={() => void handleQuickRun(job.id, false)}
+                        // #39: switched off means "no automatic runs"; a start by
+                        // hand stays possible, as on the Jobs page.
+                        disabled={isRunning || startingIds.has(job.id)}
+                        aria-busy={startingIds.has(job.id) || undefined}
+                      >
+                        {t('dashboard.runNow')}
+                      </button>
+                    )}
+                    {lastJobRun && (
+                      <button
+                        type="button"
+                        className="sv-log-icon-btn"
+                        onClick={() => openLogForJob(job.id)}
+                        // Review 2026-11-12 #86: whose log, not one name for all.
+                        aria-label={t('runLog.openFor', { name: job.name })}
+                        title={t('runLog.openFor', { name: job.name })}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                            stroke="currentColor"
+                            strokeWidth="1.2"
+                          />
+                          <path
+                            d="M5 7h6M5 9.5h6M5 12h4"
+                            stroke="currentColor"
+                            strokeWidth="1"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+              {workflows.map((wf) => {
+                // 0.10.4: a Sicherung has run rows now — `run.jobId` is its id.
+                // Before, this row was hard-wired to "idle" and "—", whatever
+                // its last run had done. The per-owner latest run backs up the
+                // 200-run window a busy watcher job can push it out of. A
+                // skipped row a trigger wrote mid-run never stands in for the
+                // run (I-5), so a failure stays red and `wfRunning` stays true
+                // until the run really ends.
+                const row = listRows.get(wf.id);
+                const lastWfRun = row?.lastRun;
+                const wfRunning =
+                  runningWorkflowIds.has(wf.id) || lastWfRun?.status === RunStatus.Running;
+                const dotClass = wfRunning
+                  ? statusDotClass(RunStatus.Running)
+                  : lastWfRun
+                    ? statusDotClass(lastWfRun.status)
+                    : 'sv-status-dot--idle';
+
+                const scheduleLabel = row?.scheduleLabel ?? '\u2014';
+
+                return (
+                  <li key={wf.id} className="sv-dashboard-job">
+                    <span
+                      className={`sv-status-dot__indicator ${dotClass}`}
+                      aria-hidden="true"
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        display: 'inline-block',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span className="sv-dashboard-job__name" title={wf.name}>
+                      {wf.name}
+                      <span className="sv-dashboard-job__badge">{row?.badge}</span>
+                    </span>
+                    <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
+                    <span className="sv-dashboard-job__last-run">
+                      {wfRunning ? (
+                        <RowStatus status={RunStatus.Running} />
+                      ) : (
+                        lastWfRun && <RowStatus status={lastWfRun.status} />
+                      )}
+                      {formatDate(lastWfRun?.startedAt ?? null)}
+                    </span>
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--primary sv-btn--sm"
+                      aria-label={`${t('dashboard.runNow')}: ${wf.name}`}
+                      onClick={() => void handleQuickRun(wf.id, true)}
+                      disabled={wfRunning || startingIds.has(wf.id)}
+                      aria-busy={startingIds.has(wf.id) || undefined}
+                    >
+                      {t('dashboard.runNow')}
+                    </button>
+                    {lastWfRun && (
+                      <button
+                        type="button"
+                        className="sv-log-icon-btn"
+                        onClick={() => openLogForJob(wf.id)}
+                        aria-label={t('runLog.openFor', { name: wf.name })}
+                        title={t('runLog.openFor', { name: wf.name })}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                            stroke="currentColor"
+                            strokeWidth="1.2"
+                          />
+                          <path
+                            d="M5 7h6M5 9.5h6M5 12h4"
+                            stroke="currentColor"
+                            strokeWidth="1"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </>
+    ),
+    [
+      t,
+      navigate,
+      jobs,
+      workflows,
+      listRows,
+      runningJobIds,
+      runningWorkflowIds,
+      startingIds,
+      handleQuickRun,
+      handleQuickResume,
+      openLogForJob,
+    ],
+  );
+  const activitySection = useMemo(
+    () => (
+      <>
+        {/* ── Recent Activity ────────────────────────────────────── */}
+        <div className="sv-section-card">
+          <div className="sv-section-card__header">
+            <h3 className="sv-section-card__title">{t('dashboard.recentActivity')}</h3>
+            {runs.length > RECENT_ACTIVITY_LIMIT && (
+              <button
+                type="button"
+                className="sv-btn sv-btn--sm sv-btn--secondary"
+                onClick={() => navigate('logs')}
+                data-testid="dashboard-full-history"
+              >
+                {t('dashboard.fullHistory')}
+              </button>
+            )}
+          </div>
+          <div aria-live="polite" aria-atomic="false">
+            {runs.length === 0 ? (
+              <p className="sv-empty">{t('dashboard.noActivity')}</p>
+            ) : (
+              <ul className="sv-activity-feed" aria-label={t('dashboard.recentActivity')}>
+                {recentRuns.map((run) => {
+                  const runName = nameMap.get(run.jobId) ?? t('common.unknown');
+                  const { labelKey, className } = statusLabel(run.status);
+                  const text = t(labelKey);
+                  return (
+                    // Review 2026-11-12 #67: the row is a list item holding two
+                    // sibling buttons. As role="button" with the log button inside
+                    // it, the row's Enter/Space handler swallowed the log button's
+                    // keys and sent the user to the Verlauf instead of the log.
+                    <li key={run.id} className="sv-activity-feed__item">
+                      <button
+                        type="button"
+                        className="sv-activity-feed__open"
+                        // #166: the Verlauf opens on this run, not on page 1.
+                        onClick={() => navigate('logs', { runId: run.id })}
+                        // Review 2026-11-12 #86: with the date — ten nights of one
+                        // job used to sound the same.
+                        aria-label={`${runName} — ${text} — ${formatDate(run.startedAt)}`}
+                      >
+                        <span
+                          className={`sv-activity-feed__status ${className}`}
+                          aria-hidden="true"
+                        >
+                          <span
+                            className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
+                            aria-hidden="true"
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: '50%',
+                              display: 'inline-block',
+                              marginRight: 4,
+                              flexShrink: 0,
+                            }}
+                          />
+                          {text}
+                        </span>
+                        <span className="sv-activity-feed__name" title={runName}>
+                          {runName}
+                        </span>
+                        <time
+                          className="sv-activity-feed__time"
+                          dateTime={new Date(run.startedAt).toISOString()}
+                        >
+                          {formatDate(run.startedAt)}
+                        </time>
+                        <span className="sv-activity-feed__files">
+                          {run.filesCopied} / {run.filesScanned}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="sv-log-icon-btn"
+                        onClick={() => openLogForRun(run.id)}
+                        aria-label={t('runLog.openFor', {
+                          name: `${runName}, ${formatDate(run.startedAt)}`,
+                        })}
+                        title={t('runLog.openFor', {
+                          name: `${runName}, ${formatDate(run.startedAt)}`,
+                        })}
+                      >
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                            stroke="currentColor"
+                            strokeWidth="1.2"
+                          />
+                          <path
+                            d="M5 7h6M5 9.5h6M5 12h4"
+                            stroke="currentColor"
+                            strokeWidth="1"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+      </>
+    ),
+    [t, navigate, runs, recentRuns, nameMap, openLogForRun],
   );
 
   if (loading) {
@@ -874,312 +1228,9 @@ export function DashboardPage(): React.JSX.Element {
         </div>
       )}
 
-      {/* ── Jobs & Workflows ────────────────────────────────── */}
-      {/* Review 2026-11-12 #55: above the activity feed, so the Start buttons
-          sit near the running section and the start-error toast. */}
-      <div className="sv-section-card">
-        <div className="sv-section-card__header">
-          <h3 className="sv-section-card__title">{t('dashboard.jobs')}</h3>
-          <button
-            type="button"
-            className="sv-btn sv-btn--sm sv-btn--secondary"
-            onClick={() => navigate('jobs')}
-          >
-            {t('dashboard.allJobs')}
-          </button>
-        </div>
-        {jobs.length === 0 && workflows.length === 0 ? (
-          // The welcome at the top of the page carries the one CTA.
-          <p className="sv-help-text" data-testid="dashboard-no-jobs">
-            {t('emptyStates.noJobsDescription')}
-          </p>
-        ) : (
-          <ul className="sv-dashboard-jobs" aria-label={t('dashboard.jobs')}>
-            {jobs.map((job) => {
-              const row = listRows.get(job.id);
-              const lastJobRun = row?.lastRun;
-              const lastStatus = lastJobRun?.status;
-              const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
-              const isRunning = runningJobIds.has(job.id);
-              const rowStatus = isRunning ? RunStatus.Running : lastStatus;
-              const isPaused = !isRunning && lastStatus === RunStatus.Paused;
+      {jobListSection}
 
-              const scheduleLabel = row?.scheduleLabel ?? '\u2014';
-
-              return (
-                <li key={job.id} className="sv-dashboard-job">
-                  <span
-                    className={`sv-status-dot__indicator ${dotClass}`}
-                    aria-hidden="true"
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      display: 'inline-block',
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span className="sv-dashboard-job__name" title={job.name}>
-                    {job.name}
-                  </span>
-                  <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
-                  <span className="sv-dashboard-job__last-run">
-                    {rowStatus !== undefined && <RowStatus status={rowStatus} />}
-                    {formatDate(lastJobRun?.startedAt ?? null)}
-                  </span>
-                  {isPaused ? (
-                    <button
-                      type="button"
-                      className="sv-btn sv-btn--primary sv-btn--sm"
-                      aria-label={`${t('jobs.cardResume')}: ${job.name}`}
-                      onClick={() => void handleQuickResume(job.id)}
-                    >
-                      {t('jobs.cardResume')}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="sv-btn sv-btn--primary sv-btn--sm"
-                      aria-label={`${t('dashboard.runNow')}: ${job.name}`}
-                      onClick={() => void handleQuickRun(job.id, false)}
-                      // #39: switched off means "no automatic runs"; a start by
-                      // hand stays possible, as on the Jobs page.
-                      disabled={isRunning || startingIds.has(job.id)}
-                      aria-busy={startingIds.has(job.id) || undefined}
-                    >
-                      {t('dashboard.runNow')}
-                    </button>
-                  )}
-                  {lastJobRun && (
-                    <button
-                      type="button"
-                      className="sv-log-icon-btn"
-                      onClick={() => openLogForJob(job.id)}
-                      // Review 2026-11-12 #86: whose log, not one name for all.
-                      aria-label={t('runLog.openFor', { name: job.name })}
-                      title={t('runLog.openFor', { name: job.name })}
-                    >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
-                          stroke="currentColor"
-                          strokeWidth="1.2"
-                        />
-                        <path
-                          d="M5 7h6M5 9.5h6M5 12h4"
-                          stroke="currentColor"
-                          strokeWidth="1"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-            {workflows.map((wf) => {
-              // 0.10.4: a Sicherung has run rows now — `run.jobId` is its id.
-              // Before, this row was hard-wired to "idle" and "—", whatever
-              // its last run had done. The per-owner latest run backs up the
-              // 200-run window a busy watcher job can push it out of. A
-              // skipped row a trigger wrote mid-run never stands in for the
-              // run (I-5), so a failure stays red and `wfRunning` stays true
-              // until the run really ends.
-              const row = listRows.get(wf.id);
-              const lastWfRun = row?.lastRun;
-              const wfRunning =
-                runningWorkflowIds.has(wf.id) || lastWfRun?.status === RunStatus.Running;
-              const dotClass = wfRunning
-                ? statusDotClass(RunStatus.Running)
-                : lastWfRun
-                  ? statusDotClass(lastWfRun.status)
-                  : 'sv-status-dot--idle';
-
-              const scheduleLabel = row?.scheduleLabel ?? '\u2014';
-
-              return (
-                <li key={wf.id} className="sv-dashboard-job">
-                  <span
-                    className={`sv-status-dot__indicator ${dotClass}`}
-                    aria-hidden="true"
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      display: 'inline-block',
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span className="sv-dashboard-job__name" title={wf.name}>
-                    {wf.name}
-                    <span className="sv-dashboard-job__badge">{row?.badge}</span>
-                  </span>
-                  <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
-                  <span className="sv-dashboard-job__last-run">
-                    {wfRunning ? (
-                      <RowStatus status={RunStatus.Running} />
-                    ) : (
-                      lastWfRun && <RowStatus status={lastWfRun.status} />
-                    )}
-                    {formatDate(lastWfRun?.startedAt ?? null)}
-                  </span>
-                  <button
-                    type="button"
-                    className="sv-btn sv-btn--primary sv-btn--sm"
-                    aria-label={`${t('dashboard.runNow')}: ${wf.name}`}
-                    onClick={() => void handleQuickRun(wf.id, true)}
-                    disabled={wfRunning || startingIds.has(wf.id)}
-                    aria-busy={startingIds.has(wf.id) || undefined}
-                  >
-                    {t('dashboard.runNow')}
-                  </button>
-                  {lastWfRun && (
-                    <button
-                      type="button"
-                      className="sv-log-icon-btn"
-                      onClick={() => openLogForJob(wf.id)}
-                      aria-label={t('runLog.openFor', { name: wf.name })}
-                      title={t('runLog.openFor', { name: wf.name })}
-                    >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
-                          stroke="currentColor"
-                          strokeWidth="1.2"
-                        />
-                        <path
-                          d="M5 7h6M5 9.5h6M5 12h4"
-                          stroke="currentColor"
-                          strokeWidth="1"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-
-      {/* ── Recent Activity ────────────────────────────────────── */}
-      <div className="sv-section-card">
-        <div className="sv-section-card__header">
-          <h3 className="sv-section-card__title">{t('dashboard.recentActivity')}</h3>
-          {runs.length > RECENT_ACTIVITY_LIMIT && (
-            <button
-              type="button"
-              className="sv-btn sv-btn--sm sv-btn--secondary"
-              onClick={() => navigate('logs')}
-              data-testid="dashboard-full-history"
-            >
-              {t('dashboard.fullHistory')}
-            </button>
-          )}
-        </div>
-        <div aria-live="polite" aria-atomic="false">
-          {runs.length === 0 ? (
-            <p className="sv-empty">{t('dashboard.noActivity')}</p>
-          ) : (
-            <ul className="sv-activity-feed" aria-label={t('dashboard.recentActivity')}>
-              {recentRuns.map((run) => {
-                const runName = nameMap.get(run.jobId) ?? t('common.unknown');
-                const { labelKey, className } = statusLabel(run.status);
-                const text = t(labelKey);
-                return (
-                  // Review 2026-11-12 #67: the row is a list item holding two
-                  // sibling buttons. As role="button" with the log button inside
-                  // it, the row's Enter/Space handler swallowed the log button's
-                  // keys and sent the user to the Verlauf instead of the log.
-                  <li key={run.id} className="sv-activity-feed__item">
-                    <button
-                      type="button"
-                      className="sv-activity-feed__open"
-                      // #166: the Verlauf opens on this run, not on page 1.
-                      onClick={() => navigate('logs', { runId: run.id })}
-                      // Review 2026-11-12 #86: with the date — ten nights of one
-                      // job used to sound the same.
-                      aria-label={`${runName} — ${text} — ${formatDate(run.startedAt)}`}
-                    >
-                      <span className={`sv-activity-feed__status ${className}`} aria-hidden="true">
-                        <span
-                          className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
-                          aria-hidden="true"
-                          style={{
-                            width: 8,
-                            height: 8,
-                            borderRadius: '50%',
-                            display: 'inline-block',
-                            marginRight: 4,
-                            flexShrink: 0,
-                          }}
-                        />
-                        {text}
-                      </span>
-                      <span className="sv-activity-feed__name" title={runName}>
-                        {runName}
-                      </span>
-                      <time
-                        className="sv-activity-feed__time"
-                        dateTime={new Date(run.startedAt).toISOString()}
-                      >
-                        {formatDate(run.startedAt)}
-                      </time>
-                      <span className="sv-activity-feed__files">
-                        {run.filesCopied} / {run.filesScanned}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="sv-log-icon-btn"
-                      onClick={() => openLogForRun(run.id)}
-                      aria-label={t('runLog.openFor', {
-                        name: `${runName}, ${formatDate(run.startedAt)}`,
-                      })}
-                      title={t('runLog.openFor', {
-                        name: `${runName}, ${formatDate(run.startedAt)}`,
-                      })}
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
-                          stroke="currentColor"
-                          strokeWidth="1.2"
-                        />
-                        <path
-                          d="M5 7h6M5 9.5h6M5 12h4"
-                          stroke="currentColor"
-                          strokeWidth="1"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      </div>
+      {activitySection}
 
       {/* ── Log Console ──────────────────────────────────────── */}
       <LogConsole names={nameMap} />

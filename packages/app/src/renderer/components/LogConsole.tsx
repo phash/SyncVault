@@ -108,7 +108,12 @@ export function bufferHiddenLine(
   return pending.length > 2 * maxLines ? appendLines([], pending, maxLines) : pending;
 }
 
-export function LogConsole({
+/**
+ * Review 2026-11-12 #97: memoised — the Dashboard re-renders on every live
+ * frame, while the console's only prop (`names`) stays the same; its own
+ * lines come from its event subscription.
+ */
+export const LogConsole = React.memo(function LogConsole({
   names,
   maxLines = DEFAULT_MAX_LINES,
 }: LogConsoleProps): React.JSX.Element {
@@ -320,4 +325,4 @@ export function LogConsole({
       </div>
     </div>
   );
-}
+});
