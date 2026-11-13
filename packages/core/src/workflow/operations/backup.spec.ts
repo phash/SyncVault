@@ -925,6 +925,43 @@ describe('createBackup — unpacked', () => {
       expect(fs.readdirSync(target())).toEqual([]);
     });
 
+    it('keeps the owner marker until the folder has its real name (#8 follow-up)', async () => {
+      // A kill between "marker removed" and "renamed" left an UNMARKED .tmp
+      // the sweep only rmdir's, silently. The marker now outlives the rename.
+      const realRename = fsp.rename.bind(fsp);
+      const markerAtRename: boolean[] = [];
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === `${target()}.tmp`) {
+          markerAtRename.push(fs.existsSync(path.join(String(from), STAGING_MARKER_NAME)));
+        }
+        return realRename(from, to);
+      });
+      const result = await createBackup(inputs(), options(), ctx);
+      expect(markerAtRename).toEqual([true]);
+      expect(fs.existsSync(path.join(result.path, STAGING_MARKER_NAME))).toBe(false);
+    });
+
+    it('retries the publishing rename while a scanner holds a file below it (#8 follow-up)', async () => {
+      // Windows: MoveFileEx on a directory fails with EPERM while AV / the
+      // indexer / a sync client holds a freshly written file below it.
+      const realRename = fsp.rename.bind(fsp);
+      let refusals = 3;
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === `${target()}.tmp` && refusals > 0) {
+          refusals -= 1;
+          throw Object.assign(new Error('EPERM: operation not permitted, rename'), {
+            code: 'EPERM',
+          });
+        }
+        return realRename(from, to);
+      });
+      const result = await createBackup(inputs(), options(), ctx);
+      expect(refusals).toBe(0);
+      expect(result.path).toBe(target());
+      expect(fs.readFileSync(path.join(result.path, 'b', 'two.txt'), 'utf8')).toBe('two');
+      expect(fs.existsSync(`${target()}.tmp`)).toBe(false);
+    });
+
     it('a concurrent sweep with the same prefix leaves the in-flight .tmp alone', async () => {
       let sweep: Promise<unknown> = Promise.resolve();
       const result = await createBackup(inputs(), options(), {

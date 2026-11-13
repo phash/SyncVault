@@ -1847,15 +1847,24 @@ async function writeRunFolder(
 /**
  * Give the finished `<target>.tmp` its real name.
  *
- * The marker goes first: it belongs to staging, not to the backup. `rename`
- * of a directory replaces an EMPTY directory at the destination on POSIX
- * (Windows refuses), so the name is checked right before; a folder that
+ * `rename` of a directory replaces an EMPTY directory at the destination on
+ * POSIX (Windows refuses), so the name is checked right before; a folder that
  * appeared there is refused (`BACKUP_TARGET_EXISTS`), never written into.
  * The remaining window can at most replace an empty folder created in the
  * same instant — no data in it to lose.
+ *
+ * The owner marker belongs to staging, not to the backup, but it is removed
+ * only AFTER the rename: a kill in between must leave a MARKED `.tmp` the
+ * sweep reports, not an unmarked one it silently skips. A kill after the
+ * rename leaves a stray marker in an unledgered folder, which is no worse.
+ *
+ * Windows refuses to move a directory while any file below it is held open
+ * without delete sharing — an AV scan on close, the indexer, a sync client,
+ * an SMB client. Such a lock is brief, so EPERM / EACCES / EBUSY is retried
+ * for {@link PUBLISH_RENAME_BUDGET_MS} while the real name is still free,
+ * instead of throwing away a tree that may have taken hours to copy.
  */
 async function publishRunFolder(stagingDir: string, target: string): Promise<void> {
-  await fsp.unlink(path.join(stagingDir, STAGING_MARKER_NAME));
   let taken = true;
   try {
     await fsp.lstat(target);
@@ -1864,17 +1873,31 @@ async function publishRunFolder(stagingDir: string, target: string): Promise<voi
     taken = false;
   }
   if (taken) throw new BackupTargetExistsError(target);
-  try {
-    await fsp.rename(stagingDir, target);
-  } catch (err) {
-    const code = err instanceof Error && 'code' in err ? err.code : undefined;
-    if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM') {
-      // Only a taken name is "exists" — anything else is the real error.
-      if (await fileExists(target)) throw new BackupTargetExistsError(target);
+  const deadline = Date.now() + PUBLISH_RENAME_BUDGET_MS;
+  let delay = PUBLISH_RENAME_FIRST_DELAY_MS;
+  for (;;) {
+    try {
+      await fsp.rename(stagingDir, target);
+      break;
+    } catch (err) {
+      const code = err instanceof Error && 'code' in err ? err.code : undefined;
+      if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM') {
+        // Only a taken name is "exists" — anything else is the real error.
+        if (await fileExists(target)) throw new BackupTargetExistsError(target);
+      }
+      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+      if (!transient || Date.now() + delay > deadline) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, PUBLISH_RENAME_MAX_DELAY_MS);
     }
-    throw err;
   }
+  await fsp.unlink(path.join(target, STAGING_MARKER_NAME));
 }
+
+/** How long the publishing rename keeps retrying a transient lock. */
+const PUBLISH_RENAME_BUDGET_MS = 20_000;
+const PUBLISH_RENAME_FIRST_DELAY_MS = 100;
+const PUBLISH_RENAME_MAX_DELAY_MS = 2_000;
 
 /**
  * Remove this run's failed `<target>.tmp`. Recursive, because this run
