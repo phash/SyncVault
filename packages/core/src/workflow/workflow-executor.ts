@@ -23,7 +23,12 @@ import type {
   StepLogEvent,
   RunSummaryEvent,
 } from './workflow-types.js';
-import { copyFiles, CopyFailedError, CopyDestInsideSourceError } from './operations/copy.js';
+import {
+  copyFiles,
+  CopyFailedError,
+  CopyDestInsideSourceError,
+  CopyTargetCollisionError,
+} from './operations/copy.js';
 import type { CopyOptions } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
 import { deleteFilesConditionally, DeleteFailedError } from './operations/delete-condition.js';
@@ -579,6 +584,13 @@ interface RunContext {
   written: Map<string, { files: number; bytes: number; sourceBytes: number }>;
   /** Bytes each copy / move / destination step has copied so far (display only). */
   copied: Map<string, number>;
+  /**
+   * Review 2026-11-12 #4: every file a copy / move / destination step wrote in
+   * this run, keyed by the canonical target (case-folded where the
+   * filesystem folds), with the source that wrote it. Run-wide, so two steps
+   * writing into one folder are covered as well as two inputs of one step.
+   */
+  claims: Map<string, string>;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
@@ -830,6 +842,7 @@ export class WorkflowExecutor extends EventEmitter {
       partial: new Set(),
       written: new Map(),
       copied: new Map(),
+      claims: new Map(),
     };
 
     // Execute all roots and propagate through the DAG
@@ -1544,6 +1557,7 @@ export class WorkflowExecutor extends EventEmitter {
   private copyOptions(
     step: WorkflowStep,
     signal: AbortSignal | undefined,
+    ctx: RunContext,
     progress?: CopyStepProgress,
     report?: ConflictReport,
   ): CopyOptions {
@@ -1569,6 +1583,14 @@ export class WorkflowExecutor extends EventEmitter {
       skipIdentical: true,
       resolveTarget: (target, root) =>
         resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
+      claimTarget: (src, target) => {
+        const key = foldForFs(target);
+        const first = ctx.claims.get(key);
+        if (first !== undefined && foldForFs(first) !== foldForFs(src)) {
+          throw new CopyTargetCollisionError(target, first, src);
+        }
+        ctx.claims.set(key, src);
+      },
       ...(signal === undefined ? {} : { signal }),
     };
   }
@@ -1603,6 +1625,7 @@ export class WorkflowExecutor extends EventEmitter {
     signal: AbortSignal | undefined,
     progress: CopyStepProgress,
     runId: string,
+    ctx: RunContext,
   ): Promise<string[]> {
     const failures: Array<{ path: string; message: string }> = [];
     const report: ConflictReport = { kept: [], replaced: [] };
@@ -1612,7 +1635,7 @@ export class WorkflowExecutor extends EventEmitter {
         safeDest,
         this.resolveRelativeRoots(step, workflow),
         {
-          ...this.copyOptions(step, signal, progress, report),
+          ...this.copyOptions(step, signal, ctx, progress, report),
           onFileError: (file, err) => {
             failures.push({
               path: file,
@@ -1863,6 +1886,7 @@ export class WorkflowExecutor extends EventEmitter {
           signal,
           progress,
           runId,
+          ctx,
         );
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
         return result;
@@ -1886,7 +1910,7 @@ export class WorkflowExecutor extends EventEmitter {
             safeInputs,
             safeDest,
             this.resolveRelativeRoots(step, workflow),
-            this.copyOptions(step, signal, progress, report),
+            this.copyOptions(step, signal, ctx, progress, report),
           );
         } finally {
           this.reportConflicts(runId, step.id, report);
@@ -2891,6 +2915,7 @@ export class WorkflowExecutor extends EventEmitter {
           signal,
           progress,
           runId,
+          ctx,
         );
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s) to destination`);
         return result;
@@ -2915,6 +2940,18 @@ export class WorkflowExecutor extends EventEmitter {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+/**
+ * A path as the filesystem compares it: case-folded on Windows and macOS
+ * (NTFS / default APFS), as is on Linux. Used for the run's write-target
+ * record (review 2026-11-12 #4), never for a policy decision.
+ */
+function foldForFs(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? resolved.toLowerCase()
+    : resolved;
+}
 
 /** Safely extract a string from an unknown config value. */
 function cfgStr(val: unknown): string {

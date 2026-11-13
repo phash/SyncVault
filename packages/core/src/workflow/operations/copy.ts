@@ -100,6 +100,14 @@ export interface CopyOptions {
    * instead of standing at 0 until the step ends. No bytes are claimed.
    */
   onFileSkipped?: (src: string) => void;
+  /**
+   * Review 2026-11-12 #4: called with the canonical write target right before
+   * it is written (not for a copy onto itself). Throwing refuses the write —
+   * the workflow executor uses it to keep a run-wide record of which input
+   * wrote which target, so two inputs of ONE run mapping to the same name
+   * fail loudly instead of the second silently replacing the first.
+   */
+  claimTarget?: (src: string, target: string) => void;
 }
 
 /**
@@ -135,6 +143,25 @@ export class CopyDestInsideSourceError extends SyncVaultError {
       { destDir, sourceRoot },
     );
     this.name = 'CopyDestInsideSourceError';
+  }
+}
+
+/**
+ * Two inputs of one run map to the same destination file (review 2026-11-12
+ * #4): two source folders that both hold `Notizen.docx` at their root, both
+ * feeding one copy or destination step. The second write would replace the
+ * first one's file in the same run — a green run with one of the two files
+ * missing. Refused whatever the conflict setting: those settings are about
+ * files a PREVIOUS run left, not about two inputs of this one.
+ */
+export class CopyTargetCollisionError extends SyncVaultError {
+  constructor(target: string, firstSource: string, secondSource: string) {
+    super(
+      `Refusing to copy "${secondSource}" to "${target}": "${firstSource}" was already copied there in this run — two inputs share this name`,
+      'COPY_TARGET_COLLISION',
+      { target, firstSource, secondSource },
+    );
+    this.name = 'CopyTargetCollisionError';
   }
 }
 
@@ -187,8 +214,11 @@ export function relativeToDeepestRoot(src: string, roots: readonly string[]): st
  * Returns the list of destination paths on success.
  *
  * FUNC-M-10:
- * - Collisions fail loudly by default (no silent overwrite); opt in via
- *   `options.overwrite`.
+ * - A destination file that is already there is handled by the conflict
+ *   options (`overwrite`, `overwriteIfNewer`, `skipExisting`); with none of
+ *   them it fails loudly (EEXIST). Two inputs of one call (or one run) that
+ *   map to the same name are refused through `claimTarget` (review
+ *   2026-11-12 #4) — the conflict options do not apply to that case.
  * - The destination's modification time is set to the source's, so a later
  *   diff/sync does not see the fresh copy as "newer" than the original.
  */
@@ -250,6 +280,7 @@ async function copyOneConfined(
   await mkdirWithoutLinks(destDir, path.dirname(before), src);
   const after = resolve(before, destDir);
   if (after !== before) throw new PathChangedError(target, before, after);
+  if (path.resolve(src) !== path.resolve(after)) options.claimTarget?.(src, after);
   return copyFileTo(src, after, options);
 }
 

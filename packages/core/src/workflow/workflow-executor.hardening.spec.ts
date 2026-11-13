@@ -1029,3 +1029,118 @@ describe('backup ledger ids (review 2026-11-12 #196)', () => {
     db.close();
   });
 });
+
+// ── #4: two sources feeding one destination with the same file name ───────
+
+describe('same-run target collision (review 2026-11-12 #4)', () => {
+  let srcA: string;
+  let srcB: string;
+
+  beforeEach(async () => {
+    srcA = join(tempDir, 'ProjektA');
+    srcB = join(tempDir, 'ProjektB');
+    await mkdir(srcA);
+    await mkdir(srcB);
+    await writeFile(join(srcA, 'Notizen.docx'), 'from A');
+    await writeFile(join(srcB, 'Notizen.docx'), 'from B, newer');
+    const later = new Date(Date.now() + 60_000);
+    await fsp.utimes(join(srcB, 'Notizen.docx'), later, later);
+    await writeFile(join(srcB, 'only-b.txt'), 'b');
+  });
+
+  function twoSourcesInto(type: 'copy' | 'destination', conflict?: 'overwrite' | 'skip'): Workflow {
+    const extra = conflict === undefined ? {} : { conflictResolution: conflict };
+    const config = type === 'destination' ? { path: dest, ...extra } : { destPath: dest, ...extra };
+    return makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: srcA }),
+        step('source-2', 'source', { path: srcB }),
+        step('out-1', type, config),
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'out-1', condition: 'always' },
+        { id: 'e2', from: 'source-2', to: 'out-1', condition: 'always' },
+      ],
+    });
+  }
+
+  for (const [type, conflict] of [
+    ['destination', undefined],
+    ['copy', undefined],
+    ['copy', 'overwrite'],
+    ['destination', 'skip'],
+  ] as const) {
+    it(`fails loudly and keeps A's file (${type}, ${conflict ?? 'default'})`, async () => {
+      const executor = new WorkflowExecutor();
+      const result = await executor.execute(twoSourcesInto(type, conflict), 'run-collision');
+
+      expect(result.success).toBe(false);
+      const out = result.stepResults.find((r) => r.stepId === 'out-1');
+      expect(out?.success).toBe(false);
+      expect(out?.error).toContain(join(srcA, 'Notizen.docx'));
+      expect(out?.error).toContain(join(srcB, 'Notizen.docx'));
+      expect(await readFile(join(dest, 'Notizen.docx'), 'utf8')).toBe('from A');
+      // The other files still arrived.
+      expect(await readFile(join(dest, 'only-b.txt'), 'utf8')).toBe('b');
+    });
+  }
+
+  it('two separate copy steps into one folder: the second write fails', async () => {
+    const workflow = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: srcA }),
+        step('source-2', 'source', { path: srcB }),
+        step('copy-1', 'copy', { destPath: dest }),
+        step('copy-2', 'copy', { destPath: dest }),
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' },
+        { id: 'e2', from: 'source-2', to: 'copy-2', condition: 'always' },
+      ],
+    });
+    const executor = new WorkflowExecutor();
+    const result = await executor.execute(workflow, 'run-collision-two-steps');
+
+    expect(result.success).toBe(false);
+    const content = await readFile(join(dest, 'Notizen.docx'), 'utf8');
+    const failed = result.stepResults.filter((r) => !r.success).map((r) => r.stepId);
+    expect(failed).toHaveLength(1);
+    // Whichever step ran second failed, and the first one's bytes are there.
+    expect(content).toBe(failed[0] === 'copy-2' ? 'from A' : 'from B, newer');
+  });
+
+  it('a copy step followed by a destination step into the same folder still succeeds', async () => {
+    const workflow = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: srcB }),
+        step('copy-1', 'copy', { destPath: dest }),
+        step('dest-1', 'destination', { path: dest }),
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' },
+        { id: 'e2', from: 'copy-1', to: 'dest-1', condition: 'on-success' },
+      ],
+    });
+    const result = await new WorkflowExecutor().execute(workflow, 'run-copy-then-dest');
+
+    expect(result.success).toBe(true);
+    expect(await readFile(join(dest, 'Notizen.docx'), 'utf8')).toBe('from B, newer');
+  });
+
+  it('a rerun with an edited single source still brings the file up to date', async () => {
+    const workflow = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: srcA }),
+        step('copy-1', 'copy', { destPath: dest }),
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+    });
+    expect((await new WorkflowExecutor().execute(workflow, 'r1')).success).toBe(true);
+    await writeFile(join(srcA, 'Notizen.docx'), 'from A, edited');
+    const later = new Date(Date.now() + 120_000);
+    await fsp.utimes(join(srcA, 'Notizen.docx'), later, later);
+
+    expect((await new WorkflowExecutor().execute(workflow, 'r2')).success).toBe(true);
+    expect(await readFile(join(dest, 'Notizen.docx'), 'utf8')).toBe('from A, edited');
+  });
+});

@@ -18,6 +18,7 @@ import fsp, {
   utimes,
   writeFile,
 } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { copyFiles, copyFileTo } from './copy.js';
@@ -316,3 +317,75 @@ describe('overwrite onto a read-only destination (review 2026-11-12 #106)', () =
     expect(await readFile(d, 'utf8')).toBe('old');
   });
 });
+
+// ── #4: two inputs of one run never share a target silently ──────────────
+
+describe('claimTarget (review 2026-11-12 #4)', () => {
+  it('is asked for every write target with the canonical target, before the write', async () => {
+    const f = join(srcRoot, 'a.txt');
+    await writeFile(f, 'a');
+    const claims: Array<[string, string]> = [];
+
+    await copyFiles([f], destDir, srcRoot, {
+      claimTarget: (src, target) => {
+        claims.push([src, target]);
+        expect(existsSyncSafe(target)).toBe(false);
+      },
+    });
+
+    expect(claims).toEqual([[f, join(destDir, 'a.txt')]]);
+  });
+
+  it('a refused claim is a per-file error and leaves the first file in place', async () => {
+    const a = join(dir, 'A');
+    const b = join(dir, 'B');
+    await mkdir(a);
+    await mkdir(b);
+    await writeFile(join(a, 'x.txt'), 'from A');
+    await writeFile(join(b, 'x.txt'), 'from B, newer');
+    await setMtime(join(b, 'x.txt'), Date.now() + 60_000);
+    const owner = new Map<string, string>();
+    const errors: Array<[string, unknown]> = [];
+
+    for (const policy of [
+      { overwriteIfNewer: true },
+      { overwrite: true },
+      { skipExisting: true },
+    ] as const) {
+      owner.clear();
+      errors.length = 0;
+      await rm(destDir, { recursive: true, force: true });
+      await copyFiles([join(a, 'x.txt'), join(b, 'x.txt')], destDir, [a, b], {
+        ...policy,
+        skipIdentical: true,
+        claimTarget: (src, target) => {
+          const prev = owner.get(target);
+          if (prev !== undefined && prev !== src) throw new Error(`collision ${prev} ${src}`);
+          owner.set(target, src);
+        },
+        onFileError: (file, err) => errors.push([file, err]),
+      });
+      expect(errors.map(([file]) => file)).toEqual([join(b, 'x.txt')]);
+      expect(await readFile(join(destDir, 'x.txt'), 'utf8')).toBe('from A');
+    }
+  });
+
+  it('is not asked for a copy onto itself', async () => {
+    const f = join(destDir, 'a.txt');
+    await writeFile(f, 'a');
+    const claim = vi.fn();
+
+    await copyFiles([f], destDir, destDir, { claimTarget: claim });
+
+    expect(claim).not.toHaveBeenCalled();
+  });
+});
+
+function existsSyncSafe(p: string): boolean {
+  try {
+    statSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
