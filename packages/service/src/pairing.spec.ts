@@ -237,9 +237,9 @@ describe('preparePairingDir (F8)', () => {
   // — nothing is taken over automatically (that would cross the privilege
   // boundary).
   it('names a foreign-owned folder and the remedy in its own error', () => {
-    for (const owner of ['S-1-5-21-1-2-3-1001', null]) {
+    for (const owner of ['S-1-5-21-1-2-3-1001']) {
       const { d } = deps({
-        securityOf: () => (owner === null ? null : { owner, protected: false, aces: [] }),
+        securityOf: () => ({ owner, protected: false, aces: [] }),
       });
       let caught: unknown;
       try {
@@ -253,6 +253,22 @@ describe('preparePairingDir (F8)', () => {
       expect(text).toMatch(/rmdir/);
       expect(text).toMatch(/\/setowner \*S-1-5-32-544/);
     }
+  });
+
+  // Review of fix run 4: an owner that could not be READ (PowerShell
+  // failure) is not "another user created it" — that told the user to
+  // delete a folder that may be fine. It stays a generic failure.
+  it('an unreadable owner is a generic failure, not a foreign folder', () => {
+    const { d } = deps({ securityOf: () => null });
+    let caught: unknown;
+    try {
+      prepareAdminOnlyDir(DIR, d);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught).not.toBeInstanceOf(ForeignOwnedAdminDirError);
+    expect((caught as Error).message).toContain(DIR);
   });
 
   it('removes entries not created by SYSTEM/Administrators, and links, before writing', () => {

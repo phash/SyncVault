@@ -110,8 +110,11 @@ export function prepareAdminOnlyDir(dir: string, deps: AdminOnlyDirDeps): void {
   }
   const allowed = [...ADMIN_OWNERS];
   let security = deps.securityOf(dir);
-  if (security === null || !ADMIN_OWNERS.has(security.owner)) {
-    throw new ForeignOwnedAdminDirError(dir, security?.owner ?? null);
+  // An owner that could not be read is a failure of its own — telling the
+  // user "another user created it, delete it" would name the wrong remedy.
+  if (security === null) throw new Error(`The owner of ${dir} could not be read`);
+  if (!ADMIN_OWNERS.has(security.owner)) {
+    throw new ForeignOwnedAdminDirError(dir, security.owner);
   }
   if (!isLockedDown(security, allowed)) {
     deps.reapplyAcl(dir);
