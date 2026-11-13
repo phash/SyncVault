@@ -84,7 +84,6 @@ vi.mock('./hooks/useServiceApi.js', () => ({
     saveAllowedRoots: vi.fn().mockResolvedValue(undefined),
     fetchAllowedRootsUsage: vi.fn().mockResolvedValue([]),
     saveSettings: vi.fn(),
-    fetchAiStatus: vi.fn().mockResolvedValue({ configured: false }),
     fetchUpdateStatus: vi.fn().mockResolvedValue(null),
     fetchRunDetails: vi.fn().mockResolvedValue(null),
   }),

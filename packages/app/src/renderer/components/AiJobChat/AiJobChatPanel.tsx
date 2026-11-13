@@ -8,8 +8,8 @@
 // structured output → POST /jobs with user confirmation) is tracked as a
 // follow-up to the v0.4.2 audit (finding B3).
 //
-// Requires a valid license key + either cloud (Anthropic) or local (Ollama)
-// backend configured in settings.
+// Requires a provider configured in settings (cloud key or custom endpoint)
+// or a running local Ollama with its model installed.
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -29,7 +29,7 @@ interface ChatMessage {
   content: string;
 }
 
-type PanelState = 'loading' | 'not-configured' | 'unlicensed' | 'no-model' | 'ready' | 'error';
+type PanelState = 'loading' | 'not-configured' | 'ready' | 'error';
 type AiBackend = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
 
 // ---------------------------------------------------------------------------
@@ -51,10 +51,6 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [licenseKey, setLicenseKey] = useState('');
-  const [licenseError, setLicenseError] = useState('');
-  const [modelPath, setModelPath] = useState('');
-  const [modelError, setModelError] = useState('');
   const [backend, setBackend] = useState<AiBackend>('ollama');
   const [ollamaModel, setOllamaModel] = useState('phi3:mini');
   const [setupPulling, setSetupPulling] = useState(false);
@@ -118,21 +114,11 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
         setPanelState(ollamaStatus.geminiKeySet ? 'ready' : 'not-configured');
         return;
       }
-      if (resolvedBackend === 'custom') {
-        setPanelState(ollamaStatus.customUrl ? 'ready' : 'not-configured');
-        return;
-      }
-
-      // Legacy cloud/llama.cpp path
-      const status = await api.fetchAiStatus();
-      if (!status.licensed) {
-        setPanelState('unlicensed');
-      } else if (!status.modelLoaded) {
-        setModelPath(status.modelPath ?? '');
-        setPanelState('no-model');
-      } else {
-        setPanelState('ready');
-      }
+      // #108: any other backend (e.g. the removed local GGUF one) cannot
+      // chat — lead to the setup screen.
+      setPanelState(
+        resolvedBackend === 'custom' && ollamaStatus.customUrl ? 'ready' : 'not-configured',
+      );
     } catch {
       setPanelState('error');
     }
@@ -206,30 +192,6 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
     // #179: a jump, not a glide, under reduced motion.
     messagesEndRef.current?.scrollIntoView({ behavior: scrollBehavior() });
   }, [messages]);
-
-  // ── License activation ───────────────────────────────────────────────
-
-  const handleActivateLicense = useCallback(async () => {
-    setLicenseError('');
-    try {
-      await api.activateAiLicense(licenseKey.trim().toUpperCase());
-      await checkStatus();
-    } catch {
-      setLicenseError(t('ai.licenseError'));
-    }
-  }, [api, licenseKey, t, checkStatus]);
-
-  // ── Model path configuration ─────────────────────────────────────────
-
-  const handleSetModel = useCallback(async () => {
-    setModelError('');
-    try {
-      await api.setAiModel(modelPath.trim());
-      setPanelState('ready');
-    } catch {
-      setModelError(t('ai.modelError'));
-    }
-  }, [api, modelPath, t]);
 
   // ── Chat ─────────────────────────────────────────────────────────────
 
@@ -392,72 +354,6 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       {panelState === 'error' && (
         <div className="sv-ai-chat__body sv-ai-chat__body--centered">
           <p className="sv-ai-chat__notice">{t('ai.statusError')}</p>
-        </div>
-      )}
-
-      {/* License activation */}
-      {panelState === 'unlicensed' && (
-        <div className="sv-ai-chat__body sv-ai-chat__body--centered">
-          <div className="sv-ai-chat__unlock">
-            <p className="sv-ai-chat__notice">{t('ai.unlicensedNotice')}</p>
-            <input
-              type="text"
-              className="sv-ai-chat__license-input"
-              value={licenseKey}
-              onChange={(e) => setLicenseKey(e.target.value)}
-              placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
-              aria-label={t('ai.licenseKey')}
-              spellCheck={false}
-              data-testid="ai-license-input"
-            />
-            {licenseError && (
-              <p className="sv-ai-chat__error" role="alert">
-                {licenseError}
-              </p>
-            )}
-            <button
-              type="button"
-              className="sv-btn sv-btn--primary"
-              onClick={() => void handleActivateLicense()}
-              disabled={!licenseKey.trim()}
-              data-testid="ai-license-activate"
-            >
-              {t('ai.activate')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Model path setup */}
-      {panelState === 'no-model' && (
-        <div className="sv-ai-chat__body sv-ai-chat__body--centered">
-          <div className="sv-ai-chat__unlock">
-            <p className="sv-ai-chat__notice">{t('ai.noModelNotice')}</p>
-            <input
-              type="text"
-              className="sv-ai-chat__license-input"
-              value={modelPath}
-              onChange={(e) => setModelPath(e.target.value)}
-              placeholder="C:\models\llama-3-8b-instruct.gguf"
-              aria-label={t('ai.modelPath')}
-              spellCheck={false}
-              data-testid="ai-model-path-input"
-            />
-            {modelError && (
-              <p className="sv-ai-chat__error" role="alert">
-                {modelError}
-              </p>
-            )}
-            <button
-              type="button"
-              className="sv-btn sv-btn--primary"
-              onClick={() => void handleSetModel()}
-              disabled={!modelPath.trim()}
-              data-testid="ai-model-load"
-            >
-              {t('ai.loadModel')}
-            </button>
-          </div>
         </div>
       )}
 

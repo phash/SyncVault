@@ -16,10 +16,6 @@ import { AiJobChatPanel } from './AiJobChatPanel.js';
 // change on every render (which would cause checkStatus to re-run).
 // ---------------------------------------------------------------------------
 
-const mockFetchAiStatus = vi.fn();
-const mockActivateAiLicense = vi.fn();
-const mockSetAiModel = vi.fn();
-const mockAiChat = vi.fn();
 const mockFetchOllamaStatus = vi.fn();
 const mockProviderChat = vi.fn();
 const mockStartOllamaPull = vi.fn();
@@ -29,10 +25,6 @@ const mockTestProvider = vi.fn();
 
 // Stable reference — returned from useServiceApi on every call.
 const stableMockApi = {
-  fetchAiStatus: mockFetchAiStatus,
-  activateAiLicense: mockActivateAiLicense,
-  setAiModel: mockSetAiModel,
-  aiChat: mockAiChat,
   fetchOllamaStatus: mockFetchOllamaStatus,
   providerChat: mockProviderChat,
   startOllamaPull: mockStartOllamaPull,
@@ -471,6 +463,18 @@ describe('AiJobChatPanel — plain messages (#54)', () => {
     );
     expect(bubble).toHaveTextContent(/nicht installiert/);
     expect(bubble).not.toHaveTextContent(/Fehler bei der KI-Antwort/);
+  });
+
+  // Review 2026-11-12 #108: the legacy GGUF licence and model-path screens
+  // were reachable only through a backend the service no longer has.
+  it('an unknown backend leads to the setup screen, never to a licence or model-path form', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(
+      ollamaStatus({ backend: 'llama-cpp', configured: true, running: false }),
+    );
+    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+    expect(await screen.findByText(/Ollama läuft nicht/)).toBeInTheDocument();
+    expect(screen.queryByTestId('ai-license-input')).toBeNull();
+    expect(screen.queryByTestId('ai-model-path-input')).toBeNull();
   });
 
   it('speaks "Sie" in the setup hint', () => {

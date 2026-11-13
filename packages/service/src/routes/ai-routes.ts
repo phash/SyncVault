@@ -2,10 +2,6 @@
 // SyncVault — AI Routes
 // ---------------------------------------------------------------------------
 // Routes:
-//   GET  /api/ai/status                 Legacy GGUF feature status
-//   POST /api/ai/license                Activate GGUF license key
-//   POST /api/ai/model                  Set GGUF model path
-//   POST /api/ai/chat                   GGUF chat completion
 //   GET  /api/ai/ollama/status          Full AI provider status
 //   POST /api/ai/ollama/pull/start      Start model download → { pullId }
 //   GET  /api/ai/ollama/pull/:id        Poll download progress
@@ -21,8 +17,6 @@ import { randomUUID } from 'crypto';
 import { createDecipheriv, scryptSync } from 'crypto';
 import { z } from 'zod';
 import { createConsoleLogger, SyncVaultError, type StructuredLogger } from '@syncvault/core';
-import { validateLicenseKey } from '../services/license-service.js';
-import { LlamaCppLlmService } from '../services/llm-service.js';
 import {
   isOllamaRunning,
   listOllamaModels,
@@ -64,14 +58,6 @@ function isTimeoutError(err: unknown, depth = 0): boolean {
   if ('name' in err && err.name === 'TimeoutError') return true;
   return 'cause' in err && isTimeoutError(err.cause, depth + 1);
 }
-
-const ActivateLicenseBody = z.object({ key: z.string().min(1) });
-const SetModelBody = z.object({ modelPath: z.string().min(1) });
-const ChatBody = z.object({
-  messages: z
-    .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string() }))
-    .min(1),
-});
 
 const OllamaPullStartBody = z.object({ model: z.string().min(1) });
 const OllamaChatBody = z.object({
@@ -121,9 +107,6 @@ const AiSettingsBody = z.object({
   customModel: z.string().optional(),
 });
 
-type ActivateLicenseBodyType = z.infer<typeof ActivateLicenseBody>;
-type SetModelBodyType = z.infer<typeof SetModelBody>;
-type ChatBodyType = z.infer<typeof ChatBody>;
 type OllamaChatBodyType = z.infer<typeof OllamaChatBody>;
 type ProviderChatBodyType = z.infer<typeof ProviderChatBody>;
 type ProviderTestBodyType = z.infer<typeof ProviderTestBody>;
@@ -133,8 +116,6 @@ type AiSettingsBodyType = z.infer<typeof AiSettingsBody>;
 // Settings keys
 // ---------------------------------------------------------------------------
 
-const SETTINGS_LICENSE_KEY = 'ai_license_key';
-const SETTINGS_MODEL_PATH = 'ai_model_path';
 /**
  * The 400 body for a provider URL `assertSafeExternalUrl` refused. The code
  * (INSECURE_PROTOCOL, PRIVATE_ADDRESS_BLOCKED, DNS_RESOLUTION_FAILED,
@@ -350,16 +331,6 @@ interface ActivePull {
 const activePulls = new Map<string, ActivePull>();
 
 // ---------------------------------------------------------------------------
-// Module-level LLM service instance (singleton per server process)
-// ---------------------------------------------------------------------------
-
-export let llmService = new LlamaCppLlmService();
-
-export function setLlmService(svc: LlamaCppLlmService): void {
-  llmService = svc;
-}
-
-// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -492,102 +463,6 @@ export default function aiRoutes(app: FastifyInstance): void {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     return reply.status(500).send({ error: what, ...(typeof code === 'string' ? { code } : {}) });
   };
-
-  // ── GET /api/ai/status ────────────────────────────────────────────────
-  // Legacy GGUF feature status (kept for backward compatibility).
-
-  app.get('/ai/status', async (_req: FastifyRequest, reply: FastifyReply) => {
-    const settings = repos.settings.getAll();
-    const storedKey = settings[SETTINGS_LICENSE_KEY];
-    const licensed = storedKey !== undefined && validateLicenseKey(storedKey);
-    return reply.send({
-      data: {
-        licensed,
-        modelLoaded: llmService.isReady(),
-        modelPath: llmService.getModelPath() ?? settings[SETTINGS_MODEL_PATH] ?? null,
-      },
-    });
-  });
-
-  // ── POST /api/ai/license ──────────────────────────────────────────────
-
-  app.post(
-    '/ai/license',
-    async (request: FastifyRequest<{ Body: ActivateLicenseBodyType }>, reply: FastifyReply) => {
-      const parsed = ActivateLicenseBody.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
-      }
-      if (!validateLicenseKey(parsed.data.key)) {
-        return reply.status(422).send({ error: 'Invalid license key' });
-      }
-      repos.settings.set(SETTINGS_LICENSE_KEY, parsed.data.key);
-      return reply.send({ data: { activated: true } });
-    },
-  );
-
-  // ── POST /api/ai/model ────────────────────────────────────────────────
-
-  app.post(
-    '/ai/model',
-    aiLimit,
-    async (request: FastifyRequest<{ Body: SetModelBodyType }>, reply: FastifyReply) => {
-      const parsed = SetModelBody.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
-      }
-      const settings = repos.settings.getAll();
-      const storedKey = settings[SETTINGS_LICENSE_KEY];
-      if (!storedKey || !validateLicenseKey(storedKey)) {
-        return reply.status(403).send({ error: 'AI Bot license not activated' });
-      }
-      const { modelPath } = parsed.data;
-      repos.settings.set(SETTINGS_MODEL_PATH, modelPath);
-      try {
-        await llmService.loadModel(modelPath);
-      } catch (err) {
-        return fail500(reply, err, 'Model load failed');
-      }
-      return reply.send({ data: { modelLoaded: true, modelPath } });
-    },
-  );
-
-  // ── POST /api/ai/chat ─────────────────────────────────────────────────
-  // Legacy GGUF chat endpoint.
-
-  app.post(
-    '/ai/chat',
-    aiLimit,
-    async (request: FastifyRequest<{ Body: ChatBodyType }>, reply: FastifyReply) => {
-      const parsed = ChatBody.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
-      }
-      const settings = repos.settings.getAll();
-      const storedKey = settings[SETTINGS_LICENSE_KEY];
-      if (!storedKey || !validateLicenseKey(storedKey)) {
-        return reply.status(403).send({ error: 'AI Bot license not activated' });
-      }
-      if (!llmService.isReady()) {
-        const savedModelPath = settings[SETTINGS_MODEL_PATH];
-        if (savedModelPath) {
-          try {
-            await llmService.loadModel(savedModelPath);
-          } catch {
-            return reply.status(503).send({ error: 'AI model failed to load.' });
-          }
-        } else {
-          return reply.status(503).send({ error: 'No AI model configured.' });
-        }
-      }
-      try {
-        const reply_text = await llmService.chat(parsed.data.messages);
-        return reply.send({ data: { reply: reply_text } });
-      } catch (err) {
-        return fail500(reply, err, 'Inference failed');
-      }
-    },
-  );
 
   // ── GET /api/ai/ollama/status ─────────────────────────────────────────
 

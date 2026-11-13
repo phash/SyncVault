@@ -560,20 +560,6 @@ export interface ServiceApi {
    * Sicherung (the service looks for 7-Zip as a run does).
    */
   fetchBackupCapabilities: () => Promise<{ sevenZip: boolean }>;
-  /** Get AI bot feature status (license, model). */
-  fetchAiStatus: () => Promise<{
-    licensed: boolean;
-    modelLoaded: boolean;
-    modelPath: string | null;
-  }>;
-  /** Activate license key for the AI bot. */
-  activateAiLicense: (key: string) => Promise<{ activated: boolean }>;
-  /** Set and load the GGUF model path. */
-  setAiModel: (modelPath: string) => Promise<{ modelLoaded: boolean; modelPath: string }>;
-  /** Send a chat message to the AI bot. */
-  aiChat: (
-    messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
-  ) => Promise<string>;
   /** Fetch full AI provider status. */
   fetchOllamaStatus: () => Promise<{
     running: boolean;
@@ -1066,45 +1052,6 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
-  // -- AI Bot ---------------------------------------------------------------
-
-  const fetchAiStatus = useCallback((): Promise<{
-    licensed: boolean;
-    modelLoaded: boolean;
-    modelPath: string | null;
-  }> => {
-    return request('/api/ai/status');
-  }, []);
-
-  const activateAiLicense = useCallback((key: string): Promise<{ activated: boolean }> => {
-    return request('/api/ai/license', {
-      method: 'POST',
-      body: JSON.stringify({ key }),
-    });
-  }, []);
-
-  const setAiModel = useCallback(
-    (modelPath: string): Promise<{ modelLoaded: boolean; modelPath: string }> => {
-      return request('/api/ai/model', {
-        method: 'POST',
-        body: JSON.stringify({ modelPath }),
-      });
-    },
-    [],
-  );
-
-  const aiChat = useCallback(
-    (
-      messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
-    ): Promise<string> => {
-      return request<{ reply: string }>('/api/ai/chat', {
-        method: 'POST',
-        body: JSON.stringify({ messages }),
-      }).then((res) => res.reply);
-    },
-    [],
-  );
-
   // -- AI / Providers -------------------------------------------------------
 
   const fetchOllamaStatus = useCallback(() => {
@@ -1296,10 +1243,6 @@ export function useServiceApi(): ServiceApi {
       fetchWorkflowBackups,
       verifyWorkflowBackup,
       fetchBackupCapabilities,
-      fetchAiStatus,
-      activateAiLicense,
-      setAiModel,
-      aiChat,
       fetchOllamaStatus,
       startOllamaPull,
       getPullStatus,
@@ -1354,10 +1297,6 @@ export function useServiceApi(): ServiceApi {
       fetchWorkflowBackups,
       verifyWorkflowBackup,
       fetchBackupCapabilities,
-      fetchAiStatus,
-      activateAiLicense,
-      setAiModel,
-      aiChat,
       fetchOllamaStatus,
       startOllamaPull,
       getPullStatus,
