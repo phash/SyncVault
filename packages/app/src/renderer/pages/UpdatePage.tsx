@@ -6,6 +6,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PROJECT_DOWNLOAD_URL, projectReleaseUrl } from '../../shared/project-links.js';
 import { formatBytes } from '../utils/format.js';
+import { ANNOUNCE_INTERVAL_MS, useThrottledText } from '../components/WorkflowLiveStatus.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -187,10 +188,47 @@ function IconPackage(): React.JSX.Element {
 // Component
 // ---------------------------------------------------------------------------
 
+/** #47: the one-line announcement of a state (not of download progress). */
+function statusAnnouncement(
+  status: UpdateStatus,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string {
+  switch (status.kind) {
+    case 'checking':
+      return t('update.checking');
+    case 'not-available':
+      return t('update.upToDate');
+    case 'available':
+      return t('update.available.version', { version: status.version });
+    case 'ready':
+      return t('update.ready', { version: status.version });
+    case 'error':
+      return t('update.errorTitle');
+    default:
+      return '';
+  }
+}
+
 export function UpdatePage(): React.JSX.Element {
   const { t } = useTranslation();
 
   const [status, setStatus] = useState<UpdateStatus>({ kind: 'idle' });
+  // Review 2026-11-12 #47: the card was a live region, so every progress
+  // event (about once a second) re-read it — percent, bytes and speed. Only
+  // this short text is announced: a state change at once, the download in
+  // 10 % steps at most every ANNOUNCE_INTERVAL_MS.
+  const progressBucket =
+    status.kind === 'downloading' ? Math.floor(Math.min(100, status.percent) / 10) * 10 : null;
+  const progressAnnouncement = useThrottledText(
+    progressBucket === null
+      ? ''
+      : progressBucket === 0
+        ? t('update.downloading')
+        : t('update.downloadProgress', { percent: progressBucket }),
+    ANNOUNCE_INTERVAL_MS,
+  );
+  const announcement =
+    status.kind === 'downloading' ? progressAnnouncement : statusAnnouncement(status, t);
   const [currentVersion, setCurrentVersion] = useState<string>('');
   /** #153: null until the main process answered (or without the bridge). */
   const [autoCheck, setAutoCheck] = useState<boolean | null>(null);
@@ -384,8 +422,7 @@ export function UpdatePage(): React.JSX.Element {
       {/* Dynamic status card */}
       <div
         className={`sv-section-card sv-update-status-card ${statusCardClass(status)}`}
-        role="status"
-        aria-live="polite"
+        role="region"
         aria-label={t('update.statusLabel')}
         data-testid="update-status-card"
       >
@@ -524,8 +561,9 @@ export function UpdatePage(): React.JSX.Element {
               />
             </div>
             <p className="sv-update-status-meta">
-              {Math.round(status.percent)}% — {formatBytes(status.transferred)} /{' '}
-              {formatBytes(status.total)} ({formatBytes(status.bytesPerSecond)}/s)
+              {t('liveCard.percent', { percent: Math.round(status.percent) })} —{' '}
+              {formatBytes(status.transferred)} / {formatBytes(status.total)} (
+              {formatBytes(status.bytesPerSecond)}/s)
             </p>
           </div>
         )}
@@ -591,6 +629,10 @@ export function UpdatePage(): React.JSX.Element {
             );
           })()}
       </div>
+
+      <p className="sv-sr-only" role="status" aria-live="polite" data-testid="update-announcement">
+        {announcement}
+      </p>
 
       {/* #153: an offline machine (air-gapped DC, blocking proxy) can stop
           looking by itself; the manual check above stays. */}

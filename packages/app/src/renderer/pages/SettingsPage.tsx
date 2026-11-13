@@ -182,6 +182,25 @@ export function SettingsPage(): React.JSX.Element {
   const [emailLoadFailed, setEmailLoadFailed] = useState(false);
   const [emailTest, setEmailTest] = useState<EmailTestState>({ state: 'idle' });
   const [restartConfirm, setRestartConfirm] = useState(false);
+  // Review 2026-11-12 #152: a downloaded update is installed by the restart
+  // (and by any quit) — the version it installs, or null.
+  const [updateReady, setUpdateReady] = useState<string | null>(null);
+  useEffect(() => {
+    const update = window.syncvault?.update;
+    if (!update) return undefined;
+    let alive = true;
+    update.getStatus?.().then(
+      (s) => {
+        if (alive && s.kind === 'ready') setUpdateReady(s.version ?? '');
+      },
+      () => undefined,
+    );
+    const off = update.onDownloaded?.((info) => setUpdateReady(info.version));
+    return (): void => {
+      alive = false;
+      off?.();
+    };
+  }, []);
   /** #79: the service still runs as LocalSystem and can be hardened. */
   const [hardeningOffered, setHardeningOffered] = useState(false);
   /** What the OS login item was when loaded or last saved (#78). */
@@ -1123,13 +1142,19 @@ export function SettingsPage(): React.JSX.Element {
                     else doRestart();
                   }}
                 >
-                  {serviceMode ? t('settings.restartApp') : t('settings.restartService')}
+                  {updateReady !== null
+                    ? t('settings.restartAndInstallUpdate')
+                    : serviceMode
+                      ? t('settings.restartApp')
+                      : t('settings.restartService')}
                 </button>
               </div>
               <p id="settings-restart-hint" className="sv-help-text">
-                {serviceMode
-                  ? t('settings.restartAppServiceModeHint')
-                  : t('settings.restartServiceHint')}
+                {updateReady !== null
+                  ? t('settings.restartInstallsUpdateHint', { version: updateReady })
+                  : serviceMode
+                    ? t('settings.restartAppServiceModeHint')
+                    : t('settings.restartServiceHint')}
               </p>
               {hardeningOffered && (
                 <>
@@ -2223,9 +2248,17 @@ export function SettingsPage(): React.JSX.Element {
       {/* ── Restart confirm (APP-3) ──────────────────────────── */}
       {restartConfirm && (
         <ConfirmDialog
-          title={t('settings.restartService')}
+          title={
+            updateReady !== null
+              ? t('settings.restartAndInstallUpdate')
+              : t('settings.restartService')
+          }
           message={t('settings.restartWhileRunning')}
-          confirmLabel={t('settings.restartService')}
+          confirmLabel={
+            updateReady !== null
+              ? t('settings.restartAndInstallUpdate')
+              : t('settings.restartService')
+          }
           cancelLabel={t('common.cancel')}
           variant="danger"
           onConfirm={doRestart}

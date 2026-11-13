@@ -622,7 +622,9 @@
       "saved": "Salvato. Le esecuzioni più vecchie vengono ripulite ora.",
       "saveError": "Non è stato possibile salvare l'impostazione. Riprova.",
       "invalid": "Inserisci un numero intero da 0 a 3650."
-    }
+    },
+    "restartAndInstallUpdate": "Installa l'aggiornamento e riavvia",
+    "restartInstallsUpdateHint": "Nel frattempo viene installato l'aggiornamento scaricato {{version}}. Poi SyncVault si riavvia."
   },
   "compareView": {
     "title": "Anteprima",
@@ -808,7 +810,7 @@
     "currentVersion": "Versione attuale",
     "installedVersion": "Versione installata",
     "checkTitle": "Cerca aggiornamenti",
-    "checkDesc": "Gli aggiornamenti sono gestiti automaticamente. Fare clic per cercare manualmente.",
+    "checkDesc": "Qui puoi verificare se è disponibile un nuovo aggiornamento. Viene scaricato solo quando fai clic su «Scarica».",
     "checkNow": "Cerca ora",
     "checking": "Ricerca aggiornamenti…",
     "upToDate": "Nessun aggiornamento disponibile",
@@ -827,7 +829,7 @@
     "releaseDate": "Rilasciato: {{date}}",
     "downloadProgress": "{{percent}}% scaricato",
     "ready": "Versione {{version}} pronta per l'installazione",
-    "readyDesc": "L'aggiornamento è stato scaricato. Riavvia l'applicazione per applicarlo.",
+    "readyDesc": "L'aggiornamento viene installato alla prossima chiusura di SyncVault, oppure subito con «Installa e riavvia».",
     "installAndRestart": "Installa e riavvia",
     "errorTitle": "Aggiornamento non riuscito",
     "checkError": "Impossibile cercare aggiornamenti.",

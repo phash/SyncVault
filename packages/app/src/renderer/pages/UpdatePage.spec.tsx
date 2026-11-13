@@ -4,6 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
+import type { BoundFunctions, queries } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -62,6 +63,13 @@ function makeSyncvaultMock(
   };
 }
 
+/**
+ * Queries inside the status card: the page also announces the state in a
+ * visually hidden line (#47), which holds the same words.
+ */
+const inCard = (): BoundFunctions<typeof queries> =>
+  within(screen.getByTestId('update-status-card'));
+
 const WEBSITE_DOWNLOAD_URL = 'https://syncvault.mr-development.de/download.html';
 
 // ---------------------------------------------------------------------------
@@ -108,7 +116,7 @@ describe('UpdatePage', () => {
   it('should show up-to-date state when getStatus returns not-available', async () => {
     vi.stubGlobal('syncvault', makeSyncvaultMock({ kind: 'not-available' }));
     render(<UpdatePage />, { wrapper: Wrapper });
-    expect(await screen.findByText(/Sie sind aktuell/i)).toBeInTheDocument();
+    expect(await inCard().findByText(/Sie sind aktuell/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Erneut prüfen/i })).toBeInTheDocument();
   });
 
@@ -124,7 +132,7 @@ describe('UpdatePage', () => {
       }),
     );
     render(<UpdatePage />, { wrapper: Wrapper });
-    expect(await screen.findByText(/Update wird heruntergeladen/i)).toBeInTheDocument();
+    expect(await inCard().findByText(/Update wird heruntergeladen/i)).toBeInTheDocument();
     const progressBar = screen.getByRole('progressbar');
     expect(progressBar).toHaveAttribute('aria-valuenow', '42');
   });
@@ -135,7 +143,7 @@ describe('UpdatePage', () => {
     expect(
       await screen.findByRole('button', { name: /Installieren & Neu starten/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/2\.0\.0/)).toBeInTheDocument();
+    expect(inCard().getByText(/2\.0\.0/)).toBeInTheDocument();
   });
 
   it('should show error state when getStatus returns error', async () => {
@@ -144,8 +152,8 @@ describe('UpdatePage', () => {
       makeSyncvaultMock({ kind: 'error', message: 'Network error occurred' }),
     );
     render(<UpdatePage />, { wrapper: Wrapper });
-    expect(await screen.findByText('Update fehlgeschlagen')).toBeInTheDocument();
-    expect(screen.getByText('Network error occurred')).toBeInTheDocument();
+    expect(await inCard().findByText('Update fehlgeschlagen')).toBeInTheDocument();
+    expect(inCard().getByText('Network error occurred')).toBeInTheDocument();
   });
 
   it('should show available state when getStatus returns available', async () => {
@@ -154,7 +162,7 @@ describe('UpdatePage', () => {
       makeSyncvaultMock({ kind: 'available', version: '3.1.0', releaseDate: '2026-01-01' }),
     );
     render(<UpdatePage />, { wrapper: Wrapper });
-    expect(await screen.findByText(/3\.1\.0/)).toBeInTheDocument();
+    expect(await inCard().findByText(/3\.1\.0/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Herunterladen/i })).toBeInTheDocument();
   });
 
@@ -179,7 +187,7 @@ describe('UpdatePage', () => {
     const checkBtn = await screen.findByRole('button', { name: /Jetzt prüfen/i });
     fireEvent.click(checkBtn);
 
-    expect(await screen.findByText(/Suche nach Updates/i)).toBeInTheDocument();
+    expect(await inCard().findByText(/Suche nach Updates/i)).toBeInTheDocument();
   });
 
   it('should show error when checkForUpdates rejects', async () => {
@@ -202,7 +210,7 @@ describe('UpdatePage', () => {
     fireEvent.click(checkBtn);
 
     await waitFor(() => {
-      expect(screen.getByText('Update fehlgeschlagen')).toBeInTheDocument();
+      expect(inCard().getByText('Update fehlgeschlagen')).toBeInTheDocument();
     });
   });
 
@@ -261,7 +269,7 @@ describe('UpdatePage', () => {
     fireEvent.click(downloadBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/Update-Download fehlgeschlagen/i)).toBeInTheDocument();
+      expect(inCard().getByText(/Update-Download fehlgeschlagen/i)).toBeInTheDocument();
     });
   });
 
@@ -321,7 +329,7 @@ describe('UpdatePage', () => {
     )?.[1] as (() => void) | undefined;
     act(() => callback?.());
 
-    expect(await screen.findByText(/Sie sind aktuell/i)).toBeInTheDocument();
+    expect(await inCard().findByText(/Sie sind aktuell/i)).toBeInTheDocument();
   });
 
   it('handles update:available IPC event and shows available state with Download button', async () => {
@@ -333,7 +341,7 @@ describe('UpdatePage', () => {
     const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:available')?.[1];
     act(() => callback?.({ version: '3.0.0', releaseDate: '2026-01-01' }));
 
-    expect(await screen.findByText(/3\.0\.0/)).toBeInTheDocument();
+    expect(await inCard().findByText(/3\.0\.0/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Herunterladen/i })).toBeInTheDocument();
   });
 
@@ -377,8 +385,8 @@ describe('UpdatePage', () => {
     const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1];
     act(() => callback?.({ message: 'Connection refused', category: 'unknown' }));
 
-    expect(await screen.findByText('Update fehlgeschlagen')).toBeInTheDocument();
-    expect(screen.getByText('Connection refused')).toBeInTheDocument();
+    expect(await inCard().findByText('Update fehlgeschlagen')).toBeInTheDocument();
+    expect(inCard().getByText('Connection refused')).toBeInTheDocument();
   });
 
   it('maps the signature error category to an actionable message + keeps the raw detail', async () => {
@@ -396,9 +404,9 @@ describe('UpdatePage', () => {
     );
 
     // Friendly, actionable message (not the raw electron-updater text)
-    expect(await screen.findByText(/nicht korrekt signiert/i)).toBeInTheDocument();
+    expect(await inCard().findByText(/nicht korrekt signiert/i)).toBeInTheDocument();
     // Raw detail kept for support / power users
-    expect(screen.getByText(/is not signed by the application owner/i)).toBeInTheDocument();
+    expect(inCard().getByText(/is not signed by the application owner/i)).toBeInTheDocument();
   });
 
   it('does NOT clobber the real error message when downloadUpdate also rejects', async () => {
@@ -435,10 +443,10 @@ describe('UpdatePage', () => {
     fireEvent.click(downloadBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/nicht korrekt signiert/i)).toBeInTheDocument();
+      expect(inCard().getByText(/nicht korrekt signiert/i)).toBeInTheDocument();
     });
     // The generic fallback must NOT be shown — that was the "no useful message" bug.
-    expect(screen.queryByText(/Update-Download fehlgeschlagen/i)).not.toBeInTheDocument();
+    expect(inCard().queryByText(/Update-Download fehlgeschlagen/i)).not.toBeInTheDocument();
   });
 
   // ── Manual download link (website) ─────────────────────────────────────────
@@ -537,6 +545,118 @@ describe('UpdatePage', () => {
     render(<UpdatePage />, { wrapper: Wrapper });
     await screen.findAllByRole('button', { name: /Manueller Download/i });
     expect(screen.queryByRole('button', { name: /Zertifikat/i })).toBeNull();
+  });
+
+  // ── Review 2026-11-12 #47: one quiet announcement, not the whole card ──
+
+  describe('screen reader announcements (#47)', () => {
+    afterEach(async () => {
+      vi.useRealTimers();
+      await i18n.changeLanguage('de');
+    });
+
+    const liveRegions = (): Element[] => Array.from(document.querySelectorAll('[aria-live]'));
+
+    it.each([
+      ['idle', { kind: 'idle' }],
+      ['available', { kind: 'available', version: '9.0.0' }],
+      ['ready', { kind: 'ready', version: '9.0.0' }],
+      [
+        'downloading',
+        { kind: 'downloading', percent: 42, transferred: 1, total: 2, bytesPerSecond: 1 },
+      ],
+    ])('the %s card is no live region and no button sits in one', async (_l, state) => {
+      vi.stubGlobal('syncvault', makeSyncvaultMock(state));
+      render(<UpdatePage />, { wrapper: Wrapper });
+      const card = await screen.findByTestId('update-status-card');
+      await waitFor(() => expect(card.textContent).not.toBe(''));
+      expect(card).not.toHaveAttribute('aria-live');
+      expect(card).not.toHaveAttribute('role', 'status');
+      for (const region of liveRegions()) {
+        expect(region.querySelector('button')).toBeNull();
+      }
+    });
+
+    it('announces download progress in coarse steps, without bytes or speed', async () => {
+      vi.useFakeTimers();
+      const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+      vi.stubGlobal('syncvault', syncvaultMock);
+      render(<UpdatePage />, { wrapper: Wrapper });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const progress = syncvaultMock.on.mock.calls.find(
+        (c) => c[0] === 'update:download-progress',
+      )?.[1];
+      const live = screen.getByTestId('update-announcement');
+      const seen: string[] = [];
+      for (let p = 1; p <= 20; p++) {
+        act(() =>
+          progress?.({
+            percent: p,
+            transferred: p * 1_000_000,
+            total: 121_000_000,
+            bytesPerSecond: 5_200_000,
+          }),
+        );
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        const text = live.textContent ?? '';
+        expect(text).not.toMatch(/MB|\/s/);
+        if (seen.at(-1) !== text) seen.push(text);
+      }
+      // 20 events in 20 s: at most one new text per 10 s — not one per event.
+      expect(seen.length).toBeLessThanOrEqual(3);
+      expect(seen[0]).toBe(i18n.t('update.downloading'));
+    });
+
+    it('still announces a change of state at once', async () => {
+      const syncvaultMock = makeSyncvaultMock({ kind: 'available', version: '9.0.0' });
+      vi.stubGlobal('syncvault', syncvaultMock);
+      render(<UpdatePage />, { wrapper: Wrapper });
+      const live = screen.getByTestId('update-announcement');
+      await waitFor(() => expect(live).toHaveTextContent('9.0.0'));
+      const downloaded = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:downloaded')?.[1];
+      act(() => downloaded?.({ version: '9.0.0' }));
+      await waitFor(() =>
+        expect(live).toHaveTextContent(i18n.t('update.ready', { version: '9.0.0' })),
+      );
+    });
+
+    it('writes the percent the way the language does (fr: "42 %")', async () => {
+      await i18n.changeLanguage('fr');
+      vi.stubGlobal(
+        'syncvault',
+        makeSyncvaultMock({
+          kind: 'downloading',
+          percent: 42,
+          transferred: 1,
+          total: 2,
+          bytesPerSecond: 1,
+        }),
+      );
+      render(<UpdatePage />, { wrapper: Wrapper });
+      await screen.findByRole('progressbar');
+      expect(screen.getByTestId('update-status-card')).toHaveTextContent('42 %');
+    });
+  });
+
+  // Review 2026-11-12 #152: a downloaded update installs on ANY quit.
+  it('says that a downloaded update installs when SyncVault quits', async () => {
+    vi.stubGlobal('syncvault', makeSyncvaultMock({ kind: 'ready', version: '9.0.0' }));
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Installieren & Neu starten/i });
+    expect(screen.getByTestId('update-status-card')).toHaveTextContent(/beendet/);
+  });
+
+  it('says that nothing is downloaded before the user clicks', async () => {
+    vi.stubGlobal('syncvault', makeSyncvaultMock({ kind: 'idle' }));
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Jetzt prüfen/i });
+    const card = screen.getByTestId('update-status-card');
+    expect(card).not.toHaveTextContent(/automatisch verwaltet/);
+    expect(card).toHaveTextContent(/erst.*klicken|wenn Sie .*klicken/i);
   });
 
   it('should remove event listeners on unmount', () => {

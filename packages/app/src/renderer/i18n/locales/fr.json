@@ -622,7 +622,9 @@
       "saved": "Enregistré. Les exécutions plus anciennes sont nettoyées maintenant.",
       "saveError": "Le paramètre n'a pas pu être enregistré. Veuillez réessayer.",
       "invalid": "Veuillez saisir un nombre entier de 0 à 3650."
-    }
+    },
+    "restartAndInstallUpdate": "Installer la mise à jour et redémarrer",
+    "restartInstallsUpdateHint": "La mise à jour téléchargée {{version}} est alors installée. SyncVault redémarre ensuite."
   },
   "compareView": {
     "title": "Aperçu",
@@ -808,7 +810,7 @@
     "currentVersion": "Version actuelle",
     "installedVersion": "Version installée",
     "checkTitle": "Rechercher des mises à jour",
-    "checkDesc": "Les mises à jour sont gérées automatiquement. Cliquez pour vérifier manuellement.",
+    "checkDesc": "Vérifiez ici si une nouvelle mise à jour est disponible. Elle n'est téléchargée que lorsque vous cliquez sur « Télécharger ».",
     "checkNow": "Vérifier maintenant",
     "checking": "Recherche de mises à jour…",
     "upToDate": "Vous êtes à jour",
@@ -827,7 +829,7 @@
     "releaseDate": "Publiée le : {{date}}",
     "downloadProgress": "{{percent}} % téléchargés",
     "ready": "Version {{version}} prête à être installée",
-    "readyDesc": "La mise à jour a été téléchargée. Redémarrez l’application pour l’appliquer.",
+    "readyDesc": "La mise à jour est installée à la prochaine fermeture de SyncVault – ou tout de suite avec « Installer et redémarrer ».",
     "installAndRestart": "Installer et redémarrer",
     "errorTitle": "Échec de la mise à jour",
     "checkError": "Impossible de rechercher des mises à jour.",

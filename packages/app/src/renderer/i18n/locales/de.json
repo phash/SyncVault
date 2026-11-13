@@ -622,7 +622,9 @@
       "saved": "Gespeichert. Ältere Läufe werden jetzt aufgeräumt.",
       "saveError": "Die Einstellung konnte nicht gespeichert werden. Bitte erneut versuchen.",
       "invalid": "Bitte eine ganze Zahl von 0 bis 3650 eingeben."
-    }
+    },
+    "restartAndInstallUpdate": "Update installieren und neu starten",
+    "restartInstallsUpdateHint": "Das heruntergeladene Update {{version}} wird dabei installiert. Danach startet SyncVault neu."
   },
   "compareView": {
     "title": "Vorschau",
@@ -808,7 +810,7 @@
     "currentVersion": "Aktuelle Version",
     "installedVersion": "Installierte Version",
     "checkTitle": "Nach Updates suchen",
-    "checkDesc": "Updates werden automatisch verwaltet. Klicken Sie hier, um manuell zu prüfen.",
+    "checkDesc": "Hier sehen Sie nach, ob es ein neues Update gibt. Heruntergeladen wird es erst, wenn Sie auf „Herunterladen“ klicken.",
     "checkNow": "Jetzt prüfen",
     "checking": "Suche nach Updates…",
     "upToDate": "Sie sind aktuell",
@@ -827,7 +829,7 @@
     "releaseDate": "Veröffentlicht: {{date}}",
     "downloadProgress": "{{percent}} % heruntergeladen",
     "ready": "Version {{version}} bereit zur Installation",
-    "readyDesc": "Das Update wurde heruntergeladen. Starten Sie die Anwendung neu, um es anzuwenden.",
+    "readyDesc": "Das Update wird installiert, sobald SyncVault das nächste Mal beendet wird – oder gleich mit „Installieren & Neu starten“.",
     "installAndRestart": "Installieren & Neu starten",
     "errorTitle": "Update fehlgeschlagen",
     "checkError": "Updates konnten nicht geprüft werden.",

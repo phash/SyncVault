@@ -622,7 +622,9 @@
       "saved": "Guardado. Las ejecuciones más antiguas se están limpiando ahora.",
       "saveError": "No se pudo guardar el ajuste. Inténtalo de nuevo.",
       "invalid": "Introduce un número entero de 0 a 3650."
-    }
+    },
+    "restartAndInstallUpdate": "Instalar la actualización y reiniciar",
+    "restartInstallsUpdateHint": "Se instala la actualización descargada {{version}}. Después SyncVault se inicia de nuevo."
   },
   "compareView": {
     "title": "Vista previa",
@@ -808,7 +810,7 @@
     "currentVersion": "Versión actual",
     "installedVersion": "Versión instalada",
     "checkTitle": "Buscar actualizaciones",
-    "checkDesc": "Las actualizaciones se gestionan automáticamente. Haz clic para comprobar manualmente.",
+    "checkDesc": "Comprueba aquí si hay una actualización nueva. Solo se descarga cuando haces clic en «Descargar».",
     "checkNow": "Buscar ahora",
     "checking": "Buscando actualizaciones…",
     "upToDate": "Está actualizado",
@@ -827,7 +829,7 @@
     "releaseDate": "Publicada: {{date}}",
     "downloadProgress": "{{percent}} % descargado",
     "ready": "Versión {{version}} lista para instalar",
-    "readyDesc": "La actualización se ha descargado. Reinicia la aplicación para aplicarla.",
+    "readyDesc": "La actualización se instala en cuanto SyncVault termina la próxima vez, o ahora mismo con «Instalar y reiniciar».",
     "installAndRestart": "Instalar y reiniciar",
     "errorTitle": "Error en la actualización",
     "checkError": "No se pudo buscar actualizaciones.",

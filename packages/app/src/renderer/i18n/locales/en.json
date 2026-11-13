@@ -622,7 +622,9 @@
       "saved": "Saved. Older runs are being cleaned up now.",
       "saveError": "The setting could not be saved. Please try again.",
       "invalid": "Please enter a whole number from 0 to 3650."
-    }
+    },
+    "restartAndInstallUpdate": "Install update and restart",
+    "restartInstallsUpdateHint": "The downloaded update {{version}} is installed on the way. SyncVault then starts again."
   },
   "compareView": {
     "title": "Preview",
@@ -808,7 +810,7 @@
     "currentVersion": "Current version",
     "installedVersion": "Installed version",
     "checkTitle": "Check for updates",
-    "checkDesc": "Updates are managed automatically. Click to check manually.",
+    "checkDesc": "Check here whether a new update is available. It is downloaded only when you click “Download”.",
     "checkNow": "Check now",
     "checking": "Checking for updates…",
     "upToDate": "You’re up to date",
@@ -827,7 +829,7 @@
     "releaseDate": "Released: {{date}}",
     "downloadProgress": "{{percent}}% downloaded",
     "ready": "Version {{version}} ready to install",
-    "readyDesc": "The update has been downloaded. Restart the application to apply it.",
+    "readyDesc": "The update is installed the next time SyncVault quits – or right away with “Install & Restart”.",
     "installAndRestart": "Install & Restart",
     "errorTitle": "Update failed",
     "checkError": "Unable to check for updates.",

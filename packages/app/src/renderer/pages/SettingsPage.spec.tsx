@@ -1643,6 +1643,27 @@ describe('SettingsPage', () => {
       return restart;
     }
 
+    // Review 2026-11-12 #152: with a downloaded update the restart installs
+    // it — the button and its hint say so.
+    it.each([
+      [{ kind: 'ready', version: '9.9.10' }, /Update installieren und neu starten/, /9\.9\.10/],
+      [{ kind: 'idle' }, /Dienst neustarten/, /hängenden/],
+    ])('names the restart after the update state %o', async (state, name, hint) => {
+      withRestart();
+      const sv = (window as unknown as { syncvault: Record<string, unknown> }).syncvault;
+      sv['update'] = {
+        getStatus: vi.fn().mockResolvedValue(state),
+        onDownloaded: vi.fn().mockReturnValue(() => undefined),
+      };
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      const button = await screen.findByRole('button', { name });
+      expect(document.getElementById('settings-restart-hint')).toHaveTextContent(hint);
+      expect(button).toHaveAttribute('aria-describedby', 'settings-restart-hint');
+    });
+
     it('restarts immediately when nothing runs', async () => {
       const restart = withRestart();
       stubRoutes(() => ({}));
