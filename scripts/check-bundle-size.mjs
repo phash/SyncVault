@@ -67,7 +67,13 @@ const BUDGETS = [
   // the job card's run counts and paused-run confirmations, plus their German
   // texts (1202 -> 1218 keys). All of it is on pages that are in the entry.
   // 123.97 KB.
-  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 125 },
+  // 125 -> 128 — the same review's job-builder fixes (ux-builder-pipeline):
+  // the save questions before a mirror or a Sicherung-to-job switch, error
+  // focus and field descriptions, the multi-day / even-interval schedule
+  // picker, the keep-span and 7-Zip hints, the Sicherung list on the job
+  // card, plus their German texts (1218 -> 1251 keys). All on pages in the
+  // entry. 127.06 KB.
+  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 128 },
 
   // Lazy locale chunks — one per non-default language, loaded only when the
   // user actually selects that language. German is NOT here: it is bundled
@@ -84,10 +90,13 @@ const BUDGETS = [
   // 23 -> 24. 1218 keys: the same review's run-display texts (delete and
   // paused-run confirmations, filtered Verlauf, run log filter). fr 23.21 KB,
   // es 22.41, it 22.17, en 20.54.
-  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 24 },
-  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 24 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 24 },
-  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 24 },
+  // 24 -> 25. 1251 keys: the same review's job-builder and pipeline-editor
+  // texts (save questions, schedule hints, screen-reader texts of the
+  // canvas). fr 24.20 KB, es 23.33, it 23.09, en 21.44.
+  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 25 },
+  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 25 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 25 },
+  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 25 },
 
   // React runtime — separate chunk via manualChunks
   { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
