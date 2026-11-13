@@ -1747,7 +1747,21 @@ export class WorkflowExecutor extends EventEmitter {
           : { overwriteIfNewer: true, ...(onFileReplaced === undefined ? {} : { onFileReplaced }) };
     const backupBeforeReplace =
       undo === undefined ? undefined : this.undoBackupHook(undo.runId, undo.destRoot, ctx);
+    // Review 2026-11-12 #100: once per step, never per file, and never a
+    // failure — the copies are right, only every later run reads them twice.
+    let timesWarned = false;
+    const onTimesNotPreserved = (dest: string, err: unknown): void => {
+      if (timesWarned || undo === undefined) return;
+      timesWarned = true;
+      this.emitStepLog(
+        undo.runId,
+        step.id,
+        `The destination does not accept file times (${errnoCode(err) ?? (err instanceof Error ? err.message : String(err))}, first: ${dest}); unchanged files are compared by content on every run, which is slower`,
+        'warn',
+      );
+    };
     return {
+      onTimesNotPreserved,
       ...(progress === undefined ? {} : progress.hooks()),
       ...policy,
       ...(backupBeforeReplace === undefined ? {} : { backupBeforeReplace }),

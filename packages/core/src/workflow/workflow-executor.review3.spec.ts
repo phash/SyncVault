@@ -5,7 +5,7 @@
 // result on disk, not only the step status (CLAUDE.md: "Very stable").
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fsp, { mkdtemp, rm, mkdir, writeFile, readFile, utimes } from 'node:fs/promises';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -344,4 +344,36 @@ describe('pack step entry names (review 2026-11-12 #7)', () => {
       ).toBe(true);
     },
   );
+});
+
+// ── #100: a destination that refuses file times ───────────────────────────
+describe('copy step on a destination that refuses file times (review 2026-11-12 #100)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('warns once per step, and the run still succeeds', async () => {
+    const dest = join(tempDir, 'dest');
+    for (const n of ['1', '2', '3', '4', '5']) await aged(`f${n}.txt`, 2);
+    vi.spyOn(fsp, 'utimes').mockRejectedValue(
+      Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }),
+    );
+    const wf = makeWorkflow({
+      steps: [step('source-1', 'source', { path: src }), step('c-1', 'copy', { destPath: dest })],
+      edges: chain('source-1', 'c-1'),
+    });
+    const executor = new WorkflowExecutor();
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const timesWarnings = (): StepLogEvent[] =>
+      logs.filter((l) => l.level === 'warn' && /file times/.test(l.message));
+
+    expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+    expect(timesWarnings()).toHaveLength(1);
+
+    const second = await executor.execute(wf, 'run-2');
+    expect(second.success).toBe(true);
+    expect(timesWarnings()).toHaveLength(2);
+    expect(treeOf(dest)).toEqual(['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']);
+  });
 });

@@ -112,6 +112,13 @@ export interface CopyOptions {
    */
   onTempLeftBehind?: (tmp: string) => void;
   /**
+   * Reporting only (review 2026-11-12 #100): the destination refused the
+   * source's file times for `dest` (utimes failed). The copy stands, but
+   * every later run compares that unchanged file by content — both sides
+   * read in full. A throwing listener never fails the copy.
+   */
+  onTimesNotPreserved?: (dest: string, err: unknown) => void;
+  /**
    * The id staging names carry (`<dest>.svtmp-<id>`): the workflow's RUN id.
    * The service's start-up sweep runs while the scheduler is live and, per
    * staging file, asks whether its run is still active — a random id never
@@ -554,7 +561,7 @@ async function copyFileToChecked(
   // EEXIST below.
   if (options.skipIdentical === true && (await sameSizeAndContent(src, dest))) {
     // Best-effort: with the source's mtime the next run takes the fast path.
-    await preserveTimes(src, dest);
+    await preserveTimes(src, dest, timesReporter(dest, options));
     options.onFileSkipped?.(src);
     return dest;
   }
@@ -620,7 +627,7 @@ async function stageCopyFor(
   for (const [i, id] of ids.entries()) {
     const tmp = executorTempPath(dest, id);
     try {
-      return { tmp, size: await stageCopy(src, tmp) };
+      return { tmp, size: await stageCopy(src, tmp, timesReporter(dest, options)) };
     } catch (err) {
       const code = err instanceof Error && 'code' in err ? err.code : undefined;
       // EEXIST: `COPYFILE_EXCL` created nothing — the name is someone else's.
@@ -633,9 +640,13 @@ async function stageCopyFor(
   throw new Error('unreachable');
 }
 
-async function stageCopy(src: string, tmp: string): Promise<number | null> {
+async function stageCopy(
+  src: string,
+  tmp: string,
+  onTimesRefused?: (err: unknown) => void,
+): Promise<number | null> {
   await fs.copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
-  const srcStat = await preserveTimes(src, tmp);
+  const srcStat = await preserveTimes(src, tmp, onTimesRefused);
   await flushStagedFile(tmp);
   return srcStat?.size ?? null;
 }
@@ -696,6 +707,7 @@ function errorText(err: unknown): string {
 async function preserveTimes(
   src: string,
   dest: string,
+  onTimesRefused?: (err: unknown) => void,
 ): Promise<{ size: number; mode: number } | null> {
   let srcStat;
   try {
@@ -706,11 +718,26 @@ async function preserveTimes(
   }
   try {
     await fs.utimes(dest, srcStat.atime, srcStat.mtime);
-  } catch {
+  } catch (err) {
     // mtime preservation is best-effort (some shares refuse it); the size
-    // was still read, so the copy is still counted in full.
+    // was still read, so the copy is still counted in full. #100: said, not
+    // swallowed — the caller decides how loudly.
+    onTimesRefused?.(err);
   }
   return { size: srcStat.size, mode: srcStat.mode };
+}
+
+/** {@link CopyOptions.onTimesNotPreserved} for `dest`, never throwing. */
+function timesReporter(dest: string, options: CopyOptions): ((err: unknown) => void) | undefined {
+  const hook = options.onTimesNotPreserved;
+  if (hook === undefined) return undefined;
+  return (err) => {
+    try {
+      hook(dest, err);
+    } catch {
+      // Reporting only: a throwing listener never fails the copy.
+    }
+  };
 }
 
 /** True when something (file, folder, link) already occupies `p`. */

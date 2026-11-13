@@ -780,3 +780,63 @@ describe('tempId (live sweep race)', () => {
     expect(seen[0]).not.toContain('not-a-uuid');
   });
 });
+
+// Review 2026-11-12 #100: a destination that refuses file times made every
+// later run hash both copies of every unchanged file, and the refusal was
+// swallowed — the user never learned why a no-op run read the tree twice.
+describe('a destination that refuses file times is reported (#100)', () => {
+  const refuse = (): void => {
+    vi.spyOn(fsp, 'utimes').mockRejectedValue(
+      Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }),
+    );
+  };
+
+  it('reports each fresh copy whose times could not be kept', async () => {
+    for (const n of ['a', 'b', 'c']) await writeFile(join(srcRoot, `${n}.txt`), `inhalt ${n}`);
+    refuse();
+    const reported: string[] = [];
+    const out = await copyFiles(
+      ['a', 'b', 'c'].map((n) => join(srcRoot, `${n}.txt`)),
+      destDir,
+      srcRoot,
+      { ...DEFAULTS, onTimesNotPreserved: (dest) => reported.push(dest) },
+    );
+    expect(out).toHaveLength(3);
+    expect(reported.sort()).toEqual(['a', 'b', 'c'].map((n) => join(destDir, `${n}.txt`)));
+    for (const n of ['a', 'b', 'c']) {
+      expect(await readFile(join(destDir, `${n}.txt`), 'utf8')).toBe(`inhalt ${n}`);
+    }
+    expect((await readdir(destDir)).sort()).toEqual(['a.txt', 'b.txt', 'c.txt']);
+  });
+
+  it('reports the content-match skip of an unchanged file, and leaves it as it is', async () => {
+    const src = join(srcRoot, 'a.txt');
+    await writeFile(src, 'gleich');
+    await writeFile(join(destDir, 'a.txt'), 'gleich');
+    await setMtime(src, Date.now() - 86_400_000);
+    await setMtime(join(destDir, 'a.txt'), Date.now());
+    refuse();
+    const reported: string[] = [];
+    const skipped: string[] = [];
+    await copyFiles([src], destDir, srcRoot, {
+      ...DEFAULTS,
+      onTimesNotPreserved: (dest) => reported.push(dest),
+      onFileSkipped: (s) => skipped.push(s),
+    });
+    expect(skipped).toEqual([src]);
+    expect(reported).toEqual([join(destDir, 'a.txt')]);
+    expect(await readFile(join(destDir, 'a.txt'), 'utf8')).toBe('gleich');
+  });
+
+  it('a throwing report never fails the copy', async () => {
+    await writeFile(join(srcRoot, 'a.txt'), 'x');
+    refuse();
+    await copyFiles([join(srcRoot, 'a.txt')], destDir, srcRoot, {
+      ...DEFAULTS,
+      onTimesNotPreserved: () => {
+        throw new Error('listener');
+      },
+    });
+    expect(await readFile(join(destDir, 'a.txt'), 'utf8')).toBe('x');
+  });
+});
