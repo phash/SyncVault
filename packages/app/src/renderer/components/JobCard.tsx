@@ -675,9 +675,14 @@ function JobCardImpl({
           {/* #15: the pause lifts itself 24 h after it began — say when. */}
           {isPaused && (
             <span data-testid={`job-paused-hint-${job.id}`}>
-              {pauseUntil !== null
-                ? t('jobs.cardPausedUntilHint', { until: formatDate(pauseUntil) })
-                : t('jobs.cardPausedHint')}
+              {pauseUntil === null
+                ? t('jobs.cardPausedHint')
+                : // The pause ends at the next automatic trigger, so the run
+                  // can stay "paused" for days after its end: a date in the
+                  // past read as a broken pause.
+                  pauseUntil <= Date.now()
+                  ? t('jobs.cardPauseExpiredHint')
+                  : t('jobs.cardPausedUntilHint', { until: formatDate(pauseUntil) })}
             </span>
           )}
         </div>

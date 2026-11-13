@@ -862,7 +862,8 @@ describe('JobCard — paused (#83)', () => {
 
   // Review 2026-11-12 #15: a pause lifts itself after 24 h; the card says when.
   it('says until when the pause holds when the run knows its pause start', () => {
-    const pausedAt = Date.UTC(2026, 10, 13, 8, 0, 0);
+    // Relative to now: the hint changes once the pause end has passed.
+    const pausedAt = Date.now() - 60_000;
     render(
       <JobCard
         job={baseJob}
@@ -876,6 +877,24 @@ describe('JobCard — paused (#83)', () => {
     expect(screen.getByTestId('job-paused-hint-j1')).toHaveTextContent(
       `jobs.cardPausedUntilHint(${formatDate(pausedAt + PAUSE_AUTO_LIFT_MS)})`,
     );
+  });
+
+  // Follow-up of #15: the pause ends at the next automatic trigger, so the
+  // run stays "paused" past its end. A date in the past read as a broken
+  // pause; the card says that the pause is over.
+  it('says that the pause is over once its end has passed', () => {
+    const pausedAt = Date.now() - PAUSE_AUTO_LIFT_MS - 60_000;
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Paused, pausedAt }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onResume={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-paused-hint-j1')).toHaveTextContent('jobs.cardPauseExpiredHint');
   });
 
   it('shows no such hint for a job that is not paused', () => {

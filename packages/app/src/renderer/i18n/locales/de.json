@@ -284,6 +284,7 @@
     "cardDisableHint": "Ausgeschaltet startet der Job nicht mehr von selbst (Zeitplan, Dateiänderungen). Von Hand starten geht weiterhin.",
     "cardPausedHint": "Pausiert – automatische Läufe warten, bis Sie den Job fortsetzen.",
     "cardPausedUntilHint": "Pausiert bis {{until}} – danach starten automatische Läufe wieder von selbst. Mit „Fortsetzen“ geht es sofort weiter.",
+    "cardPauseExpiredHint": "Pause abgelaufen – der nächste automatische Start läuft wieder. Mit „Fortsetzen“ geht es sofort weiter.",
     "cardTrigger": "Trigger",
     "cardLastRun": "Letzter Lauf",
     "cardLastRunAvg": "Ø {{speed}}",
