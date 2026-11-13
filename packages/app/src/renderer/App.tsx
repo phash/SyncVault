@@ -11,7 +11,7 @@ import { retryableLazy } from './lazy-retry.js';
 // Lazy-loaded pages — heavy dependencies only fetched when the user navigates there.
 // PipelineEditorPage pulls in @xyflow/react + @dagrejs/dagre (~250 KB each).
 const PipelineEditorPage = retryableLazy(() =>
-  import('./pages/PipelineEditorPage.js').then((m) => ({ default: m.PipelineEditorPage })),
+  import('./pages/PipelineEditorPage.js').then((m) => m.PipelineEditorPage),
 );
 
 // Review 2026-11-12 #124: only the landing pages (Dashboard, Jobs) are in the
@@ -33,19 +33,15 @@ const loadHelp = (): Promise<typeof import('./pages/HelpPage.js')> => import('./
 const loadSimpleJobBuilder = (): Promise<typeof import('./pages/SimpleJobBuilderPage.js')> =>
   import('./pages/SimpleJobBuilderPage.js');
 
-const LogsPage = retryableLazy(() => loadLogs().then((m) => ({ default: m.LogsPage })));
-const SettingsPage = retryableLazy(() => loadSettings().then((m) => ({ default: m.SettingsPage })));
-const CompareViewPage = retryableLazy(() =>
-  loadCompareView().then((m) => ({ default: m.CompareViewPage })),
-);
-const UndoPage = retryableLazy(() => loadUndo().then((m) => ({ default: m.UndoPage })));
-const PhotoSyncPage = retryableLazy(() =>
-  loadPhotoSync().then((m) => ({ default: m.PhotoSyncPage })),
-);
-const UpdatePage = retryableLazy(() => loadUpdate().then((m) => ({ default: m.UpdatePage })));
-const HelpPage = retryableLazy(() => loadHelp().then((m) => ({ default: m.HelpPage })));
+const LogsPage = retryableLazy(() => loadLogs().then((m) => m.LogsPage));
+const SettingsPage = retryableLazy(() => loadSettings().then((m) => m.SettingsPage));
+const CompareViewPage = retryableLazy(() => loadCompareView().then((m) => m.CompareViewPage));
+const UndoPage = retryableLazy(() => loadUndo().then((m) => m.UndoPage));
+const PhotoSyncPage = retryableLazy(() => loadPhotoSync().then((m) => m.PhotoSyncPage));
+const UpdatePage = retryableLazy(() => loadUpdate().then((m) => m.UpdatePage));
+const HelpPage = retryableLazy(() => loadHelp().then((m) => m.HelpPage));
 const SimpleJobBuilderPage = retryableLazy(() =>
-  loadSimpleJobBuilder().then((m) => ({ default: m.SimpleJobBuilderPage })),
+  loadSimpleJobBuilder().then((m) => m.SimpleJobBuilderPage),
 );
 
 const PREFETCH_DELAY_MS = 1500;

@@ -43,7 +43,7 @@ describe('retryableLazy', () => {
       calls++;
       return calls === 1
         ? Promise.reject(new Error('Failed to fetch dynamically imported module'))
-        : Promise.resolve({ default: (): React.JSX.Element => <p>Seite</p> });
+        : Promise.resolve((): React.JSX.Element => <p>Seite</p>);
     });
     function Host(): React.JSX.Element {
       const [n] = useState(0);
@@ -80,7 +80,7 @@ describe('retryableLazy', () => {
   });
 
   it('loads a working chunk once', async () => {
-    const load = vi.fn(() => Promise.resolve({ default: (): React.JSX.Element => <p>ok</p> }));
+    const load = vi.fn(() => Promise.resolve((): React.JSX.Element => <p>ok</p>));
     const Page = retryableLazy(load);
     const { rerender } = render(
       <Suspense fallback={null}>

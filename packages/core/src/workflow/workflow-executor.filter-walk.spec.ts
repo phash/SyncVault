@@ -350,7 +350,7 @@ describe('source walk skips the engine staging files', () => {
     expect(
       result.stepResults
         .find((r) => r.stepId === 'source-1')
-        ?.outputPaths.map((p) => relative(src, p)),
+        ?.outputPaths?.map((p) => relative(src, p)),
     ).toEqual(['befund.pdf']);
   });
 });

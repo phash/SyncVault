@@ -24,16 +24,23 @@ export function retryFailedChunks(): void {
   for (const reset of resets) reset();
 }
 
+/**
+ * `React.lazy` that can load again after `retryFailedChunks`. `load` resolves
+ * to the page component itself (not a `{ default }` module).
+ */
 export function retryableLazy<P extends object>(
-  load: () => Promise<{ default: ComponentType<P> }>,
+  load: () => Promise<ComponentType<P>>,
 ): ComponentType<P> {
   let current: LazyExoticComponent<ComponentType<P>>;
   const fresh = (): void => {
     current = lazy(() =>
-      load().catch((err: unknown) => {
-        failed.add(fresh);
-        throw err;
-      }),
+      load().then(
+        (component) => ({ default: component }),
+        (err: unknown) => {
+          failed.add(fresh);
+          throw err;
+        },
+      ),
     );
   };
   fresh();
