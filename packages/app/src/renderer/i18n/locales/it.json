@@ -295,7 +295,7 @@
     "noJobsHint": "Crea il primo job usando il pulsante qui sopra.",
     "sort": "Ordina",
     "cardPreview": "Anteprima (cosa verrebbe sincronizzato?)",
-    "convertConfirm": "Il job viene ricreato (come backup o job avanzato) e quello precedente viene eliminato, insieme alle sue copie di ripristino (pagina «Annulla / Ripristina»). I file di origine e di destinazione restano invariati. Continuare?",
+    "convertConfirm": "Il job viene ricreato (come backup o job avanzato) e quello precedente viene eliminato con la sua cronologia. Le sue copie di ripristino restano nella pagina «Annulla / Ripristina». I file di origine e di destinazione restano invariati. Continuare?",
     "summary": {
       "copy": "Copia da {{from}} a {{to}}",
       "mirror": "Rispecchia {{from}} su {{to}}",

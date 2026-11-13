@@ -167,6 +167,23 @@ describe('useServiceApi', () => {
         expect.objectContaining({ method: 'DELETE' }),
       );
     });
+
+    it('asks to keep the Undo copies when told to (#46 follow-up)', async () => {
+      const fetchMock = mockFetch({ status: 204, json: undefined });
+      const { result } = renderHook(() => useServiceApi());
+      await act(async () => {
+        await result.current.deleteJob('1', { keepUndo: true });
+        await result.current.deleteWorkflow('w', { keepUndo: true });
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:7432/api/jobs/1?keepUndo=true',
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:7432/api/workflows/w?keepUndo=true',
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+    });
   });
 
   // -- verifyWorkflowBackup (#98) -------------------------------------------

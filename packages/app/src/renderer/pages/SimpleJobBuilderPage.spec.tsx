@@ -1571,6 +1571,20 @@ describe('Changing a job into a Sicherung (cross-kind save)', () => {
     expect(count(fetchMock, 'POST', '/api/workflows')).toBe(1);
     expect(count(fetchMock, 'DELETE', '/api/jobs/j-1')).toBe(2);
   });
+
+  // #46 follow-up: the old entity goes, its previous versions in the undo
+  // trash stay restorable — the delete asks the service to keep them.
+  it('deletes the old job keeping its Undo copies', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const fetchMock = crossKindFetch(0);
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await switchToBackupAndSave(user);
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(count(fetchMock, 'DELETE', '/api/jobs/j-1?keepUndo=true')).toBe(1);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1853,7 +1867,9 @@ describe('A save that deletes something asks first', () => {
     await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
     const order = fetchMock.mock.calls
       .map((c) => `${c[1]?.method ?? 'GET'} ${String(c[0])}`)
-      .filter((s) => /^(POST .*\/api\/jobs|DELETE .*\/api\/workflows\/wf-1)$/.test(s));
+      .filter((s) =>
+        /^(POST .*\/api\/jobs|DELETE .*\/api\/workflows\/wf-1\?keepUndo=true)$/.test(s),
+      );
     expect(order).toEqual([expect.stringMatching(/^POST /), expect.stringMatching(/^DELETE /)]);
   });
 

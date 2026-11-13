@@ -609,6 +609,26 @@ describe('UndoRepository', () => {
     });
   });
 
+  // #46 follow-up: a cross-kind builder save deletes the old owner but keeps
+  // its previous versions — the rows survive the run cascade without a run.
+  describe('detachFromRuns', () => {
+    it('detaches the rows so deleting the run keeps them', () => {
+      const created = undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 100,
+        expiresAt: Date.now() + 86_400_000,
+      });
+
+      expect(undoRepo.detachFromRuns([runId])).toBe(1);
+      db.prepare('DELETE FROM runs WHERE id = ?').run(runId);
+
+      expect(undoRepo.findById(created.id)).toMatchObject({ runId: null, backupPath: '/b' });
+    });
+  });
+
   describe('deleteExpired', () => {
     it('should delete items that have expired', () => {
       const pastTime = Date.now() - 1000;

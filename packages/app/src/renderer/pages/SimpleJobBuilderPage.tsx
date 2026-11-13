@@ -538,8 +538,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
    */
   const deleteOriginal = useCallback(async (): Promise<boolean> => {
     try {
-      if (jobId) await api.deleteJob(jobId);
-      else if (workflowId) await api.deleteWorkflow(workflowId);
+      // #46 follow-up: the previous versions in the undo trash stay
+      // restorable — only the old entity and its history go.
+      if (jobId) await api.deleteJob(jobId, { keepUndo: true });
+      else if (workflowId) await api.deleteWorkflow(workflowId, { keepUndo: true });
       setPartialSave(null);
       return true;
     } catch {

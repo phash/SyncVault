@@ -25,6 +25,7 @@ import {
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
 import { logRouteError } from '../logger.js';
+import { keepUndoRequested } from './keep-undo.js';
 
 /**
  * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
@@ -231,23 +232,30 @@ export default function jobRoutes(app: FastifyInstance): void {
   });
 
   // ── DELETE /jobs/:id ──────────────────────────────────────────────────
-  app.delete<{ Params: IdParams }>('/jobs/:id', async (request, reply) => {
-    const existing = repos.jobs.findById(request.params.id);
-    if (!existing) {
-      return reply.status(404).send({ error: 'Job not found' });
-    }
+  app.delete<{ Params: IdParams; Querystring: { keepUndo?: string } }>(
+    '/jobs/:id',
+    async (request, reply) => {
+      const existing = repos.jobs.findById(request.params.id);
+      if (!existing) {
+        return reply.status(404).send({ error: 'Job not found' });
+      }
 
-    // SVC-10: cancel a running run and wait for it before the rows go, and
-    // take the job's undo-trash files with it (see SyncEngineService.deleteJob).
-    const outcome = await syncEngine.deleteJob(existing.id);
-    if (outcome === 'still-running') {
-      return reply.status(409).send({
-        error: 'The job is still stopping — try again in a moment',
-        code: JobStateErrorCode.AlreadyRunning,
+      // SVC-10: cancel a running run and wait for it before the rows go, and
+      // take the job's undo-trash files with it (see SyncEngineService.deleteJob).
+      // #46 follow-up: a builder save that changes the kind (APP-10) keeps the
+      // previous versions in the undo trash restorable.
+      const outcome = await syncEngine.deleteJob(existing.id, undefined, {
+        keepUndo: keepUndoRequested(request.query),
       });
-    }
-    return reply.status(204).send();
-  });
+      if (outcome === 'still-running') {
+        return reply.status(409).send({
+          error: 'The job is still stopping — try again in a moment',
+          code: JobStateErrorCode.AlreadyRunning,
+        });
+      }
+      return reply.status(204).send();
+    },
+  );
 
   // ── POST /jobs/:id/run ────────────────────────────────────────────────
   app.post<{ Params: IdParams }>(

@@ -36,6 +36,7 @@ import { createGate } from '../concurrency.js';
 import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 import { logRouteError } from '../logger.js';
 import { verifyBackupArtifact } from '../services/backup-artifact-verify.js';
+import { keepUndoRequested } from './keep-undo.js';
 
 /**
  * M4: the backup-history `exists` probes, bounded across the WHOLE process.
@@ -423,7 +424,11 @@ export default function workflowRoutes(app: FastifyInstance): void {
   // ledger stays — it describes archives that are still on disk.
   app.delete('/workflows/:id', async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = request.params as IdParams;
-    const outcome = await app.syncEngine.deleteWorkflow(id);
+    // #46 follow-up: a builder save that changes the kind (APP-10) keeps the
+    // previous versions in the undo trash restorable.
+    const outcome = await app.syncEngine.deleteWorkflow(id, undefined, {
+      keepUndo: keepUndoRequested(request.query),
+    });
     if (outcome === 'not-found') {
       return reply.status(404).send({ error: 'Workflow not found' });
     }

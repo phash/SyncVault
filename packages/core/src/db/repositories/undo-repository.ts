@@ -317,6 +317,22 @@ export class UndoRepository {
     this.db.prepare('DELETE FROM undo_items WHERE id = ?').run(id);
   }
 
+  /**
+   * #46 follow-up: detach the rows of `runIds` from their runs (run_id NULL),
+   * so deleting the runs does not cascade into them. Used when a builder
+   * save changes an entity's kind (APP-10): the previous versions stay
+   * restorable on the Undo page (it joins runs with LEFT JOIN). One
+   * transaction; returns the number of rows detached.
+   */
+  detachFromRuns(runIds: readonly string[]): number {
+    const stmt = this.db.prepare('UPDATE undo_items SET run_id = NULL WHERE run_id = ?');
+    let changed = 0;
+    this.db.transaction(() => {
+      for (const id of runIds) changed += stmt.run(id).changes;
+    })();
+    return changed;
+  }
+
   deleteExpired(): number {
     const now = Date.now();
     const result = this.db.prepare('DELETE FROM undo_items WHERE expires_at <= ?').run(now);

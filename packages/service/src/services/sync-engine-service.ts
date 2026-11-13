@@ -60,6 +60,7 @@ import type {
 import type {
   Job,
   Run,
+  UndoItem,
   Workflow,
   SyncProgress,
   SyncResult,
@@ -1879,7 +1880,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // trash first, with a row on this run — as in a job's run.
       ...(this.undoDir ? { undoDir: this.undoDir } : {}),
     });
-    this.recordWorkflowUndoRows(executor, workflowId, runId);
+    const undoRows = this.recordWorkflowUndoRows(executor, workflowId, runId);
     executor.onProgress((event) => {
       this.app.log.info(
         { workflowId, runId, event },
@@ -1987,6 +1988,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // waits for the id to be released and must find the row final then.
         // Guarded inside — nothing here may reject this detached promise.
         this.finishWorkflowRun(runId, runLog, status, summary, executionError);
+        // #46 follow-up: like a job run — the trash grew, so the user's
+        // size limit (#13) is applied now, not at the next timer tick.
+        if (undoRows.written() > 0) void this.sweepExpiredUndo();
         // Frees the id for the next scheduled run — but ONLY if the map still
         // holds THIS run. `stop()` clears the whole map while this promise is
         // still settling, so a shutdown immediately followed by a restart (the
@@ -3345,7 +3349,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * nothing is deleted then, the triggers are restored, and the caller should
    * ask the user to retry.
    */
-  async deleteJob(jobId: string, deadlineMs = 10_000): Promise<'deleted' | 'still-running'> {
+  async deleteJob(
+    jobId: string,
+    deadlineMs = 10_000,
+    { keepUndo = false }: { keepUndo?: boolean } = {},
+  ): Promise<'deleted' | 'still-running'> {
     this.removeJobFromScheduler(jobId);
     if (this.runningJobs.has(jobId)) {
       try {
@@ -3367,8 +3375,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
     }
 
-    await this.removeUndoFilesOfJob(jobId);
-    this.repos.jobs.delete(jobId);
+    await this.deleteOwnerKeepingUndo(
+      this.allRunsOf((opts) => this.repos.runs.findByJobId(jobId, opts)),
+      keepUndo,
+      () => {
+        this.repos.jobs.delete(jobId);
+        return true;
+      },
+      jobId,
+    );
     this.emit('owners:changed', { ownerId: jobId, kind: 'job', change: 'deleted' });
     return 'deleted';
   }
@@ -3394,6 +3409,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   async deleteWorkflow(
     workflowId: string,
     deadlineMs = 10_000,
+    { keepUndo = false }: { keepUndo?: boolean } = {},
   ): Promise<'deleted' | 'not-found' | 'still-running'> {
     this.removeWorkflowFromScheduler(workflowId);
     if (this.runningJobs.has(workflowId)) {
@@ -3414,14 +3430,43 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
     }
     if (!this.repos.workflows.findById(workflowId)) return 'not-found';
-    // #46: a workflow run's undo rows go with its runs — and so do their files.
-    await this.removeUndoFilesOfRuns(
-      this.allRunsOf((opts) => this.repos.runs.findByWorkflowId(workflowId, opts)),
+    const runs = this.allRunsOf((opts) => this.repos.runs.findByWorkflowId(workflowId, opts));
+    const undo = await this.deleteOwnerKeepingUndo(
+      runs,
+      keepUndo,
+      () => this.repos.workflows.delete(workflowId),
       workflowId,
     );
-    if (!this.repos.workflows.delete(workflowId)) return 'not-found';
+    if (!undo) return 'not-found';
     this.emit('owners:changed', { ownerId: workflowId, kind: 'workflow', change: 'deleted' });
     return 'deleted';
+  }
+
+  /**
+   * #46 follow-up: delete a job's or workflow's rows (`remove`, which takes
+   * the runs and, by cascade, their undo rows) and then their undo-trash
+   * files — never the files first: a delete that fails would leave rows
+   * pointing at removed backups. With `keepUndo` (a builder save that
+   * changes the entity's kind, APP-10) the undo rows are detached from their
+   * runs first and the files stay: the previous versions remain restorable
+   * on the Undo page. Resolves with what `remove` answered.
+   */
+  private async deleteOwnerKeepingUndo(
+    runs: readonly Run[],
+    keepUndo: boolean,
+    remove: () => boolean,
+    ownerId: string,
+  ): Promise<boolean> {
+    const runIds = runs.map((run) => run.id);
+    if (keepUndo) {
+      this.repos.undo.detachFromRuns(runIds);
+      return remove();
+    }
+    // Read before the cascade removes the rows that name the files.
+    const items = new Map(runIds.map((id) => [id, this.repos.undo.findByRunId(id)]));
+    if (!remove()) return false;
+    await this.removeUndoFilesOfRuns(runs, ownerId, items);
+    return true;
   }
 
   /**
@@ -3435,8 +3480,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     executor: WorkflowExecutor,
     workflowId: string,
     runId: string,
-  ): void {
+  ): { written: () => number } {
     const rows = new Map<string, string>();
+    let written = 0;
     const undoAgeMs = parseUndoRetention((key) => this.repos.settings.get(key)).ageMs;
     executor.on(
       'undo-backup-moved',
@@ -3456,6 +3502,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
             expiresAt: Date.now() + undoAgeMs,
           });
           rows.set(event.backupPath, row.id);
+          written++;
         } catch (err) {
           getFileLogger().warn('Could not persist an undo row of a workflow run', {
             workflowId,
@@ -3478,18 +3525,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         getFileLogger().warn('Could not remove a void undo row', { workflowId, runId, err });
       }
     });
-  }
-
-  /**
-   * Unlink the undo backups of every run of `jobId` (only files inside the
-   * configured undo-trash) and prune the per-run directories. Best effort:
-   * a file that cannot be removed is logged; the rows go with the cascade.
-   */
-  private async removeUndoFilesOfJob(jobId: string): Promise<void> {
-    await this.removeUndoFilesOfRuns(
-      this.allRunsOf((opts) => this.repos.runs.findByJobId(jobId, opts)),
-      jobId,
-    );
+    return { written: () => written };
   }
 
   /** Every run a paged finder returns (`findBy…` pages, default 100). */
@@ -3508,11 +3544,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * undo-trash) and prune their per-run directories. `jobId` is the owner
    * (a job or a workflow), for the log only.
    */
-  private async removeUndoFilesOfRuns(runs: readonly Run[], jobId: string): Promise<void> {
+  private async removeUndoFilesOfRuns(
+    runs: readonly Run[],
+    jobId: string,
+    /** The rows, read before the cascade deleted them. */
+    items: ReadonlyMap<string, readonly UndoItem[]>,
+  ): Promise<void> {
     if (!this.undoDir) return;
     const root = resolvePath(this.undoDir);
     for (const run of runs) {
-      for (const item of this.repos.undo.findByRunId(run.id)) {
+      for (const item of items.get(run.id) ?? []) {
         // #151: the same containment as restore and the retention sweep.
         const located = await locateUndoBackup(this.undoDir, item.backupPath);
         if (located.kind !== 'ok') continue;

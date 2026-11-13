@@ -8,7 +8,7 @@
 // overwriting sync through `createServer({ undoDir })` and restores through
 // the HTTP route, asserting bytes on disk at every step.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -188,6 +188,56 @@ describe('undo wiring (TST-4)', () => {
       expect(existsSync(item!.backupPath)).toBe(false);
       expect(existsSync(join(undoDir, runId))).toBe(false);
       expect(readFileSync(join(dst, 'report.txt'), 'utf-8')).toBe('NEW version, longer');
+    });
+
+    // Follow-up of #46: a job run sweeps the trash after writing undo rows;
+    // a workflow run did not, so the size limit (#13) waited for the timer.
+    it('a workflow run that wrote undo rows sweeps the trash when it ends', async () => {
+      writeFileSync(join(src, 'report.txt'), 'OLD version');
+      const workflowId = copyWorkflow();
+      expect((await run(workflowId)).status).toBe('success');
+      writeFileSync(join(src, 'report.txt'), 'NEW version, longer');
+      const later = new Date(Date.now() + 60_000);
+      utimesSync(join(src, 'report.txt'), later, later);
+      const sweep = vi.spyOn(
+        app.syncEngine as unknown as { sweepExpiredUndo: () => Promise<void> },
+        'sweepExpiredUndo',
+      );
+      expect((await run(workflowId)).status).toBe('success');
+      await vi.waitFor(() => expect(sweep).toHaveBeenCalled());
+    });
+
+    // Follow-up of #46: the files went BEFORE the database delete; a failed
+    // delete left rows that pointed at removed backups.
+    it('a workflow delete that fails keeps the backup files', async () => {
+      const { workflowId, runId } = await overwriteOnce();
+      const [item] = app.repos.undo.findByRunId(runId);
+      vi.spyOn(app.repos.workflows, 'delete').mockReturnValue(false);
+      expect(await app.syncEngine.deleteWorkflow(workflowId)).toBe('not-found');
+      expect(app.repos.undo.findById(item!.id)).not.toBeNull();
+      expect(readFileSync(item!.backupPath, 'utf-8')).toBe('OLD version');
+    });
+
+    // Follow-up of #46: a builder save that changes the kind (APP-10)
+    // deletes the old workflow. The previous versions #46 keeps must survive
+    // that: `keepUndo` keeps the rows (without a run) and their files.
+    it('a delete with keepUndo keeps the rows (without their run) and the files, restorable', async () => {
+      const { workflowId, runId } = await overwriteOnce();
+      const [item] = app.repos.undo.findByRunId(runId);
+
+      const res = await app.inject({
+        method: 'DELETE',
+        url: `/api/workflows/${workflowId}?keepUndo=true`,
+      });
+
+      expect(res.statusCode).toBe(204);
+      expect(app.repos.workflows.findById(workflowId)).toBeNull();
+      const kept = app.repos.undo.findById(item!.id);
+      expect(kept?.runId).toBeNull();
+      expect(readFileSync(item!.backupPath, 'utf-8')).toBe('OLD version');
+      const restore = await app.inject({ method: 'POST', url: `/api/undo/${item!.id}/restore` });
+      expect(restore.statusCode).toBe(200);
+      expect(readFileSync(join(dst, 'report.txt'), 'utf-8')).toBe('OLD version');
     });
   });
 });

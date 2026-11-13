@@ -421,7 +421,8 @@ export interface ServiceApi {
   /** Update an existing job. */
   updateJob: (id: string, data: UpdateJobPayload) => Promise<Job>;
   /** Delete a job by ID. */
-  deleteJob: (id: string) => Promise<void>;
+  /** `keepUndo`: keep the Undo copies (a cross-kind builder save, #46 follow-up). */
+  deleteJob: (id: string, opts?: { keepUndo?: boolean }) => Promise<void>;
   /** Trigger a manual run for a job. Returns the new run ID. */
   runJob: (id: string) => Promise<{ runId: string }>;
   /** Cancel a running job. Backend returns { cancelled: true } but value is unused. */
@@ -534,7 +535,8 @@ export interface ServiceApi {
   /** Update an existing workflow. */
   updateWorkflow: (id: string, data: UpdateWorkflowPayload) => Promise<Workflow>;
   /** Delete a workflow by ID. */
-  deleteWorkflow: (id: string) => Promise<void>;
+  /** `keepUndo`: keep the Undo copies (a cross-kind builder save, #46 follow-up). */
+  deleteWorkflow: (id: string, opts?: { keepUndo?: boolean }) => Promise<void>;
   /** Trigger a manual run for a workflow. */
   runWorkflow: (id: string) => Promise<{ runId: string }>;
   /**
@@ -676,8 +678,9 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
-  const deleteJob = useCallback((id: string): Promise<void> => {
-    return request<void>(`/api/jobs/${encodeURIComponent(id)}`, {
+  const deleteJob = useCallback((id: string, opts?: { keepUndo?: boolean }): Promise<void> => {
+    const query = opts?.keepUndo === true ? '?keepUndo=true' : '';
+    return request<void>(`/api/jobs/${encodeURIComponent(id)}${query}`, {
       method: 'DELETE',
     });
   }, []);
@@ -1023,8 +1026,9 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
-  const deleteWorkflow = useCallback((id: string): Promise<void> => {
-    return request<void>(`/api/workflows/${encodeURIComponent(id)}`, {
+  const deleteWorkflow = useCallback((id: string, opts?: { keepUndo?: boolean }): Promise<void> => {
+    const query = opts?.keepUndo === true ? '?keepUndo=true' : '';
+    return request<void>(`/api/workflows/${encodeURIComponent(id)}${query}`, {
       method: 'DELETE',
     });
   }, []);

@@ -295,7 +295,7 @@
     "noJobsHint": "Erstellen Sie Ihren ersten Job mit dem Button oben.",
     "sort": "Sortieren",
     "cardPreview": "Vorschau (was würde synchronisiert?)",
-    "convertConfirm": "Der Job wird dabei neu angelegt (als Sicherung bzw. erweiterter Job) und der bisherige gelöscht – mit ihm seine Wiederherstellungskopien (Seite „Wiederherstellen“). Quell- und Zieldateien bleiben unverändert. Fortfahren?",
+    "convertConfirm": "Der Job wird dabei neu angelegt (als Sicherung bzw. erweiterter Job) und der bisherige samt Verlauf gelöscht. Seine Wiederherstellungskopien bleiben auf der Seite „Wiederherstellen“ erhalten. Quell- und Zieldateien bleiben unverändert. Fortfahren?",
     "summary": {
       "copy": "Kopieren von {{from}} nach {{to}}",
       "mirror": "Spiegeln von {{from}} nach {{to}}",
