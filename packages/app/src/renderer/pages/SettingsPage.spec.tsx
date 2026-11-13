@@ -2049,6 +2049,40 @@ describe('SettingsPage', () => {
       expect(callsTo(fetchMock, '/api/settings/email/language', 'PUT')).toHaveLength(0);
     });
 
+    // The mail language that follows the UI language is part of the saved
+    // state: the baseline used to keep the OLD one, so right after a
+    // successful save the page counted as unsaved and every navigation asked
+    // "Ungespeicherte Eingaben" (13-deep-review: Ctrl+1 stayed on Settings).
+    it('a saved UI language change leaves nothing unsaved in embedded mode', async () => {
+      stubBridge('embedded');
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings') ? { data: { language: 'de' } } : {},
+      );
+      const unsaved = vi.fn();
+      function Probe(): null {
+        unsaved(useUnsavedWork().unsavedWork);
+        return null;
+      }
+      render(
+        <I18nextProvider i18n={i18n}>
+          <FakeWebSocketProvider socket={socket}>
+            <NavigationProvider>
+              <Probe />
+              <SettingsPage />
+            </NavigationProvider>
+          </FakeWebSocketProvider>
+        </I18nextProvider>,
+      );
+      await screen.findByText('Einstellungen');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Speichern' })).toBeEnabled());
+      fireEvent.change(screen.getByLabelText(/^Sprache$/), { target: { value: 'en' } });
+      await waitFor(() => expect(unsaved).toHaveBeenLastCalledWith(true));
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await waitFor(() => expect(puts(fetchMock)).toHaveLength(1));
+      await screen.findByText(/Settings saved|Einstellungen gespeichert/);
+      await waitFor(() => expect(unsaved).toHaveBeenLastCalledWith(false));
+    });
+
     it('stores the language of the mails as its own setting', async () => {
       stubBridge('paired');
       const fetchMock = stubRoutes((url) =>

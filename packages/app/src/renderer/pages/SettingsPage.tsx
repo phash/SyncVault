@@ -782,6 +782,9 @@ export function SettingsPage(): React.JSX.Element {
           [HISTORY_RETENTION_DAYS_KEY]: history,
         });
         // #54: a mail setting — through the mail route (APP-9), when changed.
+        // `shownEmailLanguage` is what the select shows after this save — the
+        // saved baseline must hold it, or the page counts as unsaved.
+        let shownEmailLanguage = emailLanguage;
         if (emailLanguage !== savedEmailLanguageRef.current) {
           await api.setEmailLanguage(emailLanguage);
           savedEmailLanguageRef.current = emailLanguage;
@@ -795,6 +798,7 @@ export function SettingsPage(): React.JSX.Element {
           // that, so the select never names a language the mails do not use.
           setEmailLanguage(language);
           savedEmailLanguageRef.current = language;
+          shownEmailLanguage = language;
         }
         // Set the OS login item so the app starts when the user signs in.
         if (window.syncvault?.app?.setAutostart) {
@@ -821,7 +825,7 @@ export function SettingsPage(): React.JSX.Element {
           autostart,
           startInTray,
           historyDays,
-          emailLanguage,
+          shownEmailLanguage,
         ]);
         setBaseline((prev) => (prev === null ? prev : { ...prev, general: savedGeneral }));
         const emailError = await saveEmail();
