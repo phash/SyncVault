@@ -59,6 +59,27 @@ describe('HistoryRetentionCard (#37)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       i18n.t('settings.history.saveError'),
     );
+    // A failed save is not a field error: the input stays valid.
+    expect(screen.getByTestId('history-retention-days')).not.toHaveAttribute('aria-invalid');
+  });
+
+  it('marks an invalid value on the field and links the error to it (review 2026-11-12 #144)', async () => {
+    const save = vi.fn(() => Promise.resolve({}));
+    renderCard(() => Promise.resolve({}), save);
+    const input = screen.getByTestId('history-retention-days');
+    fireEvent.change(input, { target: { value: '4000' } });
+    fireEvent.click(screen.getByTestId('history-retention-save'));
+
+    await screen.findByRole('alert');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input).toHaveAccessibleDescription(
+      expect.stringContaining(i18n.t('settings.history.invalid')),
+    );
+    expect(input).toHaveFocus();
+
+    fireEvent.change(input, { target: { value: '30' } });
+    expect(input).not.toHaveAttribute('aria-invalid');
+    expect(input).toHaveAccessibleDescription(i18n.t('settings.history.hint'));
   });
 
   it('has no accessibility violations', async () => {

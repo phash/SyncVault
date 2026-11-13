@@ -7,7 +7,7 @@
 // card: the settings save bar does not write it.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   DEFAULT_HISTORY_RETENTION_DAYS,
@@ -34,6 +34,10 @@ export function HistoryRetentionCard({ load, save }: HistoryRetentionCardProps):
   const [days, setDays] = useState(String(DEFAULT_HISTORY_RETENTION_DAYS));
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<Status>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // Only the value check is a field error (review 2026-11-12 #144); a failed
+  // save is not, and stays unlinked.
+  const invalid = status?.kind === 'error' && status.key === 'settings.history.invalid';
 
   useEffect(() => {
     let alive = true;
@@ -54,6 +58,7 @@ export function HistoryRetentionCard({ load, save }: HistoryRetentionCardProps):
     const value = days.trim();
     if (!isWholeDays(value)) {
       setStatus({ kind: 'error', key: 'settings.history.invalid' });
+      inputRef.current?.focus();
       return;
     }
     setSaving(true);
@@ -75,6 +80,7 @@ export function HistoryRetentionCard({ load, save }: HistoryRetentionCardProps):
           {t('settings.history.days')}
         </label>
         <input
+          ref={inputRef}
           id="settings-history-days"
           data-testid="history-retention-days"
           type="number"
@@ -84,7 +90,10 @@ export function HistoryRetentionCard({ load, save }: HistoryRetentionCardProps):
           max={MAX_HISTORY_RETENTION_DAYS}
           step={1}
           value={days}
-          aria-describedby="settings-history-hint"
+          aria-invalid={invalid || undefined}
+          aria-describedby={
+            invalid ? 'settings-history-hint settings-history-error' : 'settings-history-hint'
+          }
           onChange={(e) => {
             setDays(e.target.value);
             setStatus(null);
@@ -120,7 +129,7 @@ export function HistoryRetentionCard({ load, save }: HistoryRetentionCardProps):
         </p>
       )}
       {status?.kind === 'error' && (
-        <p className="sv-error-text" role="alert">
+        <p id="settings-history-error" className="sv-error-text" role="alert">
           <span aria-hidden="true">{'⚠'} </span>
           {t(status.key)}
         </p>
