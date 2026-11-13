@@ -210,6 +210,12 @@ export interface Run {
    * predates V13; optional for clients of an older service.
    */
   errorCode?: string | null;
+  /**
+   * Review 2026-11-12 #15: when the run was paused (epoch ms); null for a run
+   * never paused. The pause lifts {@link PAUSE_AUTO_LIFT_MS} later.
+   * Optional for clients of an older service.
+   */
+  pausedAt?: number | null;
 }
 
 // ── Log Entry ──────────────────────────────────────────────────────────────
@@ -471,6 +477,9 @@ export type { TransferPhaseLabel } from './transfer-speed.js';
 // The renderer's Undo page reads and writes these two settings keys. The
 // module has no imports, so it is safe for the browser-only alias target.
 export { UNDO_AGE_LIMIT_KEY, UNDO_SIZE_LIMIT_KEY } from './undo-retention.js';
+
+// #15: the job card says until when a pause holds. No imports either.
+export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';
 
 // ── Workflow copy / move / destination conflict setting ─────────────────────
 /**

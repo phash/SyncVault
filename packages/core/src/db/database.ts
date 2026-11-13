@@ -297,7 +297,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-export const LATEST_SCHEMA_VERSION = 15;
+export const LATEST_SCHEMA_VERSION = 16;
 
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
@@ -491,6 +491,22 @@ function migrateInTransaction(db: Database.Database): void {
         db.exec('CREATE INDEX IF NOT EXISTS idx_undo_created ON undo_items(created_at)');
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(15);
+    }
+
+    // Version 16 (review 2026-11-12 #15): when a run was paused. A pause lifts
+    // itself 24 h later; an automatic start then runs the job again. A pause
+    // from before this version has no start on record and counts from the
+    // upgrade — never from the run start, which could lift it at once.
+    if (currentVersion < 16) {
+      if (hasTable(db, 'runs')) {
+        if (!hasColumn(db, 'runs', 'paused_at')) {
+          db.exec('ALTER TABLE runs ADD COLUMN paused_at INTEGER');
+        }
+        db.prepare(
+          `UPDATE runs SET paused_at = ? WHERE status = 'paused' AND paused_at IS NULL`,
+        ).run(Date.now());
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(16);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a

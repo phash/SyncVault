@@ -6,6 +6,7 @@ import { JobRepository } from './job-repository.js';
 import { LogRepository } from './log-repository.js';
 import { RunStatus, JobType, ConflictStrategy, TriggerType, LogLevel } from '../../models/types.js';
 import type { Job, Trigger } from '../../models/types.js';
+import { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from '../../models/pause.js';
 
 function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
   return {
@@ -264,6 +265,28 @@ describe('RunRepository', () => {
       const updated = runRepo.findById(run.id)!;
       expect(updated.status).toBe(RunStatus.Paused);
       expect(updated.remainingPlan).toBe(plan);
+    });
+
+    // Review 2026-11-12 #15: the pause start is kept, so the pause can lift
+    // itself 24 h later and the UI can say until when it holds.
+    it('records when the run was paused, and when it lifts', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      expect(runRepo.findById(run.id)?.pausedAt).toBeNull();
+      const before = Date.now();
+      runRepo.markAsPaused(run.id, '{}');
+      const paused = runRepo.findById(run.id)!;
+      expect(paused.pausedAt).toBeGreaterThanOrEqual(before);
+      expect(paused.pausedAt).toBeLessThanOrEqual(Date.now());
+      expect(pauseEndsAt(paused)).toBe((paused.pausedAt ?? 0) + PAUSE_AUTO_LIFT_MS);
+      expect(PAUSE_AUTO_LIFT_MS).toBe(24 * 60 * 60 * 1000);
+    });
+
+    it('a run that is not paused has no pause end', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      expect(pauseEndsAt(runRepo.findById(run.id)!)).toBeNull();
+      runRepo.markAsPaused(run.id, '{}');
+      runRepo.markAsFinished(run.id, RunStatus.Cancelled);
+      expect(pauseEndsAt(runRepo.findById(run.id)!)).toBeNull();
     });
   });
 

@@ -282,6 +282,7 @@
     "cardEnable": "Switch on",
     "cardDisableHint": "Switched off, the job no longer starts on its own (schedule, file changes). You can still start it by hand.",
     "cardPausedHint": "Paused – automatic runs wait until you resume this job.",
+    "cardPausedUntilHint": "Paused until {{until}} – after that, automatic runs start again by themselves. Choose “Resume” to continue right away.",
     "cardTrigger": "Trigger",
     "cardLastRun": "Last Run",
     "cardLastRunAvg": "Avg {{speed}}",
@@ -1489,6 +1490,7 @@
     "nothingDone": "Not a single file could be processed. Please check that the destination is reachable, writable and has free space.",
     "serviceStopped": "Cancelled because SyncVault was closed.",
     "destinationUnreachable": "The destination cannot be reached. Please check that the drive or share is connected.",
-    "nestedRoots": "Source and destination lie inside each other. Please choose two separate folders for the job."
+    "nestedRoots": "Source and destination lie inside each other. Please choose two separate folders for the job.",
+    "pauseLifted": "The pause ended by itself after 24 hours; the job then ran automatically again."
   }
 }

@@ -5,10 +5,11 @@ import userEvent from '@testing-library/user-event';
 import { JobCard } from './JobCard.js';
 import type { DisplayJob } from './JobCard.js';
 import type { Job, Run, SyncProgress, Workflow, WorkflowStep } from '@syncvault/core';
-import { formatBytes } from '../utils/format.js';
+import { formatBytes, formatDate } from '../utils/format.js';
 import {
   ConflictStrategy,
   JobType,
+  PAUSE_AUTO_LIFT_MS,
   RunStatus,
   TriggerType,
   WorkflowStepSchema,
@@ -857,6 +858,24 @@ describe('JobCard — paused (#83)', () => {
       />,
     );
     expect(screen.getByTestId('job-paused-hint-j1')).toHaveTextContent('jobs.cardPausedHint');
+  });
+
+  // Review 2026-11-12 #15: a pause lifts itself after 24 h; the card says when.
+  it('says until when the pause holds when the run knows its pause start', () => {
+    const pausedAt = Date.UTC(2026, 10, 13, 8, 0, 0);
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Paused, pausedAt }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onResume={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-paused-hint-j1')).toHaveTextContent(
+      `jobs.cardPausedUntilHint(${formatDate(pausedAt + PAUSE_AUTO_LIFT_MS)})`,
+    );
   });
 
   it('shows no such hint for a job that is not paused', () => {

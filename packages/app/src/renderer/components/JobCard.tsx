@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
-import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
+import { RunStatus, averageBytesPerSecond, pauseEndsAt } from '@syncvault/core';
 import { LivePipelineGraph } from './LivePipelineGraph.js';
 import { LiveLog } from './LiveLog.js';
 import type { LogEntry } from './LiveLog.js';
@@ -281,6 +281,8 @@ function JobCardImpl({
   const isRunning =
     liveProgress !== undefined || (runProgress?.isRunning ?? lastRun?.status === RunStatus.Running);
   const isPaused = lastRun?.status === RunStatus.Paused;
+  // A run from an older service carries no pause start: no end is named.
+  const pauseUntil = isPaused && typeof lastRun.pausedAt === 'number' ? pauseEndsAt(lastRun) : null;
   // Review 2026-11-12 #46: the run row says Cancelled at once, while the
   // run itself still finishes the unit in hand. Only THIS run's row counts —
   // an older cancelled run says nothing about the current one.
@@ -670,8 +672,13 @@ function JobCardImpl({
           )}
           {!job.enabled && <span>{t('jobs.cardDisabled')}</span>}
           {/* #83: a paused job starts neither by schedule nor by file change. */}
+          {/* #15: the pause lifts itself 24 h after it began — say when. */}
           {isPaused && (
-            <span data-testid={`job-paused-hint-${job.id}`}>{t('jobs.cardPausedHint')}</span>
+            <span data-testid={`job-paused-hint-${job.id}`}>
+              {pauseUntil !== null
+                ? t('jobs.cardPausedUntilHint', { until: formatDate(pauseUntil) })
+                : t('jobs.cardPausedHint')}
+            </span>
           )}
         </div>
       )}

@@ -282,6 +282,7 @@
     "cardEnable": "Attiva",
     "cardDisableHint": "Se disattivato, il job non si avvia più da solo (pianificazione, modifiche ai file). Puoi comunque avviarlo a mano.",
     "cardPausedHint": "In pausa – le esecuzioni automatiche attendono finché non riprendi il job.",
+    "cardPausedUntilHint": "In pausa fino al {{until}} – dopo, le esecuzioni automatiche ripartono da sole. Scegli «Riprendi» per continuare subito.",
     "cardTrigger": "Trigger",
     "cardLastRun": "Ultima esecuzione",
     "cardLastRunAvg": "Ø {{speed}}",
@@ -1489,6 +1490,7 @@
     "nothingDone": "Nessun file è stato elaborato. Verifica che la destinazione sia raggiungibile, scrivibile e abbia spazio libero.",
     "serviceStopped": "Annullato perché SyncVault è stato chiuso.",
     "destinationUnreachable": "La destinazione non è raggiungibile. Verifica che l’unità o la condivisione sia collegata.",
-    "nestedRoots": "Origine e destinazione sono una dentro l’altra. Scegli due cartelle separate per il processo."
+    "nestedRoots": "Origine e destinazione sono una dentro l’altra. Scegli due cartelle separate per il processo.",
+    "pauseLifted": "La pausa è terminata da sola dopo 24 ore; poi il job è stato di nuovo eseguito automaticamente."
   }
 }

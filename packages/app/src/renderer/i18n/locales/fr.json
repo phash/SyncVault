@@ -282,6 +282,7 @@
     "cardEnable": "Activer",
     "cardDisableHint": "Désactivé, le job ne démarre plus de lui-même (planification, modifications de fichiers). Vous pouvez toujours le lancer à la main.",
     "cardPausedHint": "En pause – les exécutions automatiques attendent que vous repreniez la tâche.",
+    "cardPausedUntilHint": "En pause jusqu'au {{until}} – ensuite, les exécutions automatiques reprennent d'elles-mêmes. Choisissez « Reprendre » pour continuer tout de suite.",
     "cardTrigger": "Déclencheur",
     "cardLastRun": "Dernière exécution",
     "cardLastRunAvg": "Moy. {{speed}}",
@@ -1489,6 +1490,7 @@
     "nothingDone": "Aucun fichier n’a pu être traité. Vérifiez que la destination est accessible, inscriptible et dispose d’espace libre.",
     "serviceStopped": "Annulé parce que SyncVault a été fermé.",
     "destinationUnreachable": "La destination est inaccessible. Vérifiez que le lecteur ou le partage est connecté.",
-    "nestedRoots": "La source et la destination sont imbriquées. Choisissez deux dossiers distincts pour la tâche."
+    "nestedRoots": "La source et la destination sont imbriquées. Choisissez deux dossiers distincts pour la tâche.",
+    "pauseLifted": "La pause s'est terminée d'elle-même après 24 heures ; la tâche s'est ensuite exécutée automatiquement."
   }
 }

@@ -24,6 +24,8 @@ interface RunRow {
   throughput_bytes: number | null;
   /** V13 (#53). */
   error_code: string | null;
+  /** V16 (#15): when the run was paused; NULL for a run never paused. */
+  paused_at: number | null;
 }
 
 function rowToRun(row: RunRow): Run {
@@ -47,6 +49,7 @@ function rowToRun(row: RunRow): Run {
     remainingPlan: row.remaining_plan,
     throughputBytes: row.throughput_bytes ?? null,
     errorCode: row.error_code ?? null,
+    pausedAt: row.paused_at ?? null,
   };
 }
 
@@ -311,8 +314,8 @@ export class RunRepository {
 
   markAsPaused(id: string, remainingPlan: string): void {
     this.db
-      .prepare('UPDATE runs SET status = ?, remaining_plan = ? WHERE id = ?')
-      .run(RunStatus.Paused, remainingPlan, id);
+      .prepare('UPDATE runs SET status = ?, remaining_plan = ?, paused_at = ? WHERE id = ?')
+      .run(RunStatus.Paused, remainingPlan, Date.now(), id);
   }
 
   clearRemainingPlan(id: string): void {

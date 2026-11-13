@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 15', () => {
+  it('should set schema version to 16', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(15);
+    expect(row.ver).toBe(16);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -506,7 +506,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
   it('keeps every run, log, undo item and ledger row, with no dangling reference', () => {
     const db = openV10();
     try {
-      expect(versionOf(db)).toBe(15);
+      expect(versionOf(db)).toBe(16);
       expect(countOf(db, 'runs')).toBe(2);
       expect(countOf(db, 'logs')).toBe(1);
       expect(countOf(db, 'undo_items')).toBe(1);
@@ -538,6 +538,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
         remaining_plan: null,
         throughput_bytes: null,
         error_code: null,
+        paused_at: null,
       });
       expect(db.prepare("SELECT remaining_plan FROM runs WHERE id = 'r2'").get()).toEqual({
         remaining_plan: '{"toCopy":[]}',
@@ -663,7 +664,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
 
     const again = createDatabase(dbPath);
     try {
-      expect(versionOf(again)).toBe(15);
+      expect(versionOf(again)).toBe(16);
       expect(again.prepare("SELECT workflow_id FROM runs WHERE id = 'w-run'").get()).toEqual({
         workflow_id: 'w1',
       });
@@ -741,7 +742,7 @@ describe('V12 migration — runs.throughput_bytes', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(15);
+      ).toBe(16);
       expect(db.prepare("SELECT * FROM runs WHERE id = 'r1'").get()).toEqual({
         id: 'r1',
         job_id: 'j1',
@@ -758,6 +759,7 @@ describe('V12 migration — runs.throughput_bytes', () => {
         remaining_plan: null,
         throughput_bytes: null,
         error_code: null,
+        paused_at: null,
       });
     } finally {
       db.close();
@@ -811,7 +813,7 @@ describe('V13 migration — logs.code and runs.error_code', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(15);
+      ).toBe(16);
       expect(db.prepare("SELECT error_code FROM runs WHERE id = 'r1'").get()).toEqual({
         error_code: 'X',
       });
@@ -848,7 +850,7 @@ describe('V14 migration — undo_items.created_at', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(15);
+      ).toBe(16);
       // V15 fills the missing write time from the run start (r1: 1).
       expect(db.prepare("SELECT created_at FROM undo_items WHERE id = 'u1'").get()).toEqual({
         created_at: 1,
@@ -889,7 +891,7 @@ describe('V15 migration — undo_items.created_at backfilled and indexed', () =>
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(15);
+      ).toBe(16);
       const createdAt = (id: string): unknown =>
         (
           db.prepare('SELECT created_at FROM undo_items WHERE id = ?').get(id) as {
@@ -977,5 +979,52 @@ describe('durableWrite (#191)', () => {
     } finally {
       db.close();
     }
+  });
+});
+
+// Review 2026-11-12 #15: a pause lifts itself after 24 h, counted from the
+// moment the run was paused — kept on the run row.
+describe('V16 migration — runs.paused_at', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('adds the column, dates an existing pause to the upgrade, and runs twice without harm', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v16-'));
+    const dbPath = join(dir, 'v15.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(
+      `INSERT INTO runs (id, job_id, status, started_at) VALUES ('p1','j1','paused',1), ('s1','j1','success',2)`,
+    );
+    first.exec('ALTER TABLE runs DROP COLUMN paused_at');
+    first.prepare('DELETE FROM schema_version WHERE version >= 16').run();
+    first.close();
+
+    const before = Date.now();
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(16);
+      const pausedAt = (id: string): number | null =>
+        (
+          db.prepare('SELECT paused_at FROM runs WHERE id = ?').get(id) as {
+            paused_at: number | null;
+          }
+        ).paused_at;
+      // The pause start of an older row is unknown: it counts from the upgrade.
+      expect(pausedAt('p1')).toBeGreaterThanOrEqual(before - 1000);
+      expect(pausedAt('s1')).toBeNull();
+    } finally {
+      db.close();
+    }
+
+    const again = createDatabase(dbPath);
+    again.prepare('DELETE FROM schema_version WHERE version >= 16').run();
+    again.close();
+    createDatabase(dbPath).close();
   });
 });

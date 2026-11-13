@@ -142,6 +142,7 @@ export {
   findWorkflowCycle,
 } from './workflow-schemas.js';
 export { CONFLICT_RESOLUTIONS } from './types.js';
+export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';
 export type { ConflictResolution } from './types.js';
 
 // Local path collection (allowed-roots UI)

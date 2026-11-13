@@ -11,7 +11,14 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { FileScanner, LogLevel, RunStatus, TriggerType } from '@syncvault/core';
+import {
+  FileScanner,
+  LogLevel,
+  PAUSE_AUTO_LIFT_MS,
+  RunStatus,
+  TriggerType,
+  pauseEndsAt,
+} from '@syncvault/core';
 import type { RootProber, WorkflowStep } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
@@ -731,6 +738,42 @@ describe('SyncEngineService — run control', () => {
 
       expect(repos.runs.findById(pausedId)?.status).toBe(RunStatus.Paused);
       expect(repos.runs.findByJobId(job.id)).toHaveLength(1);
+    });
+
+    // Review 2026-11-12 #15: a pause the user forgot stopped every scheduled
+    // backup for good. It now lifts itself 24 h after it began.
+    it('a pause older than 24 h lifts itself: the next automatic start runs the job', async () => {
+      writeFileSync(join(src, 'a.txt'), 'a');
+      const job = localJob();
+      const pausedId = pausedRunOf(job.id);
+      app.db
+        .prepare('UPDATE runs SET paused_at = ? WHERE id = ?')
+        .run(Date.now() - PAUSE_AUTO_LIFT_MS - 1000, pausedId);
+      const done = settle(job.id);
+
+      fireTrigger(job.id, TriggerType.Schedule);
+
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+      const ended = repos.runs.findById(pausedId);
+      expect(ended?.status).toBe(RunStatus.Cancelled);
+      expect(ended?.errorCode).toBe('RUN_PAUSE_LIFTED');
+      expect(ended?.remainingPlan).toBeNull();
+    });
+
+    it('a younger pause still holds, and its note says until when', () => {
+      const job = localJob();
+      const pausedId = pausedRunOf(job.id);
+      const until = pauseEndsAt(repos.runs.findById(pausedId)!);
+      expect(until).not.toBeNull();
+
+      fireTrigger(job.id, TriggerType.Schedule);
+
+      expect(repos.runs.findById(pausedId)?.status).toBe(RunStatus.Paused);
+      const note = repos.logs
+        .findByRunId(pausedId, { limit: 50, offset: 0 })
+        .find((l) => l.message.includes('held back'));
+      expect(note?.message).toContain(new Date(until ?? 0).toISOString());
     });
 
     it('a manual start still supersedes the paused run (SVC-11)', async () => {

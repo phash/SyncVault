@@ -282,6 +282,7 @@
     "cardEnable": "Activar",
     "cardDisableHint": "Desactivado, el trabajo ya no se inicia solo (programación, cambios de archivos). Puedes seguir iniciándolo a mano.",
     "cardPausedHint": "En pausa: las ejecuciones automáticas esperan hasta que reanudes el trabajo.",
+    "cardPausedUntilHint": "En pausa hasta el {{until}}: después, las ejecuciones automáticas vuelven a empezar solas. Elige «Reanudar» para seguir ahora mismo.",
     "cardTrigger": "Disparador",
     "cardLastRun": "Última ejecución",
     "cardLastRunAvg": "Media {{speed}}",
@@ -1489,6 +1490,7 @@
     "nothingDone": "No se pudo procesar ni un solo archivo. Comprueba que el destino sea accesible, se pueda escribir y tenga espacio libre.",
     "serviceStopped": "Cancelado porque SyncVault se cerró.",
     "destinationUnreachable": "No se puede acceder al destino. Comprueba que la unidad o el recurso compartido esté conectado.",
-    "nestedRoots": "El origen y el destino están uno dentro del otro. Elige dos carpetas separadas para la tarea."
+    "nestedRoots": "El origen y el destino están uno dentro del otro. Elige dos carpetas separadas para la tarea.",
+    "pauseLifted": "La pausa terminó sola tras 24 horas; después, el trabajo volvió a ejecutarse automáticamente."
   }
 }

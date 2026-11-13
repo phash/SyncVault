@@ -32,6 +32,7 @@ import {
   SYNC_ROOTS_OVERLAP_CODE,
   probeRoots as defaultProbeRoots,
   probeUnlessAborted,
+  pauseEndsAt,
   volumeRootOf,
   RootUnreachableError,
   ROOT_UNREACHABLE_CODE,
@@ -284,6 +285,8 @@ export const RUN_REASON_CODES = {
   nothingDone: 'RUN_NOTHING_DONE',
   serviceStopped: 'RUN_SERVICE_STOPPED',
   destinationUnreachable: 'RUN_DESTINATION_UNREACHABLE',
+  // Review 2026-11-12 #15: a pause ended by itself after 24 h.
+  pauseLifted: 'RUN_PAUSE_LIFTED',
 } as const;
 
 /**
@@ -685,11 +688,23 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // paused one as "superseded": on a folder in use, Pause lasted one
     // debounce window. Nothing is lost by waiting: Resume re-plans against
     // the folders as they are then (SVC-11).
+    //
+    // Review 2026-11-12 #15: but not for good. A pause lifts itself 24 h
+    // after it began; the first automatic start after that ends the paused
+    // run and runs the job again.
     if (origin !== 'manual') {
       const paused = this.repos.runs.findLatestByJobIdAndStatus(jobId, RunStatus.Paused);
-      if (paused) {
-        this.holdBackWhilePaused(job, paused.id);
+      const until = paused ? pauseEndsAt(paused) : null;
+      if (paused && until !== null && until > Date.now()) {
+        this.holdBackWhilePaused(job, paused.id, until);
         return '';
+      }
+      if (paused) {
+        this.supersedePausedRun(
+          jobId,
+          'Pause ended after 24 hours — automatic runs start again',
+          RUN_REASON_CODES.pauseLifted,
+        );
       }
     }
 
@@ -723,19 +738,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * FIRST one leaves a note in the paused run's own log and asks the pages
    * to refresh; every one goes to the file log.
    */
-  private holdBackWhilePaused(job: Job, pausedRunId: string): void {
-    getFileLogger().info(`Automatic start of job "${job.name}" held back: the job is paused`, {
-      jobId: job.id,
-      runId: pausedRunId,
-    });
+  private holdBackWhilePaused(job: Job, pausedRunId: string, until: number): void {
+    const untilIso = new Date(until).toISOString();
+    getFileLogger().info(
+      `Automatic start of job "${job.name}" held back: the job is paused until ${untilIso}`,
+      { jobId: job.id, runId: pausedRunId },
+    );
     if (this.heldBackRuns.has(pausedRunId)) return;
     this.heldBackRuns.add(pausedRunId);
     try {
       this.repos.logs.create({
         runId: pausedRunId,
         level: LogLevel.Info,
-        message:
-          'Automatic start held back while the job is paused — resume or stop the job to let automatic runs start again',
+        message: `Automatic start held back while the job is paused (until ${untilIso}) — resume or stop the job to let automatic runs start again sooner`,
         filePath: null,
         timestamp: Date.now(),
       });
