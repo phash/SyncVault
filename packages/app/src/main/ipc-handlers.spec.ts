@@ -395,6 +395,8 @@ describe('registerIpcHandlers', () => {
     [1, 'refused'],
     [2, 'refused'],
     [-1, 'failed'],
+    // Review 2026-11-12 #1: the service still runs as LocalSystem.
+    [7, 'harden-first'],
   ] as const)('service:pair maps exit code %s to "%s"', async (code, error) => {
     const { PairingFailedError } = await import('./service-pairing.js');
     pairing.pairWithService.mockRejectedValueOnce(new PairingFailedError(code));

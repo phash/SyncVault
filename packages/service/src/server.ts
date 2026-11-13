@@ -400,7 +400,9 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // Register auth plugin (optional, enabled by default)
   if (options?.enableAuth !== false) {
-    await app.register(authPlugin);
+    await app.register(authPlugin, {
+      ...(options?.serviceAccount === undefined ? {} : { serviceAccount: options.serviceAccount }),
+    });
   }
 
   // Register routes in parallel — order within this batch is not significant

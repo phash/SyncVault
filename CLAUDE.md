@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1338 keys per locale).
+i18n: German (default), English, Italian, French, Spanish (1341 keys per locale).
 
 ## Monorepo Structure
 
@@ -637,6 +637,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `authenticateToken`; revoking a client closes its open sockets. Pairing
   delegates control of the WHOLE service — the UI and CLI say so. With the
   service registered, the app never starts its own embedded server.
+  **No pairing while the service runs as LocalSystem** (review 2026-11-12
+  #1): a paired client would hold SYSTEM rights (an allowlisted
+  `C:\Users\<Admin>` suffices). `POST /api/auth/clients` answers 409
+  `harden-first`, `service pair` exits 7 (also on an unreadable account: 1),
+  and the app offers "Jetzt härten" right in the pairing notice. Revoking
+  stays allowed. The photo copy writes an exclusive temp file and checks
+  where it landed before placing it (`routes/verified-copy.ts`).
   The hand-over file is trusted only when owned by SYSTEM/Administrators —
   owner and content read through ONE handle (`ownedFileReadScript`), never a
   check followed by a read by path. `verifiedServiceToken` runs one

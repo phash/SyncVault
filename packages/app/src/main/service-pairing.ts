@@ -125,10 +125,42 @@ export class PairingFailedError extends Error {
   }
 }
 
+/**
+ * Exit code of `syncvault service pair` when the service still runs as
+ * LocalSystem (review 2026-11-12 #1) — also what the app reports without
+ * asking for consent when /health already says so.
+ */
+export const PAIR_HARDEN_FIRST_EXIT = 7;
+
+/** `serviceAccount` from /health; null when it cannot be read. */
+async function readServiceAccount(baseUrl: string, deps: PairingDeps): Promise<string | null> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), HEALTH_PROBE_TIMEOUT_MS);
+  try {
+    const res = await deps.fetch(`${baseUrl}/health`, { redirect: 'error', signal: abort.signal });
+    if (!res.ok) return null;
+    const body: unknown = await res.json();
+    const account =
+      body !== null && typeof body === 'object'
+        ? (body as Record<string, unknown>)['serviceAccount']
+        : null;
+    return typeof account === 'string' ? account : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Ask for an administrator's consent, pair, and connect. */
 export async function pairWithService(baseUrl: string, deps: PairingDeps): Promise<ServiceLink> {
   const sid = await deps.currentUserSid();
   if (sid === null) throw new PairingFailedError(-1);
+  // A convenience only — the CLI and the service refuse on their own. A
+  // listener we have not verified can at most save the user a UAC prompt.
+  if ((await readServiceAccount(baseUrl, deps)) === 'localsystem') {
+    throw new PairingFailedError(PAIR_HARDEN_FIRST_EXIT);
+  }
   const exitCode = await deps.runElevatedPair(sid);
   if (exitCode !== 0) throw new PairingFailedError(exitCode);
   return connectToRunningService(baseUrl, deps);

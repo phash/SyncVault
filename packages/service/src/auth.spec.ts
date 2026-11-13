@@ -4,7 +4,7 @@
 
 import crypto from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { createAuthTestServer, makeJobPayload } from './test-helpers.js';
 import { challengeMac } from './auth.js';
 
@@ -401,5 +401,75 @@ describe('Auth Plugin — client tokens and the identity challenge', () => {
       payload: { name: 'x', userSid: 'S-1-5-18' },
     });
     expect(res.statusCode).toBe(400);
+  });
+});
+
+// Review 2026-11-12 #1 (owner decision R3 #1): a paired client controls the
+// whole service. As LocalSystem that is SYSTEM rights on the machine (an
+// allowlisted C:\Users\<Admin> is enough), so pairing waits for the
+// hardening to the virtual account.
+describe('Auth Plugin — pairing needs a hardened service (#1)', () => {
+  async function serverAs(
+    serviceAccount: 'localsystem' | 'virtual' | 'other' | undefined,
+  ): Promise<FastifyInstance> {
+    const { createServer } = await import('./server.js');
+    const app = await createServer({
+      dbPath: ':memory:',
+      logger: false,
+      enableAuth: true,
+      ...(serviceAccount === undefined ? {} : { serviceAccount }),
+    });
+    await app.ready();
+    return app;
+  }
+
+  function mint(app: FastifyInstance): Promise<LightMyRequestResponse> {
+    return app.inject({
+      method: 'POST',
+      url: '/api/auth/clients',
+      headers: { authorization: `Bearer ${app.repos.settings.get('auth_token') ?? ''}` },
+      payload: { name: 'u', userSid: 'S-1-5-21-1-2-3-1001' },
+    });
+  }
+
+  it('refuses to mint a client token while the service runs as LocalSystem', async () => {
+    const app = await serverAs('localsystem');
+    try {
+      const res = await mint(app);
+      expect(res.statusCode).toBe(409);
+      expect(res.json<{ code: string }>().code).toBe('harden-first');
+      expect(app.repos.settings.get('auth_clients') ?? '[]').toBe('[]');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('mints under the virtual account and in embedded mode', async () => {
+    for (const account of ['virtual', undefined] as const) {
+      const app = await serverAs(account);
+      try {
+        expect((await mint(app)).statusCode, String(account)).toBe(201);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
+  it('still revokes a client while the service runs as LocalSystem', async () => {
+    const app = await serverAs('localsystem');
+    try {
+      app.repos.settings.set(
+        'auth_clients',
+        JSON.stringify([{ id: 'c1', name: 'u', hash: 'ab', createdAt: '2026-01-01T00:00:00Z' }]),
+      );
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/auth/clients/c1',
+        headers: { authorization: `Bearer ${app.repos.settings.get('auth_token') ?? ''}` },
+      });
+      expect(res.statusCode).toBe(204);
+    } finally {
+      await app.close();
+    }
   });
 });

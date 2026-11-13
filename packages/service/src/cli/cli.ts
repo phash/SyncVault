@@ -93,6 +93,8 @@ const EXIT_UNREACHABLE = 2;
 interface ApiResponse<T = unknown> {
   data?: T;
   error?: string;
+  /** The service's machine-readable error code, when it sent one. */
+  code?: string;
   pagination?: { limit: number; offset: number };
 }
 
@@ -226,7 +228,10 @@ async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promi
       return { error: CLI_NEEDS_ELEVATION };
     }
     if (!res.ok) {
-      return { error: json.error ?? `HTTP ${res.status}` };
+      return {
+        error: json.error ?? `HTTP ${res.status}`,
+        ...(typeof json.code === 'string' ? { code: json.code } : {}),
+      };
     }
 
     return json;
@@ -2843,6 +2848,11 @@ const EXIT_NOT_READY = 3;
  * be read). The app's folder list cannot show those, so it says so instead.
  */
 const EXIT_SUBFOLDERS_NOT_READY = 4;
+/**
+ * `service pair` refused: the service still runs as LocalSystem (review
+ * 2026-11-12 #1). The app maps it to "harden first".
+ */
+export const EXIT_PAIR_HARDEN_FIRST = 7;
 
 /**
  * `syncvault service pair --user-sid <SID>` — run elevated, with an
@@ -2860,6 +2870,22 @@ async function pairClient(opts: PairOptions): Promise<void> {
     console.error(chalk.red('Pairing is only needed for the Windows Service.'));
     process.exit(EXIT_ERROR);
   }
+  // Review 2026-11-12 #1 (owner decision R3 #1): a paired user controls the
+  // WHOLE service — as LocalSystem that is SYSTEM on this machine. Pairing
+  // waits for the hardening; an account that cannot be read is no permission.
+  const account = readServiceAccount(WINDOWS_SERVICE_KEY);
+  if (account.kind === 'unknown') refuseUnknownAccount();
+  if (account.kind === 'localsystem') {
+    console.error(
+      chalk.red(
+        'The SyncVault service still runs as LocalSystem. A paired user would control it with ' +
+          'SYSTEM rights, so pairing is refused. Harden the service first: in the app ' +
+          '("Dienst härten") or with "syncvault service reconfigure" in an administrator ' +
+          'console. Then pair again.',
+      ),
+    );
+    process.exit(EXIT_PAIR_HARDEN_FIRST);
+  }
   // L-2: `userSid` lets the service revoke this user's earlier client — its
   // hand-over file is replaced below, so its token is held by nobody.
   const res = await apiFetch<{ id: string; token: string }>('/api/auth/clients', {
@@ -2868,7 +2894,8 @@ async function pairClient(opts: PairOptions): Promise<void> {
   });
   if (res.error !== undefined || res.data === undefined) {
     console.error(chalk.red(`Error: ${res.error ?? 'no client token returned'}`));
-    process.exit(EXIT_ERROR);
+    // The service's own 409 (it runs as LocalSystem after all) is the same refusal.
+    process.exit(res.code === 'harden-first' ? EXIT_PAIR_HARDEN_FIRST : EXIT_ERROR);
   }
   const dir = pairingDir();
   try {

@@ -34,7 +34,12 @@ export function ServicePairingNotice({
   const previousLink = useRef<ServiceLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<
-    'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive' | null
+    'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive' | 'harden-first' | null
+  >(null);
+  // Review 2026-11-12 #1: what the "Jetzt härten" offered after a refused
+  // pairing came back with.
+  const [hardenResult, setHardenResult] = useState<
+    'done' | 'not-ready' | 'subfolders-not-ready' | 'cancelled' | 'failed' | null
   >(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
   // Opt-in per folder, nothing preselected: the list comes from jobs any
@@ -243,7 +248,11 @@ export function ServicePairingNotice({
         return;
       }
       setProblem(
-        result?.error === 'cancelled' || result?.error === 'refused' ? result.error : 'failed',
+        result?.error === 'cancelled' ||
+          result?.error === 'refused' ||
+          result?.error === 'harden-first'
+          ? result.error
+          : 'failed',
       );
     } catch {
       setProblem('failed');
@@ -251,6 +260,32 @@ export function ServicePairingNotice({
       setBusy(false);
     }
   };
+
+  // `service reconfigure` needs no pairing — only an administrator's consent.
+  const harden = async (): Promise<void> => {
+    setBusy(true);
+    setHardenResult(null);
+    try {
+      const result = await window.syncvault?.service?.harden?.();
+      setHardenResult(result?.result ?? 'failed');
+      if (result?.result === 'done') setProblem(null);
+    } catch {
+      setHardenResult('failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const hardenProblemKey =
+    hardenResult === 'not-ready'
+      ? 'servicePairing.hardenNotReady'
+      : hardenResult === 'subfolders-not-ready'
+        ? 'serviceHardening.problem.subfolders-not-ready'
+        : hardenResult === 'cancelled'
+          ? 'serviceHardening.problem.cancelled'
+          : hardenResult === 'failed'
+            ? 'serviceHardening.problem.failed'
+            : null;
 
   return (
     <section
@@ -270,10 +305,24 @@ export function ServicePairingNotice({
               ? 'servicePairing.cancelled'
               : problem === 'refused'
                 ? 'servicePairing.pairRefused'
-                : 'servicePairing.failed',
+                : problem === 'harden-first'
+                  ? 'servicePairing.hardenFirst'
+                  : 'servicePairing.failed',
           )}
+          {problem === 'harden-first' && hardenProblemKey !== null && <> {t(hardenProblemKey)}</>}
         </p>
       )}
+      {hardenResult === 'done' && (
+        <p role="status">
+          <span aria-hidden="true">✓ </span>
+          {t('servicePairing.hardened')}
+        </p>
+      )}
+      {problem === 'harden-first' && (
+        <Button variant="secondary" loading={busy} disabled={busy} onClick={() => void harden()}>
+          {t('serviceHardening.harden')}
+        </Button>
+      )}{' '}
       <Button variant="primary" loading={busy} disabled={busy} onClick={() => void pair()}>
         {t('servicePairing.action')}
       </Button>

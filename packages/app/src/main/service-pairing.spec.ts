@@ -8,6 +8,7 @@ import {
   connectToRunningService,
   HEALTH_PROBE_TIMEOUT_MS,
   pairWithService,
+  PAIR_HARDEN_FIRST_EXIT,
   PairingFailedError,
   parseWhoamiSid,
   readAdminOwnedHandover,
@@ -196,6 +197,24 @@ describe('pairWithService', () => {
       token: 't9',
     });
     expect(run).toHaveBeenCalledWith(SID);
+  });
+
+  // Review 2026-11-12 #1: pairing a LocalSystem service is refused — no UAC
+  // prompt for something the service refuses anyway.
+  it('asks for no consent while the service runs as LocalSystem', async () => {
+    const run = vi.fn(async () => 0);
+    const deps = makeDeps({
+      runElevatedPair: run,
+      fetch: (async () =>
+        new Response(
+          JSON.stringify({ status: 'ok', mode: 'service', serviceAccount: 'localsystem' }),
+          { status: 200 },
+        )) as unknown as typeof fetch,
+    });
+    const err = await pairWithService(BASE, deps).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PairingFailedError);
+    expect((err as PairingFailedError).exitCode).toBe(PAIR_HARDEN_FIRST_EXIT);
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('reports a declined UAC prompt instead of pretending', async () => {

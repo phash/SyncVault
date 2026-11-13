@@ -2,11 +2,12 @@
 // SyncVault — Photo-Sync Routes
 // ---------------------------------------------------------------------------
 
-import { constants as fsConstants, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { PhotoOrganizer, resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
+import { copyIntoAllowedFolder } from './verified-copy.js';
 import {
   MAX_BATCH_MOVES,
   PHOTO_EXECUTE_BODY_LIMIT,
@@ -178,22 +179,18 @@ export default function photoRoutes(app: FastifyInstance): void {
           // Existing destination + overwrite=false is not a hard error: it is
           // a skip with a reason, so the UI can say "already there".
           //
-          // `fs.copyFile` in Node currently follows symlinks on both source
-          // and destination. The realpath check above + the parent-dir
-          // realpath resolution in resolveSafePath close the window; a
-          // true O_NOFOLLOW would require the lower-level fs.open dance
-          // (platform-specific on Windows).
-          if (overwrite) {
-            await fs.copyFile(safeFrom, safeTo);
-          } else {
-            try {
-              await fs.copyFile(safeFrom, safeTo, fsConstants.COPYFILE_EXCL);
-            } catch (err) {
-              if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-              results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
-              skipped++;
-              continue;
-            }
+          // Review 2026-11-12 #1: the write itself still goes by path, and a
+          // parent swapped for a link after the check above would carry it
+          // elsewhere. copyIntoAllowedFolder writes an exclusive temp file,
+          // checks where it really landed, and only then puts it in place.
+          const outcome = await copyIntoAllowedFolder(safeFrom, safeTo, {
+            allowedRoots,
+            overwrite,
+          });
+          if (outcome === 'exists') {
+            results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
+            skipped++;
+            continue;
           }
           results.push({ from, to, ok: true });
           copied++;

@@ -3187,6 +3187,11 @@ describe('service pair', () => {
       }
       return Promise.resolve(new Response(null, { status: 204 }));
     });
+    mockExecFileSync.mockImplementation((_file: string, args: unknown) =>
+      Array.isArray(args) && args.some((a) => String(a).includes('.StartName'))
+        ? 'NT SERVICE\\syncvault.exe'
+        : '',
+    );
     // The hand-over itself fails on this host (no ProgramData) — after the request.
     await runCommand(['service', 'pair', '--user-sid', sid]).catch(() => undefined);
     const post = (mockFetch.mock.calls as Array<[string, RequestInit | undefined]>).find(
@@ -3195,6 +3200,80 @@ describe('service pair', () => {
     const body = post?.[1]?.body;
     expect(typeof body).toBe('string');
     expect(JSON.parse(typeof body === 'string' ? body : '{}')).toMatchObject({ userSid: sid });
+  });
+});
+
+// Review 2026-11-12 #1 (owner decision R3 #1): pairing hands the user the
+// whole service — as LocalSystem that is SYSTEM on the machine. The CLI
+// refuses before it mints anything, and an unreadable account is no
+// permission.
+describe('service pair refuses an unhardened service (#1)', () => {
+  const originalPlatform = process.platform;
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    process.env['SYNCVAULT_TOKEN'] = 'pair-token';
+    mockExecFileSync.mockReset();
+    mockFetch.mockReset();
+    mockExit.mockClear();
+  });
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+    delete process.env['SYNCVAULT_TOKEN'];
+    console.error = originalError;
+    console.log = originalLog;
+    mockExecFileSync.mockReset();
+  });
+
+  async function pairAs(startName: string | Error): Promise<string> {
+    const errors: string[] = [];
+    console.error = (...a: unknown[]) => errors.push(a.map(String).join(' '));
+    console.log = () => undefined;
+    mockExecFileSync.mockImplementation((_file: string, args: unknown) => {
+      if (Array.isArray(args) && args.some((a) => String(a).includes('.StartName'))) {
+        if (startName instanceof Error) throw startName;
+        return startName;
+      }
+      return '';
+    });
+    mockFetch.mockResolvedValue(jsonResponse(201, { data: { id: 'c1', token: 't' } }));
+    await runCommand(['service', 'pair', '--user-sid', 'S-1-5-21-1-2-3-1001']).catch(
+      () => undefined,
+    );
+    return errors.join('\n');
+  }
+
+  it('exits 7 as LocalSystem, names the hardening, and mints no token', async () => {
+    const out = await pairAs('LocalSystem');
+    expect(mockExit).toHaveBeenCalledWith(7);
+    expect(out).toMatch(/service reconfigure/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("maps the service's own 409 harden-first to exit 7", async () => {
+    mockFetch.mockImplementation((input: string) => {
+      const url = new URL(input);
+      if (url.pathname === '/auth/challenge') {
+        const nonce = url.searchParams.get('nonce') ?? '';
+        return Promise.resolve(jsonResponse(200, { mac: challengeMac('pair-token', nonce) }));
+      }
+      return Promise.resolve(jsonResponse(409, { error: 'harden', code: 'harden-first' }));
+    });
+    console.error = () => undefined;
+    mockExecFileSync.mockImplementation((_file: string, args: unknown) =>
+      Array.isArray(args) && args.some((a) => String(a).includes('.StartName'))
+        ? 'NT SERVICE\\syncvault.exe'
+        : '',
+    );
+    await runCommand(['service', 'pair', '--user-sid', 'S-1-5-21-1-2-3-1001']).catch(
+      () => undefined,
+    );
+    expect(mockExit).toHaveBeenCalledWith(7);
+  });
+
+  it('refuses when the account cannot be read', async () => {
+    await pairAs(new Error('WMI timeout'));
+    expect(mockExit).toHaveBeenCalledWith(1);
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 

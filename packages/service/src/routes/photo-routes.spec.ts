@@ -24,7 +24,9 @@ const mockResolveAllowedRootsForSync = vi.fn((_stored: string | null | undefined
   'C:\\',
 ]);
 
-vi.mock('@syncvault/core', () => ({
+vi.mock('@syncvault/core', async (importOriginal) => ({
+  // Review 2026-11-12 #1: the copy opens its source through the real helper.
+  openPlainFile: (await importOriginal<typeof import('@syncvault/core')>()).openPlainFile,
   PhotoOrganizer: vi.fn(function (this: { organize: typeof mockOrganize }) {
     this.organize = mockOrganize;
   }),
@@ -492,7 +494,9 @@ describe('photo-routes', () => {
 
     // SVC-20 (review 2026-10-03): the exists-check and the copy were two
     // steps, so a file created between them was overwritten even with
-    // overwrite=false. The refusal has to be the copy itself (COPYFILE_EXCL).
+    // overwrite=false. The refusal has to be the placement itself — since
+    // review 2026-11-12 #1 an exclusive link of the verified temp file (or a
+    // COPYFILE_EXCL copy where the volume has no hard links).
     it('makes the no-overwrite refusal atomic (COPYFILE_EXCL)', async () => {
       const fsMod = await import('node:fs');
       const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
@@ -504,6 +508,7 @@ describe('photo-routes', () => {
       await writeFile(src, 'NEW');
       mockResolveSafePath.mockImplementation((p: string) => p);
       const copySpy = vi.spyOn(fsMod.promises, 'copyFile');
+      const linkSpy = vi.spyOn(fsMod.promises, 'link');
 
       const app = await buildApp();
       const res = await app.inject({
@@ -513,8 +518,12 @@ describe('photo-routes', () => {
       });
 
       expect(res.statusCode).toBe(200);
-      expect(copySpy).toHaveBeenCalledWith(src, dest, fsMod.constants.COPYFILE_EXCL);
+      expect(linkSpy).toHaveBeenCalledWith(expect.any(String), dest);
+      for (const call of copySpy.mock.calls) {
+        expect(call[2]).toBe(fsMod.constants.COPYFILE_EXCL);
+      }
       copySpy.mockRestore();
+      linkSpy.mockRestore();
       await rm(root, { recursive: true, force: true });
     });
 

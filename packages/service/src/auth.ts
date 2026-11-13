@@ -108,7 +108,12 @@ function isPairedClient(value: unknown): value is PairedClient {
  * - If no token exists yet, auto-generates one on first start.
  * - Skips auth on /docs*, /ws, and root routes.
  */
-function authPlugin(app: FastifyInstance): void {
+export interface AuthPluginOptions {
+  /** The Windows account the service runs as (service mode only). */
+  serviceAccount?: 'localsystem' | 'virtual' | 'other';
+}
+
+function authPlugin(app: FastifyInstance, options: AuthPluginOptions): void {
   const repos = app.repos;
 
   // Auto-generate token if not present
@@ -166,6 +171,16 @@ function authPlugin(app: FastifyInstance): void {
     '/api/auth/clients',
     { preHandler: requireMaster },
     async (request, reply) => {
+      // Review 2026-11-12 #1: a client controls the WHOLE service. As
+      // LocalSystem that is SYSTEM on the machine (an allowlisted
+      // C:\Users\<Admin> suffices), so pairing waits for "Dienst härten".
+      // Revoking stays allowed.
+      if (options.serviceAccount === 'localsystem') {
+        return reply.status(409).send({
+          error: 'Harden the service first (syncvault service reconfigure)',
+          code: 'harden-first',
+        });
+      }
       const name = typeof request.body?.name === 'string' ? request.body.name.trim() : '';
       if (name === '' || name.length > 64) {
         return reply.status(400).send({ error: 'name must be 1-64 characters' });

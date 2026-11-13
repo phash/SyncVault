@@ -83,6 +83,43 @@ describe('ServicePairingNotice', () => {
     expect(alert).toHaveTextContent(/syncvault service pair/);
   });
 
+  // Review 2026-11-12 #1: a LocalSystem service is not paired — the notice
+  // says why and offers the hardening right there (no pairing needed for it).
+  it('offers "Dienst härten" when pairing is refused because of LocalSystem', async () => {
+    const harden = vi.fn().mockResolvedValue({ result: 'done' });
+    vi.stubGlobal('syncvault', {
+      service: {
+        getLink: vi.fn().mockResolvedValue('needs-pairing'),
+        pair: vi.fn().mockResolvedValue({ state: 'needs-pairing', error: 'harden-first' }),
+        harden,
+      },
+    });
+    render(<ServicePairingNotice onPaired={reload} />);
+    await userEvent.click(await screen.findByRole('button', { name: /Mit Dienst verbinden/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/LocalSystem/);
+    await userEvent.click(screen.getByRole('button', { name: /Jetzt härten/ }));
+    expect(harden).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('status')).toHaveTextContent(/gehärtet/);
+    expect(screen.queryByRole('button', { name: /Jetzt härten/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Mit Dienst verbinden/ })).toBeEnabled();
+  });
+
+  it('names the reconfigure console when the hardening is not ready yet', async () => {
+    vi.stubGlobal('syncvault', {
+      service: {
+        getLink: vi.fn().mockResolvedValue('needs-pairing'),
+        pair: vi.fn().mockResolvedValue({ state: 'needs-pairing', error: 'harden-first' }),
+        harden: vi.fn().mockResolvedValue({ result: 'not-ready' }),
+      },
+    });
+    render(<ServicePairingNotice onPaired={reload} />);
+    await userEvent.click(await screen.findByRole('button', { name: /Mit Dienst verbinden/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Jetzt härten/ }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(/syncvault service reconfigure/),
+    );
+  });
+
   it('says the installed service is down instead of silently using another database', async () => {
     stubBridge('unreachable');
     render(<ServicePairingNotice onPaired={reload} />);
