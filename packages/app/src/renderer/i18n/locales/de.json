@@ -1273,7 +1273,7 @@
     "unknown": "nicht prüfbar",
     "unknownHint": "Der Speicherort hat nicht rechtzeitig geantwortet. Die Sicherung ist wahrscheinlich vorhanden — geprüft wurde sie nicht.",
     "sizeMismatch": "Größe weicht ab – Archiv beschädigt?",
-    "sizeMismatchHint": "Die Datei ist kleiner oder größer als beim Erstellen der Sicherung. Sie wurde vermutlich beschädigt oder ersetzt. Starte die Sicherung neu, damit wieder eine intakte vorhanden ist.",
+    "sizeMismatchHint": "Die Datei ist kleiner oder größer als beim Erstellen der Sicherung. Sie wurde vermutlich beschädigt oder ersetzt. Starten Sie die Sicherung neu, damit wieder eine intakte vorhanden ist.",
     "willPruneEntry": "Eintrag wird beim nächsten Lauf entfernt",
     "willPruneFile": "Datei wird beim nächsten Lauf gelöscht",
     "loadFailed": "Die Liste der Sicherungen konnte nicht geladen werden. Das heißt NICHT, dass keine Sicherungen vorhanden sind — bitte prüfen, ob der SyncVault-Dienst läuft, und es erneut versuchen."

@@ -33,6 +33,26 @@ describe('confirmWhileJobsRunning', () => {
     expect(opts.message).toContain('2');
   });
 
+  // Review 2026-11-12 #169: "1 Synchronisierung(en)" and a promise that the
+  // next run copies the rest — false for a Sicherung and a job without a
+  // schedule.
+  it('says one job or several jobs, and promises no next run', async () => {
+    const show = vi.fn().mockResolvedValue({ response: 1 });
+    await confirmWhileJobsRunning('quit', 1, show);
+    await confirmWhileJobsRunning('quit', 3, show);
+    await confirmWhileJobsRunning('install', 1, show);
+    const [one, many, install] = show.mock.calls.map(
+      (c) => c[0] as { message: string; detail: string },
+    );
+    expect(one!.message).toBe('Ein Job läuft gerade.');
+    expect(many!.message).toBe('3 Jobs laufen gerade.');
+    expect(install!.message).toBe('Ein Job läuft gerade.');
+    for (const opts of [one!, many!, install!]) expect(opts.message).not.toMatch(/\(en\)/);
+    expect(one!.detail).not.toMatch(/beim nächsten Lauf übertragen/);
+    expect(one!.detail).toMatch(/Sicherung/);
+    expect(one!.detail).toMatch(/ohne Zeitplan/);
+  });
+
   it('returns false when the user cancels', async () => {
     const show = vi.fn().mockResolvedValue({ response: 1 });
     await expect(confirmWhileJobsRunning('install', 1, show)).resolves.toBe(false);

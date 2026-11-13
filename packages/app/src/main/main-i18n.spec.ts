@@ -26,7 +26,7 @@ describe('mt', () => {
   it('translates in the provider language and interpolates', () => {
     setMainLocaleProvider(() => 'en');
     expect(mt('tray.quit')).toBe('Quit');
-    expect(mt('confirm.quitMessage', { count: 2 })).toContain('2');
+    expect(mt('confirm.quitMessageMany', { count: 2 })).toContain('2');
   });
 
   it('uses German when the provider throws', () => {

@@ -36,9 +36,17 @@ export async function confirmWhileJobsRunning(
   const { response } = await show({
     type: 'warning',
     title: mt(isQuit ? 'confirm.quitTitle' : 'confirm.installTitle'),
-    message: mt(isQuit ? 'confirm.quitMessage' : 'confirm.installMessage', {
-      count: runningCount,
-    }),
+    // Review 2026-11-12 #169: one job or several — no "Synchronisierung(en)".
+    message: mt(
+      runningCount === 1
+        ? isQuit
+          ? 'confirm.quitMessageOne'
+          : 'confirm.installMessageOne'
+        : isQuit
+          ? 'confirm.quitMessageMany'
+          : 'confirm.installMessageMany',
+      { count: runningCount },
+    ),
     detail: mt(isQuit ? 'confirm.quitDetail' : 'confirm.installDetail'),
     buttons: [mt(isQuit ? 'confirm.quitAction' : 'confirm.installAction'), mt('common.cancel')],
     defaultId: 1,

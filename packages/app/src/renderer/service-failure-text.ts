@@ -32,7 +32,7 @@ export const SERVICE_FAILURE_TEXT: Readonly<Record<Lang, ServiceFailureText>> = 
     restart: 'SyncVault neu starten',
     close: 'Fenster schließen',
     slowStart:
-      'Der Start dauert länger als erwartet. SyncVault versucht es weiter – bitte noch einen Moment Geduld. Bleibt das so, starte SyncVault neu.',
+      'Der Start dauert länger als erwartet. SyncVault versucht es weiter – bitte noch einen Moment Geduld. Bleibt das so, starten Sie SyncVault neu.',
     slowStartStep: '(Schritt: {step})',
   },
   en: {

@@ -22,51 +22,53 @@ const DE = {
   'tray.statusError': 'Letzter Lauf mit Problemen – Verlauf in SyncVault ansehen',
   'tray.quit': 'Beenden',
   'tray.tooltip': 'SyncVault – {status}',
-  'serviceError.title': 'SyncVault – Service-Fehler',
+  'serviceError.title': 'SyncVault – Hintergrunddienst-Fehler',
   'serviceError.body':
-    'Der eingebettete Service konnte nicht gestartet werden.\n\n{error}\n\nDetails: {logPath}',
+    'Der Hintergrunddienst von SyncVault konnte nicht gestartet werden.\n\n{error}\n\nDetails: {logPath}',
   'common.unknownError': 'Unbekannter Fehler',
   'common.cancel': 'Abbrechen',
   'confirm.quitTitle': 'SyncVault beenden?',
-  'confirm.quitMessage': '{count} Synchronisierung(en) laufen gerade.',
+  'confirm.quitMessageOne': 'Ein Job läuft gerade.',
+  'confirm.quitMessageMany': '{count} Jobs laufen gerade.',
   'confirm.quitDetail':
-    'Beim Beenden werden laufende Synchronisierungen nach der aktuellen Datei abgebrochen. Nicht kopierte Dateien werden beim nächsten Lauf übertragen.',
+    'Laufende Jobs werden nach der aktuellen Datei abgebrochen. Eine Sicherung, die gerade erstellt wird, wird verworfen und erst beim nächsten Lauf neu erstellt – Jobs ohne Zeitplan müssen Sie dann selbst wieder starten.',
   'confirm.quitAction': 'Trotzdem beenden',
   'confirm.installTitle': 'Update jetzt installieren?',
-  'confirm.installMessage': '{count} Synchronisierung(en) laufen gerade.',
+  'confirm.installMessageOne': 'Ein Job läuft gerade.',
+  'confirm.installMessageMany': '{count} Jobs laufen gerade.',
   'confirm.installDetail':
     'Für die Installation wird SyncVault beendet. Laufende Synchronisierungen werden nach der aktuellen Datei abgebrochen.',
   'confirm.installAction': 'Trotzdem installieren',
   'restore.jobsRunning':
-    'Die Wiederherstellung wurde nicht gestartet, weil noch {count} Synchronisierung(en) laufen. Warte, bis sie fertig sind, oder brich sie ab.',
+    'Die Wiederherstellung wurde nicht gestartet, weil noch {count} Synchronisierung(en) laufen. Warten Sie, bis sie fertig sind, oder brechen Sie sie ab.',
   'restore.startFailed':
     'Die Sicherung wurde zurückgespielt, aber SyncVault konnte damit nicht starten. Die bisherigen Einstellungen sind wieder in Kraft. Bitte eine andere Sicherung wählen.',
   'restore.serviceMode':
-    'SyncVault läuft als Windows-Dienst. Die Wiederherstellung hier würde nur die ungenutzte Datenbank dieser App ändern, nicht die des Dienstes. Stelle die Sicherung als Administrator mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.',
+    'SyncVault läuft als Windows-Dienst. Die Wiederherstellung hier würde nur die ungenutzte Datenbank dieser App ändern, nicht die des Dienstes. Stellen Sie die Sicherung als Administrator mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.',
   'restore.notSyncVault':
-    'Diese Datei ist keine SyncVault-Sicherung. Es wurde nichts geändert. Wähle einen Sicherungsordner, den SyncVault angelegt hat.',
+    'Diese Datei ist keine SyncVault-Sicherung. Es wurde nichts geändert. Wählen Sie einen Sicherungsordner, den SyncVault angelegt hat.',
   'restore.schemaTooNew':
-    'Diese Sicherung stammt aus einer neueren SyncVault-Version. Es wurde nichts geändert. Aktualisiere SyncVault zuerst und stelle sie dann wieder her.',
+    'Diese Sicherung stammt aus einer neueren SyncVault-Version. Es wurde nichts geändert. Aktualisieren Sie SyncVault zuerst und stellen Sie sie dann wieder her.',
   'restore.invalidSource':
     'Diese Sicherung liegt nicht im Sicherungsordner von SyncVault und wird deshalb nicht wiederhergestellt. Es wurde nichts geändert. Wählen Sie eine Sicherung aus der Liste.',
   'restore.manifestMismatch':
-    'Die Sicherung ist beschädigt oder wurde verändert: Ihre Prüfsumme stimmt nicht mehr. Es wurde nichts geändert. Wähle eine andere Sicherung.',
+    'Die Sicherung ist beschädigt oder wurde verändert: Ihre Prüfsumme stimmt nicht mehr. Es wurde nichts geändert. Wählen Sie eine andere Sicherung.',
   'serviceError.portInUse':
-    'Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Beende das andere Programm und starte SyncVault neu.',
+    'Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Beenden Sie das andere Programm und starten Sie SyncVault neu.',
   'serviceError.otherSession':
-    'SyncVault läuft auf diesem PC bereits in der Sitzung eines anderen Benutzers. Es kann immer nur ein angemeldeter Benutzer SyncVault verwenden. Melde den anderen Benutzer ab – oder richte den Windows-Dienst ein, dann laufen die Sicherungen unabhängig von der Anmeldung.',
+    'SyncVault läuft auf diesem PC bereits in der Sitzung eines anderen Benutzers. Es kann immer nur ein angemeldeter Benutzer SyncVault verwenden. Melden Sie den anderen Benutzer ab – oder richten Sie den Windows-Dienst ein, dann laufen die Sicherungen unabhängig von der Anmeldung.',
   'serviceError.serviceCheckTimeout':
-    'Windows hat nicht geantwortet, ob der SyncVault-Dienst eingerichtet ist. Zur Sicherheit wurde kein eigener Service gestartet. Starte SyncVault neu – bleibt die Meldung, starte den PC neu.',
+    'Windows hat nicht geantwortet, ob der SyncVault-Dienst eingerichtet ist. Zur Sicherheit wurde kein eigener Hintergrunddienst gestartet. Starten Sie SyncVault neu – bleibt die Meldung, starten Sie den PC neu.',
   'common.ok': 'OK',
   'tray.statusServiceUnreachable': 'Dienst nicht erreichbar – es laufen keine Sicherungen',
   'tray.statusNeedsPairing': 'Nicht mit dem Dienst gekoppelt – SyncVault öffnen',
-  'tray.statusStartFailed': 'Service nicht gestartet – es laufen keine Sicherungen',
+  'tray.statusStartFailed': 'Hintergrunddienst nicht gestartet – es laufen keine Sicherungen',
   'renderer.failedMessage': 'Das Fenster von SyncVault konnte nicht angezeigt werden.',
   'renderer.failedDetail':
-    'Es wurde mehrmals neu geladen, ohne Erfolg. Sicherungen laufen im Hintergrund weiter. Du kannst es noch einmal laden oder SyncVault beenden und neu starten.\n\nDetails: {logPath}',
+    'Es wurde mehrmals neu geladen, ohne Erfolg. Sicherungen laufen im Hintergrund weiter. Sie können es noch einmal laden oder SyncVault beenden und neu starten.\n\nDetails: {logPath}',
   'renderer.unresponsiveMessage': 'Das Fenster von SyncVault reagiert nicht.',
   'renderer.unresponsiveDetail':
-    'Sicherungen laufen im Hintergrund weiter. Du kannst warten oder das Fenster neu laden.',
+    'Sicherungen laufen im Hintergrund weiter. Sie können warten oder das Fenster neu laden.',
   'renderer.reload': 'Fenster neu laden',
   'renderer.wait': 'Warten',
   'renderer.quit': 'SyncVault beenden',
@@ -89,12 +91,14 @@ const EN: StringTable = {
   'common.unknownError': 'Unknown error',
   'common.cancel': 'Cancel',
   'confirm.quitTitle': 'Quit SyncVault?',
-  'confirm.quitMessage': '{count} sync(s) are running right now.',
+  'confirm.quitMessageOne': 'One job is running right now.',
+  'confirm.quitMessageMany': '{count} jobs are running right now.',
   'confirm.quitDetail':
-    'Quitting stops running syncs after the current file. Files not copied yet are transferred on the next run.',
+    'Running jobs stop after the current file. A backup that is being created is discarded and only created again on the next run – jobs without a schedule you then have to start yourself.',
   'confirm.quitAction': 'Quit anyway',
   'confirm.installTitle': 'Install the update now?',
-  'confirm.installMessage': '{count} sync(s) are running right now.',
+  'confirm.installMessageOne': 'One job is running right now.',
+  'confirm.installMessageMany': '{count} jobs are running right now.',
   'confirm.installDetail':
     'SyncVault quits to install the update. Running syncs are stopped after the current file.',
   'confirm.installAction': 'Install anyway',
@@ -147,12 +151,14 @@ const IT: StringTable = {
   'common.unknownError': 'Errore sconosciuto',
   'common.cancel': 'Annulla',
   'confirm.quitTitle': 'Uscire da SyncVault?',
-  'confirm.quitMessage': '{count} sincronizzazione/i in corso.',
+  'confirm.quitMessageOne': 'Un job è in esecuzione.',
+  'confirm.quitMessageMany': '{count} job sono in esecuzione.',
   'confirm.quitDetail':
-    "Uscendo, le sincronizzazioni in corso vengono interrotte dopo il file attuale. I file non ancora copiati verranno trasferiti all'esecuzione successiva.",
+    "I job in corso vengono interrotti dopo il file attuale. Un backup in fase di creazione viene scartato e ricreato solo all'esecuzione successiva – i job senza pianificazione dovrai avviarli di nuovo tu.",
   'confirm.quitAction': 'Esci comunque',
   'confirm.installTitle': "Installare ora l'aggiornamento?",
-  'confirm.installMessage': '{count} sincronizzazione/i in corso.',
+  'confirm.installMessageOne': 'Un job è in esecuzione.',
+  'confirm.installMessageMany': '{count} job sono in esecuzione.',
   'confirm.installDetail':
     "Per l'installazione SyncVault viene chiuso. Le sincronizzazioni in corso vengono interrotte dopo il file attuale.",
   'confirm.installAction': 'Installa comunque',
@@ -204,12 +210,14 @@ const FR: StringTable = {
   'common.unknownError': 'Erreur inconnue',
   'common.cancel': 'Annuler',
   'confirm.quitTitle': 'Quitter SyncVault ?',
-  'confirm.quitMessage': '{count} synchronisation(s) en cours.',
+  'confirm.quitMessageOne': 'Une tâche est en cours.',
+  'confirm.quitMessageMany': '{count} tâches sont en cours.',
   'confirm.quitDetail':
-    'En quittant, les synchronisations en cours sont arrêtées après le fichier actuel. Les fichiers non encore copiés seront transférés lors de la prochaine exécution.',
+    "Les tâches en cours s'arrêtent après le fichier actuel. Une sauvegarde en cours de création est abandonnée et ne sera recréée qu'à la prochaine exécution – les tâches sans planification devront alors être relancées par vous.",
   'confirm.quitAction': 'Quitter quand même',
   'confirm.installTitle': 'Installer la mise à jour maintenant ?',
-  'confirm.installMessage': '{count} synchronisation(s) en cours.',
+  'confirm.installMessageOne': 'Une tâche est en cours.',
+  'confirm.installMessageMany': '{count} tâches sont en cours.',
   'confirm.installDetail':
     'SyncVault se ferme pour installer la mise à jour. Les synchronisations en cours sont arrêtées après le fichier actuel.',
   'confirm.installAction': 'Installer quand même',
@@ -262,12 +270,14 @@ const ES: StringTable = {
   'common.unknownError': 'Error desconocido',
   'common.cancel': 'Cancelar',
   'confirm.quitTitle': '¿Salir de SyncVault?',
-  'confirm.quitMessage': 'Hay {count} sincronización(es) en curso.',
+  'confirm.quitMessageOne': 'Hay un trabajo en curso.',
+  'confirm.quitMessageMany': 'Hay {count} trabajos en curso.',
   'confirm.quitDetail':
-    'Al salir, las sincronizaciones en curso se detienen tras el archivo actual. Los archivos aún no copiados se transferirán en la próxima ejecución.',
+    'Los trabajos en curso se detienen tras el archivo actual. Una copia de seguridad que se está creando se descarta y solo se vuelve a crear en la próxima ejecución – los trabajos sin programación tendrás que iniciarlos tú.',
   'confirm.quitAction': 'Salir de todos modos',
   'confirm.installTitle': '¿Instalar la actualización ahora?',
-  'confirm.installMessage': 'Hay {count} sincronización(es) en curso.',
+  'confirm.installMessageOne': 'Hay un trabajo en curso.',
+  'confirm.installMessageMany': 'Hay {count} trabajos en curso.',
   'confirm.installDetail':
     'SyncVault se cierra para instalar la actualización. Las sincronizaciones en curso se detienen tras el archivo actual.',
   'confirm.installAction': 'Instalar de todos modos',
