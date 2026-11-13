@@ -100,6 +100,58 @@ test.describe('Advanced-editor workflows — real runs against a real destinatio
     expect(fs.readdirSync(dirs.destDir).sort()).toEqual(['bericht.docx', 'unveraendert.txt']);
   });
 
+  // Review 2026-11-12 #46: the overwrite above kept no copy of the previous
+  // version — a damaged source file replaced the last good one for good. Now
+  // the previous version is on the Undo page and comes back from there.
+  test('a workflow overwrite can be undone from the Undo page (#46)', async () => {
+    writeFileRel(dirs.sourceDir, 'rechnung.xlsx', 'gute Version');
+
+    const id = await createWorkflowViaApi(page, {
+      name: 'Kopieren mit Rückweg',
+      roots: [dirs.sourceDir, dirs.destDir],
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: dirs.sourceDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-1',
+          type: 'destination',
+          config: { path: dirs.destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'dest-1', condition: 'always' }],
+    });
+
+    expect((await runBackupWorkflowInUi(page, id)).success).toBe(true);
+    // The source file is damaged: new bytes, newer mtime.
+    writeFileRel(dirs.sourceDir, 'rechnung.xlsx', 'BESCHÄDIGT, verschlüsselt');
+    setMtimeRel(dirs.sourceDir, 'rechnung.xlsx', Date.now() + 10_000);
+    const second = await runBackupWorkflowInUi(page, id);
+    expect(second.status, second.errorMessage ?? '').toBe('success');
+    expect(readRel(dirs.destDir, 'rechnung.xlsx')).toBe('BESCHÄDIGT, verschlüsselt');
+
+    // The Undo page lists the previous version, under the workflow's name.
+    await page.keyboard.press('Control+5');
+    await page.waitForSelector('[data-testid="page-undo"]', { timeout: 10_000 });
+    const row = page.locator('tr[data-testid^="undo-row-"]', { hasText: 'rechnung.xlsx' });
+    await expect(row).toHaveCount(1, { timeout: 10_000 });
+    await expect(row).toContainText('Kopieren mit Rückweg');
+    await row.getByRole('button', { name: 'rechnung.xlsx wiederherstellen' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: 'Ersetzen' }).click();
+
+    await expect
+      .poll(() => readRel(dirs.destDir, 'rechnung.xlsx'), { timeout: 10_000 })
+      .toBe('gute Version');
+    await expect(row).toHaveCount(0, { timeout: 10_000 });
+  });
+
   test('two sources with the same file name do not overwrite each other (#4)', async () => {
     const srcA = path.join(dirs.sourceDir, 'ProjektA');
     const srcB = path.join(dirs.sourceDir, 'ProjektB');

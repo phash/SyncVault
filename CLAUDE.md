@@ -365,7 +365,11 @@ the user first. The re-enable commands are documented in
   (no FK; deleted only via `WorkflowRepository.delete`). Workflows send no
   `job:*` events and end with `workflow:finished`, emitted after the row is
   final. Regression guards: `workflow runs in the run history (0.10.4)` and
-  `20-backup-run-history.spec.ts`.
+  `20-backup-run-history.spec.ts`. A copy / move / destination step that
+  replaces a file moves the old one to the undo trash first (executor option
+  `undoDir`, same `undo-backup-moved` / `-restored` events as the sync engine,
+  rows on the workflow's run; deleting the workflow removes its trash files).
+  Guards: `workflow-executor.hardening.spec.ts` "#46", `undo-wiring.spec.ts`.
 - **Mirror safety (review 2026-10-04, all reproduced as green runs that
   lost data).** A job whose source and destination are equal or nested is
   refused at save time (400 `nested-sync-roots`) AND at run time

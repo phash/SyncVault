@@ -401,3 +401,95 @@ describe('copyFileTo — conflict settings (review 2026-11-12 #69)', () => {
     expect(kept).toHaveBeenCalledWith(src, dest);
   });
 });
+
+// Review 2026-11-12 #46: an overwrite asks for the previous version to be
+// put into the undo trash right before the rename, and puts it back when the
+// rename fails.
+describe('copyFileTo — backupBeforeReplace (#46)', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-copy-undo-'));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function pair(): Promise<{ src: string; dest: string; trash: string }> {
+    const src = join(dir, 'src.txt');
+    const dest = join(dir, 'dest.txt');
+    const trash = join(dir, 'trash.txt');
+    await writeFile(dest, 'old');
+    await utimes(dest, 1_700_000_000, 1_700_000_000);
+    await writeFile(src, 'new!');
+    await utimes(src, 1_700_100_000, 1_700_100_000);
+    return { src, dest, trash };
+  }
+
+  it('hands the existing file over before it is replaced, then writes the new one', async () => {
+    const { src, dest, trash } = await pair();
+    const seen: string[] = [];
+    await copyFileTo(src, dest, {
+      overwriteIfNewer: true,
+      backupBeforeReplace: async (d) => {
+        seen.push(await readFile(d, 'utf8'));
+        await fsp.rename(d, trash);
+        return async () => fsp.rename(trash, d);
+      },
+    });
+    expect(seen).toEqual(['old']);
+    expect(await readFile(trash, 'utf8')).toBe('old');
+    expect(await readFile(dest, 'utf8')).toBe('new!');
+  });
+
+  it('is not asked for a new file', async () => {
+    const src = join(dir, 'src.txt');
+    await writeFile(src, 'x');
+    const hook = vi.fn();
+    await copyFileTo(src, join(dir, 'fresh.txt'), { overwrite: true, backupBeforeReplace: hook });
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it('a hook that throws fails the file, leaves the old bytes and no temp', async () => {
+    const { src, dest } = await pair();
+    await expect(
+      copyFileTo(src, dest, {
+        overwriteIfNewer: true,
+        backupBeforeReplace: async () => {
+          throw new Error('trash full');
+        },
+      }),
+    ).rejects.toThrow('trash full');
+    expect(await readFile(dest, 'utf8')).toBe('old');
+    expect((await fsp.readdir(dir)).sort()).toEqual(['dest.txt', 'src.txt']);
+  });
+
+  it('puts the previous version back when the rename fails', async () => {
+    const { src, dest, trash } = await pair();
+    const realRename = fsp.rename;
+    let calls = 0;
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      calls += 1;
+      // 1st: the hook's move into the trash; 2nd: the replace — refused.
+      if (calls === 2) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      return realRename(from, to);
+    });
+    const restored = vi.fn();
+    await expect(
+      copyFileTo(src, dest, {
+        overwriteIfNewer: true,
+        backupBeforeReplace: async (d) => {
+          await fsp.rename(d, trash);
+          return async () => {
+            await realRename(trash, d);
+            restored();
+          };
+        },
+      }),
+    ).rejects.toThrow('EBUSY');
+    expect(restored).toHaveBeenCalledOnce();
+    expect(await readFile(dest, 'utf8')).toBe('old');
+  });
+});

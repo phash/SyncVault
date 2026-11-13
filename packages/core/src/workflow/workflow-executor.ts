@@ -52,6 +52,12 @@ import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
 import { isExecutorTempName } from '../sync-engine/temp-files.js';
 import {
+  copyFileNoFollow,
+  moveFileAcrossVolumes,
+  reserveFreePath,
+  type MoveFileOps,
+} from '../sync-engine/undo-move.js';
+import {
   probeRoots as defaultProbeRoots,
   probeUnlessAborted,
   volumeRootOf,
@@ -601,6 +607,8 @@ interface RunContext {
    * writing into one folder are covered as well as two inputs of one step.
    */
   claims: Map<string, string>;
+  /** #46: undo-trash paths handed out in this run (case-folded keys). */
+  undoReserved: Set<string>;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
@@ -736,6 +744,16 @@ export interface WorkflowExecutorOptions {
    * own to stand in for a mapped drive that is asleep.
    */
   probeRoots?: RootProber;
+  /**
+   * Review 2026-11-12 #46: the undo trash (`<data dir>/undo-trash`). With it,
+   * a copy / move / destination step that replaces an existing destination
+   * file first moves the previous version to `<undoDir>/<run id>/…` and
+   * emits `undo-backup-moved` — the sync engine's event, so the service
+   * writes the same undo row and the Undo page can restore it. A failed
+   * replace puts it back and emits `undo-backup-restored`. Without it the
+   * replace keeps no copy and says so in a warning.
+   */
+  undoDir?: string;
 }
 
 /** Step config fields that name a folder (see `workflow-schemas.ts`). */
@@ -757,6 +775,8 @@ function workflowFolderPaths(workflow: Workflow): string[] {
 interface ConflictReport {
   kept: string[];
   replaced: string[];
+  /** #46: replaced files went to the undo trash first. */
+  undoTrash: boolean;
 }
 
 export class WorkflowExecutor extends EventEmitter {
@@ -873,6 +893,7 @@ export class WorkflowExecutor extends EventEmitter {
       written: new Map(),
       copied: new Map(),
       claims: new Map(),
+      undoReserved: new Set(),
     };
 
     // Execute all roots and propagate through the DAG
@@ -1692,6 +1713,7 @@ export class WorkflowExecutor extends EventEmitter {
     ctx: RunContext,
     progress?: CopyStepProgress,
     report?: ConflictReport,
+    undo?: { runId: string; destRoot: string },
   ): CopyOptions {
     // Review 2026-11-12 #69: the step's conflict setting. Absent (every
     // workflow saved before it existed) means `overwrite-if-newer`: a file
@@ -1709,9 +1731,12 @@ export class WorkflowExecutor extends EventEmitter {
         : conflict === 'skip'
           ? { skipExisting: true, ...(onFileKept === undefined ? {} : { onFileKept }) }
           : { overwriteIfNewer: true, ...(onFileReplaced === undefined ? {} : { onFileReplaced }) };
+    const backupBeforeReplace =
+      undo === undefined ? undefined : this.undoBackupHook(undo.runId, undo.destRoot, ctx);
     return {
       ...(progress === undefined ? {} : progress.hooks()),
       ...policy,
+      ...(backupBeforeReplace === undefined ? {} : { backupBeforeReplace }),
       skipIdentical: true,
       resolveTarget: (target, root) =>
         resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
@@ -1734,6 +1759,81 @@ export class WorkflowExecutor extends EventEmitter {
         ctx.claims.set(key, src);
       },
       ...(signal === undefined ? {} : { signal }),
+    };
+  }
+
+  /** A step's conflict report; #46: whether replaced files reach the trash. */
+  private conflictReport(runId: string): ConflictReport {
+    return {
+      kept: [],
+      replaced: [],
+      undoTrash: this.executorOptions.undoDir !== undefined && runId !== '',
+    };
+  }
+
+  /**
+   * Review 2026-11-12 #46: before a copy / move / destination step replaces
+   * `dest`, move the previous version into `<undoDir>/<runId>/<path below the
+   * step's destination>` — the canonical target `resolveSafeWritePath` gave
+   * the copy, never raw input — and announce it the moment it is there
+   * (`undo-backup-moved`, ENG-6: the service writes the undo row in that
+   * listener). The cross-volume move never follows a link (the undo trash
+   * is on C:, the destination often on a NAS). Returns how to put it back
+   * when the replace then fails (`undo-backup-restored` voids the row).
+   * A destination that is not a regular file is left to the replace, which
+   * fails on it as before.
+   */
+  private undoBackupHook(
+    runId: string,
+    destRoot: string,
+    ctx: RunContext,
+  ): CopyOptions['backupBeforeReplace'] {
+    const undoDir = this.executorOptions.undoDir;
+    if (undoDir === undefined || runId === '') return undefined;
+    const moveOps: MoveFileOps = {
+      rename: (from, to) => fs.rename(from, to),
+      copyNoFollow: (from, to) => copyFileNoFollow(from, to),
+      unlink: (p) => fs.unlink(p),
+    };
+    return async (dest) => {
+      const before = await fs.lstat(dest).catch(() => null);
+      if (before === null || !before.isFile()) return undefined;
+      const rel = path.relative(destRoot, dest);
+      const below = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+      const backupPath = await reserveFreePath(
+        path.join(undoDir, runId, below ? rel : path.basename(dest)),
+        ctx.undoReserved,
+        foldForFs,
+      );
+      await fs.mkdir(path.dirname(backupPath), { recursive: true });
+      await moveFileAcrossVolumes(dest, backupPath, moveOps);
+      // Review 2026-11-12 #95: the lstat above and the move are two steps; a
+      // link swapped in between must not stay in the service's undo trash.
+      const moved = await fs.lstat(backupPath);
+      if (moved.isSymbolicLink() || !moved.isFile()) {
+        try {
+          await fs.rename(backupPath, dest);
+        } catch {
+          // rm without `recursive` removes a link itself, never its target.
+          await fs.rm(backupPath, { force: true }).catch(() => undefined);
+        }
+        throw new SyncVaultError(
+          `Refusing to keep "${dest}" in the undo trash: it is not a regular file`,
+          'COPY_UNDO_NOT_A_FILE',
+          { path: dest },
+        );
+      }
+      this.emit('undo-backup-moved', {
+        runId,
+        originalPath: dest,
+        backupPath,
+        action: 'overwrite',
+        size: before.size,
+      });
+      return async () => {
+        await moveFileAcrossVolumes(backupPath, dest, moveOps);
+        this.emit('undo-backup-restored', { backupPath });
+      };
     };
   }
 
@@ -1770,14 +1870,14 @@ export class WorkflowExecutor extends EventEmitter {
     ctx: RunContext,
   ): Promise<string[]> {
     const failures: Array<{ path: string; message: string }> = [];
-    const report: ConflictReport = { kept: [], replaced: [] };
+    const report = this.conflictReport(runId);
     try {
       const result = await copyFiles(
         safeInputs,
         safeDest,
         this.resolveRelativeRoots(step, workflow),
         {
-          ...this.copyOptions(step, signal, ctx, progress, report),
+          ...this.copyOptions(step, signal, ctx, progress, report, { runId, destRoot: safeDest }),
           onFileError: (file, err) => {
             failures.push({
               path: file,
@@ -1811,15 +1911,25 @@ export class WorkflowExecutor extends EventEmitter {
         'warn',
       );
     }
-    // The replace keeps no undo copy: the run log names what was replaced,
-    // one line however many files (an older destination file brought up to
-    // date is the normal case, so info, not a warning).
+    // One line however many files. #46: with the undo trash, an older
+    // destination file brought up to date is the normal case (info) and the
+    // previous version is on the Undo page; without it nothing of the
+    // previous version is left, and that is a warning.
     if (report.replaced.length > 0) {
-      this.emitStepLog(
-        runId,
-        stepId,
-        `Replaced ${report.replaced.length} existing file(s) in the destination: ${sample(report.replaced)}`,
-      );
+      if (report.undoTrash) {
+        this.emitStepLog(
+          runId,
+          stepId,
+          `Replaced ${report.replaced.length} existing file(s) in the destination; the previous versions can be restored on the Undo page: ${sample(report.replaced)}`,
+        );
+      } else {
+        this.emitStepLog(
+          runId,
+          stepId,
+          `Replaced ${report.replaced.length} existing file(s) in the destination; no copy of the previous version was kept: ${sample(report.replaced)}`,
+          'warn',
+        );
+      }
     }
   }
 
@@ -2069,14 +2179,14 @@ export class WorkflowExecutor extends EventEmitter {
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
         // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
         const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
-        const report: ConflictReport = { kept: [], replaced: [] };
+        const report = this.conflictReport(runId);
         let result: string[];
         try {
           result = await moveFiles(
             safeInputs,
             safeDest,
             this.resolveRelativeRoots(step, workflow),
-            this.copyOptions(step, signal, ctx, progress, report),
+            this.copyOptions(step, signal, ctx, progress, report, { runId, destRoot: safeDest }),
           );
         } finally {
           this.reportConflicts(runId, step.id, report);

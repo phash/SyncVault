@@ -116,4 +116,78 @@ describe('undo wiring (TST-4)', () => {
     // The user's destination file itself is untouched by the job delete.
     expect(readFileSync(join(dst, 'report.txt'), 'utf-8')).toBe('NEW');
   });
+
+  // Review 2026-11-12 #46: a workflow that replaced a destination file kept
+  // no copy of the previous version. Now it goes to the same undo trash, with
+  // a row on the workflow's run, and the Undo page restores it.
+  describe('workflows (#46)', () => {
+    function copyWorkflow(): string {
+      return app.repos.workflows.create({
+        name: 'Kopie',
+        description: '',
+        steps: [
+          { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+          {
+            id: 'dest-1',
+            type: 'destination',
+            config: { path: dst },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'dest-1', condition: 'always' }],
+        triggers: [],
+        enabled: false,
+      }).id;
+    }
+
+    async function run(workflowId: string): Promise<{ runId: string; status: string }> {
+      const finished = new Promise<{ runId: string; status: string }>((resolve) => {
+        app.syncEngine.once('workflow:finished', (e: { runId: string; status: string }) =>
+          resolve(e),
+        );
+      });
+      await app.syncEngine.runWorkflow(workflowId);
+      return finished;
+    }
+
+    async function overwriteOnce(): Promise<{ workflowId: string; runId: string }> {
+      writeFileSync(join(src, 'report.txt'), 'OLD version');
+      const workflowId = copyWorkflow();
+      expect((await run(workflowId)).status).toBe('success');
+      writeFileSync(join(src, 'report.txt'), 'NEW version, longer');
+      const later = new Date(Date.now() + 60_000);
+      utimesSync(join(src, 'report.txt'), later, later);
+      const second = await run(workflowId);
+      expect(second.status).toBe('success');
+      expect(readFileSync(join(dst, 'report.txt'), 'utf-8')).toBe('NEW version, longer');
+      return { workflowId, runId: second.runId };
+    }
+
+    it('keeps the replaced version with a row on the run, and restores it', async () => {
+      const { runId } = await overwriteOnce();
+      const items = app.repos.undo.findByRunId(runId);
+      expect(items).toHaveLength(1);
+      const item = items[0]!;
+      expect(item.action).toBe('overwrite');
+      expect(item.backupPath.startsWith(undoDir)).toBe(true);
+      expect(readFileSync(item.backupPath, 'utf-8')).toBe('OLD version');
+
+      const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+      expect(res.statusCode).toBe(200);
+      expect(readFileSync(join(dst, 'report.txt'), 'utf-8')).toBe('OLD version');
+      expect(app.repos.undo.findById(item.id)).toBeNull();
+    });
+
+    it('deleting the workflow removes its items from the Undo list and their backup files', async () => {
+      const { workflowId, runId } = await overwriteOnce();
+      const [item] = app.repos.undo.findByRunId(runId);
+      expect(item).toBeDefined();
+      expect(await app.syncEngine.deleteWorkflow(workflowId)).toBe('deleted');
+      expect(app.repos.undo.findById(item!.id)).toBeNull();
+      expect(existsSync(item!.backupPath)).toBe(false);
+      expect(existsSync(join(undoDir, runId))).toBe(false);
+      expect(readFileSync(join(dst, 'report.txt'), 'utf-8')).toBe('NEW version, longer');
+    });
+  });
 });

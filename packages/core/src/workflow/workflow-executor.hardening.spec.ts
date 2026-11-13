@@ -461,7 +461,8 @@ describe('copy, move and destination preserve the source tree (CORE-7)', () => {
       const second = await executor.execute(wf, 'run-2');
 
       expect(second.success, JSON.stringify(second.stepResults)).toBe(true);
-      // The replaced file keeps no undo copy: the run log names it, once.
+      // Without an undo trash the replaced file keeps no copy: the run log
+      // names it, once (a warning, #46).
       const replacedLines = logs.filter((l) => l.stepId === 'w-1' && /Replaced/.test(l.message));
       expect(replacedLines).toHaveLength(1);
       expect(replacedLines[0]?.message).toContain('top.txt');
@@ -556,6 +557,119 @@ describe('copy, move and destination preserve the source tree (CORE-7)', () => {
     expect(treeOf(src)).toEqual([]);
     // The user's configured source folder itself is never removed.
     expect(existsSync(src)).toBe(true);
+  });
+
+  // Review 2026-11-12 #46: a workflow that overwrote a destination file kept
+  // no copy of the previous version — a damaged or encrypted source file
+  // replaced the last good copy on the NAS with no way back. With the undo
+  // trash configured the previous version goes there first, with the same
+  // events (and so the same undo rows) as the sync engine.
+  describe('the previous version goes to the undo trash (review 2026-11-12 #46)', () => {
+    interface UndoMoved {
+      runId: string;
+      originalPath: string;
+      backupPath: string;
+      action: string;
+      size: number;
+    }
+
+    async function editInSource(rel: string, content: string): Promise<void> {
+      const file = join(src, rel);
+      await writeFile(file, content);
+      const later = new Date(Date.now() + 10_000);
+      await fsp.utimes(file, later, later);
+    }
+
+    it.each([
+      ['copy', (): WorkflowStep => step('w-1', 'copy', { destPath: dest })],
+      ['destination', (): WorkflowStep => step('w-1', 'destination', { path: dest })],
+      ['move', (): WorkflowStep => step('w-1', 'move', { destPath: dest })],
+    ])('%s step', async (_name, writer) => {
+      await nestedTree();
+      const undoDir = join(tempDir, 'undo-trash');
+      const wf = makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), writer()],
+        edges: [{ id: 'e1', from: 'source-1', to: 'w-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor(undefined, undefined, { undoDir });
+      const moved: UndoMoved[] = [];
+      executor.on('undo-backup-moved', (e: UndoMoved) => moved.push(e));
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      expect(moved).toEqual([]);
+
+      await editInSource('top.txt', 'top, edited and longer');
+      const second = await executor.execute(wf, 'run-2');
+      expect(second.success, JSON.stringify(second.stepResults)).toBe(true);
+
+      expect(moved).toHaveLength(1);
+      const [event] = moved;
+      expect(event).toMatchObject({ runId: 'run-2', action: 'overwrite', size: 3 });
+      expect(await fsp.realpath(event!.originalPath)).toBe(
+        await fsp.realpath(join(dest, 'top.txt')),
+      );
+      expect(event!.backupPath.startsWith(join(undoDir, 'run-2'))).toBe(true);
+      expect(await readFile(event!.backupPath, 'utf8')).toBe('top');
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top, edited and longer');
+      // Kept in the trash, so the replace is said at info level.
+      const replaced = logs.filter((l) => l.stepId === 'w-1' && /Replaced/.test(l.message));
+      expect(replaced.map((l) => l.level ?? 'info')).toEqual(['info']);
+    });
+
+    it('without an undo trash the replace is a warning, not an info line', async () => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), step('w-1', 'copy', { destPath: dest })],
+        edges: [{ id: 'e1', from: 'source-1', to: 'w-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      await editInSource('top.txt', 'top, edited and longer');
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+      expect((await executor.execute(wf, 'run-2')).success).toBe(true);
+      const replaced = logs.filter((l) => l.stepId === 'w-1' && /Replaced/.test(l.message));
+      expect(replaced.map((l) => l.level)).toEqual(['warn']);
+      expect(replaced[0]?.message).toMatch(/no copy of the previous version/);
+    });
+
+    it('a failed replace puts the previous version back and voids its row', async () => {
+      await nestedTree();
+      const undoDir = join(tempDir, 'undo-trash');
+      const wf = makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), step('w-1', 'copy', { destPath: dest })],
+        edges: [{ id: 'e1', from: 'source-1', to: 'w-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor(undefined, undefined, { undoDir });
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      await editInSource('top.txt', 'top, edited and longer');
+
+      const moved: UndoMoved[] = [];
+      const restored: Array<{ backupPath: string }> = [];
+      executor.on('undo-backup-moved', (e: UndoMoved) => moved.push(e));
+      executor.on('undo-backup-restored', (e: { backupPath: string }) => restored.push(e));
+      const realRename = fsp.rename;
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        // The replace (temp → destination) is refused; the moves into and
+        // out of the trash go through.
+        const into = String(to);
+        if (
+          into.endsWith('top.txt') &&
+          !into.startsWith(undoDir) &&
+          !String(from).startsWith(undoDir)
+        ) {
+          throw Object.assign(new Error('EBUSY: busy'), { code: 'EBUSY' });
+        }
+        return realRename(from, to);
+      });
+      const second = await executor.execute(wf, 'run-2');
+      expect(second.success).toBe(false);
+      expect(moved).toHaveLength(1);
+      expect(restored).toEqual([{ backupPath: moved[0]!.backupPath }]);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top');
+      expect(existsSync(moved[0]!.backupPath)).toBe(false);
+    });
   });
 });
 

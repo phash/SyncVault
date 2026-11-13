@@ -60,9 +60,19 @@ export interface CopyOptions {
   onFileKept?: (src: string, dest: string) => void;
   /**
    * Reporting: `overwrite` / `overwriteIfNewer` replaced an existing `dest`
-   * with `src`. Never silent: the previous file is gone (no undo copy).
+   * with `src`. Without {@link backupBeforeReplace} the previous file is gone.
    */
   onFileReplaced?: (src: string, dest: string) => void;
+  /**
+   * Review 2026-11-12 #46: called when an overwrite is about to replace
+   * `dest`, after the new bytes are staged and flushed and right before the
+   * rename. It keeps the previous version (the workflow executor moves it
+   * into the undo trash) and returns a function that puts it back, or
+   * undefined when there was nothing to keep. A throw fails this file with
+   * `dest` untouched; when the rename then fails, the previous version is put
+   * back before the error is thrown.
+   */
+  backupBeforeReplace?: (dest: string) => Promise<(() => Promise<void>) | undefined>;
   /**
    * CORE-9: checked before every file. A cancelled run stops at the next file
    * boundary with a {@link WorkflowAbortedError} instead of copying the rest.
@@ -493,13 +503,28 @@ async function copyFileToChecked(
     // #198: shortened when a long name would push it past the name limit.
     const tmp = executorTempPath(dest, randomUUID());
     // Asked only when someone listens: one more stat per file otherwise.
-    const replacing = options.onFileReplaced !== undefined && (await existsAsAnything(dest));
+    const replacing =
+      (options.onFileReplaced !== undefined || options.backupBeforeReplace !== undefined) &&
+      (await existsAsAnything(dest));
     let copiedSize: number | null = null;
+    let putBack: (() => Promise<void>) | undefined;
     try {
       copiedSize = await stageCopy(src, tmp);
+      if (replacing) putBack = await options.backupBeforeReplace?.(dest);
       await replaceWith(tmp, dest);
     } catch (err) {
       await discardTemp(tmp, options);
+      if (putBack !== undefined) {
+        try {
+          await putBack();
+        } catch (restoreErr) {
+          throw new SyncVaultError(
+            `Could not replace "${dest}" (${errorText(err)}), and its previous version could not be put back (${errorText(restoreErr)}); it is kept in the undo trash`,
+            'COPY_UNDO_RESTORE_FAILED',
+            { path: dest },
+          );
+        }
+      }
       throw err;
     }
     if (replacing) options.onFileReplaced?.(src, dest);
