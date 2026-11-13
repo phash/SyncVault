@@ -156,7 +156,7 @@
       "grantListFull": "La liste des dossiers autorisés est pleine ({{max}} au maximum). Retirez dans Paramètres › Dossiers et accès un dossier dont aucune tâche n’a plus besoin.",
       "sourceMissing": "Ce dossier n’existe pas. Vérifiez l’orthographe ou choisissez le dossier avec « Parcourir ».",
       "driveUnreachable": "Le lecteur de ce dossier ne répond pas pour le moment. Vérifiez que le lecteur réseau est connecté et que l’appareil est allumé, puis choisissez à nouveau le dossier.",
-      "serviceCannotSeeDrive": "Le service SyncVault ne voit pas ce lecteur : il n’est connecté que dans votre session Windows (par ex. un lecteur réseau). Une autorisation n’y change rien. Choisissez un dossier sur un lecteur local ou demandez à un administrateur de configurer le lecteur réseau pour le service.",
+      "serviceCannotSeeDrive": "Le service SyncVault ne voit pas ce lecteur : il n’est connecté que dans votre session Windows (par ex. un lecteur réseau). Le service ne peut pas utiliser les lecteurs réseau de votre session, même avec une autorisation. Choisissez un dossier sur un lecteur local. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session.",
       "serviceGrantRefused": "Accès refusé : SyncVault n’accorde pas automatiquement ce dossier au service, par exemple parce que le chemin passe par un lien, que d’autres utilisateurs peuvent remplacer le dossier, ou qu’il est absent ou protégé. Réessayer n’y changera rien. Un administrateur peut voir la raison en exécutant « syncvault service grant <dossier> » dans une console, ou donner l’accès à « NT SERVICE\\syncvault.exe » dans les propriétés du dossier."
     },
     "partialSaveOldJob": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
@@ -1239,7 +1239,7 @@
       },
       "service": {
         "p1": "En tant que service Windows, SyncVault sauvegarde même sans session ouverte. L'application ne pilote le service qu'après qu'un administrateur a appairé cet ordinateur une fois – ce qui donne la main sur toutes les tâches du service, pas seulement les vôtres.",
-        "p2": "En mode service, chaque dossier d'une tâche doit être autorisé (Paramètres › Dossiers et accès). Les lecteurs réseau connectés uniquement dans votre session (p. ex. M:) ne sont pas visibles pour le service – un administrateur doit les configurer pour le service.",
+        "p2": "En mode service, chaque dossier d'une tâche doit être autorisé (Paramètres › Dossiers et accès). Le service ne peut pas utiliser les lecteurs réseau de votre session (p. ex. M:) – ce n’est pas pris en charge. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session : les lecteurs réseau y fonctionnent, et les sauvegardes s’exécutent tant que vous êtes connecté.",
         "p3": "« Renforcer le service » fait passer le service du compte système à un compte restreint qui lui est propre. Il n'accède ensuite plus qu'aux dossiers que vous avez autorisés."
       }
     },
@@ -1417,7 +1417,7 @@
       "needsGrant": "autorisation nécessaire",
       "missing": "n'existe pas",
       "network": "Chemin réseau – empêche le changement",
-      "mappedDrive": "Lecteur réseau mappé – le service ne voit pas les lettres de lecteur de votre session. Choisissez dans la tâche un dossier sur un lecteur local ou demandez à un administrateur de configurer le lecteur réseau pour le service."
+      "mappedDrive": "Lecteur réseau mappé – le service ne peut pas utiliser les lecteurs réseau de votre session. Choisissez dans la tâche un dossier sur un lecteur local. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session."
     },
     "grant": "Autoriser la sélection ({{count}})",
     "harden": "Renforcer maintenant",

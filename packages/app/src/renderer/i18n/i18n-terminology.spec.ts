@@ -139,3 +139,35 @@ describe('no text recommends a UNC path the path policy refuses', () => {
     expect(text).not.toMatch(/\\\\/);
   });
 });
+
+// Review 2026-11-12 #36 (owner decision R3 #36): the service cannot use the
+// user's network drives, and there is no supported way to "set one up for the
+// service". The texts used to send the user to an administrator with no steps
+// — they now say plainly that it is not supported and recommend SyncVault
+// without the service (as an app) for a NAS destination.
+describe('service mode and network drives (#36)', () => {
+  const KEYS = [
+    'simpleJob.access.serviceCannotSeeDrive',
+    'serviceHardening.state.mappedDrive',
+    'help.body.service.p2',
+  ];
+  // The word for "administrator" and for "without the Windows service".
+  const WORDS = {
+    de: { admin: /administrator/i, appMode: /ohne Windows-Dienst/ },
+    en: { admin: /administrator/i, appMode: /without the Windows service/ },
+    it: { admin: /amministratore/i, appMode: /senza il servizio Windows/ },
+    fr: { admin: /administrateur/i, appMode: /sans le service Windows/ },
+    es: { admin: /administrador/i, appMode: /sin el servicio de Windows/ },
+  } as const;
+
+  it.each(Object.keys(WORDS) as Array<keyof typeof WORDS>)('%s', async (lng) => {
+    const table = ((await import(`./locales/${lng}.json`)) as { default: Tree }).default;
+    const map = new Map(leaves(table));
+    for (const key of KEYS) {
+      const text = map.get(key) ?? '';
+      expect(text, key).not.toBe('');
+      expect(text, key).not.toMatch(WORDS[lng].admin);
+      expect(text, key).toMatch(WORDS[lng].appMode);
+    }
+  });
+});

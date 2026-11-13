@@ -156,7 +156,7 @@
       "grantListFull": "La lista de carpetas autorizadas está llena (como máximo {{max}}). Quita en Configuración › Carpetas y acceso una carpeta que ya no use ninguna tarea.",
       "sourceMissing": "Esta carpeta no existe. Comprueba cómo está escrita o elige la carpeta con «Examinar».",
       "driveUnreachable": "La unidad de esta carpeta no responde en este momento. Comprueba que la unidad de red esté conectada y el dispositivo encendido, y vuelve a elegir la carpeta.",
-      "serviceCannotSeeDrive": "El servicio SyncVault no ve esta unidad: solo está conectada en tu sesión de Windows (p. ej., una unidad de red). Una autorización no ayuda aquí. Elige una carpeta en una unidad local o pide a un administrador que configure la unidad de red para el servicio.",
+      "serviceCannotSeeDrive": "El servicio SyncVault no ve esta unidad: solo está conectada en tu sesión de Windows (p. ej., una unidad de red). El servicio no puede usar las unidades de red de tu sesión, ni siquiera con una autorización. Elige una carpeta en una unidad local. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión.",
       "serviceGrantRefused": "Acceso denegado: SyncVault no concede esta carpeta al servicio automáticamente, por ejemplo porque la ruta pasa por un enlace, otros usuarios pueden reemplazar la carpeta, o falta o está protegida. Volver a intentarlo no ayudará. Un administrador puede ver el motivo ejecutando «syncvault service grant <carpeta>» en una consola, o dar acceso a «NT SERVICE\\syncvault.exe» en las propiedades de la carpeta."
     },
     "partialSaveOldJob": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
@@ -1239,7 +1239,7 @@
       },
       "service": {
         "p1": "Como servicio de Windows, SyncVault hace copias aunque nadie haya iniciado sesión. La aplicación controla el servicio solo después de que un administrador haya emparejado este equipo una vez; así se controlan todas las tareas del servicio, no solo las propias.",
-        "p2": "En modo servicio, cada carpeta de una tarea debe estar permitida (Ajustes › Carpetas y acceso). Las unidades de red conectadas solo en tu sesión (p. ej. M:) no son visibles para el servicio; un administrador debe configurarlas para el servicio.",
+        "p2": "En modo servicio, cada carpeta de una tarea debe estar permitida (Ajustes › Carpetas y acceso). El servicio no puede usar las unidades de red de tu sesión (p. ej. M:): no está admitido. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión: allí las unidades de red funcionan y las copias se ejecutan mientras tengas la sesión iniciada.",
         "p3": "«Reforzar el servicio» cambia el servicio de la cuenta del sistema a una cuenta propia y restringida. Después solo accede a las carpetas que hayas permitido."
       }
     },
@@ -1417,7 +1417,7 @@
       "needsGrant": "necesita autorización",
       "missing": "no existe",
       "network": "Ruta de red – impide el cambio",
-      "mappedDrive": "Unidad de red asignada – el servicio no ve las letras de unidad de tu sesión. Elige en el trabajo una carpeta en una unidad local o pide a un administrador que configure la unidad de red para el servicio."
+      "mappedDrive": "Unidad de red asignada – el servicio no puede usar las unidades de red de tu sesión. Elige en el trabajo una carpeta en una unidad local. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión."
     },
     "grant": "Autorizar seleccionadas ({{count}})",
     "harden": "Reforzar ahora",

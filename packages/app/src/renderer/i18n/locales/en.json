@@ -156,7 +156,7 @@
       "grantListFull": "The list of allowed folders is full (at most {{max}}). Remove a folder no job needs any more under Settings › Folders & access.",
       "sourceMissing": "This folder does not exist. Please check the spelling or choose the folder with “Browse”.",
       "driveUnreachable": "This folder’s drive is not answering right now. Please check that the network drive is connected and the device is switched on, then choose the folder again.",
-      "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). Granting access does not help here. Choose a folder on a local drive or ask an administrator to set up the network drive for the service.",
+      "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). The service cannot use the network drives of your sign-in, not even with access granted. Choose a folder on a local drive. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in.",
       "serviceGrantRefused": "Grant refused: SyncVault does not grant this folder to the service automatically, for example because the path runs through a link, other users can replace the folder, or it is missing or protected. Trying again will not help. An administrator can see the reason by running “syncvault service grant <folder>” in a console, or give “NT SERVICE\\syncvault.exe” access in the folder's properties."
     },
     "partialSaveOldJob": "The new backup was saved, but the old job could not be removed. “Remove old entry” tries again without creating anything twice.",
@@ -1239,7 +1239,7 @@
       },
       "service": {
         "p1": "As a Windows service, SyncVault backs up even when nobody is signed in. The app controls the service only after an administrator has paired this computer once – this hands over control of all of the service's jobs, not just your own.",
-        "p2": "In service mode every folder of a job must be allowed (Settings › Folders & access). Network drives connected only in your sign-in (e.g. M:) are not visible to the service – an administrator has to set them up for the service.",
+        "p2": "In service mode every folder of a job must be allowed (Settings › Folders & access). The service cannot use the network drives of your sign-in (e.g. M:) – this is not supported. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in: network drives work there, and backups run while you are signed in.",
         "p3": "“Harden the service” moves the service from the system account to its own restricted account. After that it reaches only the folders you allowed."
       }
     },
@@ -1417,7 +1417,7 @@
       "needsGrant": "needs access",
       "missing": "does not exist",
       "network": "Network path – prevents the switch",
-      "mappedDrive": "Mapped network drive – the service does not see the drive letters of your sign-in. Choose a folder on a local drive in the job or ask an administrator to set up the network drive for the service."
+      "mappedDrive": "Mapped network drive – the service cannot use the network drives of your sign-in. Choose a folder on a local drive in the job. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in."
     },
     "grant": "Grant selected ({{count}})",
     "harden": "Harden now",

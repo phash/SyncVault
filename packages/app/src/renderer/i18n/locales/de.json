@@ -156,7 +156,7 @@
       "grantListFull": "Die Liste der erlaubten Ordner ist voll (höchstens {{max}}). Entfernen Sie unter Einstellungen › Ordner & Zugriff einen Ordner, den kein Job mehr braucht.",
       "sourceMissing": "Dieser Ordner existiert nicht. Bitte die Schreibweise prüfen oder den Ordner mit „Durchsuchen“ auswählen.",
       "driveUnreachable": "Das Laufwerk dieses Ordners antwortet gerade nicht. Bitte prüfen Sie, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und wählen Sie den Ordner dann erneut aus.",
-      "serviceCannotSeeDrive": "Der SyncVault-Dienst sieht dieses Laufwerk nicht – es ist nur in Ihrer Windows-Sitzung verbunden (z. B. ein Netzlaufwerk). Dem Dienst Zugriff zu geben hilft hier nicht. Wählen Sie einen Ordner auf einem lokalen Laufwerk oder lassen Sie das Netzlaufwerk vom Administrator für den Dienst einrichten.",
+      "serviceCannotSeeDrive": "Der SyncVault-Dienst sieht dieses Laufwerk nicht – es ist nur in Ihrer Windows-Sitzung verbunden (z. B. ein Netzlaufwerk). Netzlaufwerke Ihrer Anmeldung kann der Dienst nicht verwenden; ihm Zugriff zu geben hilft hier nicht. Wählen Sie einen Ordner auf einem lokalen Laufwerk. Liegt Ihr Ziel auf einem NAS, nutzen Sie SyncVault ohne Windows-Dienst, als App in Ihrer Anmeldung.",
       "serviceGrantRefused": "Zugriff verweigert: SyncVault gibt dem Dienst keinen automatischen Zugriff auf diesen Ordner, etwa weil der Pfad über eine Verknüpfung führt, andere Benutzer den Ordner ersetzen können, er fehlt oder geschützt ist. Eine Wiederholung hilft nicht. Ein Administrator sieht den Grund mit „syncvault service grant <Ordner>“ in einer Konsole oder gibt „NT SERVICE\\syncvault.exe“ in den Ordnereigenschaften selbst Zugriff."
     },
     "partialSaveOldJob": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
@@ -1239,7 +1239,7 @@
       },
       "service": {
         "p1": "Als Windows-Dienst sichert SyncVault auch, wenn niemand angemeldet ist. Die App steuert den Dienst erst, nachdem ein Administrator diesen Computer einmal gekoppelt hat – damit lassen sich alle Jobs des Dienstes steuern, nicht nur die eigenen.",
-        "p2": "Im Dienst-Modus muss jeder Ordner eines Jobs freigegeben sein (Einstellungen › Ordner & Zugriff). Netzlaufwerke, die nur in Ihrer Anmeldung verbunden sind (z. B. M:), sieht der Dienst nicht – sie muss ein Administrator für den Dienst einrichten.",
+        "p2": "Im Dienst-Modus muss jeder Ordner eines Jobs freigegeben sein (Einstellungen › Ordner & Zugriff). Netzlaufwerke Ihrer Anmeldung (z. B. M:) kann der Dienst nicht verwenden – das wird nicht unterstützt. Liegt Ihr Ziel auf einem NAS, nutzen Sie SyncVault ohne Windows-Dienst, als App in Ihrer Anmeldung: Dort funktionieren Netzlaufwerke, und gesichert wird, solange Sie angemeldet sind.",
         "p3": "„Dienst härten“ stellt den Dienst vom Systemkonto auf ein eigenes, eingeschränktes Konto um. Danach erreicht er nur noch die Ordner, die Sie freigegeben haben."
       }
     },
@@ -1417,7 +1417,7 @@
       "needsGrant": "Freigabe nötig",
       "missing": "existiert nicht",
       "network": "Netzwerkpfad – verhindert die Umstellung",
-      "mappedDrive": "Zugeordnetes Netzlaufwerk – der Dienst sieht die Laufwerksbuchstaben Ihrer Anmeldung nicht. Wählen Sie im Job einen Ordner auf einem lokalen Laufwerk oder lassen Sie das Netzlaufwerk vom Administrator für den Dienst einrichten."
+      "mappedDrive": "Zugeordnetes Netzlaufwerk – Netzlaufwerke Ihrer Anmeldung kann der Dienst nicht verwenden. Wählen Sie im Job einen Ordner auf einem lokalen Laufwerk. Liegt Ihr Ziel auf einem NAS, nutzen Sie SyncVault ohne Windows-Dienst, als App in Ihrer Anmeldung."
     },
     "grant": "Ausgewählte freigeben ({{count}})",
     "harden": "Jetzt härten",
