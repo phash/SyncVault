@@ -125,7 +125,9 @@ beforeAll(() => mkdir(BACKUP_ENTRY, { recursive: true }));
 const stubHooks = {
   startupPrefsFile: path.join(startupPrefsDir, 'startup-prefs.json'),
   backupsRoot,
-  restoreConfig: vi.fn<(source: string) => Promise<void>>().mockResolvedValue(undefined),
+  restoreConfig: vi
+    .fn<(source: string) => Promise<{ trackingLost: boolean } | void>>()
+    .mockResolvedValue(undefined),
   trust: rendererTrustFor(false, RENDERER_INDEX),
   confirmInstall: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
 };

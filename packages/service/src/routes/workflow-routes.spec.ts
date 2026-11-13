@@ -1152,8 +1152,8 @@ describe('POST /workflows/:id/backups/:artifactId/verify', () => {
     const realStat = fs.promises.stat.bind(fs.promises);
     const spy = vi
       .spyOn(fs.promises, 'stat')
-      .mockImplementation((p: fs.PathLike, ...rest: unknown[]) =>
-        String(p) === tmp ? new Promise(() => undefined) : (realStat as never)(p, ...rest),
+      .mockImplementation((p: fs.PathLike) =>
+        String(p) === tmp ? new Promise<never>(() => undefined) : realStat(p),
       );
     const res = await verify();
     expect(res.statusCode).toBe(503);

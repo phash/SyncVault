@@ -1216,7 +1216,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       this.historyPruneAgain = true;
       return this.historyPrune;
     }
-    this.historyPrune = (async () => {
+    this.historyPrune = (async (): Promise<number> => {
       let removed = 0;
       do {
         this.historyPruneAgain = false;

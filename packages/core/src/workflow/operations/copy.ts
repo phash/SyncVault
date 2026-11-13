@@ -519,7 +519,7 @@ async function copyFileToChecked(
     const replacing =
       (options.onFileReplaced !== undefined || options.backupBeforeReplace !== undefined) &&
       (await existsAsAnything(dest));
-    let copiedSize: number | null = null;
+    let copiedSize: number | null;
     let putBack: (() => Promise<void>) | undefined;
     let tmp: string | undefined;
     try {
