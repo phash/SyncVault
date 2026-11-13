@@ -796,12 +796,11 @@ export function SettingsPage(): React.JSX.Element {
         // message — show it instead of the generic failure.
         // F3: likewise the refusal in Windows Service mode. #73: and a
         // restore taken back because the service could not start on it.
+        // #48: main sends a code only together with a localized, path-free
+        // text — any coded answer is shown. A code-less one carries a raw
+        // error message (possibly a path) and stays behind the generic text.
         setBackupMsg(
-          (res?.code === 'jobs-running' ||
-            res?.code === 'service-mode' ||
-            res?.code === 'invalid-source' ||
-            res?.code === 'restore-start-failed') &&
-            res.error
+          typeof res?.code === 'string' && res.code !== '' && res.error
             ? res.error
             : t('settings.backup.restoreError'),
         );

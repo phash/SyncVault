@@ -1779,6 +1779,26 @@ describe('SettingsPage', () => {
       expect(screen.getAllByTestId('backup-restore-btn')[0]).toBeEnabled();
     });
 
+    // Review 2026-11-12 #48: the refusals of #97 read as the generic failure.
+    it.each(['restore-schema-too-new', 'restore-not-syncvault', 'restore-manifest-mismatch'])(
+      'shows the localized text of a %s refusal',
+      async (code) => {
+        await restoreWith(
+          vi.fn().mockResolvedValue({ success: false, code, error: 'Neuere Version nötig' }),
+        );
+        expect(await screen.findByTestId('backup-msg')).toHaveTextContent('Neuere Version nötig');
+      },
+    );
+
+    it('keeps a code-less raw error (may hold a path) behind the generic text', async () => {
+      await restoreWith(
+        vi.fn().mockResolvedValue({ success: false, error: 'EACCES C:\\Users\\x\\syncvault.db' }),
+      );
+      const msg = await screen.findByTestId('backup-msg');
+      await waitFor(() => expect(msg).not.toHaveTextContent(/Wird wiederhergestellt/));
+      expect(msg).not.toHaveTextContent('EACCES');
+    });
+
     // Follow-up of #96: archives made after the snapshot are untracked.
     // The notice stays on screen until the user reloads — no 1.5 s flash.
     it('shows the tracking notice and waits for the user before reloading', async () => {
