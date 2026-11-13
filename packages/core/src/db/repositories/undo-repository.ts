@@ -48,7 +48,18 @@ function rowToUndoItem(row: UndoRow): UndoItem {
 }
 
 export class UndoRepository {
+  private insert: Database.Statement | undefined;
+
   constructor(private db: Database.Database) {}
+
+  private insertStatement(): Database.Statement {
+    this.insert ??= this.db.prepare(`
+      INSERT INTO undo_items
+        (id, run_id, original_path, backup_path, action, size, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    return this.insert;
+  }
 
   /**
    * SEC/Perf (v0.4.2 audit): paginate. Undo rows accrue one per
@@ -130,27 +141,29 @@ export class UndoRepository {
 
   create(data: Omit<UndoItem, 'id'>): UndoItem {
     const id = crypto.randomUUID();
-
-    this.db
-      .prepare(
-        `
-      INSERT INTO undo_items
-        (id, run_id, original_path, backup_path, action, size, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `,
-      )
-      .run(
-        id,
-        data.runId,
-        data.originalPath,
-        data.backupPath,
-        data.action,
-        data.size,
-        data.expiresAt,
-        Date.now(),
-      );
-
-    return this.findById(id)!;
+    // Review 2026-11-12 #136: one call per file sent to the undo trash. The
+    // statement is compiled once, and the row is not read back — every field
+    // of it is in hand. Still one autocommit per call: the row exists the
+    // moment its file is in the trash (ENG-6).
+    this.insertStatement().run(
+      id,
+      data.runId,
+      data.originalPath,
+      data.backupPath,
+      data.action,
+      data.size,
+      data.expiresAt,
+      Date.now(),
+    );
+    return {
+      id,
+      runId: data.runId,
+      originalPath: data.originalPath,
+      backupPath: data.backupPath,
+      action: data.action,
+      size: data.size,
+      expiresAt: data.expiresAt,
+    };
   }
 
   /**
@@ -163,11 +176,7 @@ export class UndoRepository {
   createMany(items: Omit<UndoItem, 'id'>[]): void {
     if (items.length === 0) return;
 
-    const insert = this.db.prepare(`
-      INSERT INTO undo_items
-        (id, run_id, original_path, backup_path, action, size, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    const insert = this.insertStatement();
 
     const now = Date.now();
     this.db.transaction(() => {

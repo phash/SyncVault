@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 import { createDatabase } from '../database.js';
 import { UndoRepository } from './undo-repository.js';
@@ -74,6 +74,31 @@ describe('UndoRepository', () => {
       });
 
       expect(item.action).toBe('delete');
+    });
+
+    // Review 2026-11-12 #136: one per file sent to the undo trash. Each call
+    // compiled the INSERT again and then a SELECT to read back a row whose
+    // every field the caller had just handed in.
+    it('prepares the INSERT once and does not read the row back', () => {
+      const prepare = vi.spyOn(db, 'prepare');
+      const items = Array.from({ length: 50 }, (_, i) =>
+        undoRepo.create({
+          runId,
+          originalPath: `/dest/${i}`,
+          backupPath: `/undo/${i}`,
+          action: i % 2 === 0 ? 'overwrite' : 'delete',
+          size: i,
+          expiresAt: 9e12 + i,
+        }),
+      );
+      const sqls = prepare.mock.calls.map((c) => String(c[0]));
+      prepare.mockRestore();
+
+      expect(sqls.filter((s) => s.includes('INSERT INTO undo_items')).length).toBeLessThanOrEqual(
+        1,
+      );
+      expect(sqls.filter((s) => s.includes('SELECT'))).toEqual([]);
+      for (const item of items) expect(undoRepo.findById(item.id)).toEqual(item);
     });
   });
 
