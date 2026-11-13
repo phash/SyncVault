@@ -1599,7 +1599,7 @@ describe('The source clause follows WANN', () => {
       await gotoForm(user, 'custom');
       await user.click(screen.getByTestId(`simple-when-${when}`));
 
-      expect(screen.queryByText(/ändern oder neu hinzukommen/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/in diesen Ordnern etwas ändert/)).not.toBeInTheDocument();
       expect(screen.getByText('Diese Ordner:')).toBeInTheDocument();
       // (2) #177: the field says what it is, not the clause marker.
       expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('Quellordner 1');
@@ -1613,7 +1613,7 @@ describe('The source clause follows WANN', () => {
     await gotoForm(user, 'custom');
     await user.click(screen.getByTestId('simple-when-auto'));
 
-    expect(screen.getByText(/ändern oder neu hinzukommen/)).toBeInTheDocument();
+    expect(screen.getByText(/in diesen Ordnern etwas ändert/)).toBeInTheDocument();
     expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('Quellordner 1');
   });
 });
@@ -2019,5 +2019,62 @@ describe('Choosing between a scheduled copy and a Sicherung', () => {
     await user.clear(source);
     await user.type(source, 'D:\\Anders');
     expect(screen.getByTestId('simple-name')).toHaveValue('Docs');
+  });
+});
+
+// Review 2026-11-12 (2) #157: the event checkboxes did not say what they do.
+describe('Which file changes start a job', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.stubGlobal('fetch', fetchRouter({}));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function autoForm(
+    user: ReturnType<typeof userEvent.setup>,
+    mode: 'copy' | 'mirror',
+  ): Promise<void> {
+    await gotoForm(user, 'custom');
+    await user.click(screen.getByTestId(`simple-mode-${mode}`));
+    await user.click(screen.getByTestId('simple-when-auto'));
+  }
+
+  it('"any change" says that it covers new and deleted files, which then show as included', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await autoForm(user, 'mirror');
+    const changed = screen.getByTestId('simple-event-changed');
+    expect(changed).toBeChecked();
+    expect(changed).toHaveAccessibleName(/neu.*gelöscht/);
+    for (const key of ['added', 'deleted']) {
+      const box = screen.getByTestId(`simple-event-${key}`);
+      expect(box).toBeChecked();
+      expect(box).toBeDisabled();
+    }
+    await user.click(changed);
+    expect(screen.getByTestId('simple-event-added')).toBeEnabled();
+  });
+
+  it('a copy job cannot be started by deletions alone, and says why', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await autoForm(user, 'copy');
+    await user.click(screen.getByTestId('simple-event-changed'));
+    const deleted = screen.getByTestId('simple-event-deleted');
+    expect(deleted).not.toBeChecked();
+    expect(deleted).toBeDisabled();
+    expect(deleted).toHaveAccessibleDescription(i18n.t('simpleJob.eventDeletedCopyHint'));
+
+    await user.click(screen.getByTestId('simple-mode-mirror'));
+    expect(screen.getByTestId('simple-event-deleted')).toBeEnabled();
+  });
+
+  it('the WENN sentence does not claim only changes and additions', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await autoForm(user, 'mirror');
+    expect(screen.queryByText(/oder neu hinzukommen/)).not.toBeInTheDocument();
   });
 });

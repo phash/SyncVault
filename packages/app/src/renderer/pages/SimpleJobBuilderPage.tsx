@@ -1197,18 +1197,43 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           </label>
           {form.when === 'auto' && (
             <div className="sv-simple-job__events">
-              {EVENT_KEYS.map((key) => (
-                <label key={key} className="sv-checkbox-label">
-                  <input
-                    type="checkbox"
-                    data-testid={`simple-event-${key}`}
-                    checked={form.events[key]}
-                    aria-describedby={describedBy(errors.events && 'simple-events-error')}
-                    onChange={(e) => setEvent(key, e.target.checked)}
-                  />
-                  <span>{t(EVENT_LABEL[key])}</span>
-                </label>
-              ))}
+              {EVENT_KEYS.map((key) => {
+                // Review 2026-11-12 (2) #157: "jede Änderung" already wakes
+                // the job for new and deleted files — shown as included. A
+                // copy never deletes anything, so a deletion alone has
+                // nothing to do there (a stored tick can still be removed).
+                const covered = key !== 'changed' && form.events.changed;
+                const copyIgnoresDeletes =
+                  key === 'deleted' && form.mode === 'copy' && !form.events.deleted;
+                const hintId = covered
+                  ? 'simple-event-covered-hint'
+                  : copyIgnoresDeletes
+                    ? 'simple-event-deleted-copy-hint'
+                    : undefined;
+                return (
+                  <label key={key} className="sv-checkbox-label">
+                    <input
+                      type="checkbox"
+                      data-testid={`simple-event-${key}`}
+                      checked={form.events[key] || covered}
+                      disabled={covered || copyIgnoresDeletes}
+                      aria-describedby={describedBy(hintId, errors.events && 'simple-events-error')}
+                      onChange={(e) => setEvent(key, e.target.checked)}
+                    />
+                    <span>{t(EVENT_LABEL[key])}</span>
+                  </label>
+                );
+              })}
+              {form.events.changed && (
+                <p id="simple-event-covered-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.eventCoveredHint')}
+                </p>
+              )}
+              {!form.events.changed && form.mode === 'copy' && !form.events.deleted && (
+                <p id="simple-event-deleted-copy-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.eventDeletedCopyHint')}
+                </p>
+              )}
               {errors.events && (
                 <p id="simple-events-error" className="sv-error-text" role="alert">
                   {t(errors.events)}
