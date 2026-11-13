@@ -4,6 +4,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PROJECT_DOWNLOAD_URL, projectReleaseUrl } from '../../shared/project-links.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -30,7 +31,7 @@ type UpdateStatus =
 // Where users can grab the installer by hand when the auto-updater can't finish
 // (e.g. the downloaded build fails code-signature verification). This is the
 // website's download page, not the raw feed directory.
-const WEBSITE_DOWNLOAD_URL = 'https://syncvault.mr-development.de/download.html';
+const WEBSITE_DOWNLOAD_URL = PROJECT_DOWNLOAD_URL;
 
 // Maps an error category to its actionable i18n key. 'unknown' (and a missing
 // category) fall through to showing the raw electron-updater message.
@@ -464,9 +465,7 @@ export function UpdatePage(): React.JSX.Element {
                 type="button"
                 className="sv-btn sv-btn--ghost"
                 onClick={() =>
-                  void window.syncvault?.shell?.openExternal(
-                    `https://github.com/phash/SyncVault/releases/tag/v${status.version}`,
-                  )
+                  void window.syncvault?.shell?.openExternal(projectReleaseUrl(status.version))
                 }
               >
                 {t('update.available.releaseNotes')}

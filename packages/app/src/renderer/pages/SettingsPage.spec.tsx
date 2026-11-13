@@ -214,6 +214,26 @@ describe('SettingsPage', () => {
     expect(await screen.findByText('9.9.9')).toBeInTheDocument();
   });
 
+  // Review 2026-11-12 #83: the About tab linked to hosts the project does
+  // not use and called the MIT-licensed app "UNLICENSED".
+  it('About links to the project site and repository and names the MIT licence', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+    );
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+    fireEvent.click(screen.getByRole('tab', { name: /Info/i }));
+    const site = screen.getByRole('link', { name: 'syncvault.mr-development.de' });
+    expect(site.getAttribute('href')).toMatch(/^https:\/\/syncvault\.mr-development\.de\//);
+    expect(screen.getByRole('link', { name: 'GitHub' })).toHaveAttribute(
+      'href',
+      'https://github.com/phash/SyncVault',
+    );
+    expect(screen.getByText('MIT')).toBeInTheDocument();
+    expect(screen.queryByText('UNLICENSED')).toBeNull();
+  });
+
   it('should render theme radio buttons in General section', async () => {
     vi.stubGlobal(
       'fetch',

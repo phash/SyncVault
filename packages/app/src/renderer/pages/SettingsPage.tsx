@@ -18,6 +18,7 @@ import { applyTheme, isThemeSetting } from '../utils/theme.js';
 import { rememberUiSettings } from '../startup-settings.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
 import { useUnsavedWork } from '../context/NavigationContext.js';
+import { PROJECT_REPO_URL, PROJECT_WEBSITE_URL } from '../../shared/project-links.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
@@ -2063,26 +2064,22 @@ export function SettingsPage(): React.JSX.Element {
               <div className="sv-about-list__item">
                 <dt>{t('settings.website')}</dt>
                 <dd>
-                  <a href="https://syncvault.app" target="_blank" rel="noopener noreferrer">
-                    syncvault.app
+                  <a href={PROJECT_WEBSITE_URL} target="_blank" rel="noopener noreferrer">
+                    {new URL(PROJECT_WEBSITE_URL).host}
                   </a>
                 </dd>
               </div>
               <div className="sv-about-list__item">
                 <dt>{t('settings.repository')}</dt>
                 <dd>
-                  <a
-                    href="https://github.com/syncvault/syncvault"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
+                  <a href={PROJECT_REPO_URL} target="_blank" rel="noopener noreferrer">
                     GitHub
                   </a>
                 </dd>
               </div>
               <div className="sv-about-list__item">
                 <dt>{t('settings.license')}</dt>
-                <dd>UNLICENSED</dd>
+                <dd>MIT</dd>
               </div>
             </dl>
 
