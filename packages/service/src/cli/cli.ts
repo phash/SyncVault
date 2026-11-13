@@ -40,6 +40,7 @@ import {
   grantServiceAccessArgs,
   parseAclReport,
   protectedDirectoryAclScript,
+  revokeServiceAccessArgs,
   SERVICE_ACCOUNT,
   serviceSid,
   type AclReport,
@@ -2363,6 +2364,59 @@ async function grantServiceFolders(folders: readonly string[]): Promise<void> {
   if (failures > 0) process.exit(EXIT_ERROR);
 }
 
+/**
+ * `syncvault service revoke-grants` — Review 2026-11-12 #190: run by the
+ * uninstaller on a real uninstall, before the service is deleted. Removes the
+ * service account's grant from every folder the service DB names, so no
+ * inheritable ACE of a deleted account stays behind. Best effort: every
+ * failure is printed and the rest goes on, and it always exits 0 — it must
+ * never block an uninstall. Folders come from user-written jobs, so nothing
+ * but OUR SID's ACE is ever removed, `/L`, no `/T`.
+ */
+/** The filesystem `revoke-grants` asks. Mutable only so specs can stand in Windows folders. */
+export const revokeGrantsFs = {
+  isFolder: (p: string): boolean => {
+    try {
+      return lstatSyncImmediate(p).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+};
+
+async function revokeServiceGrants(): Promise<void> {
+  if (process.platform !== 'win32') {
+    console.error(chalk.red('Only the Windows Service has folder grants.'));
+    return;
+  }
+  let folders: string[];
+  try {
+    folders = await readConfiguredFolders();
+  } catch (err) {
+    console.error(
+      chalk.yellow(
+        `Could not read the job configuration: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+    return;
+  }
+  for (const folder of new Set(folders)) {
+    // A share was never granted by SID here (and is not reachable elevated);
+    // a missing folder carries nothing.
+    if (/^(\\\\|\/\/)/.test(folder)) continue;
+    if (!revokeGrantsFs.isFolder(folder)) continue;
+    try {
+      await runPlanned({
+        label: `remove the service grant from ${folder}`,
+        file: system32Binary('icacls.exe'),
+        args: revokeServiceAccessArgs(folder),
+      });
+    } catch (err) {
+      console.error(chalk.yellow(`  ! ${err instanceof Error ? err.message : String(err)}`));
+    }
+  }
+}
+
 interface PairOptions {
   userSid?: string;
   name?: string;
@@ -2508,6 +2562,10 @@ async function manageService(
     }
     case 'grant': {
       await grantServiceFolders(extra);
+      break;
+    }
+    case 'revoke-grants': {
+      await revokeServiceGrants();
       break;
     }
     case 'clients': {
@@ -2979,7 +3037,7 @@ export function createProgram(): Command {
   program
     .command('service')
     .description(
-      'Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant)',
+      'Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant|revoke-grants)',
     )
     .argument('<action>', 'Action: install, uninstall, start, stop, status, pair, clients, unpair')
     .argument('[args...]', 'unpair: client id; grant: folders')

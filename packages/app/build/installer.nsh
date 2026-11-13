@@ -858,9 +858,31 @@ FunctionEnd
   ; would point at a deleted wrapper and block a later `service install`
   ; ("already exists"). customCheckAppRunning has already stopped it. An
   ; update keeps the registration — the new installer restores the folder.
+  ; Review 2026-11-12 #190: first take the service account's grant off every
+  ; folder the service DB names — its inheritable ACE would outlive the
+  ; account as an unresolvable SID. Best effort through the installed CLI
+  ; (it always exits 0), Node mode for this call only, without the user's
+  ; NODE_OPTIONS (#149).
+  ${IfNot} ${isUpdated}
+    ${If} ${FileExists} "$INSTDIR\SyncVault.exe"
+    ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+      System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
+      nsExec::Exec `"$INSTDIR\SyncVault.exe" "$INSTDIR\resources\app.asar\node_modules\@syncvault\service\dist\cli\cli.js" service revoke-grants`
+      Pop $0
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
+    ${EndIf}
+  ${EndIf}
   ${IfNot} ${isUpdated}
     nsExec::Exec `"$SYSDIR\sc.exe" delete ${SYNCVAULT_SERVICE_KEY}`
     Pop $0
+    ; 1060: there is no such service (never installed) - nothing to say.
+    ${If} $0 != 0
+    ${AndIf} $0 != 1060
+      DetailPrint "Could not remove the SyncVault service (sc delete exit $0)"
+      !insertmacro svLog "sc delete ${SYNCVAULT_SERVICE_KEY} FAILED with exit $0 (1072: marked for deletion)"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Der SyncVault-Dienst konnte nicht entfernt werden (Code $0). Bitte Windows neu starten, bevor SyncVault wieder installiert wird.$\r$\n$\r$\nThe SyncVault service could not be removed (code $0). Please restart Windows before installing SyncVault again." /SD IDOK
+    ${EndIf}
   ${EndIf}
 
   ; An update keeps every data dir untouched, so the Desktop backup is for a

@@ -79,6 +79,17 @@ export function grantServiceAccessArgs(dir: string, sid: string = serviceSid()):
 }
 
 /**
+ * Review 2026-11-12 #190: the inverse of {@link grantServiceAccessArgs}, for a
+ * real uninstall. Removes only the service SID's granted ACE. No `/T`: the
+ * grant is inheritable on the folder itself, so removing it there is enough;
+ * `/L` acts on a junction object, never on its target.
+ */
+export function revokeServiceAccessArgs(dir: string, sid: string = serviceSid()): string[] {
+  if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
+  return [dir, '/remove:g', `*${sid}`, '/C', '/L', '/Q'];
+}
+
+/**
  * The environment variable that carries the path into `aclReportScript`.
  * The script is a CONSTANT: the paths it reads come from job configurations
  * other users may have written, and are never spliced into PowerShell source

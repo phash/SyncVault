@@ -1565,6 +1565,33 @@ describe('build/installer.nsh service-mode update', () => {
     expect(macroBody('svRestoreDaemonAndService')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
   });
 
+  // Review 2026-11-12 #190: a real uninstall left the deleted service's
+  // inheritable Modify ACE on every granted folder, and a failed `sc delete`
+  // went unnoticed until the next `service install` said "already exists".
+  describe('real uninstall cleans up after the service (#190)', () => {
+    it('removes the folder grants through the CLI before deleting the service', () => {
+      const body = macroBody('customUnInstall');
+      const revoke = body.indexOf('service revoke-grants`');
+      const del = body.indexOf('sc.exe" delete');
+      expect(revoke, 'no service revoke-grants call').toBeGreaterThan(-1);
+      expect(revoke).toBeLessThan(del);
+      expect(body.lastIndexOf('${IfNot} ${isUpdated}', revoke)).toBeGreaterThan(-1);
+      // Node mode for that call only, and no NODE_OPTIONS from the user (#149).
+      expect(body.indexOf('SetEnvironmentVariable(t "NODE_OPTIONS", p 0)')).toBeLessThan(revoke);
+      expect(body.indexOf('SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)')).toBeGreaterThan(
+        revoke,
+      );
+    });
+
+    it('judges sc delete by its exit code and says when it failed', () => {
+      const body = macroBody('customUnInstall');
+      const del = body.indexOf('sc.exe" delete');
+      const after = body.slice(del);
+      expect(after).toMatch(/Pop \$0\s*\n\s*\$\{If\} \$0 != 0\s*\n\s*\$\{AndIf\} \$0 != 1060/);
+      expect(after).toMatch(/svLog[^\n]*sc delete/);
+    });
+  });
+
   // Review 2026-11-12 #100: Electron's userData is named after package.json's
   // `name` — %APPDATA%\@syncvault\app — so the uninstall backup and the purge
   // looked at %APPDATA%\SyncVault and missed the app's real database.

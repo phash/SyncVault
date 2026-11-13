@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProgram, serviceTiming, windowsServiceOptions } from './cli.js';
+import { createProgram, revokeGrantsFs, serviceTiming, windowsServiceOptions } from './cli.js';
 import { challengeMac } from '../auth.js';
 
 // Mock node:child_process for service start/stop tests.
@@ -1411,6 +1411,92 @@ describe('CLI', () => {
 
           expect(mockExit).toHaveBeenCalledWith(1);
           expect(consoleErrors.join('\n')).toMatch(/still running/);
+        });
+      });
+
+      // Review 2026-11-12 #190: a real uninstall left the service SID's
+      // inheritable Modify ACE on every granted job folder.
+      describe('service revoke-grants (#190)', () => {
+        async function dbWithFolders(folders: string[]): Promise<void> {
+          const { default: Database } = await import('better-sqlite3');
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.exec(
+            'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+              'CREATE TABLE workflows (steps_json TEXT); ' +
+              'CREATE TABLE settings (key TEXT, value TEXT);',
+          );
+          const [a, b] = folders;
+          db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+            JSON.stringify({ type: 'local', path: a }),
+            JSON.stringify({ type: 'local', path: b }),
+          );
+          db.close();
+        }
+        function removals(): string[][] {
+          return execCalls()
+            .filter((c) => /icacls\.exe$/i.test(c.file) && c.args.includes('/remove:g'))
+            .map((c) => c.args);
+        }
+
+        const realIsFolder = revokeGrantsFs.isFolder;
+        const folders = new Set<string>();
+        beforeEach(() => {
+          folders.clear();
+          revokeGrantsFs.isFolder = (p) => folders.has(p);
+        });
+        afterEach(() => {
+          revokeGrantsFs.isFolder = realIsFolder;
+        });
+
+        it('removes the grant from every existing configured folder, skipping missing ones', async () => {
+          const there = 'D:\\Praxisdaten';
+          folders.add(there);
+          await dbWithFolders([there, 'E:\\gone']);
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped'));
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'revoke-grants']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(removals()).toHaveLength(1);
+          expect(removals()[0]?.[0]).toBe(there);
+          for (const args of removals()) {
+            expect(args).toContain('/L');
+            expect(args).not.toContain('/T');
+          }
+        });
+
+        it('never fails the uninstall: an icacls error is reported and the rest goes on', async () => {
+          const one = 'D:\\one';
+          const two = 'E:\\two';
+          folders.add(one).add(two);
+          await dbWithFolders([one, two]);
+          const base = fakeWindowsTools('Stopped');
+          mockExecFileSync.mockImplementation(
+            (file: string, args?: readonly string[], o?: { env?: Record<string, string> }) => {
+              if (/icacls\.exe$/i.test(file) && args?.[0] === one) throw new Error('denied');
+              return base(file, args, o);
+            },
+          );
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'revoke-grants']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(removals().map((a) => a[0])).toEqual([one, two]);
+          expect(consoleErrors.join('\n')).toContain('denied');
+        });
+
+        it('does nothing, successfully, without a service database', async () => {
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Stopped'));
+          mockExecFileSync.mockClear();
+
+          await runCommand(['service', 'revoke-grants']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(removals()).toEqual([]);
         });
       });
 
