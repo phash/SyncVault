@@ -1,9 +1,9 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { createDatabase, durableWrite } from './database.js';
+import { createDatabase, durableWrite, reclaimFreePages } from './database.js';
 
 describe('createDatabase', () => {
   const dbs: Database.Database[] = [];
@@ -1127,5 +1127,121 @@ describe('foreign_key_check only around the rebuild migrations (#89)', () => {
 
   it('scans before and after when the V11 rebuild runs', () => {
     expect(fkScansUpgradingFrom(10)).toBe(2);
+  });
+});
+
+// Review 2026-11-12 #74: with auto_vacuum NONE the file never shrank after
+// the 90-day prune — a database that grew to 1.5 GB before #37 stayed that
+// size, and every snapshot and uninstall copy copied all its free pages.
+describe('incremental auto-vacuum (#74)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  function fileDb(name = 'v.db'): string {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-vacuum-'));
+    return join(dir, name);
+  }
+
+  const pragmaNumber = (db: Database.Database, name: string): number =>
+    db.pragma(name, { simple: true }) as number;
+
+  /** A database as an install before #74 left it: auto_vacuum NONE, mostly free pages. */
+  function legacyBloated(p: string): number {
+    const first = createDatabase(p);
+    first.close();
+    const raw = new Database(p);
+    raw.pragma('journal_mode = DELETE');
+    raw.pragma('auto_vacuum = NONE');
+    raw.exec('VACUUM');
+    expect(pragmaNumber(raw, 'auto_vacuum')).toBe(0);
+    raw.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    raw.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','success',1)`);
+    const ins = raw.prepare(
+      `INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','info',?,1)`,
+    );
+    raw.transaction(() => {
+      for (let i = 0; i < 20_000; i++) ins.run(`copied file number ${i} with some padding text`);
+    })();
+    raw.exec('DELETE FROM logs WHERE id % 10 <> 0');
+    expect(pragmaNumber(raw, 'freelist_count')).toBeGreaterThan(100);
+    raw.close();
+    return statSync(p).size;
+  }
+
+  it('a new database is created with incremental auto-vacuum', () => {
+    const db = createDatabase(fileDb());
+    try {
+      expect(pragmaNumber(db, 'auto_vacuum')).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('an existing database is switched once at open and gives its free pages back', () => {
+    const p = fileDb();
+    const before = legacyBloated(p);
+    const seen: unknown[] = [];
+
+    const db = createDatabase(p, { onAutoVacuum: (r) => seen.push(r) });
+    try {
+      expect(pragmaNumber(db, 'auto_vacuum')).toBe(2);
+      expect(pragmaNumber(db, 'freelist_count')).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM logs').get()).toEqual({ n: 2000 });
+    } finally {
+      db.close();
+    }
+    expect(statSync(p).size).toBeLessThan(before / 2);
+    expect(seen).toEqual([expect.objectContaining({ converted: true })]);
+  });
+
+  it('is skipped (and said so) when the drive has less room than the file needs', () => {
+    const p = fileDb();
+    legacyBloated(p);
+    vi.spyOn(fs, 'statfsSync').mockReturnValue({
+      type: 0,
+      bsize: 4096,
+      blocks: 1000,
+      bfree: 1,
+      bavail: 1,
+      files: 0,
+      ffree: 0,
+    });
+    const seen: unknown[] = [];
+
+    const db = createDatabase(p, { onAutoVacuum: (r) => seen.push(r) });
+    try {
+      expect(pragmaNumber(db, 'auto_vacuum')).toBe(0);
+    } finally {
+      db.close();
+    }
+    expect(seen).toEqual([{ converted: false, reason: 'low-disk-space' }]);
+  });
+
+  it('reclaimFreePages gives back at most the asked number of pages per call', () => {
+    const db = createDatabase(fileDb());
+    try {
+      db.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+      db.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','success',1)`);
+      const ins = db.prepare(
+        `INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','info',?,1)`,
+      );
+      db.transaction(() => {
+        for (let i = 0; i < 20_000; i++) ins.run(`copied file number ${i} with some padding text`);
+      })();
+      db.exec('DELETE FROM logs');
+      const free = pragmaNumber(db, 'freelist_count');
+      expect(free).toBeGreaterThan(20);
+
+      expect(reclaimFreePages(db, 10)).toBe(free - 10);
+      let left = free - 10;
+      while (left > 0) left = reclaimFreePages(db, 1000);
+      expect(pragmaNumber(db, 'freelist_count')).toBe(0);
+    } finally {
+      db.close();
+    }
   });
 });

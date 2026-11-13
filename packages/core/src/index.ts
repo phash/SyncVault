@@ -10,8 +10,9 @@ export {
   durableWrite,
   LATEST_SCHEMA_VERSION,
   markCleanShutdown,
+  reclaimFreePages,
 } from './db/index.js';
-export type { CreateDatabaseOptions } from './db/index.js';
+export type { AutoVacuumResult, CreateDatabaseOptions } from './db/index.js';
 export type { Database } from './db/index.js';
 export {
   JobRepository,

@@ -334,6 +334,19 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     onHealthCheck: ({ ran, ms }) => {
       getFileLogger().info('Database start check', { ran, ms: Math.round(ms) });
     },
+    // Review 2026-11-12 #74: an older file is switched to incremental
+    // auto-vacuum once; what it cost (or why not) goes to the field log.
+    onAutoVacuum: (result) => {
+      if (result.converted) {
+        getFileLogger().info('Database switched to incremental auto-vacuum', {
+          ms: Math.round(result.ms),
+          bytesBefore: result.bytesBefore,
+          bytesAfter: result.bytesAfter,
+        });
+      } else {
+        getFileLogger().warn('Database not switched to incremental auto-vacuum', { ...result });
+      }
+    },
   });
   // Review 2026-11-12 #166: copies earlier restores and killed snapshots left
   // beside the database. After the open, so #73's undo still finds this

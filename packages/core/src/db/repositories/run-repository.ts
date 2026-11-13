@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { durableWrite } from '../database.js';
+import { durableWrite, reclaimFreePages } from '../database.js';
 import { RunStatus } from '../../models/types.js';
 import type { Run, RunKind, RunOwner } from '../../models/types.js';
 
@@ -338,6 +338,14 @@ export class RunRepository {
    *
    * When `RunStatus` gains a state, decide here whether it is "finished".
    */
+  /**
+   * Review 2026-11-12 #74: give up to `maxPages` of the pages a prune freed
+   * back to the file system; returns how many are still free.
+   */
+  reclaimFreePages(maxPages: number): number {
+    return reclaimFreePages(this.db, maxPages);
+  }
+
   pruneHistoryChunk(opts: { cutoff: number; maxRuns: number; maxLogs: number }): {
     runsDeleted: number;
     logsDeleted: number;

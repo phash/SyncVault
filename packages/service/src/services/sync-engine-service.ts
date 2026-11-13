@@ -122,6 +122,8 @@ const HISTORY_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 /** One chunk: this many runs, their logs at most this many rows at a time. */
 const HISTORY_PRUNE_MAX_RUNS = 100;
 const HISTORY_PRUNE_MAX_LOGS = 5_000;
+/** #74: free pages given back per step after a prune (8 MiB at 4 KiB pages). */
+const HISTORY_RECLAIM_PAGES = 2_048;
 
 /**
  * Review 2026-11-12 #13: job ids whose folders may hold staging debris (JSON
@@ -1445,6 +1447,17 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
       if (removed > 0 || logs > 0) {
         getFileLogger().info('Run history pruned', { days, runs: removed, logRows: logs });
+        // #74: hand the freed pages back to the file system in small steps
+        // (incremental auto-vacuum), the event loop turning between them. A
+        // file still without auto-vacuum (its switch was skipped for lack of
+        // room) gives nothing back: stop as soon as a step frees nothing.
+        let free = Number.POSITIVE_INFINITY;
+        while (!this.stopped) {
+          const left = this.repos.runs.reclaimFreePages(HISTORY_RECLAIM_PAGES);
+          if (left === 0 || left >= free) break;
+          free = left;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
       }
     } catch (err) {
       logRouteWarn(this.app.log, 'Pruning the run history failed', { err });

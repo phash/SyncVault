@@ -698,8 +698,86 @@ export interface CreateDatabaseOptions {
    * Review 2026-11-12 #168: skip the start check. ONLY for a file this
    * process just produced from verified content (the config restore's stage
    * and temp copies). Migrations still run. Never for the live database.
+   * Such a transient file is not switched to incremental auto-vacuum either.
    */
   skipHealthCheck?: boolean;
+  /**
+   * Review 2026-11-12 #74: told whether an older database (auto_vacuum NONE)
+   * was switched to incremental auto-vacuum at this open, and what it cost.
+   */
+  onAutoVacuum?: (result: AutoVacuumResult) => void;
+}
+
+/** What {@link createDatabase} did about auto-vacuum on an older file (#74). */
+export type AutoVacuumResult =
+  | { converted: true; ms: number; bytesBefore: number; bytesAfter: number }
+  | { converted: false; reason: 'low-disk-space' | 'failed'; error?: string };
+
+function fileSize(p: string): number {
+  try {
+    return fs.statSync(p).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Review 2026-11-12 #74: a database created before #74 has auto_vacuum NONE —
+ * pruned rows only go to the freelist and the file never shrinks. Switch it
+ * once, at open (before the service listens, never while jobs run), with a
+ * VACUUM that also gives back what the prune freed so far. Skipped when the
+ * drive has less free room than twice the file (the VACUUM's temp copy plus
+ * the WAL it writes); a failed VACUUM leaves the file as it was and never
+ * stops the start.
+ */
+function enableIncrementalVacuum(
+  db: Database.Database,
+  dbPath: string,
+  report?: (result: AutoVacuumResult) => void,
+): void {
+  if ((db.pragma('auto_vacuum', { simple: true }) as number) !== 0) return;
+  const bytesBefore = fileSize(dbPath) + fileSize(`${dbPath}-wal`);
+  let free: number | null;
+  try {
+    const st = fs.statfsSync(path.dirname(dbPath));
+    free = st.bavail * st.bsize;
+  } catch {
+    free = null; // unknown: try it, a failed VACUUM changes nothing
+  }
+  if (free !== null && free < 2 * bytesBefore) {
+    report?.({ converted: false, reason: 'low-disk-space' });
+    return;
+  }
+  const started = performance.now();
+  try {
+    db.pragma('auto_vacuum = INCREMENTAL');
+    db.exec('VACUUM');
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch (err) {
+    report?.({
+      converted: false,
+      reason: 'failed',
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+  report?.({
+    converted: true,
+    ms: performance.now() - started,
+    bytesBefore,
+    bytesAfter: fileSize(dbPath) + fileSize(`${dbPath}-wal`),
+  });
+}
+
+/**
+ * Review 2026-11-12 #74: give up to `maxPages` free pages back to the file
+ * system (incremental auto-vacuum) and return how many are still free. Small
+ * steps, so a caller can let the event loop turn between them. A no-op on a
+ * database without incremental auto-vacuum.
+ */
+export function reclaimFreePages(db: Database.Database, maxPages: number): number {
+  db.pragma(`incremental_vacuum(${Math.max(1, Math.floor(maxPages))})`);
+  return db.pragma('freelist_count', { simple: true }) as number;
 }
 
 /**
@@ -744,6 +822,9 @@ export function createDatabase(
       options.onHealthCheck?.({ ran: !cleanStart, ms: performance.now() - started });
     }
     runMigrations(db);
+    if (isFileDb(dbPath) && options.skipHealthCheck !== true) {
+      enableIncrementalVacuum(db, dbPath, options.onAutoVacuum);
+    }
     return db;
   } catch (err) {
     try {
@@ -765,6 +846,12 @@ export function createDatabase(
 }
 
 function configure(db: Database.Database): void {
+  // #74: only on a new, empty file (it takes effect only before the first
+  // table, and an existing file must not be written before the start check);
+  // an older file is switched by enableIncrementalVacuum.
+  if ((db.pragma('page_count', { simple: true }) as number) === 0) {
+    db.pragma('auto_vacuum = INCREMENTAL');
+  }
   // Performance and safety pragmas
   db.pragma('journal_mode = WAL');
   // synchronous=NORMAL with WAL cannot corrupt the database, and a process

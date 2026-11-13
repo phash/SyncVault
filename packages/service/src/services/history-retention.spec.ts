@@ -9,7 +9,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { HISTORY_RETENTION_DAYS_KEY } from '@syncvault/core';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createTestServer } from '../test-helpers.js';
+import { createServer } from '../server.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -165,5 +169,94 @@ describe('history retention (review 2026-11-12 #37)', () => {
 
     await pending;
     expect(chunk).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Review 2026-11-12 #74: the prune only moved pages to the freelist; the
+// file never shrank. It now gives them back in small steps, with the event
+// loop turning in between and never after a stop.
+describe('history retention gives the freed space back (#74)', () => {
+  let dir: string;
+  let app: FastifyInstance;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'svault-prune-vacuum-'));
+    app = await createServer({
+      dbPath: join(dir, 'syncvault.db'),
+      logger: false,
+      enableAuth: false,
+    });
+    await app.ready();
+    app.db
+      .prepare(
+        `INSERT INTO jobs (id,name,type,source,destination,triggers,filters,options,created_at,updated_at)
+         VALUES ('job-a','A','backup','{}','{}','[]','{}','{}',1,1)`,
+      )
+      .run();
+    for (const [id, age] of [
+      ['old', 200],
+      ['recent', 1],
+    ] as const) {
+      const started = Date.now() - age * DAY;
+      app.db
+        .prepare(
+          `INSERT INTO runs (id, job_id, status, started_at, finished_at) VALUES (?, 'job-a', 'success', ?, ?)`,
+        )
+        .run(id, started, started + 1000);
+    }
+    const ins = app.db.prepare(
+      `INSERT INTO logs (run_id, level, message, timestamp) VALUES ('old', 'info', ?, 1)`,
+    );
+    app.db.transaction(() => {
+      for (let i = 0; i < 30_000; i++) ins.run(`copied file number ${i} with some padding text`);
+    })();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('leaves no free pages after a prune', async () => {
+    const reclaim = vi.spyOn(app.repos.runs, 'reclaimFreePages');
+
+    expect(await app.syncEngine.pruneHistory()).toBe(1);
+
+    expect(reclaim).toHaveBeenCalled();
+    expect(app.db.pragma('freelist_count', { simple: true })).toBe(0);
+  });
+
+  it('gives nothing back once the engine stopped', async () => {
+    const reclaim = vi.spyOn(app.repos.runs, 'reclaimFreePages');
+    const chunk = vi.spyOn(app.repos.runs, 'pruneHistoryChunk');
+
+    const pending = app.syncEngine.pruneHistory();
+    expect(chunk).toHaveBeenCalledTimes(1);
+    app.syncEngine.stop();
+    await pending;
+
+    expect(reclaim).not.toHaveBeenCalled();
+  });
+});
+
+describe('history retention on a file without auto-vacuum (#74)', () => {
+  it('stops giving space back when a step frees nothing', async () => {
+    const app = await createTestServer();
+    try {
+      const reclaim = vi.spyOn(app.repos.runs, 'reclaimFreePages').mockReturnValue(500);
+      vi.spyOn(app.repos.runs, 'pruneHistoryChunk').mockReturnValue({
+        runsDeleted: 1,
+        logsDeleted: 10,
+        more: false,
+      });
+
+      expect(await app.syncEngine.pruneHistory()).toBe(1);
+
+      expect(reclaim).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+      await app.close();
+    }
   });
 });
