@@ -821,4 +821,19 @@ describe('LogsPage — run display (review 2026-11-12)', () => {
     expect(scroll).toHaveBeenCalled();
     Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
   });
+
+  // #163: a filter that matches nothing says so, not "no records yet".
+  it('a filter without hits says so and offers a reset (#163)', async () => {
+    mockFetchWith(sampleJobs, [uxLogRun({ id: 'r1', status: 'success' })]);
+    renderLogs();
+    await screen.findByRole('table');
+    fireEvent.change(screen.getByLabelText('Nach Status filtern'), {
+      target: { value: 'error' },
+    });
+    expect(await screen.findByText('Keine Läufe für diese Auswahl')).toBeInTheDocument();
+    expect(screen.queryByText('Keine Aufzeichnungen')).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Filter zurücksetzen' }));
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+  });
 });

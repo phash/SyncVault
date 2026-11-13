@@ -610,7 +610,10 @@
     "noUndoDescription": "Restorable files will appear here after a sync operation.",
     "serviceUnavailableTitle": "Service unavailable",
     "serviceUnavailableDescription": "The SyncVault service is not running. Please start the service to continue.",
-    "startService": "Start Service"
+    "startService": "Start Service",
+    "noLogsFilteredTitle": "No runs for this selection",
+    "noLogsFilteredDescription": "The history is there, but no run matches the filters. Change the filters or reset them.",
+    "noLogsFilteredAction": "Reset filters"
   },
   "verification": {
     "title": "Backup Verification",

@@ -610,7 +610,10 @@
     "noUndoDescription": "I file ripristinabili appariranno qui dopo un'operazione di sincronizzazione.",
     "serviceUnavailableTitle": "Servizio non disponibile",
     "serviceUnavailableDescription": "Il servizio SyncVault non è in esecuzione. Avviare il servizio per continuare.",
-    "startService": "Avvia servizio"
+    "startService": "Avvia servizio",
+    "noLogsFilteredTitle": "Nessuna esecuzione per questa selezione",
+    "noLogsFilteredDescription": "La cronologia c’è, ma nessuna esecuzione corrisponde ai filtri. Modificare i filtri o reimpostarli.",
+    "noLogsFilteredAction": "Reimposta filtri"
   },
   "verification": {
     "title": "Verifica backup",

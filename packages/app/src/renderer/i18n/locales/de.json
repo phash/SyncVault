@@ -610,7 +610,10 @@
     "noUndoDescription": "Wiederherstellbare Dateien erscheinen hier nach einer Synchronisation.",
     "serviceUnavailableTitle": "Dienst nicht erreichbar",
     "serviceUnavailableDescription": "Der SyncVault-Dienst ist nicht gestartet. Bitte starten Sie den Dienst, um fortzufahren.",
-    "startService": "Dienst starten"
+    "startService": "Dienst starten",
+    "noLogsFilteredTitle": "Keine Läufe für diese Auswahl",
+    "noLogsFilteredDescription": "Der Verlauf ist da, nur passt kein Lauf zu den Filtern. Passen Sie die Filter an oder setzen Sie sie zurück.",
+    "noLogsFilteredAction": "Filter zurücksetzen"
   },
   "verification": {
     "title": "Backup-Verifizierung",

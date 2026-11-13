@@ -329,6 +329,8 @@ export function LogsPage(): React.JSX.Element {
     URL.revokeObjectURL(url);
   }, [runs, nameMap]);
 
+  const hasFilter = Boolean(filterJobId || filterStatus || filterFrom || filterTo);
+
   const handleResetFilters = useCallback(() => {
     setFilterJobId('');
     setFilterStatus('');
@@ -486,14 +488,24 @@ export function LogsPage(): React.JSX.Element {
           style={{ marginBottom: 'var(--sv-space-3)' }}
         >
           <span aria-hidden="true">⚠</span>{' '}
-          {filterJobId || filterStatus || filterFrom || filterTo
+          {hasFilter
             ? t('logs.latestNotice', { count: FETCH_LIMIT })
             : t('logs.latestNoticeAll', { count: FETCH_LIMIT })}
         </div>
       )}
 
       {/* ── Run History Table ─────────────────────────────────── */}
-      {runs.length === 0 ? (
+      {runs.length === 0 && hasFilter ? (
+        // Review 2026-11-12 #163: the history is there; the filter left
+        // nothing. "Keine Aufzeichnungen" read as a lost history.
+        <EmptyState
+          icon={'\uD83D\uDD0D'}
+          title={t('emptyStates.noLogsFilteredTitle')}
+          description={t('emptyStates.noLogsFilteredDescription')}
+          actionLabel={t('emptyStates.noLogsFilteredAction')}
+          onAction={handleResetFilters}
+        />
+      ) : runs.length === 0 ? (
         <EmptyState
           icon={'\uD83D\uDCDC'}
           title={t('emptyStates.noLogsTitle')}
