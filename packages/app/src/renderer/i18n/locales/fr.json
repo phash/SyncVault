@@ -395,7 +395,9 @@
     "latestNotice": "Les filtres ne s’appliquent qu’aux {{count}} dernières exécutions. Les exécutions plus anciennes peuvent ne pas être incluses.",
     "latestNoticeAll": "Seules les {{count}} dernières exécutions sont listées ici. Les plus anciennes ne sont pas incluses.",
     "openRunLog": "Ouvrir le journal de l'exécution",
-    "problemsFilter": "Avertissements et erreurs"
+    "problemsFilter": "Avertissements et erreurs",
+    "duration": "Durée",
+    "reason": "Remarque"
   },
   "runLog": {
     "title": "Journal d’exécution",

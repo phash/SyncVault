@@ -395,7 +395,9 @@
     "latestNotice": "I filtri vengono applicati solo alle ultime {{count}} esecuzioni. Le esecuzioni più vecchie potrebbero non essere incluse.",
     "latestNoticeAll": "Qui sono elencate solo le ultime {{count}} esecuzioni. Quelle precedenti non sono incluse.",
     "openRunLog": "Apri il registro dell'esecuzione",
-    "problemsFilter": "Avvisi ed errori"
+    "problemsFilter": "Avvisi ed errori",
+    "duration": "Durata",
+    "reason": "Nota"
   },
   "runLog": {
     "title": "Log esecuzione",

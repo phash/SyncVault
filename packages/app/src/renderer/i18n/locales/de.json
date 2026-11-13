@@ -395,7 +395,9 @@
     "latestNotice": "Filter werden nur auf die letzten {{count}} Läufe angewendet. Ältere Läufe sind möglicherweise nicht enthalten.",
     "latestNoticeAll": "Hier stehen nur die letzten {{count}} Läufe. Ältere Läufe sind nicht enthalten.",
     "openRunLog": "Ausführungslog öffnen",
-    "problemsFilter": "Warnungen und Fehler"
+    "problemsFilter": "Warnungen und Fehler",
+    "duration": "Dauer",
+    "reason": "Hinweis"
   },
   "runLog": {
     "title": "Ausführungslog",

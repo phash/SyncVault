@@ -16,7 +16,8 @@ import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { RunLogModal } from '../components/RunLogModal.js';
 // UI-03: shared singleton formatters.
-import { formatBytes, formatDate } from '../utils/format.js';
+import { formatBytes, formatDate, formatRunDuration } from '../utils/format.js';
+import { scrollBehavior } from '../utils/reduced-motion.js';
 import { localDayEnd, localDayStart } from '../utils/local-day.js';
 import { stepLogCodeKey } from '../components/step-log-codes.js';
 import {
@@ -96,6 +97,12 @@ function statusColorClass(status: RunStatus): string {
   }
 }
 
+/** How long a run took; a run that has not ended shows a dash (#166). */
+function renderDuration(run: Run): string {
+  if (run.finishedAt === null || run.finishedAt === undefined) return '\u2014';
+  return formatRunDuration(run.finishedAt - run.startedAt);
+}
+
 /** Average speed of a finished run; a running run and old rows show a dash. */
 function renderAvgSpeed(run: Run): string {
   if (run.finishedAt === null || run.finishedAt === undefined) return '\u2014';
@@ -133,6 +140,11 @@ export function LogsPage(): React.JSX.Element {
 
   const [page, setPage] = useState(0);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  /** Review 2026-11-12 #166: the run the Dashboard opened the Verlauf on. */
+  const deepLinkRunRef = useRef<string | null>(params['runId'] ?? null);
+  /** The run whose details were just selected, to scroll them into view. */
+  const scrollToDetailRef = useRef(false);
+  const detailRef = useRef<HTMLDivElement>(null);
   const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
   const [logModalJobName, setLogModalJobName] = useState('');
 
@@ -235,6 +247,32 @@ export function LogsPage(): React.JSX.Element {
     () => runs.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE),
     [runs, page],
   );
+
+  // #166: the run the Dashboard named is selected, on its page, once the
+  // rows are in. A run outside the loaded window is ignored.
+  useEffect(() => {
+    const target = deepLinkRunRef.current;
+    if (target === null || loading) return;
+    deepLinkRunRef.current = null;
+    const index = runs.findIndex((r) => r.id === target);
+    if (index < 0) return;
+    setPage(Math.floor(index / PAGE_SIZE));
+    setSelectedRunId(target);
+    scrollToDetailRef.current = true;
+  }, [runs, loading]);
+
+  // #166: the details render below the table and its pagination; a selection
+  // brings them into view (a jump under reduced motion).
+  useEffect(() => {
+    if (!scrollToDetailRef.current || selectedRunId === null) return;
+    scrollToDetailRef.current = false;
+    detailRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() });
+  }, [selectedRunId]);
+
+  const selectRun = useCallback((id: string | null): void => {
+    scrollToDetailRef.current = id !== null;
+    setSelectedRunId(id);
+  }, []);
 
   // APP-15: id → name for jobs AND workflows (Sicherungen); runs of a
   // workflow used to show their raw id / "Unbekannt".
@@ -471,6 +509,7 @@ export function LogsPage(): React.JSX.Element {
                   <th className="sv-table__th">{t('logs.status')}</th>
                   <th className="sv-table__th">{t('logs.startedAt')}</th>
                   <th className="sv-table__th">{t('logs.finishedAt')}</th>
+                  <th className="sv-table__th">{t('logs.duration')}</th>
                   <th className="sv-table__th">{t('logs.filesCopied')}</th>
                   <th className="sv-table__th">{t('logs.bytesTotal')}</th>
                   <th className="sv-table__th">{t('logs.colAvgSpeed')}</th>
@@ -487,7 +526,7 @@ export function LogsPage(): React.JSX.Element {
                     <tr
                       key={run.id}
                       className={`sv-table__row sv-table__row--clickable${isSelected ? ' sv-table__row--selected' : ''}`}
-                      onClick={() => setSelectedRunId(isSelected ? null : run.id)}
+                      onClick={() => selectRun(isSelected ? null : run.id)}
                       tabIndex={0}
                       role="row"
                       aria-selected={isSelected}
@@ -499,7 +538,7 @@ export function LogsPage(): React.JSX.Element {
                         if (e.target !== e.currentTarget) return;
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          setSelectedRunId(isSelected ? null : run.id);
+                          selectRun(isSelected ? null : run.id);
                         }
                       }}
                     >
@@ -532,6 +571,9 @@ export function LogsPage(): React.JSX.Element {
                         >
                           {formatDate(run.finishedAt)}
                         </time>
+                      </td>
+                      <td className="sv-table__td" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        {renderDuration(run)}
                       </td>
                       <td className="sv-table__td" style={{ fontVariantNumeric: 'tabular-nums' }}>
                         {run.filesCopied} / {run.filesScanned}
@@ -619,15 +661,15 @@ export function LogsPage(): React.JSX.Element {
 
       {/* ── Run Detail Panel ────────────────────────────────────── */}
       {selectedRun && (
-        <div className="sv-run-detail" aria-label={`${t('logs.logEntries')}: ${selectedRun.id}`}>
+        <div
+          ref={detailRef}
+          className="sv-run-detail"
+          aria-label={`${t('logs.logEntries')}: ${selectedRun.id}`}
+        >
           <h3 className="sv-run-detail__title">{t('logs.logEntries')}</h3>
+          {/* Review 2026-11-12 #166: what the user asks first (result, time
+              taken, files) leads; the run id is for support and goes last. */}
           <dl className="sv-detail-list">
-            <div className="sv-detail-list__item">
-              <dt>{t('logs.runId')}</dt>
-              <dd style={{ fontFamily: 'var(--sv-font-mono)', fontSize: 'var(--sv-font-size-sm)' }}>
-                {selectedRun.id}
-              </dd>
-            </div>
             <div className="sv-detail-list__item">
               <dt>{t('logs.status')}</dt>
               <dd>
@@ -643,6 +685,10 @@ export function LogsPage(): React.JSX.Element {
                   </span>
                 </span>
               </dd>
+            </div>
+            <div className="sv-detail-list__item">
+              <dt>{t('logs.duration')}</dt>
+              <dd>{renderDuration(selectedRun)}</dd>
             </div>
             <div className="sv-detail-list__item">
               <dt>{t('logs.filesScanned')}</dt>
@@ -665,8 +711,20 @@ export function LogsPage(): React.JSX.Element {
               <dd>{formatBytes(selectedRun.bytesTotal)}</dd>
             </div>
             {selectedRun.errorMessage && (
-              <div className="sv-detail-list__item sv-detail-list__item--error">
-                <dt>{t('logs.errorMessage')}</dt>
+              // #166: "Fehler" with error styling only for a failed run; a
+              // cancel, a skipped trigger or a warning carries a note.
+              <div
+                className={
+                  selectedRun.status === RunStatus.Error
+                    ? 'sv-detail-list__item sv-detail-list__item--error'
+                    : 'sv-detail-list__item'
+                }
+              >
+                <dt>
+                  {selectedRun.status === RunStatus.Error
+                    ? t('logs.errorMessage')
+                    : t('logs.reason')}
+                </dt>
                 <dd>
                   {/* #53: the reason in the user's language when its code is
                       known; the stored diagnostic text stays below it. */}
@@ -681,6 +739,12 @@ export function LogsPage(): React.JSX.Element {
                 </dd>
               </div>
             )}
+            <div className="sv-detail-list__item">
+              <dt>{t('logs.runId')}</dt>
+              <dd style={{ fontFamily: 'var(--sv-font-mono)', fontSize: 'var(--sv-font-size-sm)' }}>
+                {selectedRun.id}
+              </dd>
+            </div>
           </dl>
           {/* #53: the panel claimed "no log entries" for every run; the log
               exists and opens here. */}

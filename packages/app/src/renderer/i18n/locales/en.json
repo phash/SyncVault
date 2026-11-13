@@ -395,7 +395,9 @@
     "latestNotice": "Filters are applied to the latest {{count}} runs only. Older runs may not be included.",
     "latestNoticeAll": "Only the latest {{count}} runs are listed here. Older runs are not included.",
     "openRunLog": "Open run log",
-    "problemsFilter": "Warnings and errors"
+    "problemsFilter": "Warnings and errors",
+    "duration": "Duration",
+    "reason": "Note"
   },
   "runLog": {
     "title": "Run Log",

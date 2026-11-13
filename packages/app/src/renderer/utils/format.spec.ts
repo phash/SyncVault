@@ -7,6 +7,7 @@ import {
   formatBytes,
   formatDate,
   formatRelativeFromNow,
+  formatRunDuration,
   formatTime,
   formatTimeWithSeconds,
 } from './format.js';
@@ -94,5 +95,24 @@ describe('formatTimeWithSeconds', () => {
 
   it('accepts a number and a Date alike', () => {
     expect(formatTimeWithSeconds(new Date(ts))).toBe(formatTimeWithSeconds(ts));
+  });
+});
+
+// Review 2026-11-12 #166/#170: how long a run took, in units, never as a clock.
+describe('formatRunDuration', () => {
+  it.each([
+    [0, '0 s'],
+    [45_000, '45 s'],
+    [723_000, '12 min 3 s'],
+    [720_000, '12 min'],
+    [3_723_000, '1 h 2 min'],
+    [7_200_000, '2 h'],
+  ])('%i ms reads "%s"', (ms, text) => {
+    expect(formatRunDuration(ms)).toBe(text);
+  });
+
+  it('a negative or unknown span reads as a dash', () => {
+    expect(formatRunDuration(-5)).toBe('\u2014');
+    expect(formatRunDuration(Number.NaN)).toBe('\u2014');
   });
 });

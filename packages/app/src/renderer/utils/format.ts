@@ -60,6 +60,22 @@ export function formatRelativeFromNow(diffMs: number, language: string): string 
 }
 
 /**
+ * Review 2026-11-12 #166/#170: how long a run took — "45 s", "12 min 3 s",
+ * "1 h 2 min". Units, not a clock, so it never reads as a time of day. The
+ * unit symbols are the same in every shipped locale.
+ */
+export function formatRunDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '\u2014';
+  const totalSeconds = Math.round(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return minutes > 0 ? `${hours} h ${minutes} min` : `${hours} h`;
+  if (minutes > 0) return seconds > 0 ? `${minutes} min ${seconds} s` : `${minutes} min`;
+  return `${seconds} s`;
+}
+
+/**
  * Format a millisecond timestamp as a medium date + short time.
  * Returns an em dash for null/0/undefined (no run yet).
  */

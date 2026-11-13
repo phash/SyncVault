@@ -757,4 +757,68 @@ describe('LogsPage — run display (review 2026-11-12)', () => {
     fireEvent.keyDown(row, { key: 'Enter' });
     expect(row).toHaveAttribute('aria-selected', 'true');
   });
+
+  // #166: duration, the order of the detail panel, a neutral reason label for
+  // a cancel or skip, and a deep link from the Dashboard.
+  it('shows how long a run took, in the table and the detail panel (#166)', async () => {
+    const t0 = Date.now() - 3_600_000;
+    mockFetchWith(sampleJobs, [uxLogRun({ id: 'r1', startedAt: t0, finishedAt: t0 + 723_000 })]);
+    renderLogs();
+    await screen.findByRole('table');
+    expect(screen.getByRole('columnheader', { name: 'Dauer' })).toBeInTheDocument();
+    const row = within(screen.getByRole('table')).getAllByRole('row')[1] as HTMLElement;
+    expect(row).toHaveTextContent('12 min 3 s');
+    fireEvent.click(row);
+    const terms = Array.from(document.querySelectorAll('.sv-run-detail dt')).map(
+      (dt) => dt.textContent,
+    );
+    expect(terms[0]).toBe('Status');
+    expect(terms[1]).toBe('Dauer');
+    expect(terms[terms.length - 1]).toBe('Lauf-ID');
+  });
+
+  it.each([
+    ['cancelled', 'RUN_CANCELLED', 'Cancelled by user'],
+    ['skipped', 'RUN_ALREADY_RUNNING', 'already running'],
+  ])('a %s run\'s reason is a note, not "Fehler" (#166)', async (status, errorCode, msg) => {
+    mockFetchWith(sampleJobs, [uxLogRun({ id: 'r1', status, errorCode, errorMessage: msg })]);
+    renderLogs();
+    await screen.findByRole('table');
+    fireEvent.click(within(screen.getByRole('table')).getAllByRole('row')[1] as HTMLElement);
+    const reason = screen.getByText(msg).closest('.sv-detail-list__item');
+    expect(reason?.querySelector('dt')?.textContent).toBe('Hinweis');
+    expect(reason).not.toHaveClass('sv-detail-list__item--error');
+  });
+
+  it('a failed run\'s reason stays "Fehler" (#166)', async () => {
+    mockFetchWith(sampleJobs, [uxLogRun({ id: 'r1', status: 'error', errorMessage: 'boom' })]);
+    renderLogs();
+    await screen.findByRole('table');
+    fireEvent.click(within(screen.getByRole('table')).getAllByRole('row')[1] as HTMLElement);
+    const reason = screen.getByText('boom').closest('.sv-detail-list__item');
+    expect(reason?.querySelector('dt')?.textContent).toBe('Fehler');
+    expect(reason).toHaveClass('sv-detail-list__item--error');
+  });
+
+  it('opened with a runId: selects that run on its page and scrolls to its details (#166)', async () => {
+    const scroll = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: scroll,
+    });
+    const now = Date.now();
+    const runs = Array.from({ length: 30 }, (_, i) =>
+      uxLogRun({ id: `r${i}`, startedAt: now - i * 60_000 }),
+    );
+    mockFetchWith(sampleJobs, runs);
+    renderLogs({ runId: 'r25' });
+    await screen.findByRole('table');
+    await waitFor(() => expect(screen.getByText('Seite 2 von 2')).toBeInTheDocument());
+    const selected = document.querySelector('tr[aria-selected="true"]');
+    expect(selected).not.toBeNull();
+    expect(document.querySelector('.sv-run-detail')).toHaveTextContent('r25');
+    expect(scroll).toHaveBeenCalled();
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  });
 });
