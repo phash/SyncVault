@@ -45,7 +45,9 @@ describe('startEmbedded', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('returns the server after listen → token → engine start', async () => {
+  // Review 2026-11-12 #41: the token is published only for a server that
+  // really runs — a discarded one must not leave it behind.
+  it('returns the server after listen → engine start → token', async () => {
     const { server, order } = fakeServer();
     const onToken = vi.fn(() => order.push('token'));
     const started = await startEmbedded({
@@ -56,7 +58,7 @@ describe('startEmbedded', () => {
     expect(started).toBe(server);
     expect(server.listen).toHaveBeenCalledWith(LISTEN);
     expect(onToken).toHaveBeenCalledWith('tok');
-    expect(order).toEqual(['listen', 'token', 'start']);
+    expect(order).toEqual(['listen', 'start', 'token']);
     expect(server.close).not.toHaveBeenCalled();
   });
 
@@ -85,10 +87,12 @@ describe('startEmbedded', () => {
   it('stops the engine and closes the server when the engine start throws', async () => {
     const boom = new Error('engine');
     const { server, order } = fakeServer({ start: boom });
+    const onToken = vi.fn();
     await expect(
-      startEmbedded({ createServer: async () => server, listen: LISTEN, onToken: vi.fn() }),
+      startEmbedded({ createServer: async () => server, listen: LISTEN, onToken }),
     ).rejects.toBe(boom);
     expect(order.slice(-2)).toEqual(['stop', 'close']);
+    expect(onToken).not.toHaveBeenCalled();
   });
 
   it('still throws the original error when close fails', async () => {

@@ -84,8 +84,10 @@ export async function startEmbedded<S extends EmbeddedServerLike>(
     enter('engineStart');
     const token = server.repos.settings.get('auth_token');
     if (!token) throw new Error('Embedded service did not generate an auth token');
-    deps.onToken(token);
     server.syncEngine.start();
+    // Review 2026-11-12 #41: published only once the server really runs; a
+    // server discarded below never hands its token out.
+    deps.onToken(token);
     deps.trace?.ok('engineStart');
     return server;
   } catch (err) {

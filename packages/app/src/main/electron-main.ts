@@ -30,6 +30,7 @@ import {
   secondInstanceRelaunchArgs,
 } from './second-instance.js';
 import {
+  clearEmbeddedAuthToken,
   getServiceLinkState,
   onServiceLinkStateChange,
   onUnreachableJobFoldersChange,
@@ -284,6 +285,8 @@ async function startEmbeddedService(): Promise<StartResult> {
     return { success: true };
   } catch (err) {
     stopStallWatch();
+    // Review 2026-11-12 #41: no server of ours runs — no token of ours goes out.
+    clearEmbeddedAuthToken();
     const openPhase = crumbs.current();
     if (openPhase !== null) crumbs.fail(openPhase, 'error');
     // Check if port is already in use — another service instance may be running
@@ -600,6 +603,9 @@ function createWindow(startHidden = false): void {
       }
       // Release the live DB handle before swapping the file.
       const releaseServer = async (): Promise<void> => {
+        // Review 2026-11-12 #41: while the port is free, nothing may send the
+        // master token to whatever binds it next.
+        clearEmbeddedAuthToken();
         if (!embeddedServer) return;
         try {
           embeddedServer.syncEngine.stop();
@@ -613,6 +619,9 @@ function createWindow(startHidden = false): void {
         }
         embeddedServer = null;
       };
+      // No WebSocket reconnect while the server is down (#41); connected
+      // again once the restore settled, with the new server's token.
+      serviceManager.disconnect();
       await releaseServer();
       const logger = createConsoleLogger('restore');
       // Review 2026-11-12 #73: the service is brought back up in every case —
@@ -622,14 +631,18 @@ function createWindow(startHidden = false): void {
       // Use the boot wrapper, not bare startEmbeddedService(): it also calls
       // setServiceReadyPromise() so a post-restore service:waitReady (Task
       // 14's reload) awaits the NEW startup, not a stale promise.
-      await runConfigRestore({
-        restore: () => ConfigBackupService.restoreBackup({ source, dbPath, logger }),
-        undoRestore: (preRestoreBackup) =>
-          ConfigBackupService.undoRestore({ dbPath, preRestoreBackup, logger }),
-        startServer: () => startEmbeddedServiceAsync(),
-        stopServer: releaseServer,
-        logError: logServiceError,
-      });
+      try {
+        await runConfigRestore({
+          restore: () => ConfigBackupService.restoreBackup({ source, dbPath, logger }),
+          undoRestore: (preRestoreBackup) =>
+            ConfigBackupService.undoRestore({ dbPath, preRestoreBackup, logger }),
+          startServer: () => startEmbeddedServiceAsync(),
+          stopServer: releaseServer,
+          logError: logServiceError,
+        });
+      } finally {
+        serviceManager.connectWebSocket();
+      }
     },
   });
 

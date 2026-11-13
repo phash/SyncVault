@@ -13,6 +13,15 @@ export function setEmbeddedAuthToken(token: string): void {
   embeddedAuthToken = token;
 }
 
+/**
+ * Review 2026-11-12 #41: forget the token while the embedded server is down
+ * (config restore, failed start). Otherwise the WebSocket reconnect and the
+ * renderer kept sending the master token to whatever listened on 7432.
+ */
+export function clearEmbeddedAuthToken(): void {
+  embeddedAuthToken = null;
+}
+
 export function getEmbeddedAuthToken(): string | null {
   return embeddedAuthToken;
 }
