@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
 import type { ConfigRestoreRefusal } from '@syncvault/core';
 import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
+import { SERVICE_VERSION } from '../version.js';
 import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
 import {
   isUserSid,
@@ -3465,7 +3466,14 @@ async function restoreBackup(source: string, opts: { service?: boolean }): Promi
       ),
     );
     if (opts.service) {
-      console.log(chalk.gray('  Pair each desktop app again:  syncvault service pair'));
+      // Review 2026-11-12 #164: the command as printed must run — it needs the SID.
+      console.log(
+        chalk.gray(
+          '  Pair each desktop app again: in the app ("Mit Dienst verbinden"), or here with ' +
+            '"syncvault service pair --user-sid <SID>" — the user sees their SID with ' +
+            '"whoami /user".',
+        ),
+      );
     }
   } catch (err) {
     if (err instanceof ConfigRestoreRefusedError) {
@@ -3588,7 +3596,7 @@ export function createProgram(): Command {
   program
     .name('syncvault')
     .description('SyncVault CLI — manage backup & sync jobs')
-    .version('0.1.0');
+    .version(SERVICE_VERSION);
 
   program
     .command('list')

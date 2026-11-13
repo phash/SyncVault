@@ -2944,7 +2944,9 @@ describe('CLI', () => {
 
       const out = consoleLogs.join('\n');
       expect(out).toMatch(/token and paired apps were not taken from the backup/);
-      expect(out).toContain('syncvault service pair');
+      // Review 2026-11-12 #164: the command as printed must run.
+      expect(out).toContain('syncvault service pair --user-sid');
+      expect(out).toContain('whoami /user');
     });
 
     it('refuses a file that is not a SyncVault database and changes nothing', async () => {
@@ -3430,6 +3432,17 @@ describe('service pair', () => {
     const body = post?.[1]?.body;
     expect(typeof body).toBe('string');
     expect(JSON.parse(typeof body === 'string' ? body : '{}')).toMatchObject({ userSid: sid });
+  });
+});
+
+// Review 2026-11-12 #164: `syncvault --version` answered 0.1.0 on 0.10.8.
+describe('CLI version', () => {
+  it('reports the version of the service package', async () => {
+    const { readFileSync: read } = await import('node:fs');
+    const pkg = JSON.parse(read(join(import.meta.dirname, '..', '..', 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    expect(createProgram().version()).toBe(pkg.version);
   });
 });
 

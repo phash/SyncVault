@@ -1,4 +1,4 @@
-export const SERVICE_VERSION = '0.1.0';
+export { SERVICE_VERSION } from './version.js';
 
 export { createServer } from './server.js';
 export type { ServerOptions, Repositories } from './server.js';
