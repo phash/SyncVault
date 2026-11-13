@@ -2689,6 +2689,32 @@ describe('afterPack: packed content', () => {
     });
   });
 
+  // Review 2026-11-12 #174: the service's dev server and its test helpers
+  // shipped in every installer, unreferenced.
+  it('names the service dev entry point and test helpers in app.asar', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, BASE);
+      const problems = verifyPackedContents({
+        appOutDir: out,
+        asarEntries: [
+          ...GOOD_ASAR,
+          '/node_modules/@syncvault/service/dist/test-helpers.js',
+          '/node_modules/@syncvault/service/dist/start.js',
+        ],
+      }).join('\n');
+      expect(problems).toMatch(/test-helpers\.js/);
+      expect(problems).toMatch(/dist\/start\.js/);
+    });
+  });
+
+  it('copy-workspace-deps leaves the service dev-only files out of the copy (#174)', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toMatch(/DEV_ONLY_DIST/);
+    expect(src).toMatch(/test-helpers/);
+    expect(src).toMatch(/filter:/);
+  });
+
   it('names a package without the offline manual', async () => {
     const { verifyPackedContents } = await load();
     withOut((out) => {

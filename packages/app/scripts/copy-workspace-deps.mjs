@@ -21,6 +21,11 @@ const APP_DIR = join(__dirname, '..');
 const ROOT_DIR = join(APP_DIR, '..', '..');
 const LOCAL_NM = join(APP_DIR, 'node_modules');
 
+// Review 2026-11-12 #174: the service's dev server (start.ts) and its test
+// helpers are compiled for `npm run dev` / the specs, never loaded by the app.
+// verifyPackedContents (native-modules.mjs) refuses them in app.asar.
+const DEV_ONLY_DIST = /^(start|test-helpers)\.(js|d\.ts)(\.map)?$/;
+
 const WORKSPACE_PACKAGES = [
   { name: 'core', src: join(APP_DIR, '..', 'core') },
   { name: 'service', src: join(APP_DIR, '..', 'service') },
@@ -64,7 +69,14 @@ for (const pkg of WORKSPACE_PACKAGES) {
   }
 
   mkdirSync(dest, { recursive: true });
-  cpSync(join(pkg.src, 'dist'), join(dest, 'dist'), { recursive: true });
+  const distRoot = join(pkg.src, 'dist');
+  cpSync(distRoot, join(dest, 'dist'), {
+    recursive: true,
+    filter: (from) =>
+      pkg.name !== 'service' ||
+      dirname(from) !== distRoot ||
+      !DEV_ONLY_DIST.test(from.slice(distRoot.length + 1)),
+  });
   cpSync(join(pkg.src, 'package.json'), join(dest, 'package.json'));
   console.log(`  ✓ @syncvault/${pkg.name} → app/node_modules/@syncvault/${pkg.name}/`);
 }

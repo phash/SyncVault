@@ -7,8 +7,6 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import Table from 'cli-table3';
 import path from 'node:path';
-import os from 'node:os';
-import { readFile } from 'node:fs/promises';
 import {
   constants as fsConstantsImmediate,
   existsSync as existsSyncImmediate,
@@ -107,30 +105,19 @@ interface ApiResponse<T = unknown> {
 // route (auth is mandatory). Before this, the CLI sent no Authorization header,
 // so every command except `/health` returned 401 against a real service. We
 // resolve the same token the service uses, in priority order:
-//   1. SYNCVAULT_TOKEN env var (explicit override for scripts/CI).
-//   2. The dev sidecar file written by start.ts in development.
-//   3. The `auth_token` row in the persistent settings DB (Windows Service).
+//   1. SYNCVAULT_TOKEN env var (explicit override for scripts/CI, and for
+//      a development server started with start.ts).
+//   2. The `auth_token` row in the persistent settings DB (Windows Service).
 // Resolution from disk is memoised; the env var is always re-checked first so
 // it can override without a process restart.
 
 let diskTokenMemo: { value: string | undefined } | undefined;
 
 async function resolveTokenFromDisk(): Promise<string | undefined> {
-  // Dev sidecar (start.ts writes the token here in development).
-  try {
-    const devTokenPath = path.join(
-      os.homedir(),
-      'AppData',
-      'Roaming',
-      '@syncvault',
-      'app',
-      'dev-auth-token',
-    );
-    const t = (await readFile(devTokenPath, 'utf-8')).trim();
-    if (t) return t;
-  } catch {
-    // not in dev / sidecar absent
-  }
+  // Review 2026-11-12 #174: no dev sidecar file from the user's profile — any
+  // program of that user could plant one, and an elevated CLI then failed the
+  // identity check against the real service, or passed it against a listener
+  // that holds the planted token. Development sets SYNCVAULT_TOKEN.
 
   // Persistent settings DB (Windows Service / POSIX daemon). Open read-only so
   // we never take a write lock or run migrations against the live service DB.

@@ -145,6 +145,12 @@ const ALLOWED_NATIVE = new Set(
 /** Source and build-intermediate files a node-gyp build leaves behind. */
 const BUILD_LEFTOVER = /\.(c|cc|cpp|cxx|h|hh|hpp|o|obj|gyp|mk)$|(^|\/)(obj|obj\.target|\.deps)\//;
 
+/**
+ * Review 2026-11-12 #174: the service's development server and test helpers.
+ * Nothing in the packaged app loads them; copy-workspace-deps leaves them out.
+ */
+const DEV_ONLY_SERVICE_FILE = /^\/node_modules\/@syncvault\/service\/dist\/(start|test-helpers)\.(js|d\.ts)$/;
+
 /** Packages nothing in the packaged app loads (review #205, #112). */
 export const FORBIDDEN_PACKAGES = [
   'node-llama-cpp',
@@ -211,6 +217,9 @@ export function verifyPackedContents({ appOutDir, asarEntries }) {
   const zodSources = asarEntries.filter((e) => e.includes('/node_modules/zod/src/'));
   if (zodSources.length > 0) {
     problems.push(`zod/src (TypeScript sources) in app.asar, e.g. ${zodSources[0]}`);
+  }
+  for (const entry of asarEntries.filter((e) => DEV_ONLY_SERVICE_FILE.test(e))) {
+    problems.push(`service development file in app.asar: ${entry}`);
   }
   for (const name of FORBIDDEN_PACKAGES) {
     const hit = asarEntries.find((e) => e.includes(`/node_modules/${name}/`));
