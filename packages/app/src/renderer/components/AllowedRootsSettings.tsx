@@ -161,7 +161,12 @@ export function AllowedRootsSettings(): React.JSX.Element {
     }
 
     const saved = await save((current) => (current.includes(dir) ? current : [...current, dir]));
-    if (saved) setAccess((current) => ({ ...current, [dir]: answer }));
+    if (!saved) return;
+    // Review 2026-11-12 #153: outside the allowlist the service only lists a
+    // folder (it writes nothing into a folder nobody granted), so ask again
+    // now that it is granted — that answer carries the write half.
+    const granted = await api.checkPath(dir);
+    setAccess((current) => ({ ...current, [dir]: granted }));
   }, [api, loadedOk, roots, save, t]);
 
   const handleServiceGrant = useCallback(

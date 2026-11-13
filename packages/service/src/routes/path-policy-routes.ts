@@ -80,16 +80,28 @@ export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied';
  * reworded.
  */
 export function classifyPath(input: string, allowedRoots: string[]): PathCheckStatus {
+  return classifyPathCanonical(input, allowedRoots).status;
+}
+
+/**
+ * {@link classifyPath} plus the canonical path the policy returned (review
+ * 2026-11-12 #153, A-1): every filesystem look at the folder uses THAT, never
+ * the client's string. None for `denied`.
+ */
+export function classifyPathCanonical(
+  input: string,
+  allowedRoots: string[],
+): { status: PathCheckStatus; canonical?: string } {
+  let structural: string;
   try {
-    resolveSafePath(input);
+    structural = resolveSafePath(input);
   } catch {
-    return 'denied';
+    return { status: 'denied' };
   }
   try {
-    resolveSafePath(input, { allowedRoots });
-    return 'allowed';
+    return { status: 'allowed', canonical: resolveSafePath(input, { allowedRoots }) };
   } catch {
-    return 'not-allowed';
+    return { status: 'not-allowed', canonical: structural };
   }
 }
 
@@ -118,20 +130,36 @@ export interface FolderProbe {
   writable: boolean;
 }
 
-export async function probeFolder(input: string): Promise<FolderProbe> {
-  // `fs.access` cannot answer this on Windows: libuv reads file ATTRIBUTES
-  // there, never the ACL, so a folder always looks writable (service-mode
-  // review 2026-10-03). Ask the filesystem for real: list it, then create
-  // and remove a probe file — exactly what a job will do.
+/**
+ * The read half of the probe only: list the folder, write nothing (#153 —
+ * used for a folder outside the allowlist, which the user never granted).
+ */
+export async function inspectFolder(
+  input: string,
+): Promise<{ exists: boolean; readable: boolean }> {
   let dir: Awaited<ReturnType<typeof fs.opendir>>;
   try {
     dir = await fs.opendir(input);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    const exists = !(code === 'ENOENT' || code === 'ENOTDIR');
-    return { exists, readable: false, writable: false };
+    return { exists: !(code === 'ENOENT' || code === 'ENOTDIR'), readable: false };
   }
   await dir.close().catch(() => undefined);
+  return { exists: true, readable: true };
+}
+
+/** Where a probe file that could not be removed is reported (#153). */
+export interface ProbeLogger {
+  warn: (obj: object, msg: string) => void;
+}
+
+export async function probeFolder(input: string, logger?: ProbeLogger): Promise<FolderProbe> {
+  // `fs.access` cannot answer this on Windows: libuv reads file ATTRIBUTES
+  // there, never the ACL, so a folder always looks writable (service-mode
+  // review 2026-10-03). Ask the filesystem for real: list it, then create
+  // and remove a probe file — exactly what a job will do.
+  const read = await inspectFolder(input);
+  if (!read.readable) return { ...read, writable: false };
   const probe = path.join(input, `.syncvault-access-probe-${randomUUID()}`);
   try {
     const handle = await fs.open(probe, 'wx');
@@ -139,7 +167,14 @@ export async function probeFolder(input: string): Promise<FolderProbe> {
   } catch {
     return { exists: true, readable: true, writable: false };
   }
-  await fs.unlink(probe).catch(() => undefined);
+  await fs.unlink(probe).catch((err: unknown) => {
+    // Never silent: the file stays in the user's folder (#153). The code
+    // only — no path.
+    logger?.warn(
+      { code: (err as NodeJS.ErrnoException).code ?? 'UNKNOWN' },
+      'Folder check: the access probe file could not be removed',
+    );
+  });
   return { exists: true, readable: true, writable: true };
 }
 
@@ -237,11 +272,24 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         });
       }
 
-      const status = classifyPath(parsed.data.path, storedRoots());
-      // Only probe what the policy lets through — never touch a denied path.
-      // One probe per check: it creates and removes a file in the folder.
-      const probe = status === 'denied' ? undefined : await probeFolder(parsed.data.path);
-      const access = probe === undefined ? undefined : accessOf(probe);
+      const { status, canonical } = classifyPathCanonical(parsed.data.path, storedRoots());
+      // Never touch a denied path. Review 2026-11-12 #153: the write probe
+      // (create and remove a file) runs only in an ALLOWED folder; a folder
+      // outside the allowlist is only listed — the user never granted it.
+      // Both use the canonical path the policy returned (A-1).
+      let probe: { exists: boolean; readable: boolean; writable?: boolean } | undefined;
+      if (status === 'allowed' && canonical !== undefined) {
+        probe = await probeFolder(canonical, request.log);
+      } else if (status === 'not-allowed' && canonical !== undefined) {
+        probe = await inspectFolder(canonical);
+      }
+      // A listed-only folder has no write half, so no access verdict — except
+      // `missing`, which the job builder's notices need (#78).
+      let access: PathAccess | undefined;
+      if (probe !== undefined && !probe.exists) access = 'missing';
+      else if (probe?.writable !== undefined) {
+        access = accessOf({ ...probe, writable: probe.writable });
+      }
       // Review 2026-11-12 #52: why a path is denied. A share needs a drive
       // letter, a system folder cannot be used at all — the UI says which.
       // The same predicate the policy refuses UNC paths with, not a message.
@@ -256,7 +304,12 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
           status,
           ...(access === undefined ? {} : { access }),
           // Review 2026-11-12 #78: which half failed, for a folder that exists.
-          ...(probe?.exists === true ? { readable: probe.readable, writable: probe.writable } : {}),
+          ...(probe?.exists === true
+            ? {
+                readable: probe.readable,
+                ...(probe.writable === undefined ? {} : { writable: probe.writable }),
+              }
+            : {}),
           ...(reason === undefined ? {} : { reason }),
         },
       });

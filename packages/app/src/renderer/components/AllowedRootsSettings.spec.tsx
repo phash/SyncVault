@@ -509,6 +509,31 @@ describe('AllowedRootsSettings — can the service reach the folder?', () => {
     expect(lastPutRoots(fetchMock)).toEqual([DOCS, BACKUP]);
   });
 
+  // Review 2026-11-12 #153: before the grant the service only lists the
+  // folder (no write probe outside the allowlist), so the row's note comes
+  // from a check made AFTER the save.
+  it('marks a newly added folder from the check after saving, not the one before', async () => {
+    let backupChecks = 0;
+    const { fetchMock, checked } = accessFetch([DOCS], (p) => {
+      if (p !== BACKUP) return { status: 'allowed', access: 'ok' };
+      backupChecks += 1;
+      return backupChecks === 1
+        ? { status: 'not-allowed', readable: true }
+        : { status: 'allowed', access: 'no-access', readable: true, writable: false };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('embedded', {}, BACKUP);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    expect(await screen.findByTestId('allowed-root-access')).toHaveTextContent(
+      i18n.t('settings.paths.accessReadOnly'),
+    );
+    expect(checked).toEqual([BACKUP, BACKUP]);
+  });
+
   it('names a missing folder', async () => {
     const { fetchMock } = accessFetch([PRAXIS], () => ({ status: 'allowed', access: 'missing' }));
     vi.stubGlobal('fetch', fetchMock);

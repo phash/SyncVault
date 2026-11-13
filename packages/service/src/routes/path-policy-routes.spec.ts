@@ -2,7 +2,7 @@
 // SyncVault — Path Policy Routes Tests (SEC-C2)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -577,5 +577,90 @@ describe('POST /api/settings/allowed-roots/check — read and write apart (#78)'
       payload: { path: path.join(dir, 'nope') },
     });
     expect(res.json<{ data: unknown }>().data).toEqual({ status: 'allowed', access: 'missing' });
+  });
+});
+
+// Review 2026-11-12 #153: the check created (and tried to remove) a probe
+// file in folders the user never granted, using the raw client path.
+describe('POST /api/settings/allowed-roots/check — nothing is written outside the allowlist (#153)', () => {
+  let app: FastifyInstance;
+  let allowed: string;
+  let outside: string;
+
+  beforeEach(async () => {
+    app = await createTestServer();
+    allowed = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-check-in-')));
+    outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-check-out-')));
+    await app.inject({
+      method: 'PUT',
+      url: '/api/settings/allowed-roots',
+      payload: { roots: [allowed] },
+    });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await app.close();
+    fs.rmSync(allowed, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  const probeOpens = (spy: { mock: { calls: unknown[][] } }): string[] =>
+    spy.mock.calls
+      .map(([p]) => (typeof p === 'string' ? p : ''))
+      .filter((p) => p.includes('.syncvault-access-probe-'));
+
+  it('only lists a folder outside the allowlist, never creates a file in it', async () => {
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/allowed-roots/check',
+      payload: { path: outside },
+    });
+    expect(res.json<{ data: unknown }>().data).toEqual({ status: 'not-allowed', readable: true });
+    expect(probeOpens(openSpy)).toEqual([]);
+  });
+
+  it('still says missing for a folder outside the allowlist that does not exist', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/allowed-roots/check',
+      payload: { path: path.join(outside, 'nope') },
+    });
+    expect(res.json<{ data: unknown }>().data).toEqual({
+      status: 'not-allowed',
+      access: 'missing',
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'probes the canonical folder, not the link the client named',
+    async () => {
+      const link = path.join(outside, 'link-into-allowed');
+      fs.symlinkSync(allowed, link);
+      const openSpy = vi.spyOn(fs.promises, 'open');
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: link },
+      });
+      expect(res.json<{ data: { status: string } }>().data.status).toBe('allowed');
+      const opens = probeOpens(openSpy);
+      expect(opens).toHaveLength(1);
+      expect(opens[0]?.startsWith(allowed + path.sep)).toBe(true);
+    },
+  );
+
+  it('probeFolder logs a probe file it could not remove', async () => {
+    vi.spyOn(fs.promises, 'unlink').mockRejectedValueOnce(
+      Object.assign(new Error('denied'), { code: 'EPERM' }),
+    );
+    const warn = vi.fn();
+    const probe = await probeFolder(allowed, { warn });
+    expect(probe.writable).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls[0])).toContain('EPERM');
+    // The leftover is ours to clean up in the test.
+    for (const n of fs.readdirSync(allowed)) fs.rmSync(path.join(allowed, n));
   });
 });
