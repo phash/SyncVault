@@ -25,12 +25,20 @@
   --sv-border-subtle: rgba(255, 255, 255, 0.06);
   --sv-border-default: rgba(255, 255, 255, 0.1);
   --sv-border-strong: rgba(255, 255, 255, 0.2);
-  --sv-border-focus: #7c3aed;
+  /* The focus ring needs 3:1 against the surface behind the control (WCAG
+     1.4.11): #7c3aed reached only 2.6–2.84:1 on dark cards and modals
+     (review 2026-11-12 #70). styles/focus-contrast.spec.ts computes it. */
+  --sv-border-focus: #a78bfa;
+  /* For areas that stay dark in BOTH themes (sidebar, titlebar): not
+     overridden under [data-theme='light']. */
+  --sv-border-focus-on-dark: #a78bfa;
 
   /* === TEXT === */
   --sv-text-primary: #e8e8f0;
   --sv-text-secondary: #9898b0;
-  --sv-text-muted: #6b7280;
+  /* >= 4.5:1 on card, base and sunken (review 2026-11-12 #71; was #6b7280
+     at 3.34:1 on cards). styles/token-contrast.spec.ts computes it. */
+  --sv-text-muted: #878f9d;
   --sv-text-disabled: #4b5563;
   --sv-text-on-accent: #ffffff;
   --sv-text-sidebar: rgba(255, 255, 255, 0.72);
@@ -193,7 +201,7 @@
 
   --sv-text-primary: #111827;
   --sv-text-secondary: #4b5563;
-  --sv-text-muted: #6b7280;
+  --sv-text-muted: #5f6673;
   --sv-text-disabled: #9ca3af;
 
   --sv-accent: #7c3aed;
@@ -202,16 +210,20 @@
   --sv-accent-subtle: rgba(124, 58, 237, 0.09);
   --sv-accent-subtle-hover: rgba(124, 58, 237, 0.15);
 
-  --sv-status-success: #16a34a;
+  /* Status TEXT colours: >= 4.5:1 on the card, on the page and on their own
+     badge tint over either (review 2026-11-12 #71 — the old #16a34a /
+     #d97706 / #dc2626 / #3b82f6 reached 2.9–4.28:1). The tints keep the
+     old hues; they are decorative. */
+  --sv-status-success: #166534;
   --sv-status-success-bg: rgba(22, 163, 74, 0.09);
   --sv-status-success-border: rgba(22, 163, 74, 0.25);
-  --sv-status-warning: #d97706;
+  --sv-status-warning: #92400e;
   --sv-status-warning-bg: rgba(217, 119, 6, 0.09);
   --sv-status-warning-border: rgba(217, 119, 6, 0.25);
-  --sv-status-error: #dc2626;
+  --sv-status-error: #b91c1c;
   --sv-status-error-bg: rgba(220, 38, 38, 0.08);
   --sv-status-error-border: rgba(220, 38, 38, 0.22);
-  --sv-status-info: #3b82f6;
+  --sv-status-info: #1d4ed8;
   --sv-status-info-bg: rgba(59, 130, 246, 0.08);
   --sv-status-info-border: rgba(59, 130, 246, 0.22);
 
@@ -239,6 +251,7 @@
     --sv-border-subtle: ButtonBorder;
     --sv-border-strong: ButtonBorder;
     --sv-border-focus: Highlight;
+    --sv-border-focus-on-dark: Highlight;
     --sv-accent: Highlight;
     --sv-accent-hover: Highlight;
     --sv-accent-active: Highlight;

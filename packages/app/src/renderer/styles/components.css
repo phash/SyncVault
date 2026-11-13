@@ -9,6 +9,8 @@
    ========================================================================== */
 
 .sv-titlebar {
+  /* Stays dark in both themes: its own focus colour (review 2026-11-12 #70). */
+  --sv-border-focus: var(--sv-border-focus-on-dark);
   display: flex;
   align-items: center;
   height: var(--sv-titlebar-height);
@@ -103,6 +105,8 @@
    ========================================================================== */
 
 .sv-sidebar {
+  /* Stays dark in both themes: its own focus colour (review 2026-11-12 #70). */
+  --sv-border-focus: var(--sv-border-focus-on-dark);
   display: flex;
   flex-direction: column;
   width: var(--sv-sidebar-width);
