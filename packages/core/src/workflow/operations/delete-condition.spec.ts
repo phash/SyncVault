@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, mkdir, utimes, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { deleteFilesConditionally } from './delete-condition.js';
@@ -100,6 +100,97 @@ describe('deleteFilesConditionally — ReDoS guard', () => {
       expect(deleted).toEqual([]);
       expect(errors).toHaveLength(0);
     });
+  });
+});
+
+// Review 2026-11-12 #6 (owner decision R3 #6): the set conditions are ANDed,
+// 0 or less is "not set", the name pattern ignores case on Windows, and the
+// caller can put each file somewhere (the undo trash) instead of unlinking it.
+describe('deleteFilesConditionally — semantics (review 2026-11-12 #6)', () => {
+  let dir: string;
+  const DAY = 24 * 60 * 60 * 1000;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-delcond-and-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function file(name: string, ageDays: number, bytes = 'x'): Promise<string> {
+    const p = join(dir, name);
+    await writeFile(p, bytes);
+    const t = new Date(Date.now() - ageDays * DAY);
+    await utimes(p, t, t);
+    return p;
+  }
+
+  async function exists(p: string): Promise<boolean> {
+    return access(p).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  it('deletes only the files that meet EVERY set condition', async () => {
+    const oldPdf = await file('old.pdf', 40);
+    const oldTmp = await file('old.tmp', 40);
+    const newTmp = await file('new.tmp', 1);
+
+    const deleted = await deleteFilesConditionally([oldPdf, oldTmp, newTmp], {
+      olderThanDays: 30,
+      nameRegex: '\\.tmp$',
+    });
+
+    expect(deleted).toEqual([oldTmp]);
+    expect(await exists(oldPdf)).toBe(true);
+    expect(await exists(newTmp)).toBe(true);
+    expect(await exists(oldTmp)).toBe(false);
+  });
+
+  it('treats 0 (or less) as "not set", never as "every file"', async () => {
+    const a = await file('a.txt', 2, 'some bytes');
+    const b = await file('b.tmp', 2, 'some bytes');
+
+    expect(await deleteFilesConditionally([a, b], { largerThanKb: 0 })).toEqual([]);
+    expect(await deleteFilesConditionally([a, b], { olderThanDays: -1 })).toEqual([]);
+    expect(await exists(a)).toBe(true);
+
+    const deleted = await deleteFilesConditionally([a, b], {
+      olderThanDays: 0,
+      nameRegex: '\\.tmp$',
+    });
+    expect(deleted).toEqual([b]);
+    expect(await exists(a)).toBe(true);
+  });
+
+  it('deletes nothing when no condition is set', async () => {
+    const a = await file('a.txt', 400);
+    expect(await deleteFilesConditionally([a], {})).toEqual([]);
+    expect(await exists(a)).toBe(true);
+  });
+
+  it('matches the name pattern without regard to case when asked (Windows)', async () => {
+    const upper = await file('X.TMP', 1);
+    expect(await deleteFilesConditionally([upper], { nameRegex: '\\.tmp$' })).toEqual([]);
+    expect(
+      await deleteFilesConditionally([upper], { nameRegex: '\\.tmp$', ignoreCase: true }),
+    ).toEqual([upper]);
+  });
+
+  it('hands each matched file to `remove` instead of unlinking it', async () => {
+    const t = await file('a.tmp', 1);
+    const removed: string[] = [];
+    const deleted = await deleteFilesConditionally([t], {
+      nameRegex: '\\.tmp$',
+      remove: async (p) => {
+        removed.push(p);
+      },
+    });
+    expect(deleted).toEqual([t]);
+    expect(removed).toEqual([t]);
+    // `remove` decided what happens to it; nothing else touched the file.
+    expect(await exists(t)).toBe(true);
   });
 });
 

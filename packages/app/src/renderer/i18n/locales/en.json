@@ -884,7 +884,7 @@
       "deleteAction": "Delete",
       "deleteActionDesc": "Delete all files in the pipeline.",
       "deleteConditionAction": "Conditional Delete",
-      "deleteConditionActionDesc": "Delete files matching specified conditions.",
+      "deleteConditionActionDesc": "Deletes the files from the previous step that meet ALL filled-in conditions. Empty fields and 0 are ignored. Deleted files can be brought back under “Undo / Restore”.",
       "packAction": "Pack",
       "packActionDesc": "Compress files into an archive.",
       "backupAction": "Backup",

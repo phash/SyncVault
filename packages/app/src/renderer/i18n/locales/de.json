@@ -884,7 +884,7 @@
       "deleteAction": "Löschen",
       "deleteActionDesc": "Alle Dateien in der Pipeline löschen.",
       "deleteConditionAction": "Bedingtes Löschen",
-      "deleteConditionActionDesc": "Dateien nach Bedingungen löschen.",
+      "deleteConditionActionDesc": "Löscht die Dateien aus dem vorherigen Schritt, die ALLE ausgefüllten Bedingungen erfüllen. Leere Felder und 0 werden ignoriert. Gelöschte Dateien lassen sich unter „Wiederherstellen“ zurückholen.",
       "packAction": "Packen",
       "packActionDesc": "Dateien in ein Archiv komprimieren.",
       "backupAction": "Sicherung",

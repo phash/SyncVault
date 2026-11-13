@@ -884,7 +884,7 @@
       "deleteAction": "Elimina",
       "deleteActionDesc": "Elimina tutti i file nella pipeline.",
       "deleteConditionAction": "Eliminazione condizionale",
-      "deleteConditionActionDesc": "Elimina i file che soddisfano le condizioni specificate.",
+      "deleteConditionActionDesc": "Elimina i file del passaggio precedente che soddisfano TUTTE le condizioni compilate. I campi vuoti e 0 vengono ignorati. I file eliminati si possono recuperare in “Annulla / Ripristina”.",
       "packAction": "Comprimi",
       "packActionDesc": "Comprime i file in un archivio.",
       "backupAction": "Backup",

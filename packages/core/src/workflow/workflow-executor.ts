@@ -28,6 +28,7 @@ import {
   CopyFailedError,
   CopyDestInsideSourceError,
   CopyTargetCollisionError,
+  relativeToDeepestRoot,
 } from './operations/copy.js';
 import type { CopyOptions } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
@@ -1840,6 +1841,69 @@ export class WorkflowExecutor extends EventEmitter {
     };
   }
 
+  /**
+   * Review 2026-11-12 #6 (owner decision R3 #6): what a `delete-condition`
+   * step does with a matched file when the undo trash is configured — move
+   * it to `<undoDir>/<runId>/<path below its source root>` and announce it
+   * as `undo-backup-moved` with `action: 'delete'`, the moment it is there,
+   * so the service writes the undo row (ENG-6). `path` is the canonical
+   * write-policy result, never raw input. A link or a non-file is refused,
+   * which the step reports as a failed deletion.
+   */
+  private undoDeleteHook(
+    runId: string,
+    step: WorkflowStep,
+    workflow: Workflow,
+    ctx: RunContext,
+  ): ((filePath: string) => Promise<void>) | undefined {
+    const undoDir = this.executorOptions.undoDir;
+    if (undoDir === undefined || runId === '') return undefined;
+    const roots = this.resolveRelativeRoots(step, workflow);
+    const moveOps: MoveFileOps = {
+      rename: (from, to) => fs.rename(from, to),
+      copyNoFollow: (from, to) => copyFileNoFollow(from, to),
+      unlink: (p) => fs.unlink(p),
+    };
+    return async (filePath) => {
+      const before = await fs.lstat(filePath);
+      if (!before.isFile()) {
+        throw new SyncVaultError(
+          `Refusing to delete "${filePath}": it is not a regular file`,
+          'COPY_UNDO_NOT_A_FILE',
+          { path: filePath },
+        );
+      }
+      const backupPath = await reserveFreePath(
+        path.join(undoDir, runId, relativeToDeepestRoot(filePath, roots)),
+        ctx.undoReserved,
+        foldForFs,
+      );
+      await fs.mkdir(path.dirname(backupPath), { recursive: true });
+      await moveFileAcrossVolumes(filePath, backupPath, moveOps);
+      const moved = await fs.lstat(backupPath);
+      if (moved.isSymbolicLink() || !moved.isFile()) {
+        try {
+          await fs.rename(backupPath, filePath);
+        } catch {
+          // rm without `recursive` removes a link itself, never its target.
+          await fs.rm(backupPath, { force: true }).catch(() => undefined);
+        }
+        throw new SyncVaultError(
+          `Refusing to keep "${filePath}" in the undo trash: it is not a regular file`,
+          'COPY_UNDO_NOT_A_FILE',
+          { path: filePath },
+        );
+      }
+      this.emit('undo-backup-moved', {
+        runId,
+        originalPath: filePath,
+        backupPath,
+        action: 'delete',
+        size: before.size,
+      });
+    };
+  }
+
   /** Progress reporter for a copy / move / destination step. */
   private copyProgress(
     runId: string,
@@ -2241,16 +2305,30 @@ export class WorkflowExecutor extends EventEmitter {
         // branch passed the raw upstream paths straight to `unlink`.
         const safePaths = await this.safeDeleteTargetsYielding(inputPaths);
         const failures: DeleteConditionError[] = [];
-        await deleteFilesConditionally(safePaths, {
+        // Review 2026-11-12 #6 (owner decision R3 #6): a matched file goes to
+        // the undo trash, not straight to `unlink`, so the Undo page can bring
+        // it back. Conditions are ANDed and 0 means "not set" (see
+        // `deleteFilesConditionally`); the name pattern ignores case on Windows.
+        const remove = this.undoDeleteHook(runId, step, workflow, ctx);
+        const deletedPaths = await deleteFilesConditionally(safePaths, {
           olderThanDays:
             typeof cfg['olderThanDays'] === 'number' ? cfg['olderThanDays'] : undefined,
           largerThanKb: typeof cfg['largerThanKb'] === 'number' ? cfg['largerThanKb'] : undefined,
           nameRegex: typeof cfg['nameRegex'] === 'string' ? cfg['nameRegex'] : undefined,
+          ...(remove === undefined ? {} : { remove }),
           // Wired at last: without it a matched file whose `unlink` failed
           // was dropped silently and the step reported success.
           onError: (failure) => failures.push(failure),
           ...(signal === undefined ? {} : { signal }),
         });
+        if (remove === undefined && deletedPaths.length > 0) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `Deleted ${deletedPaths.length} file(s); no copy was kept (no undo trash): ${deletedPaths.slice(0, 3).join('; ')}`,
+            'warn',
+          );
+        }
         if (failures.length > 0) throw new DeleteFailedError(failures);
         const remaining: string[] = [];
         for (const p of safePaths) {

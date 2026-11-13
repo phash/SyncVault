@@ -884,7 +884,7 @@
       "deleteAction": "Eliminar",
       "deleteActionDesc": "Eliminar todos los archivos de la canalización.",
       "deleteConditionAction": "Eliminación condicional",
-      "deleteConditionActionDesc": "Eliminar archivos que cumplan condiciones específicas.",
+      "deleteConditionActionDesc": "Elimina los archivos del paso anterior que cumplen TODAS las condiciones rellenadas. Los campos vacíos y el 0 se ignoran. Los archivos eliminados se pueden recuperar en «Deshacer / Restaurar».",
       "packAction": "Empaquetar",
       "packActionDesc": "Comprimir archivos en un archivo comprimido.",
       "backupAction": "Copia de seguridad",
