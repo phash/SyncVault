@@ -72,16 +72,20 @@ export async function copyIntoAllowedFolder(
     } finally {
       await out.close().catch(() => undefined);
     }
-    landed = await fs.realpath(temp);
-    let inside = samePath(path.dirname(landed), parent);
-    if (inside) {
-      try {
-        resolveSafePath(landed, { allowedRoots: [...options.allowedRoots] });
-      } catch {
-        inside = false;
-      }
+    // Re-resolve through the policy, not raw realpath: on a mapped network
+    // drive realpath answers in UNC form while `dest` (from the policy) keeps
+    // the drive form — the policy must accept its own output (CLAUDE.md).
+    let safe: string | null;
+    try {
+      safe = resolveSafePath(temp, { allowedRoots: [...options.allowedRoots] });
+    } catch {
+      safe = null;
     }
-    if (!inside) throw new PathMovedError();
+    if (safe === null || !samePath(path.dirname(safe), parent)) {
+      landed = await fs.realpath(temp).catch(() => null);
+      throw new PathMovedError();
+    }
+    landed = safe;
   } catch (err) {
     // Remove our own temp file where it really is — the random name was
     // created exclusively by us, so this deletes nothing of anyone else's.
