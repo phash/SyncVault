@@ -73,7 +73,14 @@ const BUDGETS = [
   // picker, the keep-span and 7-Zip hints, the Sicherung list on the job
   // card, plus their German texts (1218 -> 1251 keys). All on pages in the
   // entry. 127.06 KB.
-  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 128 },
+  // 128 -> 132 — the same review's settings, undo and help fixes
+  // (ux-settings-undo-ai): the e-mail relay and From fields, the restored-
+  // password warning, the start-at-sign-in question, export/restore by
+  // folder, the unsaved-settings guard, the Undo search, job column and
+  // restore questions, the Help sections for Undo/Updates/service, plus
+  // their German texts (1251 -> 1309 keys). All on pages in the entry.
+  // 131.59 KB.
+  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 132 },
 
   // Lazy locale chunks — one per non-default language, loaded only when the
   // user actually selects that language. German is NOT here: it is bundled
@@ -93,10 +100,13 @@ const BUDGETS = [
   // 24 -> 25. 1251 keys: the same review's job-builder and pipeline-editor
   // texts (save questions, schedule hints, screen-reader texts of the
   // canvas). fr 24.20 KB, es 23.33, it 23.09, en 21.44.
-  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 25 },
-  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 25 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 25 },
-  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 25 },
+  // 25 -> 27. 1309 keys: the same review's settings, undo, help and AI
+  // assistant texts (relay without login, restore questions, service-mode
+  // help). fr 26.31 KB, es 25.32, it 24.97, en 23.22.
+  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 27 },
+  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 27 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 27 },
+  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 27 },
 
   // React runtime — separate chunk via manualChunks
   { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
