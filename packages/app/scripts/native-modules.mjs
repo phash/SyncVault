@@ -17,8 +17,8 @@
 // ---------------------------------------------------------------------------
 
 import { execSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 
 /** The binaries each rebuilt module must leave in build/Release. */
 export const NATIVE_BINARIES = {
@@ -135,6 +135,98 @@ export function verifyPackagedNatives({ appOutDir, platform, abi }) {
   return problems;
 }
 
+/** Native addons the package may carry (paths below app.asar.unpacked). */
+const ALLOWED_NATIVE = new Set(
+  Object.entries(NATIVE_BINARIES).flatMap(([mod, names]) =>
+    names.map((name) => `node_modules/${mod}/build/Release/${name}`),
+  ),
+);
+
+/** Source and build-intermediate files a node-gyp build leaves behind. */
+const BUILD_LEFTOVER = /\.(c|cc|cpp|cxx|h|hh|hpp|o|obj|gyp|mk)$|(^|\/)(obj|obj\.target|\.deps)\//;
+
+/** Packages nothing in the packaged app loads (review #205, #112). */
+export const FORBIDDEN_PACKAGES = [
+  'node-llama-cpp',
+  '@node-llama-cpp',
+  'ipull',
+  '@reflink',
+  'cmake-js',
+  '@fastify/swagger',
+  '@fastify/swagger-ui',
+  '@fastify/static',
+  'react',
+  'react-dom',
+  '@xyflow',
+  '@dagrejs',
+  'i18next',
+  'react-i18next',
+  'cron-parser',
+  'luxon',
+];
+
+function walkFiles(dir) {
+  const out = [];
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(p));
+    else out.push(p);
+  }
+  return out;
+}
+
+/**
+ * Checks what else was packed under `appOutDir`. `asarEntries` is the file
+ * list of app.asar (paths starting with '/'). Returns one line per problem.
+ *   - #205/#206: a native addon other than better_sqlite3.node / keytar.node
+ *     (e.g. @reflink from node-llama-cpp's tree, better-sqlite3's
+ *     test_extension.node), and C sources or node-gyp intermediates;
+ *   - #212: node-windows' sudowin (sudo.exe, signed with our certificate)
+ *     and elevate helpers;
+ *   - #209: source maps and zod's TypeScript sources;
+ *   - #205/#112: packages nothing in the packaged app loads;
+ *   - the offline manual (app:openDocs) must still be there.
+ */
+export function verifyPackedContents({ appOutDir, asarEntries }) {
+  const problems = [];
+  const unpackedRoot = join(appOutDir, 'resources', 'app.asar.unpacked');
+  const unpacked = walkFiles(unpackedRoot).map((p) => relative(unpackedRoot, p).split(sep).join('/'));
+  for (const rel of unpacked) {
+    if (rel.endsWith('.node') && !ALLOWED_NATIVE.has(rel)) {
+      problems.push(`unexpected native addon in the package: ${rel}`);
+    } else if (BUILD_LEFTOVER.test(rel)) {
+      problems.push(`build leftover in the package: ${rel}`);
+    } else if (/^node_modules\/node-windows\/bin\/(sudowin|elevate)\//.test(rel)) {
+      problems.push(`unused node-windows helper in the package: ${rel}`);
+    }
+  }
+  if (!unpacked.includes('docs/manual/index.html')) {
+    problems.push('docs/manual/index.html (the offline manual) is missing from the package');
+  }
+  const maps = asarEntries.filter((e) => e.endsWith('.map'));
+  if (maps.length > 0) {
+    problems.push(`${maps.length} source map(s) in app.asar, e.g. ${maps[0]}`);
+  }
+  const zodSources = asarEntries.filter((e) => e.includes('/node_modules/zod/src/'));
+  if (zodSources.length > 0) {
+    problems.push(`zod/src (TypeScript sources) in app.asar, e.g. ${zodSources[0]}`);
+  }
+  for (const name of FORBIDDEN_PACKAGES) {
+    const hit = asarEntries.find((e) => e.includes(`/node_modules/${name}/`));
+    if (hit) problems.push(`${name} is in app.asar but nothing in the app loads it (${hit})`);
+  }
+  return problems;
+}
+
+/** File list of the packed app.asar, each path starting with '/'. */
+async function listAsar(appOutDir) {
+  const asarPath = join(appOutDir, 'resources', 'app.asar');
+  if (!existsSync(asarPath)) return undefined;
+  const { listPackage } = await import('@electron/asar');
+  return listPackage(asarPath, { isPack: false }).map((e) => e.split(sep).join('/'));
+}
+
 /**
  * The Electron binary electron-builder just packed: the version pinned in
  * electron-builder.yml, which need not be the npm `electron` package the
@@ -163,14 +255,25 @@ function electronAbi(binary) {
 }
 
 /** electron-builder afterPack hook: fail the build on a broken package. */
-export async function afterPack(context, { abi = electronAbi(packedExecutable(context)) } = {}) {
-  const problems = verifyPackagedNatives({
-    appOutDir: context.appOutDir,
-    platform: context.electronPlatformName,
-    abi,
-  });
+export async function afterPack(
+  context,
+  { abi = electronAbi(packedExecutable(context)), asarEntries } = {},
+) {
+  const problems = [
+    ...verifyPackagedNatives({
+      appOutDir: context.appOutDir,
+      platform: context.electronPlatformName,
+      abi,
+    }),
+  ];
+  const entries = asarEntries ?? (await listAsar(context.appOutDir));
+  if (entries === undefined) {
+    problems.push('resources/app.asar is missing from the package');
+  } else {
+    problems.push(...verifyPackedContents({ appOutDir: context.appOutDir, asarEntries: entries }));
+  }
   if (problems.length > 0) {
-    throw new Error(`packaged native modules are broken:\n  ${problems.join('\n  ')}`);
+    throw new Error(`the packaged app is broken:\n  ${problems.join('\n  ')}`);
   }
   console.log(`  • native modules verified  platform=${context.electronPlatformName} abi=${abi}`);
 }

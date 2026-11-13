@@ -127,6 +127,13 @@ AppImage without `better_sqlite3.node`. Now a failed `node-gyp rebuild` exits
 `predist` non-zero, and the electron-builder `afterPack` hook refuses a package
 whose `.node` files are missing, built for the other OS, or registered for the
 build host's ABI instead of Electron's. Never turn either into a warning.
+The same hook (`verifyPackedContents`) refuses any other `.node` file, C
+sources / node-gyp intermediates, node-windows' `sudowin`/`elevate`, source
+maps, `zod/src` and the renderer-only or dev-only packages in
+`FORBIDDEN_PACKAGES` (review 2026-11-12: the asar shrank from 58.7 to 23.7 MB).
+Renderer libraries (react, i18next, xyflow, cron-parser …) are app
+`devDependencies` — Vite bundles them; a runtime `dependencies` entry must be
+imported by main, service or core (`repo-tooling.spec.ts` checks it).
 
 `--legacy-peer-deps` on `npm install` is required (Storybook peer
 conflict). See `planung/audit-v0.1.9/INSTALL-NOTES.md`.

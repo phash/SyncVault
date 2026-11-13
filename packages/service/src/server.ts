@@ -298,11 +298,19 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     docsExplicit !== undefined
       ? docsExplicit
       : process.env['NODE_ENV'] !== 'production' && docsEnvAllow;
-  if (docsEnabled) {
-    const [{ default: swagger }, { default: swaggerUi }] = await Promise.all([
-      import('@fastify/swagger'),
-      import('@fastify/swagger-ui'),
-    ]);
+  // Review 2026-11-12 #205: the swagger packages are devDependencies, so a
+  // packaged build does not carry them. Enabling docs there must not stop the
+  // service from starting.
+  const docs = docsEnabled
+    ? await Promise.all([import('@fastify/swagger'), import('@fastify/swagger-ui')]).catch(
+        (err: unknown) => {
+          app.log.warn({ err }, 'API docs requested, but the swagger packages are not installed');
+          return undefined;
+        },
+      )
+    : undefined;
+  if (docs) {
+    const [{ default: swagger }, { default: swaggerUi }] = docs;
     await app.register(swagger, {
       openapi: {
         info: {

@@ -31,11 +31,18 @@ export declare function verifyPackagedNatives(args: {
   abi: string;
 }): string[];
 
+export declare const FORBIDDEN_PACKAGES: readonly string[];
+
+export declare function verifyPackedContents(args: {
+  appOutDir: string;
+  asarEntries: readonly string[];
+}): string[];
+
 export declare function afterPack(
   context: {
     appOutDir: string;
     electronPlatformName: string;
     packager?: { executableName?: string; appInfo: { productFilename: string } };
   },
-  options?: { abi?: string },
+  options?: { abi?: string; asarEntries?: readonly string[] },
 ): Promise<void>;

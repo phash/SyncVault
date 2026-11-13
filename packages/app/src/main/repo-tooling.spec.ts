@@ -33,12 +33,14 @@ import {
   mkdtempSync,
   rmSync,
   existsSync,
+  readdirSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
+import { parse as parseYaml } from 'yaml';
 
 const APP_DIR = path.resolve(__dirname, '..', '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
@@ -2193,5 +2195,266 @@ describe('workspace-overrides.mjs', () => {
     expect(src).toContain("from './workspace-overrides.mjs'");
     expect(src).not.toContain("'app-builder-lib', 'node_modules'");
     expect(src).not.toContain('console.warn(`  ⚠ Could not find');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Production dependencies are what the packaged main process / service load
+// ---------------------------------------------------------------------------
+// electron-builder packs every `dependencies` tree into app.asar.
+// Review 2026-11-12 #112: react, react-dom, @xyflow/react, dagre, i18next and
+// cron-parser+luxon shipped a second time as node_modules (about 17 MB) although
+// Vite had already bundled them into dist/renderer. #205: @fastify/swagger(-ui)
+// and node-llama-cpp were excluded by name, but their transitive trees (ipull,
+// cmake-js, tar, @fastify/static, glob, @reflink natives) still shipped.
+describe('production dependencies', () => {
+  function readPkg(rel: string): {
+    dependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+  } {
+    // Test-only cast: the repo's own package.json files.
+    return JSON.parse(readFileSync(path.join(REPO_ROOT, rel), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+    };
+  }
+
+  function sourcesUnder(dir: string): string[] {
+    const out: string[] = [];
+    const walk = (d: string): void => {
+      for (const entry of readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, entry.name);
+        if (entry.isDirectory()) walk(p);
+        else if (/\.tsx?$/.test(entry.name) && !/\.(spec|test|stories)\.tsx?$/.test(entry.name)) {
+          out.push(readFileSync(p, 'utf8'));
+        }
+      }
+    };
+    walk(dir);
+    return out;
+  }
+
+  it('lists in the app only packages the main process, service or core import', () => {
+    const runtime = [
+      ...sourcesUnder(path.join(APP_DIR, 'src', 'main')),
+      ...sourcesUnder(path.join(APP_DIR, 'src', 'shared')),
+      ...sourcesUnder(path.join(REPO_ROOT, 'packages', 'service', 'src')),
+      ...sourcesUnder(path.join(REPO_ROOT, 'packages', 'core', 'src')),
+    ].join('\n');
+    const deps = Object.keys(readPkg('packages/app/package.json').dependencies ?? {}).filter(
+      (name) => !name.startsWith('@syncvault/'),
+    );
+    const unused = deps.filter(
+      (name) =>
+        !runtime.includes(`from '${name}'`) &&
+        !runtime.includes(`import('${name}')`) &&
+        !runtime.includes(`from '${name}/`),
+    );
+    expect(unused, 'renderer-only packages belong in devDependencies').toEqual([]);
+  });
+
+  it('does not ship swagger or node-llama-cpp with the service', () => {
+    const service = readPkg('packages/service/package.json');
+    const shipped = { ...service.dependencies, ...service.optionalDependencies };
+    for (const name of ['@fastify/swagger', '@fastify/swagger-ui', 'node-llama-cpp']) {
+      expect(shipped, name).not.toHaveProperty(name);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// electron-builder.yml — what goes into the package (review 2026-11-12)
+// ---------------------------------------------------------------------------
+describe('electron-builder.yml package content', () => {
+  interface BuilderConfig {
+    files: string[];
+    asarUnpack: string[];
+    extraResources?: unknown;
+    electronFuses?: Record<string, boolean>;
+    win: { extraResources: Array<{ from: string; to: string }> };
+    linux: { synopsis: string; description: string };
+  }
+  // Test-only cast: the repo's own builder config, parsed from disk.
+  const config = parseYaml(
+    readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8'),
+  ) as BuilderConfig;
+
+  it('describes on Linux only features that ship (#146)', () => {
+    const text = `${config.linux.synopsis}\n${config.linux.description}`;
+    expect(text).not.toMatch(/SFTP|\bS3\b|OneDrive|AES|encrypt|shell integration/i);
+  });
+
+  it('leaves out better-sqlite3’s C sources, build intermediates and test extension (#206)', () => {
+    for (const pattern of [
+      '!node_modules/better-sqlite3/{deps,src,docs}/**',
+      '!node_modules/better-sqlite3/build/Release/{obj,obj.target,.deps}/**',
+      '!node_modules/better-sqlite3/build/Release/test_extension.node',
+      '!node_modules/keytar/src/**',
+    ]) {
+      expect(config.files).toContain(pattern);
+    }
+  });
+
+  it('leaves out source maps and zod’s TypeScript sources, but keeps the manual (#209)', () => {
+    expect(config.files).toContain('!**/*.map');
+    expect(config.files).toContain('!node_modules/zod/src/**');
+    expect(config.files.filter((p) => p.startsWith('!') && /docs/.test(p))).toEqual([
+      '!node_modules/better-sqlite3/{deps,src,docs}/**',
+    ]);
+    expect(config.files).toContain('docs/**/*');
+  });
+
+  it('ships the 7-Zip licence next to 7za.exe, on Windows only (#210)', () => {
+    const entry = config.win.extraResources.find((e) => /License\.txt$/.test(e.from));
+    expect(entry).toBeDefined();
+    const licence = readFileSync(path.join(APP_DIR, entry?.from ?? ''), 'utf8');
+    expect(licence).toContain('7-Zip');
+    expect(config.extraResources).toBeUndefined();
+  });
+
+  it('enforces the asar integrity hash and loads the app only from app.asar (#211)', () => {
+    expect(config.electronFuses?.['enableEmbeddedAsarIntegrityValidation']).toBe(true);
+    expect(config.electronFuses?.['onlyLoadAppFromAsar']).toBe(true);
+    // syncvault.cmd, the Windows service and the afterPack ABI probe all run
+    // SyncVault.exe with ELECTRON_RUN_AS_NODE=1.
+    expect(config.electronFuses?.['runAsNode']).not.toBe(false);
+    expect(config.electronFuses?.['enableNodeOptionsEnvironmentVariable']).not.toBe(false);
+  });
+
+  it('leaves out node-windows’ unused sudowin and elevate helpers, keeps winsw (#212)', () => {
+    expect(config.files).toContain('!node_modules/node-windows/bin/sudowin{,/**}');
+    expect(config.files).toContain('!node_modules/node-windows/bin/elevate{,/**}');
+    expect(config.files.join('\n')).not.toMatch(/winsw/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// afterPack: nothing in the package that nobody runs (review 2026-11-12)
+// ---------------------------------------------------------------------------
+// #205 stray native addons (@reflink from node-llama-cpp's tree), #206
+// better-sqlite3's C sources and test_extension.node, #209 source maps and
+// zod's TypeScript sources, #212 node-windows' sudowin/sudo.exe — each slipped
+// in through a dependency, so the check looks at the packed output itself.
+describe('afterPack: packed content', () => {
+  const load = () => import('../../scripts/native-modules.mjs');
+  const GOOD_ASAR = [
+    '/package.json',
+    '/dist/main/electron-main.js',
+    '/node_modules/zod/index.js',
+    '/docs/manual/index.html',
+  ];
+
+  function unpacked(appOutDir: string, rels: string[]): void {
+    for (const rel of rels) {
+      const p = path.join(appOutDir, 'resources', 'app.asar.unpacked', rel);
+      mkdirSync(path.dirname(p), { recursive: true });
+      writeFileSync(p, 'x');
+    }
+  }
+
+  function withOut(fn: (out: string) => void): void {
+    const out = mkdtempSync(path.join(tmpdir(), 'sv-content-'));
+    try {
+      fn(out);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }
+
+  const BASE = [
+    'node_modules/better-sqlite3/build/Release/better_sqlite3.node',
+    'node_modules/keytar/build/Release/keytar.node',
+    'node_modules/node-windows/bin/winsw/winsw.exe',
+    'docs/manual/index.html',
+  ];
+
+  it('accepts a package with only the expected natives, winsw and the manual', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, BASE);
+      expect(verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR })).toEqual([]);
+    });
+  });
+
+  it('names a stray native addon and the SQLite test extension', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, [
+        ...BASE,
+        'node_modules/@reflink/reflink-linux-x64-musl/reflink.linux-x64-musl.node',
+        'node_modules/better-sqlite3/build/Release/test_extension.node',
+      ]);
+      const problems = verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR }).join('\n');
+      expect(problems).toMatch(/reflink\.linux-x64-musl\.node/);
+      expect(problems).toMatch(/test_extension\.node/);
+    });
+  });
+
+  it('names C sources and node-gyp intermediates', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, [
+        ...BASE,
+        'node_modules/better-sqlite3/deps/sqlite3/sqlite3.c',
+        'node_modules/better-sqlite3/build/Release/obj/gen/sqlite3/sqlite3.h',
+      ]);
+      const problems = verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR }).join('\n');
+      expect(problems).toMatch(/deps\/sqlite3\/sqlite3\.c/);
+      expect(problems).toMatch(/obj\/gen\/sqlite3\/sqlite3\.h/);
+    });
+  });
+
+  it('names node-windows’ sudowin and elevate helpers', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, [
+        ...BASE,
+        'node_modules/node-windows/bin/sudowin/sudo.exe',
+        'node_modules/node-windows/bin/elevate/elevate.cmd',
+      ]);
+      const problems = verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR }).join('\n');
+      expect(problems).toMatch(/sudowin/);
+      expect(problems).toMatch(/elevate/);
+    });
+  });
+
+  it('names source maps, zod sources and packages that must not ship', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, BASE);
+      const problems = verifyPackedContents({
+        appOutDir: out,
+        asarEntries: [
+          ...GOOD_ASAR,
+          '/dist/main/electron-main.js.map',
+          '/node_modules/zod/src/v4/core/core.ts',
+          '/node_modules/ipull/package.json',
+          '/node_modules/react-dom/package.json',
+          '/node_modules/@fastify/static/package.json',
+        ],
+      }).join('\n');
+      expect(problems).toMatch(/source map.*electron-main\.js\.map/);
+      expect(problems).toMatch(/zod\/src/);
+      expect(problems).toMatch(/ipull/);
+      expect(problems).toMatch(/react-dom/);
+      expect(problems).toMatch(/@fastify\/static/);
+    });
+  });
+
+  it('names a package without the offline manual', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(
+        out,
+        BASE.filter((p) => !p.startsWith('docs/')),
+      );
+      const problems = verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR }).join('\n');
+      expect(problems).toMatch(/docs\/manual\/index\.html/);
+    });
+  });
+
+  it('runs from afterPack', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'native-modules.mjs'), 'utf8');
+    expect(src).toMatch(/\.\.\.verifyPackedContents\(/);
   });
 });

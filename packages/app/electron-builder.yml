@@ -32,6 +32,10 @@ asar: true
 # files unpacked loose on disk, to give node-windows one directory it can
 # simply be pointed at instead. See `resolveServiceDaemonRoot` in
 # packages/service/src/cli/cli.ts.
+# Note: electron-builder's smartUnpack still unpacks node-windows on Windows on
+# its own, because the package carries executables (bin/winsw/winsw.exe, which
+# `service install` copies into the daemon folder). Its unused sudowin/elevate
+# helpers are left out under `files` below (review 2026-11-12 #212).
 asarUnpack:
   - 'node_modules/better-sqlite3/build/Release/*.node'
   - 'node_modules/keytar/build/Release/*.node'
@@ -41,7 +45,20 @@ npmRebuild: false
 # Fails the build when a packed .node file is missing, built for the wrong OS
 # or for the build host's Node instead of Electron (the 0.10.2 AppImage was
 # packed without better_sqlite3.node). See scripts/native-modules.mjs.
+# The same hook also refuses build leftovers, stray native addons and source
+# maps in the package (review 2026-11-12 #205, #206, #209, #212).
 afterPack: ./scripts/native-modules.mjs
+
+# Review 2026-11-12 #211: electron-builder embeds the app.asar integrity hash,
+# and these fuses make Electron enforce it (Windows/macOS) and refuse a loose
+# resources/app folder. runAsNode and the NODE_OPTIONS fuse stay ON on
+# purpose: syncvault.cmd, the Windows service and the afterPack ABI probe run
+# SyncVault.exe with ELECTRON_RUN_AS_NODE=1 — which also means the signed
+# binary can still run arbitrary JS as Node. Verify a Windows build in the
+# .win-build VM and .win-test/upgrade-test.bat before releasing a change here.
+electronFuses:
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
 
 # Output directory for built installers
 directories:
@@ -58,6 +75,24 @@ files:
   - '!node_modules/node-llama-cpp/**'
   - '!node_modules/@fastify/swagger/**'
   - '!node_modules/@fastify/swagger-ui/**'
+  # Review 2026-11-12 #206: better-sqlite3's C sources and node-gyp
+  # intermediates (about 20 MB) and its unused SQLite test extension. Kept:
+  # lib/, package.json and build/Release/better_sqlite3.node.
+  - '!node_modules/better-sqlite3/{deps,src,docs}/**'
+  - '!node_modules/better-sqlite3/build/Release/{obj,obj.target,.deps}/**'
+  - '!node_modules/better-sqlite3/build/{deps,Makefile,config.gypi,*.mk,*.sln,*.vcxproj*}'
+  - '!node_modules/better-sqlite3/build/Release/test_extension.node'
+  - '!node_modules/keytar/src/**'
+  # Review 2026-11-12 #209: source maps nothing reads, zod's TypeScript
+  # sources and nested readmes/changelogs. NOT docs/** — that is the manual.
+  - '!**/*.map'
+  - '!node_modules/zod/src/**'
+  - '!node_modules/**/{README,Readme,readme,CHANGELOG,Changelog,changelog,HISTORY,History,CONTRIBUTING}*.md'
+  # Review 2026-11-12 #212: node-windows' sudowin (sudo.exe, which got signed
+  # with our certificate) and elevate helpers are never run — elevation goes
+  # through createDirectElevate. bin/winsw stays: `service install` copies it.
+  - '!node_modules/node-windows/bin/sudowin{,/**}'
+  - '!node_modules/node-windows/bin/elevate{,/**}'
   - package.json
   - docs/**/*
   # @syncvault/core and @syncvault/service are workspace symlinks — the predist
@@ -94,6 +129,10 @@ win:
     - from: resources/7zip/win/
       to: .
       filter: ['**/*']
+    # Review 2026-11-12 #210: the 7-Zip Extra licence requires its notice to
+    # travel with the binary. Committed beside the (git-ignored) win/ folder.
+    - from: resources/7zip/License.txt
+      to: 7zip-License.txt
   # `syncvault.cmd` — the command line entry point for an installed SyncVault
   # (defect 3). `extraFiles` (not `extraResources`) puts it in the install ROOT
   # next to SyncVault.exe, which is what its `%~dp0`-relative paths assume, and
@@ -151,7 +190,7 @@ portable:
 # Post-INFRA-L1, Electron runs on Linux without the previous
 # @syncvault/core exports-field blocker, so shipping a Linux build
 # is viable for beta testing even though the primary target is
-# Windows. VSS and node-windows are no-ops / guarded on Linux.
+# Windows. node-windows (service mode) is guarded on Linux.
 linux:
   target:
     - target: AppImage
@@ -163,11 +202,13 @@ linux:
   icon: build/icon.png
   category: Utility
   synopsis: Backup and file synchronization tool
+  # Review 2026-11-12 #146: only features that ship.
   description: |
     SyncVault is a backup and file synchronization tool. Create sync
-    jobs between local and remote destinations (FTP, SFTP, S3,
-    OneDrive), with AES-256-GCM encryption, photo organization,
-    and Windows-Explorer-style shell integration.
+    jobs between local folders, network drives and NAS shares (mirror,
+    one-way, two-way), run them on a schedule or when files change,
+    build packed backups (ZIP, 7z, tar.gz) with retention, organize
+    photos, and undo synced changes.
 
 # ----------------------------------------------------------------------------
 # AppImage configuration

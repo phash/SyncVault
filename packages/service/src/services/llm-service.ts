@@ -54,6 +54,32 @@ Ask clarifying questions if the user's request is ambiguous. Always be brief and
 // LlamaCpp implementation (lazy load to avoid startup cost)
 // ---------------------------------------------------------------------------
 
+/** The part of node-llama-cpp this service calls. */
+interface LlamaModule {
+  getLlama: () => Promise<unknown>;
+  LlamaChatSession: new (opts: { contextSequence: unknown; systemPrompt?: string }) => {
+    prompt: (msg: string) => Promise<string>;
+  };
+}
+
+// Review 2026-11-12 #205: node-llama-cpp is not a dependency of the service
+// (it is never packaged, and its transitive tree — ipull, cmake-js, native
+// @reflink addons — shipped as dead weight). A developer who wants the local
+// GGUF backend installs it by hand. A specifier in a variable keeps tsc from
+// requiring the package's types.
+const LLAMA_MODULE: string = 'node-llama-cpp';
+
+async function importLlama(): Promise<LlamaModule> {
+  try {
+    // Cast: a dynamic import by variable is untyped (see LLAMA_MODULE).
+    return (await import(LLAMA_MODULE)) as LlamaModule;
+  } catch {
+    throw new Error(
+      'Local LLM backend is not installed. Please select Anthropic or a custom provider.',
+    );
+  }
+}
+
 /**
  * Concrete LLM service backed by node-llama-cpp (local GGUF models).
  * Requires the user to have configured a GGUF model file path.
@@ -78,16 +104,7 @@ export class LlamaCppLlmService implements LlmService {
   async loadModel(modelPath: string): Promise<void> {
     await this.unload();
 
-    // Dynamic import keeps node-llama-cpp optional at the module level
-    let llamaMod: { getLlama: () => Promise<unknown> };
-    try {
-      llamaMod = await import('node-llama-cpp');
-    } catch {
-      throw new Error(
-        'Local LLM backend is not installed. Please select Anthropic or a custom provider.',
-      );
-    }
-    const { getLlama } = llamaMod;
+    const { getLlama } = await importLlama();
     this.llamaInstance = await getLlama();
 
     const llama = this.llamaInstance as {
@@ -121,19 +138,7 @@ export class LlamaCppLlmService implements LlmService {
       throw new Error('LLM model not loaded. Configure a GGUF model path in Settings → AI Bot.');
     }
 
-    let chatMod: {
-      LlamaChatSession: new (opts: { contextSequence: unknown; systemPrompt?: string }) => {
-        prompt: (msg: string) => Promise<string>;
-      };
-    };
-    try {
-      chatMod = (await import('node-llama-cpp')) as typeof chatMod;
-    } catch {
-      throw new Error(
-        'Local LLM backend is not installed. Please select Anthropic or a custom provider.',
-      );
-    }
-    const { LlamaChatSession } = chatMod;
+    const { LlamaChatSession } = await importLlama();
 
     const ctx = this.context as { getSequence: () => unknown };
     const session = new LlamaChatSession({
