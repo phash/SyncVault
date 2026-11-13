@@ -634,7 +634,9 @@
       "invalid": "Bitte eine ganze Zahl von 0 bis 3650 eingeben."
     },
     "restartAndInstallUpdate": "Update installieren und neu starten",
-    "restartInstallsUpdateHint": "Das heruntergeladene Update {{version}} wird dabei installiert. Danach startet SyncVault neu."
+    "restartInstallsUpdateHint": "Das heruntergeladene Update {{version}} wird dabei installiert. Danach startet SyncVault neu.",
+    "emailLanguage": "Sprache der E-Mails",
+    "emailLanguageHint": "Gilt für alle Benachrichtigungen dieses Computers. Die Sprache der Oberfläche wählt jeder Benutzer unter „Allgemein“ selbst."
   },
   "compareView": {
     "title": "Vorschau",

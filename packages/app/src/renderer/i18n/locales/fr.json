@@ -634,7 +634,9 @@
       "invalid": "Veuillez saisir un nombre entier de 0 à 3650."
     },
     "restartAndInstallUpdate": "Installer la mise à jour et redémarrer",
-    "restartInstallsUpdateHint": "La mise à jour téléchargée {{version}} est alors installée. SyncVault redémarre ensuite."
+    "restartInstallsUpdateHint": "La mise à jour téléchargée {{version}} est alors installée. SyncVault redémarre ensuite.",
+    "emailLanguage": "Langue des e-mails",
+    "emailLanguageHint": "S'applique à toutes les notifications de cet ordinateur. Chaque utilisateur choisit la langue de l'interface sous « Général »."
   },
   "compareView": {
     "title": "Aperçu",

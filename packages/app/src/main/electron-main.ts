@@ -56,7 +56,8 @@ import {
 } from './service-pairing-deps.js';
 import { markServiceIdentityUnverified, setPairedClient } from './service-identity.js';
 import { setServiceReadyPromise, setStartupPhaseProvider } from './service-state.js';
-import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
+import { mainLocaleFor, mt, setMainLocaleProvider } from './main-i18n.js';
+import type { MainLocale } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
 import { resolveRunMode } from './run-mode.js';
 import { DEV_CSP, PROD_CSP } from '../shared/csp.js';
@@ -118,14 +119,24 @@ const rendererTrust = rendererTrustFor(isDevMode, RENDERER_INDEX_PATH);
 
 // APP-29: main-process strings follow the persisted UI language, falling back
 // to the OS locale (e.g. while the service — and its settings DB — is down).
+// Review 2026-11-12 #54: without an embedded server (service mode) that is
+// the language THIS user chose, kept in startup-prefs (read once, then
+// updated by app:setUiLanguage).
+let userUiLanguage: MainLocale | null | undefined;
+function currentUserUiLanguage(): MainLocale | null {
+  if (userUiLanguage === undefined) {
+    userUiLanguage = readStartupPrefs(startupPrefsFile()).language ?? null;
+  }
+  return userUiLanguage;
+}
 setMainLocaleProvider(() => {
   let setting: string | null | undefined = null;
   try {
     setting = embeddedServer?.repos.settings.get('language');
   } catch {
-    /* DB closed (restore / shutdown) → OS locale */
+    /* DB closed (restore / shutdown) → the user's choice, then the OS locale */
   }
-  return resolveMainLocale(setting, app.getLocale());
+  return mainLocaleFor(setting, currentUserUiLanguage(), app.getLocale());
 });
 
 /** Syncs + Sicherungen currently running (engine first, WS view in dev). */
@@ -793,6 +804,9 @@ function createWindow(startHidden = false): void {
   // Wire up IPC handlers
   registerIpcHandlers(mainWindow, serviceManager, {
     startupPrefsFile: startupPrefsFile(),
+    onUiLanguage: (language) => {
+      userUiLanguage = language;
+    },
     // The folder GET /api/backup lists in embedded mode (<dataDir>/backups).
     backupsRoot: path.join(app.getPath('userData'), 'backups'),
     trust: rendererTrust,

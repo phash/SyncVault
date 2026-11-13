@@ -7,35 +7,56 @@
 // (`wasOpenedAtLogin` is macOS-only). The choice itself lives in a small JSON
 // file in userData, not in the settings DB: the main process needs it before
 // the window exists, and in service mode the DB belongs to the service.
+//
+// Review 2026-11-12 #54 (owner decision): the UI language lives here too. In
+// service mode it is per user — the service DB is shared by every paired
+// user — and the main process (tray, dialogs) reads it from this file.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { isMainLocale, type MainLocale } from './main-i18n.js';
 
 export const AUTOSTART_ARG = '--autostart';
 
 export interface StartupPrefs {
   startInTray: boolean;
+  /** The UI language this user chose (#54); absent until one was chosen. */
+  language?: MainLocale;
 }
 
 const DEFAULT_PREFS: StartupPrefs = { startInTray: true };
 
 export function readStartupPrefs(file: string): StartupPrefs {
+  const prefs: StartupPrefs = { ...DEFAULT_PREFS };
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      'startInTray' in parsed &&
-      typeof parsed.startInTray === 'boolean'
-    ) {
-      return { startInTray: parsed.startInTray };
+    if (typeof parsed === 'object' && parsed !== null) {
+      if ('startInTray' in parsed && typeof parsed.startInTray === 'boolean') {
+        prefs.startInTray = parsed.startInTray;
+      }
+      if ('language' in parsed && typeof parsed.language === 'string') {
+        if (isMainLocale(parsed.language)) prefs.language = parsed.language;
+      }
     }
   } catch {
     /* missing or corrupt → default */
   }
-  return { ...DEFAULT_PREFS };
+  return prefs;
 }
 
 export function writeStartupPrefs(file: string, prefs: StartupPrefs): void {
-  writeFileSync(file, JSON.stringify({ startInTray: prefs.startInTray }));
+  writeFileSync(
+    file,
+    JSON.stringify({
+      startInTray: prefs.startInTray,
+      ...(prefs.language !== undefined ? { language: prefs.language } : {}),
+    }),
+  );
+}
+
+/** Change some prefs and keep the others (#54: no write drops another's value). */
+export function updateStartupPrefs(file: string, patch: Partial<StartupPrefs>): StartupPrefs {
+  const next = { ...readStartupPrefs(file), ...patch };
+  writeStartupPrefs(file, next);
+  return next;
 }
 
 export function shouldStartHidden(argv: readonly string[], prefs: StartupPrefs): boolean {

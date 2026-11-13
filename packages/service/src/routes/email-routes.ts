@@ -11,6 +11,7 @@ import {
   SMTP_AUTH_KEY,
   SmtpSendError,
 } from '../services/email-service.js';
+import { EMAIL_LANGUAGES, EMAIL_LANGUAGE_SETTING_KEY } from '../services/email-strings.js';
 import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // ---------------------------------------------------------------------------
@@ -87,6 +88,9 @@ const UpdateEmailConfigSchema = z
   });
 
 type UpdateEmailConfigBody = z.infer<typeof UpdateEmailConfigSchema>;
+
+/** #54: the body of PUT /settings/email/language. */
+const EmailLanguageSchema = z.object({ language: z.enum(EMAIL_LANGUAGES) }).strict();
 
 /** #50: the body of PUT /settings/email/enabled — switching off only. */
 const DisableEmailSchema = z.object({ enabled: z.literal(false) }).strict();
@@ -186,6 +190,19 @@ export default function emailRoutes(app: FastifyInstance): void {
     }
     emailService.setEnabled(false);
     return reply.send({ data: redactedWithFlag() });
+  });
+
+  // ── PUT /settings/email/language ────────────────────────────────────
+  // Review 2026-11-12 #54 (owner decision): in service mode every paired user
+  // has their own UI language; the mails have one, service-wide. A mail
+  // setting, so it goes through the mail routes (APP-9), not the generic PUT.
+  app.put('/settings/email/language', async (request: FastifyRequest, reply: FastifyReply) => {
+    const parsed = EmailLanguageSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
+    }
+    app.repos.settings.set(EMAIL_LANGUAGE_SETTING_KEY, parsed.data.language);
+    return reply.send({ data: { language: parsed.data.language } });
   });
 
   // ── POST /settings/test-email ───────────────────────────────────────

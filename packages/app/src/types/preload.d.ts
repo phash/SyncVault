@@ -113,6 +113,8 @@ export interface SyncVaultAPI {
     getAutostart: () => Promise<boolean>;
     getStartInTray: () => Promise<boolean>;
     setStartInTray: (enabled: boolean) => Promise<void>;
+    /** Review 2026-11-12 #54: the UI language this user applied (per user). */
+    setUiLanguage: (language: string) => Promise<void>;
   };
   shell: {
     openExternal: (url: string) => Promise<void>;

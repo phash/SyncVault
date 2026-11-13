@@ -462,6 +462,8 @@ export interface ServiceApi {
   saveEmailConfig: (config: EmailConfigInput) => Promise<void>;
   /** Review 2026-11-12 #50: switch mails off; the stored fields stay. */
   disableEmail: () => Promise<void>;
+  /** Review 2026-11-12 #54: the language of the mails (service-wide). */
+  setEmailLanguage: (language: string) => Promise<void>;
   /** APP-9: send a test e-mail with the stored config. */
   testEmail: () => Promise<{ success: boolean; error?: string; code?: string }>;
   /** The folders SyncVault is allowed to read and write (effective list). */
@@ -777,6 +779,13 @@ export function useServiceApi(): ServiceApi {
     await request<unknown>('/api/settings/email/enabled', {
       method: 'PUT',
       body: JSON.stringify({ enabled: false }),
+    });
+  }, []);
+
+  const setEmailLanguage = useCallback(async (language: string): Promise<void> => {
+    await request<unknown>('/api/settings/email/language', {
+      method: 'PUT',
+      body: JSON.stringify({ language }),
     });
   }, []);
 
@@ -1240,6 +1249,7 @@ export function useServiceApi(): ServiceApi {
       fetchEmailConfig,
       saveEmailConfig,
       disableEmail,
+      setEmailLanguage,
       testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,
@@ -1296,6 +1306,7 @@ export function useServiceApi(): ServiceApi {
       fetchEmailConfig,
       saveEmailConfig,
       disableEmail,
+      setEmailLanguage,
       testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,

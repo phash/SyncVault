@@ -11,6 +11,7 @@ import {
   relaunchArgs,
   shouldStartHidden,
   writeStartupPrefs,
+  updateStartupPrefs,
   type LoginItemApi,
 } from './startup-mode.js';
 
@@ -47,6 +48,24 @@ describe('startup prefs', () => {
     expect(readStartupPrefs(file)).toEqual({ startInTray: false });
     writeStartupPrefs(file, { startInTray: true });
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ startInTray: true });
+  });
+
+  // Review 2026-11-12 #54: in service mode the UI language is per user and
+  // lives here, next to startInTray.
+  it('keeps the UI language and startInTray together', () => {
+    writeStartupPrefs(file, { startInTray: false, language: 'en' });
+    expect(readStartupPrefs(file)).toEqual({ startInTray: false, language: 'en' });
+    updateStartupPrefs(file, { startInTray: true });
+    expect(readStartupPrefs(file)).toEqual({ startInTray: true, language: 'en' });
+    updateStartupPrefs(file, { language: 'fr' });
+    expect(readStartupPrefs(file)).toEqual({ startInTray: true, language: 'fr' });
+  });
+
+  it('ignores an unsupported language and keeps the rest', () => {
+    writeFileSync(file, JSON.stringify({ startInTray: false, language: 'xx' }));
+    expect(readStartupPrefs(file)).toEqual({ startInTray: false });
+    writeFileSync(file, JSON.stringify({ startInTray: 'no', language: 'it' }));
+    expect(readStartupPrefs(file)).toEqual({ startInTray: true, language: 'it' });
   });
 
   it('falls back to the default for a corrupt or foreign file', () => {

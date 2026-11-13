@@ -189,6 +189,9 @@ contextBridge.exposeInMainWorld('syncvault', {
     getStartInTray: (): Promise<boolean> => ipcRenderer.invoke('app:getStartInTray'),
     setStartInTray: (enabled: boolean): Promise<void> =>
       ipcRenderer.invoke('app:setStartInTray', enabled),
+    /** Review 2026-11-12 #54: the UI language this user applied (per user). */
+    setUiLanguage: (language: string): Promise<void> =>
+      ipcRenderer.invoke('app:setUiLanguage', language),
   },
 
   // Shell integration

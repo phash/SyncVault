@@ -121,6 +121,31 @@ describe('preload service bridge', () => {
   });
 });
 
+// Review 2026-11-12 #54: the per-user UI language reaches main (tray,
+// dialogs) in service mode.
+describe('preload app bridge — UI language', () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+  });
+
+  it('app.setUiLanguage invokes app:setUiLanguage with the language', async () => {
+    const app = (ipc.exposed.value as { app: Record<string, unknown> }).app;
+    expect(typeof app['setUiLanguage']).toBe('function');
+    await (app['setUiLanguage'] as (l: string) => Promise<void>)('en');
+    expect(ipc.invoke).toHaveBeenCalledWith('app:setUiLanguage', 'en');
+  });
+
+  it('preload.d.ts declares it', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /\n {2}app: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    expect(block).toMatch(/^ {4}setUiLanguage: /m);
+  });
+});
+
 // H-2 / F4 / F8: main pushes link and folder-scan changes; a component that
 // subscribes must be able to unsubscribe ONLY its own listener.
 describe('preload service subscriptions', () => {

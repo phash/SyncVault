@@ -289,3 +289,39 @@ describe('a step-1 switch still loading when the service answers', () => {
     expect(storage.data.get('syncvault.ui.language')).toBe('de');
   });
 });
+
+// Review 2026-11-12 #54 (owner decision): linked to the Windows service, the
+// language and the theme are per user — the service DB is shared by every
+// paired user, and one user's choice switched every other one.
+describe('loadStartupSettings in service mode (per user)', () => {
+  it("keeps this user's remembered language and theme, ignoring the service", async () => {
+    const storage = memoryStorage({ 'syncvault.ui.language': 'de', 'syncvault.ui.theme': 'light' });
+    const fetchImpl = vi.fn(async () => okResponse({ language: 'en', theme: 'dark' }));
+    const reportLanguage = vi.fn();
+    const { deps, applyTheme, changeLanguage } = makeDeps({
+      storage,
+      fetchImpl,
+      perUser: async () => true,
+      reportLanguage,
+    });
+    await expect(loadStartupSettings(deps)).resolves.toBe(true);
+    expect(changeLanguage).not.toHaveBeenCalledWith('en');
+    expect(applyTheme).not.toHaveBeenCalledWith('dark');
+    expect(applyTheme).toHaveBeenCalledWith('light');
+    expect(storage.data.get('syncvault.ui.language')).toBe('de');
+    expect(storage.data.get('syncvault.ui.theme')).toBe('light');
+    expect(reportLanguage).toHaveBeenCalledWith('de');
+  });
+
+  it('in embedded mode the service still wins, and main hears the language', async () => {
+    const reportLanguage = vi.fn();
+    const { deps, changeLanguage } = makeDeps({
+      fetchImpl: vi.fn(async () => okResponse({ language: 'en', theme: 'dark' })),
+      perUser: async () => false,
+      reportLanguage,
+    });
+    await loadStartupSettings(deps);
+    expect(changeLanguage).toHaveBeenCalledWith('en');
+    expect(reportLanguage).toHaveBeenCalledWith('en');
+  });
+});

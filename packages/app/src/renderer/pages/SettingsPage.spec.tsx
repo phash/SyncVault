@@ -1901,6 +1901,103 @@ describe('SettingsPage', () => {
     });
   });
 
+  // Review 2026-11-12 #54 (owner decision): in service mode language and
+  // theme are per user; the mail language is one service-wide setting.
+  describe('language and theme per user in service mode (#54)', () => {
+    let setUiLanguage: ReturnType<typeof vi.fn>;
+    function stubBridge(link: string): void {
+      setUiLanguage = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: {
+            getStatus: vi.fn().mockResolvedValue('running'),
+            getLink: vi.fn().mockResolvedValue(link),
+          },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9'), setUiLanguage },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    function puts(fetchMock: ReturnType<typeof vi.fn>): Array<Record<string, string>> {
+      return callsTo(fetchMock, '/api/settings', 'PUT').map(
+        ([, init]) => JSON.parse(bodyText((init as RequestInit).body)) as Record<string, string>,
+      );
+    }
+
+    afterEach(async () => {
+      localStorage.removeItem('syncvault.ui.theme');
+      localStorage.removeItem('syncvault.ui.language');
+      await i18n.changeLanguage('de');
+    });
+
+    it("does not take another user's language or theme from the service", async () => {
+      stubBridge('paired');
+      localStorage.setItem('syncvault.ui.theme', 'light');
+      stubRoutes((url) =>
+        url.endsWith('/api/settings') ? { data: { language: 'it', theme: 'dark' } } : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Speichern' })).toBeEnabled());
+      expect(i18n.language).toBe('de');
+      expect(screen.getByLabelText<HTMLSelectElement>(/^Sprache$/).value).toBe('de');
+      expect(screen.getByLabelText('Hell')).toBeChecked();
+      expect(localStorage.getItem('syncvault.ui.theme')).toBe('light');
+    });
+
+    it('saves language and theme for this user only, and tells main', async () => {
+      stubBridge('paired');
+      const fetchMock = stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.change(screen.getByLabelText(/^Sprache$/), { target: { value: 'en' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await waitFor(() => expect(puts(fetchMock)).toHaveLength(1));
+      expect(puts(fetchMock)[0]).not.toHaveProperty('language');
+      expect(puts(fetchMock)[0]).not.toHaveProperty('theme');
+      await waitFor(() => expect(setUiLanguage).toHaveBeenCalledWith('en'));
+      expect(localStorage.getItem('syncvault.ui.language')).toBe('en');
+    });
+
+    it('in embedded mode still stores language and theme in the service', async () => {
+      stubBridge('embedded');
+      const fetchMock = stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.change(screen.getByLabelText(/^Sprache$/), { target: { value: 'en' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await waitFor(() => expect(puts(fetchMock)).toHaveLength(1));
+      expect(puts(fetchMock)[0]).toMatchObject({ language: 'en' });
+      await waitFor(() => expect(setUiLanguage).toHaveBeenCalledWith('en'));
+    });
+
+    it('stores the language of the mails as its own setting', async () => {
+      stubBridge('paired');
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings') ? { data: { language: 'it' } } : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      const select = await screen.findByLabelText<HTMLSelectElement>(/Sprache der E-Mails/);
+      // Until one is chosen, the mails follow the stored language.
+      await waitFor(() => expect(select.value).toBe('it'));
+      fireEvent.change(select, { target: { value: 'fr' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      // A mail setting: its own mail route, never the generic PUT (APP-9).
+      await waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email/language', 'PUT')).toHaveLength(1),
+      );
+      const put = callsTo(fetchMock, '/api/settings/email/language', 'PUT')[0]![1] as RequestInit;
+      expect(JSON.parse(bodyText(put.body))).toEqual({ language: 'fr' });
+      expect(puts(fetchMock)[0]).not.toHaveProperty('email_language');
+    });
+  });
+
   describe('restart with running jobs (APP-3)', () => {
     function withRestart(): ReturnType<typeof vi.fn> {
       const restart = vi.fn().mockResolvedValue(undefined);

@@ -48,6 +48,15 @@ function startupSettingsDeps(): StartupSettingsDeps {
     systemLocale: () => navigator.language,
     storage: browserStorage(),
     delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    // Review 2026-11-12 #54: linked to the Windows service, language and
+    // theme are this user's own; main hears the language for the tray.
+    perUser: async () => {
+      const link = await window.syncvault?.service?.getLink?.();
+      return link !== undefined && link !== 'embedded';
+    },
+    reportLanguage: (language) => {
+      void window.syncvault?.app?.setUiLanguage?.(language)?.catch(() => undefined);
+    },
   };
 }
 

@@ -3,7 +3,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { MAIN_STRINGS, mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
+import {
+  MAIN_STRINGS,
+  mainLocaleFor,
+  mt,
+  resolveMainLocale,
+  setMainLocaleProvider,
+} from './main-i18n.js';
 
 describe('resolveMainLocale', () => {
   it('prefers the persisted language setting', () => {
@@ -60,5 +66,22 @@ describe('mt', () => {
         expect(v).not.toMatch(/\((en|s|i|es)\)|\/i\b/);
       }
     }
+  });
+});
+
+// Review 2026-11-12 #54: with no embedded server (service mode) the tray and
+// the dialogs followed the OS locale, not the language the user chose.
+describe('mainLocaleFor', () => {
+  it('takes the embedded setting first', () => {
+    expect(mainLocaleFor('it', 'fr', 'en-US')).toBe('it');
+  });
+
+  it('takes the user language when there is no embedded server', () => {
+    expect(mainLocaleFor(null, 'de', 'en-US')).toBe('de');
+  });
+
+  it('skips an unsupported value and falls back to the OS locale', () => {
+    expect(mainLocaleFor('xx', null, 'fr-FR')).toBe('fr');
+    expect(mainLocaleFor(undefined, 'xx', 'es-ES')).toBe('es');
   });
 });

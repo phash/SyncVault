@@ -24,6 +24,13 @@ export type RunKind = 'job' | 'workflow' | 'pipeline';
 /** The settings key the app stores the UI language under. */
 export const LANGUAGE_SETTING_KEY = 'language';
 
+/**
+ * Review 2026-11-12 #54 (owner decision): the language of the mails, one
+ * for the whole service. In service mode every paired user has their own UI
+ * language; before it is set, the mails follow `language` as before.
+ */
+export const EMAIL_LANGUAGE_SETTING_KEY = 'email_language';
+
 function isEmailLanguage(value: string): value is EmailLanguage {
   return (EMAIL_LANGUAGES as readonly string[]).includes(value);
 }

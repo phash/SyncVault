@@ -397,6 +397,17 @@ describe('EmailService', () => {
       expect(mail.html).toContain(localTime('en'));
     });
 
+    // Review 2026-11-12 #54 (owner decision): in service mode the UI
+    // language is per user; the mails have their own, service-wide setting.
+    it('writes the mail language when one is stored, whatever the UI language', async () => {
+      emailService.updateConfig(testConfig);
+      app.repos.settings.set('language', 'de');
+      app.repos.settings.set('email_language', 'en');
+      await emailService.sendJobCompleted({ ...completed });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string };
+      expect(mail.subject).toBe(`[SyncVault] ${HOST}: Job "Test Job" completed`);
+    });
+
     // Review 2026-11-12 #63: a Sicherung is not a "sync job", and its
     // statistics have no deleted counter — no "Gelöscht: 0" row.
     it('calls a workflow a Sicherung and leaves out an unknown deleted count', async () => {

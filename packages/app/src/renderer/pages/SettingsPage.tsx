@@ -22,7 +22,8 @@ import {
   reopenHardeningPanel,
 } from '../components/hardening-dismissal.js';
 import { applyTheme, isThemeSetting } from '../utils/theme.js';
-import { rememberUiSettings } from '../startup-settings.js';
+import { rememberedUiSettings, rememberUiSettings } from '../startup-settings.js';
+import { SUPPORTED_LANGUAGES } from '../i18n/index.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
 import { useUnsavedWork } from '../context/NavigationContext.js';
 import { PROJECT_REPO_URL, PROJECT_WEBSITE_URL } from '../../shared/project-links.js';
@@ -172,6 +173,13 @@ export function SettingsPage(): React.JSX.Element {
   // Settings values
   const [language, setLanguage] = useState<string>(i18n.language);
   const [theme, setTheme] = useState<Theme>('system');
+  // Review 2026-11-12 #54 (owner decision): linked to the Windows service,
+  // language and theme are this user's own (never the shared DB's), and the
+  // mails have their own service-wide language.
+  const perUserRef = useRef(false);
+  const [emailLanguage, setEmailLanguage] = useState('de');
+  /** The mail language as loaded or last saved — written only when changed. */
+  const savedEmailLanguageRef = useRef('de');
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus>('unknown');
   const [autostart, setAutostart] = useState(false);
   const [startInTray, setStartInTray] = useState(true);
@@ -301,7 +309,14 @@ export function SettingsPage(): React.JSX.Element {
   // #184: what the page shows against what is stored. The bar's general
   // values and the AI card each compare against the last loaded or saved
   // state; the mail form has its own dirty flag.
-  const generalValues = JSON.stringify([language, theme, autostart, startInTray, historyDays]);
+  const generalValues = JSON.stringify([
+    language,
+    theme,
+    autostart,
+    startInTray,
+    historyDays,
+    emailLanguage,
+  ]);
   const aiValues = JSON.stringify([
     aiBackend,
     ollamaModel,
@@ -342,19 +357,43 @@ export function SettingsPage(): React.JSX.Element {
     setLoadError(false);
     try {
       const settings = await api.fetchSettings();
-      if (settings['language']) {
-        setLanguage(settings['language']);
-        if (settings['language'] !== i18n.language) {
-          await i18n.changeLanguage(settings['language']);
+      const link = await Promise.resolve(window.syncvault?.service?.getLink?.()).catch(
+        () => undefined,
+      );
+      perUserRef.current = link !== undefined && link !== 'embedded';
+      if (perUserRef.current) {
+        // #54: this user's own choice; the service DB's is another user's.
+        let storage: Storage | null = null;
+        try {
+          storage = window.localStorage;
+        } catch {
+          storage = null;
+        }
+        const mine = rememberedUiSettings(storage, navigator.language);
+        setLanguage(mine.language);
+        setTheme(mine.theme);
+      } else {
+        if (settings['language']) {
+          setLanguage(settings['language']);
+          if (settings['language'] !== i18n.language) {
+            await i18n.changeLanguage(settings['language']);
+          }
+        }
+        const storedTheme = settings['theme'];
+        if (isThemeSetting(storedTheme)) {
+          setTheme(storedTheme);
+          // Like the language above: what is stored is what the window
+          // shows, also when the load at start missed it.
+          applyTheme(storedTheme);
         }
       }
-      const storedTheme = settings['theme'];
-      if (isThemeSetting(storedTheme)) {
-        setTheme(storedTheme);
-        // Like the language above: what is stored is what the window shows,
-        // also when the load at start missed it.
-        applyTheme(storedTheme);
-      }
+      // #54: until a mail language is chosen, the mails follow `language`.
+      const mailLanguage = settings['email_language'] || settings['language'] || 'de';
+      const shownMailLanguage = (SUPPORTED_LANGUAGES as readonly string[]).includes(mailLanguage)
+        ? mailLanguage
+        : 'de';
+      setEmailLanguage(shownMailLanguage);
+      savedEmailLanguageRef.current = shownMailLanguage;
       // Read autostart state from the OS (authoritative) rather than from the
       // DB — the user may have toggled the login item via Windows Task Manager.
       if (window.syncvault?.app?.getAutostart) {
@@ -683,12 +722,17 @@ export function SettingsPage(): React.JSX.Element {
       setSaveError(false);
       try {
         // Mail settings are deliberately NOT part of this generic PUT (APP-9).
+        // #54: in service mode language and theme stay with this user.
         await api.updateSettings({
-          language,
-          theme,
+          ...(perUserRef.current ? {} : { language, theme }),
           autostart: String(autostart),
           [HISTORY_RETENTION_DAYS_KEY]: history,
         });
+        // #54: a mail setting — through the mail route (APP-9), when changed.
+        if (emailLanguage !== savedEmailLanguageRef.current) {
+          await api.setEmailLanguage(emailLanguage);
+          savedEmailLanguageRef.current = emailLanguage;
+        }
         // Set the OS login item so the app starts when the user signs in.
         if (window.syncvault?.app?.setAutostart) {
           await window.syncvault.app.setAutostart(autostart);
@@ -704,7 +748,18 @@ export function SettingsPage(): React.JSX.Element {
         applyTheme(theme);
         // The next start shows both before the service answers.
         rememberUiSettings(window.localStorage, { language, theme });
-        const savedGeneral = JSON.stringify([language, theme, autostart, startInTray, historyDays]);
+        // #54: the tray and the dialogs follow this user's language.
+        void Promise.resolve(window.syncvault?.app?.setUiLanguage?.(language)).catch(
+          () => undefined,
+        );
+        const savedGeneral = JSON.stringify([
+          language,
+          theme,
+          autostart,
+          startInTray,
+          historyDays,
+          emailLanguage,
+        ]);
         setBaseline((prev) => (prev === null ? prev : { ...prev, general: savedGeneral }));
         const emailError = await saveEmail();
         if (emailError) {
@@ -729,6 +784,7 @@ export function SettingsPage(): React.JSX.Element {
       autostart,
       startInTray,
       historyDays,
+      emailLanguage,
       saveEmail,
       i18n,
       t,
@@ -1449,6 +1505,30 @@ export function SettingsPage(): React.JSX.Element {
                   {t('settings.smtpPasswordMissing')}
                 </p>
               )}
+            </div>
+
+            {/* #54: one language for the mails, for the whole service. */}
+            <div className="sv-form-group">
+              <label htmlFor="settings-email-language" className="sv-label">
+                {t('settings.emailLanguage')}
+              </label>
+              <select
+                id="settings-email-language"
+                className="sv-select"
+                style={{ maxWidth: 240 }}
+                value={emailLanguage}
+                aria-describedby="settings-email-language-hint"
+                onChange={(e) => setEmailLanguage(e.target.value)}
+              >
+                <option value="de">{t('settings.languageDe')}</option>
+                <option value="en">{t('settings.languageEn')}</option>
+                <option value="it">{t('settings.languageIt')}</option>
+                <option value="fr">{t('settings.languageFr')}</option>
+                <option value="es">{t('settings.languageEs')}</option>
+              </select>
+              <p id="settings-email-language-hint" className="sv-help-text">
+                {t('settings.emailLanguageHint')}
+              </p>
             </div>
 
             {enableEmail && (

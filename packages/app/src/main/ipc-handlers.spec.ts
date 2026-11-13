@@ -303,8 +303,37 @@ describe('registerIpcHandlers', () => {
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
     // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92),
-    // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15).
-    expect(ipcMain.handle).toHaveBeenCalledTimes(34);
+    // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15),
+    // app:setUiLanguage (#54).
+    expect(ipcMain.handle).toHaveBeenCalledTimes(35);
+  });
+
+  // Review 2026-11-12 #54: the per-user UI language goes to startup-prefs,
+  // next to startInTray, and neither write drops the other.
+  it('app:setUiLanguage stores a supported language and keeps startInTray', async () => {
+    const { readStartupPrefs } = await import('./startup-mode.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    await (
+      await getHandler('app:setStartInTray')
+    )(undefined, false);
+    await (
+      await getHandler('app:setUiLanguage')
+    )(undefined, 'en');
+    expect(readStartupPrefs(stubHooks.startupPrefsFile)).toEqual({
+      startInTray: false,
+      language: 'en',
+    });
+    await (
+      await getHandler('app:setStartInTray')
+    )(undefined, true);
+    expect(readStartupPrefs(stubHooks.startupPrefsFile)).toEqual({
+      startInTray: true,
+      language: 'en',
+    });
+    await expect((await getHandler('app:setUiLanguage'))(undefined, 'xx')).rejects.toThrow();
+    await expect((await getHandler('app:setUiLanguage'))(undefined, 42)).rejects.toThrow();
+    expect(readStartupPrefs(stubHooks.startupPrefsFile).language).toBe('en');
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -1413,7 +1442,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(34);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(35);
   });
 
   it('removes each expected channel', async () => {

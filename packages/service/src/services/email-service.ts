@@ -11,6 +11,7 @@ import { EmailError } from '@syncvault/core';
 import type { SettingsRepository } from '@syncvault/core';
 import {
   EMAIL_TEXT,
+  EMAIL_LANGUAGE_SETTING_KEY,
   LANGUAGE_SETTING_KEY,
   emailLanguage,
   fill,
@@ -464,11 +465,13 @@ export class EmailService {
   }
 
   /**
-   * The language and computer name of a mail (review 2026-11-12 #63): the UI
-   * language the user chose, German when none is stored.
+   * The language and computer name of a mail (review 2026-11-12 #63): the
+   * mail language (#54), else the UI language, German when none is stored.
    */
   private mailContext(host?: string): MailContext {
-    const lang = emailLanguage(this.settings.get(LANGUAGE_SETTING_KEY));
+    const lang = emailLanguage(
+      this.settings.get(EMAIL_LANGUAGE_SETTING_KEY) || this.settings.get(LANGUAGE_SETTING_KEY),
+    );
     return { lang, text: EMAIL_TEXT[lang], host: host ?? os.hostname() };
   }
 

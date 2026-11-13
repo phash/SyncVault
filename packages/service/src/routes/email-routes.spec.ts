@@ -418,6 +418,32 @@ describe('Email Routes', () => {
     });
   });
 
+  // ── Review 2026-11-12 #54: the mail language is its own setting ─────
+  describe('PUT /api/settings/email/language (#54)', () => {
+    it('stores a supported language and the next mail uses it', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email/language',
+        payload: { language: 'fr' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(app.repos.settings.get('email_language')).toBe('fr');
+    });
+
+    it.each([{ language: 'xx' }, { language: 'fr', smtp_host: 'x' }, {}])(
+      'refuses %o',
+      async (payload) => {
+        const res = await app.inject({
+          method: 'PUT',
+          url: '/api/settings/email/language',
+          payload,
+        });
+        expect(res.statusCode).toBe(400);
+        expect(app.repos.settings.get('email_language')).toBeNull();
+      },
+    );
+  });
+
   // ── Review 2026-11-12 #74: the derived From is not a stored From ─────
   describe('From address fallback (#74)', () => {
     it('says whether the From address is stored or only derived from the user', async () => {

@@ -518,7 +518,7 @@ export const MAIN_STRINGS: Readonly<Record<MainLocale, StringTable>> = {
   es: ES,
 };
 
-function isMainLocale(value: string): value is MainLocale {
+export function isMainLocale(value: string): value is MainLocale {
   return (MAIN_LOCALES as readonly string[]).includes(value);
 }
 
@@ -534,6 +534,22 @@ export function resolveMainLocale(
   if (setting && isMainLocale(setting)) return setting;
   const base = systemLocale.toLowerCase().split(/[-_]/)[0] ?? '';
   return isMainLocale(base) ? base : 'de';
+}
+
+/**
+ * Review 2026-11-12 #54: the language of the main process. The embedded
+ * server's setting first (embedded mode); without one — service mode, or the
+ * DB is closed — the language this user chose (startup-prefs), then the OS.
+ */
+export function mainLocaleFor(
+  embeddedSetting: string | null | undefined,
+  userLanguage: string | null | undefined,
+  systemLocale: string,
+): MainLocale {
+  const chosen = [embeddedSetting, userLanguage].find(
+    (v): v is MainLocale => typeof v === 'string' && isMainLocale(v),
+  );
+  return resolveMainLocale(chosen, systemLocale);
 }
 
 let localeProvider: () => MainLocale = () => 'de';

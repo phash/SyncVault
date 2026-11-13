@@ -19,6 +19,12 @@
 // The detected language is never written to the service: the stored setting
 // stays the explicit choice of the user, and the main process resolves the
 // same way (`resolveMainLocale`).
+//
+// Review 2026-11-12 #54 (owner decision): linked to the Windows service the
+// language and the theme are per user. The service DB is shared by every
+// paired user, so step 2 does not apply its values there — this user's own
+// (localStorage, per Windows profile) stay — and main hears the language
+// (`reportLanguage`) for the tray and its dialogs.
 // ---------------------------------------------------------------------------
 
 import { resolveUiLanguage, type SupportedLanguage } from './i18n/index.js';
@@ -42,6 +48,10 @@ export interface StartupSettingsDeps {
   /** `localStorage`, or null where there is none. */
   storage: UiStorage | null;
   delay: (ms: number) => Promise<void>;
+  /** #54: true when linked to the Windows service (language/theme per user). */
+  perUser?: () => Promise<boolean>;
+  /** #54: tell the main process the language the window applied. */
+  reportLanguage?: (language: SupportedLanguage) => void;
 }
 
 function readStored(storage: UiStorage | null, key: string): string | null {
@@ -94,6 +104,9 @@ export function applyRememberedSettings(deps: StartupSettingsDeps): void {
  * they were loaded; false for a refused connection or a non-OK answer.
  */
 export async function loadStartupSettings(deps: StartupSettingsDeps): Promise<boolean> {
+  if (deps.perUser !== undefined && (await deps.perUser().catch(() => false))) {
+    return applyPerUserSettings(deps);
+  }
   let settings: Record<string, unknown>;
   try {
     const token = (await deps.getToken()) ?? '';
@@ -126,7 +139,37 @@ export async function loadStartupSettings(deps: StartupSettingsDeps): Promise<bo
     // A locale chunk that does not load leaves the bundled German in place.
   }
   rememberUiSettings(deps.storage, { language, theme });
+  deps.reportLanguage?.(language);
   return true;
+}
+
+/** #54: service mode — this user's remembered values, never the shared DB's. */
+async function applyPerUserSettings(deps: StartupSettingsDeps): Promise<boolean> {
+  const { language, theme } = rememberedUiSettings(deps.storage, deps.systemLocale());
+  deps.applyTheme(theme);
+  try {
+    await rememberedSwitch.get(deps);
+    await switchLanguage(deps, language);
+  } catch {
+    // A locale chunk that does not load leaves the bundled German in place.
+  }
+  deps.reportLanguage?.(language);
+  return true;
+}
+
+/**
+ * #54: the language and theme this user last applied (localStorage), the
+ * system language and the system theme when none is remembered.
+ */
+export function rememberedUiSettings(
+  storage: UiStorage | null,
+  systemLocale: string | undefined,
+): { language: SupportedLanguage; theme: ThemeSetting } {
+  const theme = readStored(storage, THEME_KEY);
+  return {
+    language: resolveUiLanguage(readStored(storage, LANGUAGE_KEY), systemLocale),
+    theme: isThemeSetting(theme) ? theme : 'system',
+  };
 }
 
 /** Step 3: `loadStartupSettings`, repeated while the service is not there. */

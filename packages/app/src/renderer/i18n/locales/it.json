@@ -634,7 +634,9 @@
       "invalid": "Inserisci un numero intero da 0 a 3650."
     },
     "restartAndInstallUpdate": "Installa l'aggiornamento e riavvia",
-    "restartInstallsUpdateHint": "Nel frattempo viene installato l'aggiornamento scaricato {{version}}. Poi SyncVault si riavvia."
+    "restartInstallsUpdateHint": "Nel frattempo viene installato l'aggiornamento scaricato {{version}}. Poi SyncVault si riavvia.",
+    "emailLanguage": "Lingua delle e-mail",
+    "emailLanguageHint": "Vale per tutte le notifiche di questo computer. La lingua dell'interfaccia la sceglie ogni utente in «Generale»."
   },
   "compareView": {
     "title": "Anteprima",

@@ -4,8 +4,8 @@ import { isTrustedSender } from './renderer-trust.js';
 import type { RendererTrust } from './renderer-trust.js';
 import { JobsRunningError } from './shutdown-drain.js';
 import { RestoreStartFailedError } from './restore-config.js';
-import { mt } from './main-i18n.js';
-import type { MainStringKey } from './main-i18n.js';
+import { isMainLocale, mt } from './main-i18n.js';
+import type { MainLocale, MainStringKey } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync, createWriteStream } from 'node:fs';
@@ -47,7 +47,7 @@ import {
   loginItemSettingsFor,
   readStartupPrefs,
   relaunchArgs,
-  writeStartupPrefs,
+  updateStartupPrefs,
 } from './startup-mode.js';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 import { PRODUCTION_RUN_MODE } from './run-mode.js';
@@ -105,6 +105,7 @@ const CHANNELS = [
   'app:getAutostart',
   'app:getStartInTray',
   'app:setStartInTray',
+  'app:setUiLanguage',
   'shell:openExternal',
   'update:getStatus',
   'update:check',
@@ -144,6 +145,8 @@ async function waitForServiceWithin(ms: number): Promise<void> {
 export interface IpcHooks {
   /** Where the "start in tray" choice is stored (see startup-mode.ts). */
   startupPrefsFile: string;
+  /** #54: the user applied a UI language (already stored in startup-prefs). */
+  onUiLanguage?: (language: MainLocale) => void;
   /** `trackingLost`: see `ConfigRestoreOutcome` (archives after the snapshot untracked). */
   restoreConfig: (source: string) => Promise<{ trackingLost: boolean } | void>;
   /**
@@ -465,7 +468,19 @@ export function registerIpcHandlers(
 
   ipcMainHandle('app:setStartInTray', (_event, enabled: unknown) => {
     if (typeof enabled !== 'boolean') throw new TypeError('startInTray must be a boolean');
-    writeStartupPrefs(hooks.startupPrefsFile, { startInTray: enabled });
+    updateStartupPrefs(hooks.startupPrefsFile, { startInTray: enabled });
+  });
+
+  // Review 2026-11-12 #54 (owner decision): the UI language is per user. The
+  // renderer reports every language it applies; the tray and the dialogs
+  // follow it also where no embedded server holds a setting (service mode).
+  ipcMainHandle('app:setUiLanguage', (_event, language: unknown): Promise<void> => {
+    if (typeof language !== 'string' || !isMainLocale(language)) {
+      return Promise.reject(new TypeError('unsupported UI language'));
+    }
+    updateStartupPrefs(hooks.startupPrefsFile, { language });
+    hooks.onUiLanguage?.(language);
+    return Promise.resolve();
   });
 
   ipcMainHandle('shell:openExternal', async (_event, url: string) => {
