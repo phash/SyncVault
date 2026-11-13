@@ -543,7 +543,20 @@
       "restoreServiceMode": "SyncVault runs as a Windows service – restoring is not possible here. An administrator restores the backup with \"syncvault restore <backup> --service\" while the service is stopped.",
       "restoreFromFolder": "Restore from folder …",
       "exported": "Backup created: {{dir}}. It is not in the list below – to restore it, choose “Restore from folder …” and select this folder.",
-      "folderNotAllowed": "SyncVault may not write to this folder. Please choose another folder or allow it under “Folders & access”."
+      "folderNotAllowed": "SyncVault may not write to this folder. Please choose another folder or allow it under “Folders & access”.",
+      "reason": {
+        "manual": "Saved manually",
+        "preUpdate": "Before an update",
+        "preUpdateTo": "Before the update to {{version}}",
+        "uninstall": "When uninstalling",
+        "other": "Other backup"
+      },
+      "madeBy": "by version {{version}}",
+      "deleteLabel": "Delete backup: {{name}}",
+      "deleteTitle": "Delete backup?",
+      "deleteConfirm": "The backup “{{name}}” is deleted for good. Nothing can be restored from it afterwards.",
+      "deleted": "Backup deleted.",
+      "deleteError": "The backup could not be deleted. Reload the page and try again."
     },
     "paths": {
       "tab": "Folders & access",

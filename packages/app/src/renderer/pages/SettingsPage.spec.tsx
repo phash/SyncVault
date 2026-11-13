@@ -689,7 +689,12 @@ describe('SettingsPage', () => {
         backupDir: string;
         createdAt: string;
         sizeBytes: number;
-        manifest: { appVersion: string; reason: string; schemaVersion: number } | null;
+        manifest: {
+          appVersion: string;
+          reason: string;
+          schemaVersion: number;
+          targetVersion?: string;
+        } | null;
       }>;
       createResult?: { backupDir: string; sizeBytes: number };
       /** A refused POST /api/backup (#82). */
@@ -827,6 +832,58 @@ describe('SettingsPage', () => {
       expect(screen.queryByTestId('backup-list')).not.toBeInTheDocument();
       // The keyring caveat must always be visible.
       expect(screen.getByTestId('backup-keyring-note')).toBeInTheDocument();
+    });
+
+    // Review 2026-11-12 #151: raw UTC ISO time, internal reason codes and
+    // ungrouped KB; manual snapshots could not be deleted.
+    it('shows each snapshot with local time, a named reason, versions and a readable size', async () => {
+      const createdAt = '2026-11-13T05:38:31.412Z';
+      await renderBackupTab({
+        backups: [
+          {
+            backupDir: '/x/pre-update-0.10.8-20261113-053831',
+            createdAt,
+            sizeBytes: 49_369_088,
+            manifest: {
+              appVersion: '0.10.8',
+              reason: 'pre-update',
+              targetVersion: '0.10.9',
+              schemaVersion: 9,
+            },
+          },
+        ],
+      });
+      const row = (await screen.findByTestId('backup-list')).querySelector('li')!;
+      expect(row).toHaveTextContent(new Date(createdAt).toLocaleString('de'));
+      expect(row).toHaveTextContent(/Vor dem Update auf 0\.10\.9/);
+      expect(row).toHaveTextContent(/0\.10\.8/);
+      expect(row).toHaveTextContent(/47[,.]1 MB/);
+      expect(row).not.toHaveTextContent('pre-update');
+      expect(row).not.toHaveTextContent('T05:38');
+      expect(row).not.toHaveTextContent('KB');
+    });
+
+    it('deletes a snapshot after confirmation and reloads the list', async () => {
+      const { fetchMock } = await renderBackupTab({ backups: [sampleBackup] });
+      fireEvent.click(await screen.findByTestId('backup-delete-btn'));
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: /Löschen/i }));
+      await vi.waitFor(() => {
+        const del = fetchMock.mock.calls.filter(
+          (c) => (c[0] as string).endsWith('/api/backup') && c[1]?.method === 'DELETE',
+        );
+        expect(del).toHaveLength(1);
+        expect(JSON.parse(bodyText(del[0]![1]?.body))).toEqual({
+          backupDir: sampleBackup.backupDir,
+        });
+      });
+      await vi.waitFor(() =>
+        expect(
+          fetchMock.mock.calls.filter(
+            (c) => (c[0] as string).endsWith('/api/backup') && (c[1]?.method ?? 'GET') === 'GET',
+          ).length,
+        ).toBeGreaterThanOrEqual(2),
+      );
     });
 
     it('renders the backup list with a restore button per item', async () => {

@@ -543,7 +543,20 @@
       "restoreServiceMode": "SyncVault s'exécute en tant que service Windows – la restauration n'est pas possible ici. Un administrateur restaure la sauvegarde avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté.",
       "restoreFromFolder": "Restaurer depuis un dossier …",
       "exported": "Sauvegarde créée : {{dir}}. Elle ne figure pas dans la liste ci-dessous – pour la restaurer, choisissez « Restaurer depuis un dossier … » et sélectionnez ce dossier.",
-      "folderNotAllowed": "SyncVault n'a pas le droit d'écrire dans ce dossier. Choisissez un autre dossier ou autorisez-le dans « Dossiers et accès »."
+      "folderNotAllowed": "SyncVault n'a pas le droit d'écrire dans ce dossier. Choisissez un autre dossier ou autorisez-le dans « Dossiers et accès ».",
+      "reason": {
+        "manual": "Enregistrée manuellement",
+        "preUpdate": "Avant une mise à jour",
+        "preUpdateTo": "Avant la mise à jour vers {{version}}",
+        "uninstall": "Lors de la désinstallation",
+        "other": "Autre sauvegarde"
+      },
+      "madeBy": "par la version {{version}}",
+      "deleteLabel": "Supprimer la sauvegarde : {{name}}",
+      "deleteTitle": "Supprimer la sauvegarde ?",
+      "deleteConfirm": "La sauvegarde « {{name}} » est supprimée définitivement. Plus rien ne pourra ensuite être restauré à partir d'elle.",
+      "deleted": "Sauvegarde supprimée.",
+      "deleteError": "La sauvegarde n'a pas pu être supprimée. Rechargez la page et réessayez."
     },
     "paths": {
       "tab": "Dossiers et accès",

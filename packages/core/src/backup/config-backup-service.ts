@@ -999,6 +999,32 @@ export class ConfigBackupService {
   }
 
   /**
+   * Review 2026-11-12 #151: delete one snapshot the user picked. Only a
+   * folder `listBackups(dir)` lists — a direct child of `dir`, compared by
+   * canonical path — and only one of our own (SEC-13: generated name, our
+   * manifest, not a link). Returns false and deletes nothing otherwise.
+   */
+  deleteBackup(dir: string, backupDir: string): boolean {
+    let canonicalDir: string;
+    let canonicalParent: string;
+    try {
+      canonicalDir = fssync.realpathSync(dir);
+      // The entry itself is not resolved: a link must stay a link (refused
+      // below), never the folder it points to.
+      canonicalParent = fssync.realpathSync(path.dirname(path.resolve(backupDir)));
+    } catch {
+      return false;
+    }
+    if (canonicalParent !== canonicalDir) return false;
+    const wanted = path.join(canonicalDir, path.basename(path.resolve(backupDir)));
+    const entry = listBackupsIn(canonicalDir).find((e) => e.backupDir === wanted);
+    if (entry === undefined || !isOwnUnlinkedBackup(entry)) return false;
+    fssync.rmSync(entry.backupDir, { recursive: true, force: true });
+    this.logger.info('deleteBackup: removed a config snapshot', { backupDir: entry.backupDir });
+    return true;
+  }
+
+  /**
    * Keep the newest `keep` backups under `dir`; delete the rest. Returns
    * removed dirs. Only folders `isOwnBackup` recognises are counted or
    * deleted (SEC-13) — anything else in the folder is a stranger's.

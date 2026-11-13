@@ -287,6 +287,68 @@ describe('ConfigBackupService.listBackups + pruneBackups', () => {
   });
 });
 
+// Review 2026-11-12 #151: manual snapshots are never pruned; the user can
+// delete one — only one of our own, directly in the backups folder.
+describe('ConfigBackupService.deleteBackup', () => {
+  let db: Database.Database;
+  let tempDir: string;
+  let destDir: string;
+  let svc: ConfigBackupService;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'svault-backup-del-'));
+    destDir = join(tempDir, 'backups');
+    db = new Database(join(tempDir, 'syncvault.db'));
+    db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+    svc = new ConfigBackupService(db, createConsoleLogger('test-backup'));
+  });
+
+  afterEach(() => {
+    db.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('removes its own snapshot', async () => {
+    const own = await svc.createBackup({ destDir, reason: 'manual', appVersion: '0.6.0' });
+    expect(svc.deleteBackup(destDir, own.backupDir)).toBe(true);
+    expect(existsSync(own.backupDir)).toBe(false);
+  });
+
+  it('refuses a folder without our manifest and leaves it on disk', async () => {
+    const lookalike = join(destDir, 'manual-0.6.0-20200101-000000');
+    mkdirSync(lookalike, { recursive: true });
+    writeFileSync(join(lookalike, 'syncvault.db'), 'theirs');
+    expect(svc.deleteBackup(destDir, lookalike)).toBe(false);
+    expect(existsSync(join(lookalike, 'syncvault.db'))).toBe(true);
+  });
+
+  it('refuses a path outside the folder, the folder itself and a nested one', async () => {
+    const elsewhere = join(tempDir, 'elsewhere');
+    const own = await svc.createBackup({ destDir: elsewhere, reason: 'manual', appVersion: '0.6' });
+    await svc.createBackup({ destDir, reason: 'manual', appVersion: '0.6.0' });
+    for (const target of [
+      own.backupDir,
+      join(destDir, '..', 'elsewhere', own.backupDir.split(/[\\/]/).at(-1)!),
+      destDir,
+      join(destDir, 'x', '..'),
+    ]) {
+      expect(svc.deleteBackup(destDir, target)).toBe(false);
+    }
+    expect(existsSync(own.backupDir)).toBe(true);
+    expect(svc.listBackups(destDir)).toHaveLength(1);
+  });
+
+  it('refuses a link to a snapshot', async () => {
+    const elsewhere = join(tempDir, 'elsewhere');
+    const own = await svc.createBackup({ destDir: elsewhere, reason: 'manual', appVersion: '0.6' });
+    mkdirSync(destDir, { recursive: true });
+    const link = join(destDir, own.backupDir.split(/[\\/]/).at(-1)!);
+    symlinkSync(own.backupDir, link, 'dir');
+    expect(svc.deleteBackup(destDir, link)).toBe(false);
+    expect(existsSync(join(own.backupDir, 'syncvault.db'))).toBe(true);
+  });
+});
+
 // Review 2026-11-12 #99: with the live database damaged there is no service
 // to list backups, so the app asks core directly — without a DB handle.
 describe('ConfigBackupService.newestRestorableBackup', () => {

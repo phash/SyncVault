@@ -543,7 +543,20 @@
       "restoreServiceMode": "SyncVault läuft als Windows-Dienst – Wiederherstellen ist hier nicht möglich. Ein Administrator stellt die Sicherung mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.",
       "restoreFromFolder": "Aus Ordner wiederherstellen …",
       "exported": "Konfiguration gesichert: {{dir}}. Sie steht nicht in der Liste unten – zum Wiederherstellen „Aus Ordner wiederherstellen …“ wählen und diesen Ordner angeben.",
-      "folderNotAllowed": "In diesen Ordner darf SyncVault nicht schreiben. Bitte einen anderen Ordner wählen oder ihn unter „Ordner & Zugriff“ erlauben."
+      "folderNotAllowed": "In diesen Ordner darf SyncVault nicht schreiben. Bitte einen anderen Ordner wählen oder ihn unter „Ordner & Zugriff“ erlauben.",
+      "reason": {
+        "manual": "Manuell gesichert",
+        "preUpdate": "Vor einem Update",
+        "preUpdateTo": "Vor dem Update auf {{version}}",
+        "uninstall": "Beim Deinstallieren",
+        "other": "Sonstige Sicherung"
+      },
+      "madeBy": "von Version {{version}}",
+      "deleteLabel": "Sicherung löschen: {{name}}",
+      "deleteTitle": "Sicherung löschen?",
+      "deleteConfirm": "Die Sicherung „{{name}}“ wird endgültig gelöscht. Aus ihr lässt sich danach nichts mehr wiederherstellen.",
+      "deleted": "Sicherung gelöscht.",
+      "deleteError": "Die Sicherung konnte nicht gelöscht werden. Laden Sie die Seite neu und versuchen Sie es erneut."
     },
     "paths": {
       "tab": "Ordner & Zugriff",

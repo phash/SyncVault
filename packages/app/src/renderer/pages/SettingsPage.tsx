@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { ANNOUNCE_INTERVAL_MS, useThrottledText } from '../components/WorkflowLiveStatus.js';
 import { isUncPath } from '../utils/folders.js';
+import { formatBytes } from '../utils/format.js';
 import { grantFolder } from '../hooks/folder-access.js';
 import type {
   BackupListItem,
@@ -331,6 +332,8 @@ export function SettingsPage(): React.JSX.Element {
   const [restoreConfirm, setRestoreConfirm] = useState<{
     source: string;
   } | null>(null);
+  /** #151: the snapshot the user asked to delete, awaiting the confirm. */
+  const [deleteConfirm, setDeleteConfirm] = useState<BackupListItem | null>(null);
 
   // -- Load -----------------------------------------------------------------
 
@@ -907,6 +910,48 @@ export function SettingsPage(): React.JSX.Element {
             : t('simpleJob.access.grantError'),
     );
   }, [exportGrantDir, exportBackupTo, t]);
+
+  /** Review 2026-11-12 #151: manual snapshots are never pruned. */
+  const handleDeleteBackup = useCallback(
+    async (backupDir: string) => {
+      setDeleteConfirm(null);
+      setBackupBusy(true);
+      try {
+        await api.deleteBackup(backupDir);
+        setBackupMsg(t('settings.backup.deleted'));
+      } catch {
+        setBackupMsg(t('settings.backup.deleteError'));
+      } finally {
+        setBackupBusy(false);
+        void loadBackups();
+      }
+    },
+    [api, loadBackups, t],
+  );
+
+  /** #151: one line per snapshot — local time, what made it, versions, size. */
+  const backupLabel = (b: BackupListItem): string => {
+    const reason = b.manifest?.reason;
+    const what =
+      reason === 'manual'
+        ? t('settings.backup.reason.manual')
+        : reason === 'pre-update'
+          ? b.manifest?.targetVersion
+            ? t('settings.backup.reason.preUpdateTo', { version: b.manifest.targetVersion })
+            : t('settings.backup.reason.preUpdate')
+          : reason === 'uninstall'
+            ? t('settings.backup.reason.uninstall')
+            : t('settings.backup.reason.other');
+    const when = Number.isNaN(Date.parse(b.createdAt))
+      ? b.createdAt
+      : new Date(b.createdAt).toLocaleString(i18n.language);
+    const parts = [when, what];
+    if (b.manifest?.appVersion) {
+      parts.push(t('settings.backup.madeBy', { version: b.manifest.appVersion }));
+    }
+    parts.push(formatBytes(b.sizeBytes));
+    return parts.join(' · ');
+  };
 
   /** #82: an exported backup is not in the list — restore it by folder. */
   const handleRestoreFromFolder = useCallback(async () => {
@@ -2258,10 +2303,7 @@ export function SettingsPage(): React.JSX.Element {
               <ul data-testid="backup-list">
                 {backups.map((b) => (
                   <li key={b.backupDir} className="sv-form-group">
-                    <span>
-                      {b.createdAt} · {b.manifest?.reason ?? '—'} · {Math.round(b.sizeBytes / 1024)}{' '}
-                      KB
-                    </span>
+                    <span>{backupLabel(b)}</span>
                     <button
                       type="button"
                       className="sv-btn sv-btn--secondary"
@@ -2277,6 +2319,16 @@ export function SettingsPage(): React.JSX.Element {
                       onClick={() => setRestoreConfirm({ source: b.backupDir })}
                     >
                       {t('settings.backup.restoreBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--ghost"
+                      disabled={backupBusy}
+                      data-testid="backup-delete-btn"
+                      aria-label={t('settings.backup.deleteLabel', { name: backupLabel(b) })}
+                      onClick={() => setDeleteConfirm(b)}
+                    >
+                      {t('common.delete')}
                     </button>
                   </li>
                 ))}
@@ -2456,6 +2508,18 @@ export function SettingsPage(): React.JSX.Element {
             setAutostartOffNames(null);
             setAutostart(true);
           }}
+        />
+      )}
+      {/* ── Delete a snapshot (#151) ──────────────────────────── */}
+      {deleteConfirm !== null && (
+        <ConfirmDialog
+          title={t('settings.backup.deleteTitle')}
+          message={t('settings.backup.deleteConfirm', { name: backupLabel(deleteConfirm) })}
+          confirmLabel={t('common.delete')}
+          cancelLabel={t('common.cancel')}
+          variant="danger"
+          onConfirm={() => void handleDeleteBackup(deleteConfirm.backupDir)}
+          onCancel={() => setDeleteConfirm(null)}
         />
       )}
       {/* ── Restore confirm dialog ───────────────────────────── */}

@@ -543,7 +543,20 @@
       "restoreServiceMode": "SyncVault se ejecuta como servicio de Windows: aquí no se puede restaurar. Un administrador restaura la copia con \"syncvault restore <backup> --service\" mientras el servicio está detenido.",
       "restoreFromFolder": "Restaurar desde una carpeta …",
       "exported": "Copia creada: {{dir}}. No aparece en la lista de abajo; para restaurarla, elija «Restaurar desde una carpeta …» y seleccione esta carpeta.",
-      "folderNotAllowed": "SyncVault no puede escribir en esta carpeta. Elige otra carpeta o permítela en «Carpetas y acceso»."
+      "folderNotAllowed": "SyncVault no puede escribir en esta carpeta. Elige otra carpeta o permítela en «Carpetas y acceso».",
+      "reason": {
+        "manual": "Guardada manualmente",
+        "preUpdate": "Antes de una actualización",
+        "preUpdateTo": "Antes de la actualización a {{version}}",
+        "uninstall": "Al desinstalar",
+        "other": "Otra copia"
+      },
+      "madeBy": "de la versión {{version}}",
+      "deleteLabel": "Eliminar copia: {{name}}",
+      "deleteTitle": "¿Eliminar la copia?",
+      "deleteConfirm": "La copia «{{name}}» se elimina de forma definitiva. Después ya no se podrá restaurar nada de ella.",
+      "deleted": "Copia eliminada.",
+      "deleteError": "No se pudo eliminar la copia. Vuelve a cargar la página e inténtalo de nuevo."
     },
     "paths": {
       "tab": "Carpetas y acceso",

@@ -57,6 +57,49 @@ describe('Backup Routes', () => {
     expect(reasons.filter((r) => r === 'manual')).toHaveLength(1);
   }, 15_000);
 
+  // Review 2026-11-12 #151: manual snapshots are never pruned; the user
+  // deletes one — only a listed one.
+  it('DELETE /api/backup removes a listed snapshot from disk', async () => {
+    const create = await app.inject({
+      method: 'POST',
+      url: '/api/backup',
+      payload: { reason: 'manual' },
+    });
+    const { backupDir } = create.json<{ data: { backupDir: string } }>().data;
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/backup',
+      payload: { backupDir },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(existsSync(backupDir)).toBe(false);
+  });
+
+  it('DELETE /api/backup refuses a folder the list does not hold, and deletes nothing', async () => {
+    const elsewhere = join(tempDir, 'elsewhere');
+    const exported = await app.inject({
+      method: 'POST',
+      url: '/api/backup',
+      payload: { reason: 'manual', destDir: elsewhere },
+    });
+    expect(exported.statusCode).toBe(200);
+    const { backupDir } = exported.json<{ data: { backupDir: string } }>().data;
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/backup',
+      payload: { backupDir },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(existsSync(backupDir)).toBe(true);
+  });
+
+  it('DELETE /api/backup refuses a body without backupDir or with extra keys', async () => {
+    for (const payload of [{}, { backupDir: 'x', recursive: true }]) {
+      const res = await app.inject({ method: 'DELETE', url: '/api/backup', payload });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
   it('POST /api/backup creates a backup and GET lists it', async () => {
     const create = await app.inject({
       method: 'POST',

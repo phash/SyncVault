@@ -543,7 +543,20 @@
       "restoreServiceMode": "SyncVault è in esecuzione come servizio Windows – qui non è possibile ripristinare. Un amministratore ripristina il backup con \"syncvault restore <backup> --service\" mentre il servizio è arrestato.",
       "restoreFromFolder": "Ripristina da una cartella …",
       "exported": "Backup creato: {{dir}}. Non compare nell'elenco qui sotto – per ripristinarlo scegliere “Ripristina da una cartella …” e indicare questa cartella.",
-      "folderNotAllowed": "SyncVault non può scrivere in questa cartella. Scegli un'altra cartella o consentila in “Cartelle e accessi”."
+      "folderNotAllowed": "SyncVault non può scrivere in questa cartella. Scegli un'altra cartella o consentila in “Cartelle e accessi”.",
+      "reason": {
+        "manual": "Salvato manualmente",
+        "preUpdate": "Prima di un aggiornamento",
+        "preUpdateTo": "Prima dell'aggiornamento a {{version}}",
+        "uninstall": "Durante la disinstallazione",
+        "other": "Altro backup"
+      },
+      "madeBy": "dalla versione {{version}}",
+      "deleteLabel": "Elimina backup: {{name}}",
+      "deleteTitle": "Eliminare il backup?",
+      "deleteConfirm": "Il backup «{{name}}» viene eliminato definitivamente. In seguito non sarà più possibile ripristinare nulla da esso.",
+      "deleted": "Backup eliminato.",
+      "deleteError": "Non è stato possibile eliminare il backup. Ricarica la pagina e riprova."
     },
     "paths": {
       "tab": "Cartelle e accessi",

@@ -20,6 +20,8 @@ import { getFileLogger, logRouteError } from '../logger.js';
 // Schemas
 // ---------------------------------------------------------------------------
 
+const DeleteBackupBody = z.object({ backupDir: z.string().min(1).max(4096) }).strict();
+
 const CreateBackupBody = z.object({
   reason: z.string().min(1).max(40).default('manual'),
   destDir: z.string().min(1).optional(),
@@ -142,10 +144,28 @@ export default function backupRoutes(app: FastifyInstance): void {
   // newest first. Only lists the default dir — use POST with a destDir to
   // write outside it.
   app.get('/backup', async (_request: FastifyRequest, reply: FastifyReply) => {
-    const dir = app.dataDir
-      ? path.join(app.dataDir, 'backups')
-      : path.join(process.cwd(), 'backups');
     const svc = new ConfigBackupService(app.db, logger);
-    return reply.status(200).send({ data: svc.listBackups(dir) });
+    return reply.status(200).send({ data: svc.listBackups(defaultBackupsDir()) });
   });
+
+  // ── DELETE /backup ────────────────────────────────────────────────────────
+  // Review 2026-11-12 #151: manual snapshots are never pruned, so the user
+  // deletes one from the list. Only a folder GET /backup lists — a direct
+  // child of the default dir that is one of our own, never a link — is
+  // removed; core decides by canonical path, never by the raw input.
+  app.delete('/backup', async (request: FastifyRequest, reply: FastifyReply) => {
+    const parsed = DeleteBackupBody.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
+    }
+    const svc = new ConfigBackupService(app.db, logger);
+    if (!svc.deleteBackup(defaultBackupsDir(), parsed.data.backupDir)) {
+      return reply.status(404).send({ error: 'Backup not found', code: 'BACKUP_NOT_FOUND' });
+    }
+    return reply.status(200).send({ data: { deleted: true } });
+  });
+
+  function defaultBackupsDir(): string {
+    return app.dataDir ? path.join(app.dataDir, 'backups') : path.join(process.cwd(), 'backups');
+  }
 }

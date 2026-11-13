@@ -166,7 +166,13 @@ export interface BackupListItem {
   backupDir: string;
   createdAt: string;
   sizeBytes: number;
-  manifest: { appVersion: string; reason: string; schemaVersion: number } | null;
+  manifest: {
+    appVersion: string;
+    reason: string;
+    schemaVersion: number;
+    /** #151: for a pre-update snapshot, the version the update installed. */
+    targetVersion?: string;
+  } | null;
 }
 
 /**
@@ -635,6 +641,8 @@ export interface ServiceApi {
   createBackup: (destDir?: string) => Promise<{ backupDir: string; sizeBytes: number }>;
   /** List all available backups. */
   listBackups: () => Promise<BackupListItem[]>;
+  /** Review 2026-11-12 #151: delete one listed snapshot. */
+  deleteBackup: (backupDir: string) => Promise<void>;
 }
 
 /**
@@ -1204,6 +1212,13 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  const deleteBackup = useCallback(async (backupDir: string): Promise<void> => {
+    await request<unknown>('/api/backup', {
+      method: 'DELETE',
+      body: JSON.stringify({ backupDir }),
+    });
+  }, []);
+
   // -- Return stable reference ----------------------------------------------
 
   return useMemo(
@@ -1261,6 +1276,7 @@ export function useServiceApi(): ServiceApi {
       updateAiSettings,
       createBackup,
       listBackups,
+      deleteBackup,
     }),
     [
       fetchJobs,
@@ -1316,6 +1332,7 @@ export function useServiceApi(): ServiceApi {
       updateAiSettings,
       createBackup,
       listBackups,
+      deleteBackup,
     ],
   );
 }
