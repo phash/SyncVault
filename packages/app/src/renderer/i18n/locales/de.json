@@ -1160,6 +1160,7 @@
     "title": "Benutzerhandbuch",
     "subtitle": "Die vollständige Anleitung für SyncVault",
     "openInBrowser": "Im Browser öffnen",
+    "openInBrowserGerman": "Im Browser öffnen (auf Deutsch)",
     "toc": "Inhaltsverzeichnis",
     "sections": {
       "intro": "Einführung",
@@ -1225,12 +1226,12 @@
       },
       "settings": {
         "intro": "Die Einstellungen sind in Bereiche gegliedert:",
-        "general": "Allgemein — Sprache und Erscheinungsbild (hell, dunkel oder wie das System).",
-        "service": "Dienst — Status, Neustart und Start mit Windows.",
+        "general": "Allgemein — Sprache und Erscheinungsbild (hell, dunkel oder wie das System) sowie „{{history}}“: Abgeschlossene Läufe und ihre Protokolle werden nach der eingestellten Zahl von Tagen gelöscht (0 = nie).",
+        "service": "{{tab}} — Status, Neustart und „{{autostart}}“. Das startet SyncVault bei der Anmeldung, nicht beim Hochfahren des PCs. Sollen Zeitpläne auch ohne Anmeldung laufen, richten Sie den Windows-Dienst ein.",
         "notifications": "Benachrichtigungen — E-Mail bei Abschluss oder Fehler (SMTP), mit Test-E-Mail.",
         "paths": "Ordner & Zugriff — welche Ordner SyncVault verwenden darf, und der Arbeitsordner, in dem Archive gebaut werden.",
-        "ai": "KI-Assistent — Anbieter und Modell.",
-        "backup": "Sicherung — Konfiguration sichern und wiederherstellen.",
+        "ai": "{{tab}} — Anbieter und Modell des KI-Assistenten.",
+        "backup": "{{tab}} — Konfiguration sichern und wiederherstellen.",
         "about": "Info — Version und Lizenz.",
         "alt": "Einstellungen mit dem Bereich Allgemein",
         "caption": "Einstellungen",
@@ -1244,7 +1245,7 @@
       },
       "ai": {
         "p1": "Der KI-Assistent legt Jobs aus einer Beschreibung in normaler Sprache an. Er arbeitet lokal mit Ollama oder mit einem Cloud-Anbieter Ihrer Wahl.",
-        "p2": "Richten Sie ihn unter Einstellungen › KI-Assistent ein und öffnen Sie ihn auf der Job-Seite. Beispiel: „Sichere jede Nacht um 2 Uhr meinen Dokumente-Ordner nach D:\\Backup“. Der Vorschlag wird vor dem Speichern angezeigt.",
+        "p2": "Richten Sie ihn unter Einstellungen › {{tab}} ein und öffnen Sie ihn auf der Job-Seite. Beispiel: „Sichere jede Nacht um 2 Uhr meinen Dokumente-Ordner nach D:\\Backup“. Der Vorschlag wird vor dem Speichern angezeigt.",
         "alt": "KI-Assistent mit Unterhaltung und Job-Vorschlag",
         "caption": "KI-Assistent — Jobs in normaler Sprache anlegen"
       },

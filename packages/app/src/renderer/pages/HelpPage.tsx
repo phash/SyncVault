@@ -42,7 +42,7 @@ function HelpFigure({
 // ---------------------------------------------------------------------------
 
 export function HelpPage(): React.JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const [openFailed, setOpenFailed] = useState(false);
 
@@ -92,7 +92,8 @@ export function HelpPage(): React.JSX.Element {
           data-testid="help-open-browser"
           onClick={() => void openInBrowser()}
         >
-          {t('help.openInBrowser')}
+          {/* Review 2026-11-12 #154: the project-site help exists in German only. */}
+          {i18n.language.startsWith('de') ? t('help.openInBrowser') : t('help.openInBrowserGerman')}
         </button>
       </div>
       {openFailed && (
@@ -204,13 +205,18 @@ export function HelpPage(): React.JSX.Element {
             <h3>{t('help.sections.settings')}</h3>
             <p>{t('help.body.settings.intro')}</p>
             <ul>
-              <li>{t('help.body.settings.general')}</li>
-              <li>{t('help.body.settings.service')}</li>
+              <li>{t('help.body.settings.general', { history: t('settings.history.title') })}</li>
+              <li>
+                {t('help.body.settings.service', {
+                  tab: t('settings.service'),
+                  autostart: t('settings.autostart'),
+                })}
+              </li>
               <li>{t('help.body.settings.notifications')}</li>
               <li>{t('help.body.settings.paths')}</li>
-              <li>{t('help.body.settings.ai')}</li>
+              <li>{t('help.body.settings.ai', { tab: t('ai.backend') })}</li>
               <li>{t('help.body.settings.pipeline')}</li>
-              <li>{t('help.body.settings.backup')}</li>
+              <li>{t('help.body.settings.backup', { tab: t('settings.backup.tab') })}</li>
               <li>{t('help.body.settings.about')}</li>
             </ul>
             <HelpFigure
@@ -246,7 +252,7 @@ export function HelpPage(): React.JSX.Element {
           <section id="ai-assistant">
             <h3>{t('help.sections.aiAssistant')}</h3>
             <p>{t('help.body.ai.p1')}</p>
-            <p>{t('help.body.ai.p2')}</p>
+            <p>{t('help.body.ai.p2', { tab: t('ai.backend') })}</p>
             <HelpFigure
               src={aiChatUrl}
               alt={t('help.body.ai.alt')}

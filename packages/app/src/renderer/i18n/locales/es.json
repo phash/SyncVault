@@ -1180,6 +1180,7 @@
     "title": "Manual de usuario",
     "subtitle": "Guía completa de SyncVault",
     "openInBrowser": "Abrir en el navegador",
+    "openInBrowserGerman": "Abrir en el navegador (en alemán)",
     "toc": "Índice",
     "sections": {
       "intro": "Introducción",
@@ -1245,12 +1246,12 @@
       },
       "settings": {
         "intro": "La configuración se agrupa en secciones:",
-        "general": "General — idioma y apariencia (claro, oscuro o según el sistema).",
-        "service": "Servicio — estado, reinicio e inicio con Windows.",
+        "general": "General — idioma y apariencia (claro, oscuro o según el sistema) y «{{history}}»: las ejecuciones terminadas y sus registros se eliminan tras el número de días indicado (0 = nunca).",
+        "service": "{{tab}} — estado, reinicio e «{{autostart}}». Inicia SyncVault al iniciar sesión, no al encender el PC. Si las programaciones deben ejecutarse sin que nadie inicie sesión, configura el servicio de Windows.",
         "notifications": "Notificaciones — correo al terminar o al fallar (SMTP), con correo de prueba.",
         "paths": "Carpetas y acceso — qué carpetas puede usar SyncVault y la carpeta de trabajo donde se crean los archivos comprimidos.",
-        "ai": "Asistente de IA — proveedor y modelo.",
-        "backup": "Copia de seguridad — guardar y restaurar la configuración.",
+        "ai": "{{tab}} — proveedor y modelo del asistente de IA.",
+        "backup": "{{tab}} — guardar y restaurar la configuración.",
         "about": "Acerca de — versión y licencia.",
         "alt": "Configuración con la sección General",
         "caption": "Configuración",
@@ -1264,7 +1265,7 @@
       },
       "ai": {
         "p1": "El asistente de IA crea trabajos a partir de una descripción en lenguaje natural. Funciona en local con Ollama o con el proveedor en la nube que elija.",
-        "p2": "Configúralo en Configuración › Asistente de IA y ábrelo desde la página Trabajos. Ejemplo: «Haz cada noche a las 2 una copia de mi carpeta Documentos en D:\\Backup». La propuesta se muestra antes de guardar.",
+        "p2": "Configúralo en Configuración › {{tab}} y ábrelo desde la página Trabajos. Ejemplo: «Haz cada noche a las 2 una copia de mi carpeta Documentos en D:\\Backup». La propuesta se muestra antes de guardar.",
         "alt": "Asistente de IA con una conversación y un trabajo propuesto",
         "caption": "Asistente de IA — crear trabajos en lenguaje natural"
       },

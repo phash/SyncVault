@@ -210,4 +210,46 @@ describe('HelpPage', () => {
       await i18n.changeLanguage('de');
     }
   });
+  // Review 2026-11-12 #154: the help named settings that do not exist under
+  // those names („Start mit Windows“, „KI-Assistent“, „Sicherung“) and never
+  // mentioned the history retention that deletes old runs.
+  describe('settings help names the real settings', () => {
+    function settingsItems(): string[] {
+      const section = document.getElementById('settings');
+      if (section === null) throw new Error('no settings section');
+      return Array.from(section.querySelectorAll('li')).map((li) => li.textContent ?? '');
+    }
+
+    it.each(['settings.autostart', 'ai.backend', 'settings.backup.tab', 'settings.history.title'])(
+      'mentions „%s“ by its label',
+      (key) => {
+        renderHelp();
+        const label = i18n.t(key);
+        expect(settingsItems().some((text) => text.includes(label))).toBe(true);
+      },
+    );
+
+    it('does not promise a start with Windows', () => {
+      renderHelp();
+      expect(settingsItems().join(' ')).not.toContain('Start mit Windows');
+      expect(settingsItems().join(' ')).toMatch(/Anmeldung/);
+    });
+
+    it('the AI assistant section sends the user to the real tab', () => {
+      renderHelp();
+      const section = document.getElementById('ai-assistant');
+      expect(section?.textContent).toContain(`Einstellungen › ${i18n.t('ai.backend')}`);
+    });
+  });
+
+  it('the browser button says the online help is German only — in German it needs no note', async () => {
+    renderHelp();
+    expect(screen.getByTestId('help-open-browser')).toHaveTextContent(/^Im Browser öffnen$/);
+    await i18n.changeLanguage('en');
+    try {
+      expect(await screen.findByTestId('help-open-browser')).toHaveTextContent(/German/);
+    } finally {
+      await i18n.changeLanguage('de');
+    }
+  });
 });

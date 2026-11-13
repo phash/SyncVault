@@ -1180,6 +1180,7 @@
     "title": "Manuale utente",
     "subtitle": "Guida completa a SyncVault",
     "openInBrowser": "Apri nel browser",
+    "openInBrowserGerman": "Apri nel browser (in tedesco)",
     "toc": "Indice",
     "sections": {
       "intro": "Introduzione",
@@ -1245,12 +1246,12 @@
       },
       "settings": {
         "intro": "Le impostazioni sono suddivise in sezioni:",
-        "general": "Generale — lingua e aspetto (chiaro, scuro o come il sistema).",
-        "service": "Servizio — stato, riavvio e avvio con Windows.",
+        "general": "Generale — lingua e aspetto (chiaro, scuro o come il sistema) e «{{history}}»: le esecuzioni concluse e i loro log vengono eliminati dopo il numero di giorni impostato (0 = mai).",
+        "service": "{{tab}} — stato, riavvio e «{{autostart}}». Avvia SyncVault al tuo accesso, non all'accensione del PC. Se le pianificazioni devono funzionare anche senza accesso, configura il servizio Windows.",
         "notifications": "Notifiche — e-mail al termine o in caso di errore (SMTP), con e-mail di prova.",
         "paths": "Cartelle e accessi — quali cartelle SyncVault può usare e la cartella di lavoro in cui vengono creati gli archivi.",
-        "ai": "Assistente IA — fornitore e modello.",
-        "backup": "Backup — salvare e ripristinare la configurazione.",
+        "ai": "{{tab}} — fornitore e modello dell'assistente IA.",
+        "backup": "{{tab}} — salva e ripristina la configurazione.",
         "about": "Info — versione e licenza.",
         "alt": "Impostazioni con la sezione Generale",
         "caption": "Impostazioni",
@@ -1264,7 +1265,7 @@
       },
       "ai": {
         "p1": "L’assistente IA crea job da una descrizione in linguaggio naturale. Funziona in locale con Ollama o con un fornitore cloud a scelta.",
-        "p2": "Configurarlo in Impostazioni › Assistente IA e aprirlo dalla pagina Job. Esempio: “Esegui ogni notte alle 2 il backup della cartella Documenti in D:\\Backup”. La proposta viene mostrata prima del salvataggio.",
+        "p2": "Configuralo in Impostazioni › {{tab}} e aprilo dalla pagina Job. Esempio: “Esegui ogni notte alle 2 il backup della cartella Documenti in D:\\Backup”. La proposta viene mostrata prima del salvataggio.",
         "alt": "Assistente IA con conversazione e job proposto",
         "caption": "Assistente IA — creare job in linguaggio naturale"
       },

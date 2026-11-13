@@ -1180,6 +1180,7 @@
     "title": "Manuel de l’utilisateur",
     "subtitle": "Guide complet de SyncVault",
     "openInBrowser": "Ouvrir dans le navigateur",
+    "openInBrowserGerman": "Ouvrir dans le navigateur (en allemand)",
     "toc": "Table des matières",
     "sections": {
       "intro": "Introduction",
@@ -1245,12 +1246,12 @@
       },
       "settings": {
         "intro": "Les paramètres sont regroupés en sections :",
-        "general": "Général — langue et apparence (clair, sombre ou selon le système).",
-        "service": "Service — état, redémarrage et démarrage avec Windows.",
+        "general": "Général — langue et apparence (clair, sombre ou selon le système), ainsi que « {{history}} » : les exécutions terminées et leurs journaux sont supprimés après le nombre de jours choisi (0 = jamais).",
+        "service": "{{tab}} — état, redémarrage et « {{autostart}} ». SyncVault démarre alors à l'ouverture de session, pas au démarrage du PC. Pour que les planifications s'exécutent sans session ouverte, installez le service Windows.",
         "notifications": "Notifications — e-mail à la fin ou en cas d’échec (SMTP), avec e-mail de test.",
         "paths": "Dossiers et accès — les dossiers que SyncVault peut utiliser et le dossier de travail où les archives sont construites.",
-        "ai": "Assistant IA — fournisseur et modèle.",
-        "backup": "Sauvegarde — sauvegarder et restaurer la configuration.",
+        "ai": "{{tab}} — fournisseur et modèle de l'assistant IA.",
+        "backup": "{{tab}} — sauvegarder et restaurer la configuration.",
         "about": "À propos — version et licence.",
         "alt": "Paramètres avec la section Général",
         "caption": "Paramètres",
@@ -1264,7 +1265,7 @@
       },
       "ai": {
         "p1": "L’assistant IA crée des tâches à partir d’une description en langage courant. Il fonctionne en local avec Ollama ou avec le fournisseur cloud de votre choix.",
-        "p2": "Configurez-le dans Paramètres › Assistant IA et ouvrez-le depuis la page Tâches. Exemple : « Sauvegarde mon dossier Documents vers D:\\Backup chaque nuit à 2 h ». La proposition est affichée avant tout enregistrement.",
+        "p2": "Configurez-le dans Paramètres › {{tab}} et ouvrez-le depuis la page Tâches. Exemple : « Sauvegarde mon dossier Documents vers D:\\Backup chaque nuit à 2 h ». La proposition est affichée avant tout enregistrement.",
         "alt": "Assistant IA avec une conversation et une tâche proposée",
         "caption": "Assistant IA — créer des tâches en langage courant"
       },
