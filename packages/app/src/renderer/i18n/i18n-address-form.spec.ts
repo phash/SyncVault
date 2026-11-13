@@ -6,6 +6,8 @@
 
 import { describe, it, expect } from 'vitest';
 import de from './locales/de.json';
+import itLocale from './locales/it.json';
+import es from './locales/es.json';
 import { MAIN_STRINGS } from '../../main/main-i18n';
 import { SERVICE_FAILURE_TEXT } from '../service-failure-text';
 
@@ -48,5 +50,33 @@ describe('German address form', () => {
       .filter(([, text]) => isDuForm(text))
       .map(([key]) => key);
     expect(offenders).toEqual([]);
+  });
+});
+
+// Review 2026-11-12 #175: Italian and Spanish switched register inside one
+// screen (a builder error in "tu", the run error next to it as an
+// impersonal infinitive / "usted"). Both speak informally, as most of
+// their texts already did.
+function offenders(table: unknown, form: RegExp): string[] {
+  return values(table)
+    .map(([key, text]) => [key, text.replace(/\{\{[^}]*\}\}/g, '')] as const)
+    .filter(([, text]) => form.test(text))
+    .map(([key]) => key);
+}
+
+/** Infinitive used as an instruction: at the start of a sentence or after "quindi"/"e". */
+const IT_INFINITIVE_IMPERATIVE =
+  /(^|[.:!?—–]\s*|\(\s*)(Verificare|Aprire|Creare|Inserire|Fornire|Scegliere|Rimuovere|Chiudere|Controllare|Selezionare|Riprovare(?! non| di solito)|Attendere|Installare|Correggere|Indicare|Collegare|Avviare|Riavviare|Usare|Utilizzare|Impostare|Aggiungere|Concedere)\b|\b(quindi|poi|e) (avviare|riavviare|riprovare)\b/;
+
+const ES_USTED =
+  /\b(Compruebe|Seleccione|Introduzca|Elija|Elimine|Corrija|Revise|Espere|Inténtelo|vuelva|Cree|Abra|Inicie|Haga|Autorícela|Cámbiele|muévalo|cierre|Cierre|Conecte|Instale|Indique|Use|Utilice|Añada|Asegúrese|Configure|Reinicie|Pruebe|Escriba|Guarde|Introduce su|Pulse|Haga clic|Controle|instale|cree|corrija|cambie (?:la|a)|Corríjala|se entera)\b|\b(su|sus) (primer|primera|archivos|clave|entrada|equipo|datos|carpetas?|copias?|trabajos?|cuenta|contraseña|bandeja|navegador|sesión|ajustes|dispositivo|fotos)\b|\busted\b/;
+
+describe('Italian and Spanish address form', () => {
+  it('Italian says "tu", not the impersonal infinitive', () => {
+    expect(offenders(itLocale, IT_INFINITIVE_IMPERATIVE)).toEqual([]);
+  });
+
+  it('Spanish says "tú", not "usted"', () => {
+    expect(offenders(es, ES_USTED)).toEqual([]);
   });
 });
