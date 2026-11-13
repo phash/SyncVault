@@ -7,6 +7,23 @@ import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
 import { EmailService } from './email-service.js';
 import type { EmailConfig } from './email-service.js';
+import os from 'node:os';
+
+const HOST = os.hostname();
+/** A fixed finish time; the mail shows it in the service's local time. */
+const FINISHED_AT = Date.UTC(2026, 10, 13, 1, 3, 12);
+const ISO_UTC = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+function localTime(lng: string): string {
+  return new Intl.DateTimeFormat(lng, {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZoneName: 'short',
+  }).format(FINISHED_AT);
+}
 
 // ---------------------------------------------------------------------------
 // Mock nodemailer
@@ -227,10 +244,20 @@ describe('EmailService', () => {
         expect.objectContaining({
           from: 'syncvault@example.com',
           to: 'admin@example.com',
-          subject: '[SyncVault] Test Email',
+          subject: `[SyncVault] Test-E-Mail von ${HOST}`,
         }),
       );
       expect(mockClose).toHaveBeenCalledOnce();
+    });
+
+    // Review 2026-11-12 #63: the test mail follows the UI language and shows local time.
+    it('writes the test mail in the UI language, with a local time', async () => {
+      emailService.updateConfig(testConfig);
+      app.repos.settings.set('language', 'en');
+      await emailService.sendTestEmail();
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe(`[SyncVault] Test email from ${HOST}`);
+      expect(mail.html).not.toMatch(ISO_UTC);
     });
 
     it('should throw EmailError on SMTP failure', async () => {
@@ -252,122 +279,157 @@ describe('EmailService', () => {
 
   // ── sendJobCompleted ──────────────────────────────────────────────
 
+  const completed = {
+    jobId: 'job-1',
+    jobName: 'Test Job',
+    runId: 'run-1',
+    status: 'success',
+    filesScanned: 100,
+    filesCopied: 50,
+    filesDeleted: 0,
+    filesSkipped: 50,
+    durationMs: 330_000,
+    finishedAt: FINISHED_AT,
+  } as const;
+
   describe('sendJobCompleted', () => {
     it('should throw when config is not set', async () => {
-      await expect(
-        emailService.sendJobCompleted({
-          jobId: 'job-1',
-          jobName: 'Test Job',
-          runId: 'run-1',
-          status: 'success',
-          filesScanned: 100,
-          filesCopied: 50,
-          filesDeleted: 0,
-          filesSkipped: 50,
-          duration: '5m 30s',
-        }),
-      ).rejects.toThrow('Email not configured');
+      await expect(emailService.sendJobCompleted({ ...completed })).rejects.toThrow(
+        'Email not configured',
+      );
     });
 
-    it('should send job completed email', async () => {
+    it('should send job completed email — German by default', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendJobCompleted({ ...completed });
+
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe(`[SyncVault] ${HOST}: Job „Test Job“ abgeschlossen`);
+      expect(mail.html).toContain('Test Job');
+      expect(mail.html).toContain('job-1');
+      expect(mail.html).toContain('erfolgreich abgeschlossen');
+      expect(mail.html).toContain('5 min 30 s');
+      expect(mail.html).toContain(`<td>${HOST}</td>`);
+      expect(mail.html).toContain(localTime('de'));
+      expect(mail.html).not.toContain('<th>Grund</th>');
+    });
+
+    it('writes English when the UI language is English', async () => {
+      emailService.updateConfig(testConfig);
+      app.repos.settings.set('language', 'en');
+      await emailService.sendJobCompleted({ ...completed });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe(`[SyncVault] ${HOST}: Job "Test Job" completed`);
+      expect(mail.html).toContain('completed successfully');
+      expect(mail.html).toContain(localTime('en'));
+    });
+
+    // Review 2026-11-12 #63: a Sicherung is not a "sync job", and its
+    // statistics have no deleted counter — no "Gelöscht: 0" row.
+    it('calls a workflow a Sicherung and leaves out an unknown deleted count', async () => {
       emailService.updateConfig(testConfig);
       await emailService.sendJobCompleted({
-        jobId: 'job-1',
-        jobName: 'Test Job',
-        runId: 'run-1',
-        status: 'success',
-        filesScanned: 100,
-        filesCopied: 50,
-        filesDeleted: 0,
-        filesSkipped: 50,
-        duration: '5m 30s',
+        ...completed,
+        kind: 'workflow',
+        jobName: 'Tägliche Sicherung',
+        filesDeleted: undefined,
       });
-
-      expect(mockSendMail).toHaveBeenCalledWith(
-        expect.objectContaining({
-          subject: '[SyncVault] Job Completed: Test Job',
-        }),
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe(
+        `[SyncVault] ${HOST}: Sicherung „Tägliche Sicherung“ abgeschlossen`,
       );
-      const call = mockSendMail.mock.calls[0] as [{ html: string }];
-      expect(call[0].html).toContain('Test Job');
-      expect(call[0].html).toContain('job-1');
-      expect(call[0].html).toContain('completed successfully');
-      expect(call[0].html).not.toContain('<th>Reason</th>');
+      expect(mail.html).toContain('Die Sicherung');
+      expect(mail.html).not.toContain('Gelöscht');
+      expect(mail.html).not.toMatch(/sync job/i);
     });
 
     // Review 2026-11-12 #15: a Warning run was mailed as "completed
     // successfully", green, and without the reason.
     it('mails a Warning run as finished with warnings, with the escaped reason', async () => {
       emailService.updateConfig(testConfig);
-      await emailService.sendJobCompleted({
-        jobId: 'job-1',
-        jobName: 'Test Job',
-        runId: 'run-1',
-        status: 'warning',
-        reason: 'a <b> & c',
-        filesScanned: 100,
-        filesCopied: 50,
-        filesDeleted: 0,
-        filesSkipped: 50,
-        duration: '5m 30s',
-      });
+      await emailService.sendJobCompleted({ ...completed, status: 'warning', reason: 'a <b> & c' });
 
       const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
-      expect(mail.subject).toBe('[SyncVault] Job finished with warnings: Test Job');
-      expect(mail.html).not.toContain('successfully');
+      expect(mail.subject).toBe(`[SyncVault] ${HOST}: Job „Test Job“ mit Warnungen beendet`);
+      expect(mail.html).not.toContain('erfolgreich');
       expect(mail.html).toContain('class="status-warning"');
       expect(mail.html).not.toContain('class="status-success"');
+      expect(mail.html).toContain('<th>Grund</th>');
       expect(mail.html).toContain('a &lt;b&gt; &amp; c');
+    });
+
+    it('escapes the job name and the host name', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendJobCompleted({ ...completed, jobName: '<i>x</i>', host: 'pc<1>' });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { html: string };
+      expect(mail.html).toContain('&lt;i&gt;x&lt;/i&gt;');
+      expect(mail.html).toContain('pc&lt;1&gt;');
+      expect(mail.html).not.toContain('<i>x</i>');
     });
   });
 
   // ── sendJobFailed ──────────────────────────────────────────────────
 
+  const failed = {
+    jobId: 'job-1',
+    jobName: 'Test Job',
+    runId: 'run-1',
+    error: 'Disk full',
+    finishedAt: FINISHED_AT,
+  } as const;
+
   describe('sendJobFailed', () => {
     it('should throw when config is not set', async () => {
-      await expect(
-        emailService.sendJobFailed({
-          jobId: 'job-1',
-          jobName: 'Test Job',
-          runId: 'run-1',
-          error: 'Disk full',
-          timestamp: new Date().toISOString(),
-        }),
-      ).rejects.toThrow('Email not configured');
+      await expect(emailService.sendJobFailed({ ...failed })).rejects.toThrow(
+        'Email not configured',
+      );
     });
 
-    it('should send job failed email', async () => {
+    it('should send job failed email with host, local time and no ISO timestamp', async () => {
       emailService.updateConfig(testConfig);
-      await emailService.sendJobFailed({
-        jobId: 'job-1',
-        jobName: 'Test Job',
-        runId: 'run-1',
-        error: 'Disk full',
-        timestamp: '2026-01-15T10:30:00Z',
-      });
+      app.repos.settings.set('language', 'de');
+      await emailService.sendJobFailed({ ...failed });
 
-      expect(mockSendMail).toHaveBeenCalledWith(
-        expect.objectContaining({
-          subject: '[SyncVault] Job Failed: Test Job',
-        }),
-      );
-      const call = mockSendMail.mock.calls[0] as [{ html: string }];
-      expect(call[0].html).toContain('Disk full');
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe(`[SyncVault] ${HOST}: Job „Test Job“ fehlgeschlagen`);
+      expect(mail.subject).toContain('fehlgeschlagen');
+      expect(mail.html).toContain('Disk full');
+      expect(mail.html).toContain(`<td>${HOST}</td>`);
+      expect(mail.html).toContain(localTime('de'));
+      expect(mail.html).not.toMatch(ISO_UTC);
+    });
+
+    it('names a failed Sicherung and points to the run history', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendJobFailed({ ...failed, kind: 'workflow', jobName: 'Fotos' });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe(`[SyncVault] ${HOST}: Sicherung „Fotos“ fehlgeschlagen`);
+      expect(mail.html).toContain('Verlauf');
+    });
+
+    it('falls back to German for an unknown language', async () => {
+      emailService.updateConfig(testConfig);
+      app.repos.settings.set('language', 'xx');
+      await emailService.sendJobFailed({ ...failed });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string };
+      expect(mail.subject).toContain('fehlgeschlagen');
+    });
+
+    it.each(['it', 'fr', 'es'])('writes %s when chosen', async (lng) => {
+      emailService.updateConfig(testConfig);
+      app.repos.settings.set('language', lng);
+      await emailService.sendJobFailed({ ...failed });
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).not.toContain('fehlgeschlagen');
+      expect(mail.subject).not.toMatch(/failed/i);
+      expect(mail.html).toContain(localTime(lng));
     });
 
     it('should close transport even on failure', async () => {
       emailService.updateConfig(testConfig);
       mockSendMail.mockRejectedValueOnce(new Error('Connection timeout'));
 
-      await expect(
-        emailService.sendJobFailed({
-          jobId: 'job-1',
-          jobName: 'Test Job',
-          runId: 'run-1',
-          error: 'Disk full',
-          timestamp: '2026-01-15T10:30:00Z',
-        }),
-      ).rejects.toThrow('Connection timeout');
+      await expect(emailService.sendJobFailed({ ...failed })).rejects.toThrow('Connection timeout');
 
       expect(mockClose).toHaveBeenCalledOnce();
     });

@@ -5,8 +5,18 @@
 import nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
+import os from 'node:os';
 import { EmailError } from '@syncvault/core';
 import type { SettingsRepository } from '@syncvault/core';
+import {
+  EMAIL_TEXT,
+  LANGUAGE_SETTING_KEY,
+  emailLanguage,
+  fill,
+  formatMailDuration,
+  formatMailTime,
+} from './email-strings.js';
+import type { EmailLanguage, EmailTexts, RunKind } from './email-strings.js';
 
 // ---------------------------------------------------------------------------
 // SMTP timeouts (review 2026-11-12 #72)
@@ -83,7 +93,7 @@ export interface EmailSettingsView {
 // HTML Templates
 // ---------------------------------------------------------------------------
 
-function baseTemplate(title: string, body: string): string {
+function baseTemplate(title: string, body: string, footer: string): string {
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -98,6 +108,7 @@ function baseTemplate(title: string, body: string): string {
     th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #e5e7eb; }
     th { background: #f9fafb; font-weight: 600; color: #374151; width: 140px; }
     td { color: #111827; }
+    .ids { color: #6b7280; font-size: 12px; }
     .footer { padding: 16px 24px; text-align: center; color: #6b7280; font-size: 12px; border-top: 1px solid #e5e7eb; }
     .status-success { color: #059669; font-weight: 600; }
     .status-error { color: #dc2626; font-weight: 600; }
@@ -108,60 +119,90 @@ function baseTemplate(title: string, body: string): string {
   <div class="container">
     <div class="header"><h1>${title}</h1></div>
     <div class="body">${body}</div>
-    <div class="footer">SyncVault &mdash; Backup &amp; Synchronisation</div>
+    <div class="footer">${footer}</div>
   </div>
 </body>
 </html>`;
 }
 
-function jobCompletedTemplate(data: JobCompletedData): string {
+function row(label: string, value: string, cls?: string): string {
+  return `\n      <tr><th>${label}</th><td${cls ? ` class="${cls}"` : ''}>${value}</td></tr>`;
+}
+
+/** Everything a template needs that is not in the run data. */
+interface MailContext {
+  lang: EmailLanguage;
+  text: EmailTexts;
+  host: string;
+}
+
+function idsLine(ctx: MailContext, jobId: string, runId: string): string {
+  return `<p class="ids">${fill(ctx.text.ids, { jobId: escapeHtml(jobId), runId: escapeHtml(runId) })}</p>`;
+}
+
+function jobCompletedTemplate(data: JobCompletedData, ctx: MailContext): string {
   // Review 2026-11-12 #15: a Warning run is not a success. In the default
   // "problems only" mode it is the only "completed" mail a user ever gets,
   // so it must say that not everything was processed, and why.
+  const { text } = ctx;
   const warning = data.status === 'warning';
-  const sentence = warning
-    ? `The sync job <strong>${escapeHtml(data.jobName)}</strong> finished, but not everything could be processed.`
-    : `The sync job <strong>${escapeHtml(data.jobName)}</strong> completed successfully.`;
-  const reasonRow =
-    warning && data.reason
-      ? `\n      <tr><th>Reason</th><td>${escapeHtml(data.reason)}</td></tr>`
-      : '';
+  const kind = text.kinds[data.kind ?? 'job'];
+  const name = `<strong>${escapeHtml(data.jobName)}</strong>`;
+  const sentence = fill(warning ? kind.warning : kind.success, { name });
+  const rows = [
+    row(text.computer, escapeHtml(ctx.host)),
+    row(
+      text.status,
+      warning ? text.statusWarning : text.statusSuccess,
+      warning ? 'status-warning' : 'status-success',
+    ),
+    warning && data.reason ? row(text.reason, escapeHtml(data.reason)) : '',
+    row(text.scanned, String(data.filesScanned)),
+    row(text.copied, String(data.filesCopied)),
+    // Review 2026-11-12 #63: a Sicherung has no deleted counter — no row
+    // rather than a misleading 0.
+    data.filesDeleted === undefined ? '' : row(text.deleted, String(data.filesDeleted)),
+    row(text.skipped, String(data.filesSkipped)),
+    row(text.duration, data.durationMs === null ? '—' : formatMailDuration(data.durationMs)),
+    data.finishedAt === undefined
+      ? ''
+      : row(text.finishedAt, formatMailTime(ctx.lang, data.finishedAt)),
+  ].join('');
   const body = `
     <p>${sentence}</p>
-    <table>
-      <tr><th>Job ID</th><td>${escapeHtml(data.jobId)}</td></tr>
-      <tr><th>Run ID</th><td>${escapeHtml(data.runId)}</td></tr>
-      <tr><th>Status</th><td class="${warning ? 'status-warning' : 'status-success'}">${escapeHtml(data.status)}</td></tr>${reasonRow}
-      <tr><th>Files Scanned</th><td>${data.filesScanned}</td></tr>
-      <tr><th>Files Copied</th><td>${data.filesCopied}</td></tr>
-      <tr><th>Files Deleted</th><td>${data.filesDeleted}</td></tr>
-      <tr><th>Files Skipped</th><td>${data.filesSkipped}</td></tr>
-      <tr><th>Duration</th><td>${data.duration}</td></tr>
-    </table>`;
-  return baseTemplate(warning ? 'Job finished with warnings' : 'Job Completed', body);
+    <table>${rows}
+    </table>
+    ${idsLine(ctx, data.jobId, data.runId)}`;
+  return baseTemplate(warning ? text.titleWarning : text.titleSuccess, body, text.footer);
 }
 
-function jobFailedTemplate(data: JobFailedData): string {
+function jobFailedTemplate(data: JobFailedData, ctx: MailContext): string {
+  const { text } = ctx;
+  const kind = text.kinds[data.kind ?? 'job'];
+  const name = `<strong>${escapeHtml(data.jobName)}</strong>`;
+  const rows = [
+    row(text.computer, escapeHtml(ctx.host)),
+    row(text.status, text.statusFailed, 'status-error'),
+    row(text.error, escapeHtml(data.error)),
+    row(text.finishedAt, formatMailTime(ctx.lang, data.finishedAt)),
+  ].join('');
   const body = `
-    <p>The sync job <strong>${escapeHtml(data.jobName)}</strong> has failed.</p>
-    <table>
-      <tr><th>Job ID</th><td>${escapeHtml(data.jobId)}</td></tr>
-      <tr><th>Run ID</th><td>${escapeHtml(data.runId)}</td></tr>
-      <tr><th>Status</th><td class="status-error">Failed</td></tr>
-      <tr><th>Error</th><td>${escapeHtml(data.error)}</td></tr>
-      <tr><th>Timestamp</th><td>${data.timestamp}</td></tr>
-    </table>`;
-  return baseTemplate('Job Failed', body);
+    <p>${fill(kind.failed, { name })}</p>
+    <table>${rows}
+    </table>
+    <p>${text.runLogHint}</p>
+    ${idsLine(ctx, data.jobId, data.runId)}`;
+  return baseTemplate(text.titleFailed, body, text.footer);
 }
 
-function testEmailTemplate(): string {
+function testEmailTemplate(ctx: MailContext): string {
+  const { text } = ctx;
   const body = `
-    <p>This is a test email from <strong>SyncVault</strong>.</p>
-    <p>If you received this email, your SMTP configuration is working correctly.</p>
-    <table>
-      <tr><th>Sent at</th><td>${new Date().toISOString()}</td></tr>
+    <p>${text.testLine1}</p>
+    <p>${text.testLine2}</p>
+    <table>${row(text.computer, escapeHtml(ctx.host))}${row(text.sentAt, formatMailTime(ctx.lang, Date.now()))}
     </table>`;
-  return baseTemplate('Test Email', body);
+  return baseTemplate(text.testTitle, body, text.footer);
 }
 
 function escapeHtml(str: string): string {
@@ -177,6 +218,8 @@ function escapeHtml(str: string): string {
 // ---------------------------------------------------------------------------
 
 export interface JobCompletedData {
+  /** A job, or a workflow (a Sicherung). Default: job. */
+  kind?: RunKind;
   jobId: string;
   jobName: string;
   runId: string;
@@ -185,17 +228,26 @@ export interface JobCompletedData {
   reason?: string;
   filesScanned: number;
   filesCopied: number;
-  filesDeleted: number;
+  /** Undefined when the run does not count deletions (a workflow): no row. */
+  filesDeleted?: number;
   filesSkipped: number;
-  duration: string;
+  /** Null when the run's length is not known. */
+  durationMs: number | null;
+  /** When the run ended (epoch ms); shown in the service's local time. */
+  finishedAt?: number;
+  /** The computer that ran it. Default: this one. */
+  host?: string;
 }
 
 export interface JobFailedData {
+  kind?: RunKind;
   jobId: string;
   jobName: string;
   runId: string;
   error: string;
-  timestamp: string;
+  /** When the run ended (epoch ms); shown in the service's local time. */
+  finishedAt: number;
+  host?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +358,15 @@ export class EmailService {
     return view;
   }
 
+  /**
+   * The language and computer name of a mail (review 2026-11-12 #63): the UI
+   * language the user chose, German when none is stored.
+   */
+  private mailContext(host?: string): MailContext {
+    const lang = emailLanguage(this.settings.get(LANGUAGE_SETTING_KEY));
+    return { lang, text: EMAIL_TEXT[lang], host: host ?? os.hostname() };
+  }
+
   /** Whether job/workflow notifications should be sent at all. Off by default. */
   isEnabled(): boolean {
     return this.settings.get(EMAIL_ENABLED_KEY) === 'true';
@@ -389,17 +450,23 @@ export class EmailService {
       throw new EmailError('sendJobCompleted', 'Email not configured');
     }
 
+    const ctx = this.mailContext(data.host);
     const transport = this.createTransport(config);
+    const subjectValues = {
+      host: ctx.host,
+      noun: ctx.text.kinds[data.kind ?? 'job'].noun,
+      name: data.jobName,
+    };
 
     try {
       await transport.sendMail({
         from: config.smtp_from,
         to: config.notification_email,
-        subject:
-          data.status === 'warning'
-            ? `[SyncVault] Job finished with warnings: ${data.jobName}`
-            : `[SyncVault] Job Completed: ${data.jobName}`,
-        html: jobCompletedTemplate(data),
+        subject: fill(
+          data.status === 'warning' ? ctx.text.subjectWarning : ctx.text.subjectSuccess,
+          subjectValues,
+        ),
+        html: jobCompletedTemplate(data, ctx),
       });
     } catch (err: unknown) {
       throw new SmtpSendError('sendJobCompleted', err);
@@ -417,14 +484,19 @@ export class EmailService {
       throw new EmailError('sendJobFailed', 'Email not configured');
     }
 
+    const ctx = this.mailContext(data.host);
     const transport = this.createTransport(config);
 
     try {
       await transport.sendMail({
         from: config.smtp_from,
         to: config.notification_email,
-        subject: `[SyncVault] Job Failed: ${data.jobName}`,
-        html: jobFailedTemplate(data),
+        subject: fill(ctx.text.subjectFailed, {
+          host: ctx.host,
+          noun: ctx.text.kinds[data.kind ?? 'job'].noun,
+          name: data.jobName,
+        }),
+        html: jobFailedTemplate(data, ctx),
       });
     } catch (err: unknown) {
       throw new SmtpSendError('sendJobFailed', err);
@@ -442,14 +514,15 @@ export class EmailService {
       throw new EmailError('sendTestEmail', 'Email not configured');
     }
 
+    const ctx = this.mailContext();
     const transport = this.createTransport(config);
 
     try {
       await transport.sendMail({
         from: config.smtp_from,
         to: config.notification_email,
-        subject: '[SyncVault] Test Email',
-        html: testEmailTemplate(),
+        subject: fill(ctx.text.testSubject, { host: ctx.host }),
+        html: testEmailTemplate(ctx),
       });
     } catch (err: unknown) {
       throw new SmtpSendError('sendTestEmail', err);

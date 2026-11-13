@@ -7,7 +7,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
@@ -114,7 +114,7 @@ describe('attachEmailNotifications (SVC-5)', () => {
     expect(mockSendMail).toHaveBeenCalledOnce();
     expect(mockSendMail.mock.calls[0]?.[0]).toMatchObject({
       to: 'admin@example.com',
-      subject: '[SyncVault] Job Completed: Nightly Documents',
+      subject: `[SyncVault] ${hostname()}: Job „Nightly Documents“ abgeschlossen`,
     });
   });
 
@@ -126,7 +126,7 @@ describe('attachEmailNotifications (SVC-5)', () => {
 
     expect(mockSendMail).toHaveBeenCalledOnce();
     expect(mockSendMail.mock.calls[0]?.[0]).toMatchObject({
-      subject: '[SyncVault] Job Failed: Nightly Documents',
+      subject: `[SyncVault] ${hostname()}: Job „Nightly Documents“ fehlgeschlagen`,
     });
   });
 
@@ -171,9 +171,14 @@ describe('attachEmailNotifications (SVC-5)', () => {
     await finished;
     await notifier.pending();
     expect(mockSendMail).toHaveBeenCalledOnce();
-    expect(mockSendMail.mock.calls[0]?.[0]).toMatchObject({
-      subject: '[SyncVault] Job Completed: Sicherung Fotos',
-    });
+    const done = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+    expect(done.subject).toBe(
+      `[SyncVault] ${hostname()}: Sicherung „Sicherung Fotos“ abgeschlossen`,
+    );
+    // Review 2026-11-12 #63: names the computer; a Sicherung counts no
+    // deletions, so there is no "Gelöscht: 0" row.
+    expect(done.html).toContain(`<td>${hostname()}</td>`);
+    expect(done.html).not.toContain('Gelöscht');
 
     mockSendMail.mockClear();
     const cancelled = new Promise<void>((resolve) => {
@@ -216,9 +221,13 @@ describe('attachEmailNotifications (SVC-5)', () => {
 
     expect(mockSendMail).toHaveBeenCalledOnce();
     const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
-    expect(mail.subject).toBe('[SyncVault] Job Failed: Sicherung Fotos');
+    expect(mail.subject).toBe(
+      `[SyncVault] ${hostname()}: Sicherung „Sicherung Fotos“ fehlgeschlagen`,
+    );
     expect(mail.html).toContain('Source folder is not available');
-    expect(mail.html).toContain('see the run log in SyncVault');
+    expect(mail.html).toContain('Verlauf von SyncVault');
+    expect(mail.html).not.toContain('see the run log');
+    expect(mail.html).toContain(`<td>${hostname()}</td>`);
   });
 
   // Review 2026-11-12 #96: a Sicherung whose start itself failed (a database
@@ -245,7 +254,9 @@ describe('attachEmailNotifications (SVC-5)', () => {
 
     expect(mockSendMail).toHaveBeenCalledOnce();
     const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
-    expect(mail.subject).toBe('[SyncVault] Job Failed: Sicherung Praxis');
+    expect(mail.subject).toBe(
+      `[SyncVault] ${hostname()}: Sicherung „Sicherung Praxis“ fehlgeschlagen`,
+    );
     expect(mail.html).toContain('database is locked');
   });
 
@@ -283,8 +294,10 @@ describe('attachEmailNotifications (SVC-5)', () => {
       expect(mockSendMail).toHaveBeenCalledOnce();
       // Review 2026-11-12 #15: the mail says it is a warning, and why.
       const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
-      expect(mail.subject).toBe('[SyncVault] Job finished with warnings: Nightly Documents');
-      expect(mail.html).not.toContain('successfully');
+      expect(mail.subject).toBe(
+        `[SyncVault] ${hostname()}: Job „Nightly Documents“ mit Warnungen beendet`,
+      );
+      expect(mail.html).not.toContain('erfolgreich');
       expect(mail.html).toContain('class="status-warning"');
       expect(run?.errorMessage).toContain('conflict');
       expect(mail.html).toContain(run?.errorMessage ?? '<missing reason>');
@@ -329,8 +342,11 @@ describe('attachEmailNotifications (SVC-5)', () => {
 
       expect(mockSendMail).toHaveBeenCalledOnce();
       const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
-      expect(mail.subject).toBe('[SyncVault] Job finished with warnings: Sicherung Praxis');
-      expect(mail.html).not.toContain('successfully');
+      expect(mail.subject).toBe(
+        `[SyncVault] ${hostname()}: Sicherung „Sicherung Praxis“ mit Warnungen beendet`,
+      );
+      expect(mail.html).not.toContain('erfolgreich');
+      expect(mail.html).not.toContain('Gelöscht');
       expect(mail.html).toContain('2 file(s) could not be read');
     });
 
