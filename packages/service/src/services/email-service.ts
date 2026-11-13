@@ -118,8 +118,17 @@ function smtpTrustedCertificates(): string[] | undefined {
  * concurrent sends share the one import.
  */
 let nodemailerImport: Promise<typeof import('nodemailer')> | undefined;
+/** Test seam: how nodemailer is imported. */
+export const nodemailerLoader = {
+  load: (): Promise<typeof import('nodemailer')> => import('nodemailer'),
+};
 function loadNodemailer(): Promise<typeof import('nodemailer')> {
-  nodemailerImport ??= import('nodemailer');
+  // A failed import (a scanner locking the file at first use) is not cached:
+  // the next mail tries again instead of every later one failing silently.
+  nodemailerImport ??= nodemailerLoader.load().catch((err: unknown) => {
+    nodemailerImport = undefined;
+    throw err;
+  });
   return nodemailerImport;
 }
 
@@ -529,11 +538,18 @@ export class EmailService {
    */
   private async createTransport(
     config: EmailConfig,
+    operation: string,
   ): Promise<Transporter<SMTPTransport.SentMessageInfo>> {
     const secure = config.smtp_secure ?? config.smtp_port === 465;
     const ca = smtpTrustedCertificates();
     // Review 2026-11-12 #16: loaded when a mail is sent, not at every start.
-    const { default: nodemailer } = await loadNodemailer();
+    // A failed load is a failed send, with a code the route can answer with.
+    let nodemailer: (typeof import('nodemailer'))['default'];
+    try {
+      ({ default: nodemailer } = await loadNodemailer());
+    } catch (err: unknown) {
+      throw new SmtpSendError(operation, err);
+    }
 
     return nodemailer.createTransport({
       host: config.smtp_host,
@@ -565,7 +581,7 @@ export class EmailService {
     }
 
     const ctx = this.mailContext(data.host);
-    const transport = await this.createTransport(config);
+    const transport = await this.createTransport(config, 'sendJobCompleted');
     const subjectValues = {
       host: ctx.host,
       noun: ctx.text.kinds[data.kind ?? 'job'].noun,
@@ -599,7 +615,7 @@ export class EmailService {
     }
 
     const ctx = this.mailContext(data.host);
-    const transport = await this.createTransport(config);
+    const transport = await this.createTransport(config, 'sendJobFailed');
 
     try {
       await transport.sendMail({
@@ -629,7 +645,7 @@ export class EmailService {
     }
 
     const ctx = this.mailContext();
-    const transport = await this.createTransport(config);
+    const transport = await this.createTransport(config, 'sendTestEmail');
 
     try {
       await transport.sendMail({
