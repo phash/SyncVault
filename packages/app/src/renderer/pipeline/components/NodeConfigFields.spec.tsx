@@ -8,6 +8,7 @@ import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../../i18n/index.js';
 import { NodeConfigFields } from './NodeConfigFields.js';
+import { PickedFoldersContext } from '../picked-folders.js';
 
 vi.mock('../node-registry.js', () => ({
   getNodeDefinition: vi.fn(),
@@ -513,6 +514,72 @@ describe('NodeConfigFields — folder access under a path field (#76)', () => {
     expect(screen.getByTestId('folder-access-notice-stub')).toHaveAttribute(
       'data-auto-grant',
       'false',
+    );
+  });
+});
+
+// Review 2026-11-12 (3) #13: the pick lived in the field. Confirming the
+// panel unmounted it before the notice granted, and a reopened node no longer
+// knew the folder was picked.
+describe('NodeConfigFields — picks kept by the editor (#13)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function sourceDef() {
+    return {
+      type: 'local-source',
+      category: 'source' as const,
+      labelKey: 'x',
+      descriptionKey: 'x',
+      icon: 'folder',
+      configFields: [{ key: 'path', labelKey: 'pipeline.config.path', type: 'path' as const }],
+      validPredecessors: [],
+      validSuccessors: [],
+    };
+  }
+
+  it('reports a pick to the editor', async () => {
+    vi.mocked(getNodeDefinition).mockReturnValue(sourceDef());
+    vi.stubGlobal('syncvault', { dialog: { openDirectory: async () => 'D:\\praxisdaten' } });
+    const onPicked = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PickedFoldersContext.Provider value={{ picked: new Set(), onPicked }}>
+          <NodeConfigFields
+            nodeId="n"
+            nodeType="local-source"
+            config={{ path: '' }}
+            onChange={vi.fn()}
+            onSave={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </PickedFoldersContext.Provider>
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Durchsuchen/i }));
+    await waitFor(() => expect(onPicked).toHaveBeenCalledWith('D:\\praxisdaten'));
+  });
+
+  it('a freshly opened field grants a folder the editor knows was picked', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue(sourceDef());
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PickedFoldersContext.Provider
+          value={{ picked: new Set(['D:\\praxisdaten']), onPicked: vi.fn() }}
+        >
+          <NodeConfigFields
+            nodeId="n"
+            nodeType="local-source"
+            config={{ path: 'D:\\praxisdaten' }}
+            onChange={vi.fn()}
+            onSave={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </PickedFoldersContext.Provider>
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('folder-access-notice-stub')).toHaveAttribute(
+      'data-auto-grant',
+      'true',
     );
   });
 });

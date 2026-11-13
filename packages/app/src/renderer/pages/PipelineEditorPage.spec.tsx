@@ -39,6 +39,9 @@ const mockRunWorkflow = vi.fn();
 const mockCreateWorkflow = vi.fn();
 const mockUpdateWorkflow = vi.fn();
 const mockDeleteJob = vi.fn();
+const mockCheckPath = vi.fn();
+const mockFetchAllowedRoots = vi.fn();
+const mockSaveAllowedRoots = vi.fn();
 
 vi.mock('../hooks/useServiceApi.js', async (importOriginal) => ({
   // The real ServiceApiError: the save-error mapping checks `instanceof`.
@@ -53,6 +56,9 @@ vi.mock('../hooks/useServiceApi.js', async (importOriginal) => ({
     createWorkflow: mockCreateWorkflow,
     updateWorkflow: mockUpdateWorkflow,
     deleteJob: mockDeleteJob,
+    checkPath: mockCheckPath,
+    fetchAllowedRoots: mockFetchAllowedRoots,
+    saveAllowedRoots: mockSaveAllowedRoots,
   }),
 }));
 
@@ -90,6 +96,9 @@ beforeEach(() => {
   mockUpdateWorkflow.mockReset().mockResolvedValue({ id: 'wf-1' });
   mockDeleteJob.mockReset().mockResolvedValue(undefined);
   mockUpdateJob.mockClear();
+  mockCheckPath.mockReset().mockResolvedValue({ status: 'allowed', access: 'ok' });
+  mockFetchAllowedRoots.mockReset().mockResolvedValue(['C:\\Users\\me\\Documents']);
+  mockSaveAllowedRoots.mockReset().mockResolvedValue(undefined);
 });
 
 // Mock ResizeObserver for React Flow
@@ -584,6 +593,105 @@ describe('PipelineEditorPage — converting a job with the integrity check (#175
     await convert(false);
     await waitFor(() => expect(mockCreateWorkflow).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/Integritätsprüfung/i)).not.toBeInTheDocument();
+  });
+});
+
+// Review 2026-11-12 (3) #13: the editor saved folders that were never
+// granted; the next scheduled run failed with PATH_NOT_ALLOWED.
+describe('PipelineEditorPage — folders are checked before a save (#13)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function renameAndSave(): Promise<void> {
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Umbenannt' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+  }
+
+  it('refuses a typed folder that is not granted, and opens its step', async () => {
+    mockCheckPath.mockImplementation((p: string) =>
+      Promise.resolve(
+        p === 'D:\\Backup'
+          ? { status: 'not-allowed', access: 'ok' }
+          : { status: 'allowed', access: 'ok' },
+      ),
+    );
+    await renameAndSave();
+    expect(await screen.findByText(/darf einen Ordner dieser Pipeline/i)).toBeInTheDocument();
+    expect(mockUpdateJob).not.toHaveBeenCalled();
+    expect(mockSaveAllowedRoots).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        document.querySelector(
+          '.react-flow__node[data-id="node-2"] .sv-pipeline-node__inline-config',
+        ),
+      ).not.toBeNull(),
+    );
+  });
+
+  it('refuses a system folder with its own reason', async () => {
+    mockCheckPath.mockImplementation((p: string) =>
+      Promise.resolve(
+        p === 'C:\\Test'
+          ? { status: 'denied', access: 'ok', reason: 'protected' }
+          : { status: 'allowed', access: 'ok' },
+      ),
+    );
+    await renameAndSave();
+    expect(await screen.findByText(/Systemordner/i)).toBeInTheDocument();
+    expect(mockUpdateJob).not.toHaveBeenCalled();
+  });
+
+  it('grants a folder picked in the dialog before saving, even when the step was confirmed at once', async () => {
+    vi.stubGlobal('syncvault', { dialog: { openDirectory: async () => 'E:\\Praxis' } });
+    let granted = false;
+    mockSaveAllowedRoots.mockImplementation(() => {
+      granted = true;
+      return Promise.resolve();
+    });
+    mockCheckPath.mockImplementation((p: string) =>
+      Promise.resolve(
+        p === 'E:\\Praxis' && !granted
+          ? { status: 'not-allowed', access: 'ok' }
+          : { status: 'allowed', access: 'ok' },
+      ),
+    );
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    await screen.findByDisplayValue('Test Job');
+    const sourceNode = await waitFor(() => {
+      const n = document.querySelector<HTMLElement>('.react-flow__node[data-id="node-0"]');
+      if (!n) throw new Error('source node not rendered');
+      return n;
+    });
+    sourceNode.focus();
+    fireEvent.keyDown(sourceNode, { key: 'Enter' });
+    await waitFor(() => {
+      if (!document.getElementById('cfg-node-0-path')) throw new Error('form not open');
+    });
+    const form = document.querySelector<HTMLElement>('.sv-pipeline-node__inline-config');
+    if (!form) throw new Error('form not open');
+    // React Flow keeps an unmeasured node invisible in jsdom, and role
+    // queries give hidden elements no name: the buttons are found by class.
+    const browse = form.querySelector<HTMLElement>('.sv-node-config-panel__browse');
+    const apply = form.querySelector<HTMLElement>('.sv-btn--primary');
+    if (!browse || !apply) throw new Error('form buttons missing');
+    fireEvent.click(browse);
+    await waitFor(() =>
+      expect(document.getElementById('cfg-node-0-path')).toHaveValue('E:\\Praxis'),
+    );
+    // Confirmed at once: the notice under the field never got to grant.
+    fireEvent.click(apply);
+    expect(mockSaveAllowedRoots).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+    await waitFor(() => expect(mockUpdateJob).toHaveBeenCalledTimes(1));
+    expect(mockSaveAllowedRoots).toHaveBeenCalledWith(['C:\\Users\\me\\Documents', 'E:\\Praxis']);
+    expect(mockSaveAllowedRoots.mock.invocationCallOrder[0]).toBeLessThan(
+      mockUpdateJob.mock.invocationCallOrder[0] ?? 0,
+    );
   });
 });
 

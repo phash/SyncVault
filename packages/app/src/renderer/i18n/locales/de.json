@@ -978,6 +978,7 @@
     "errorNoName": "Bitte einen Job-Namen eingeben.",
     "errorInvalid": "Die Pipeline enthält Fehler. Bitte zuerst beheben.",
     "errorSave": "Fehler beim Speichern. Bitte erneut versuchen.",
+    "errorFolderNotGranted": "SyncVault darf einen Ordner dieser Pipeline noch nicht verwenden. Im geöffneten Schritt unter dem Ordner auf „Zugriff erlauben“ klicken und dann erneut speichern.",
     "errorInvalidStepValue": "Ein Wert in einem Schritt wird nicht angenommen. Bitte die Einstellungen der Schritte prüfen – ein erneuter Versuch ändert daran nichts.",
     "errorCycle": "Die Verbindungen bilden eine Schleife: ein Schritt würde auf sich selbst warten. Bitte eine der Verbindungen entfernen und erneut speichern.",
     "errorAdapterNotWired": "Dieser Ordnertyp (FTP / SFTP) wird nicht mehr unterstützt. Bitte einen lokalen Ordner oder ein Netzlaufwerk (z. B. M:) wählen.",

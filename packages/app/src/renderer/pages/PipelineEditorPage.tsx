@@ -56,6 +56,9 @@ import { computeLayout } from '../pipeline/auto-layout.js';
 import { useUndoRedo } from '../hooks/useUndoRedo.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
 import { saveErrorKey } from '../utils/save-error-key.js';
+import { checkFolderForSave, folderCheckErrorKey } from '../utils/check-folders.js';
+import { PickedFoldersContext } from '../pipeline/picked-folders.js';
+import type { PickedFolders } from '../pipeline/picked-folders.js';
 import { motionDuration } from '../utils/reduced-motion.js';
 import type {
   PipelineNodeData,
@@ -111,6 +114,45 @@ function isEditableTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   return target.isContentEditable || target.closest('[contenteditable="true"]') !== null;
+}
+
+/**
+ * The first folder of the graph the save must stop on (review 2026-11-12 (3)
+ * #13), with the node it belongs to, or `null`. Every non-empty `path` field
+ * of every step is asked once; a folder picked in the dialog is granted
+ * first. The service decides — the renderer never judges the allowlist.
+ */
+async function firstRefusedFolder(
+  api: Parameters<typeof checkFolderForSave>[0],
+  nodes: Node<PipelineNodeData>[],
+  picked: ReadonlySet<string>,
+): Promise<{ nodeId: string; key: string } | null> {
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    const fields = getNodeDefinition(node.data.nodeType)?.configFields ?? [];
+    for (const field of fields) {
+      if (field.type !== 'path') continue;
+      const raw = node.data.config[field.key];
+      const folder = typeof raw === 'string' ? raw.trim() : '';
+      if (folder === '' || seen.has(folder)) continue;
+      seen.add(folder);
+      const check = await checkFolderForSave(api, folder, picked);
+      const key = folderCheckErrorKey(check);
+      if (key === null) continue;
+      // A source that does not exist has no grant button under it.
+      const missingSource = node.data.category === 'source' && check.access === 'missing';
+      return {
+        nodeId: node.id,
+        key:
+          key === 'simpleJob.error.folderNotGranted'
+            ? missingSource
+              ? 'simpleJob.access.sourceMissing'
+              : 'pipeline.errorFolderNotGranted'
+            : key,
+      };
+    }
+  }
+  return null;
 }
 
 // ── Component ──────────────────────────────────────────────────────────────
@@ -178,6 +220,17 @@ function PipelineEditorInner(): React.JSX.Element {
   useEffect(() => (): void => setUnsavedWork(null), [setUnsavedWork]);
   /** Validation error shown near the Save button (i18n key or null). */
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Review 2026-11-12 (3) #13: folders picked in the folder dialog — the
+  // pick is the consent to grant them, also after the step was confirmed.
+  const [pickedFolders, setPickedFolders] = useState<ReadonlySet<string>>(() => new Set());
+  const pickedFoldersValue = useMemo<PickedFolders>(
+    () => ({
+      picked: pickedFolders,
+      onPicked: (folder) =>
+        setPickedFolders((prev) => (prev.has(folder) ? prev : new Set(prev).add(folder))),
+    }),
+    [pickedFolders],
+  );
   /** Whether the name field should be shown as invalid (set after a failed save attempt). */
   const [nameErrorVisible, setNameErrorVisible] = useState(false);
 
@@ -359,6 +412,13 @@ function PipelineEditorInner(): React.JSX.Element {
       if (node.type === 'addNode') {
         // Use screen coordinates so the popup appears at the cursor, not at canvas coords
         openAddSuggestion({ x: event.clientX, y: event.clientY });
+      } else if (
+        event.target instanceof Element &&
+        event.target.closest('.sv-pipeline-node__inline-config') !== null
+      ) {
+        // Review 2026-11-12 (3) #13: a click IN the open settings (the folder
+        // button, a field) is not a click on the node — it closed the form,
+        // and a folder picked a moment later was lost with it.
       } else {
         setExpandedNodeId((prev) => (prev === node.id ? null : node.id));
       }
@@ -550,6 +610,22 @@ function PipelineEditorInner(): React.JSX.Element {
     setSaveError(null);
     setNameErrorVisible(false);
 
+    // Review 2026-11-12 (3) #13: every folder of the graph is checked by the
+    // service before anything is stored; a picked one is granted here. A
+    // folder that may not be used stops the save and its step opens, with
+    // the notice and its grant button.
+    setIsSaving(true);
+    try {
+      const refused = await firstRefusedFolder(api, realNodes, pickedFolders);
+      if (refused !== null) {
+        setSaveError(refused.key);
+        setExpandedNodeId(refused.nodeId);
+        return;
+      }
+    } finally {
+      setIsSaving(false);
+    }
+
     // Determine if we should use the Workflow API (new action types or
     // multi-source/dest). The decision lives in compiler.ts next to the
     // `compilePipeline` guard that refuses the same node types — the second
@@ -638,6 +714,7 @@ function PipelineEditorInner(): React.JSX.Element {
     api,
     navigate,
     setUnsavedWork,
+    pickedFolders,
   ]);
 
   const handleCancel = useCallback(() => {
@@ -1051,36 +1128,38 @@ function PipelineEditorInner(): React.JSX.Element {
           onDrop={onDrop}
           onKeyDown={handleCanvasKeyDown}
         >
-          <PipelineEditorContext.Provider value={editorContextValue}>
-            <ReactFlow
-              nodes={nodes}
-              edges={flowEdges}
-              ariaLabelConfig={flowAriaLabels}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onConnect={onConnect}
-              onNodeClick={onNodeClick}
-              onEdgeClick={onEdgeClick}
-              nodeTypes={nodeTypes}
-              edgeTypes={edgeTypes}
-              snapToGrid
-              snapGrid={SNAP_GRID}
-              fitView
-              fitViewOptions={FIT_VIEW_OPTIONS}
-              minZoom={0.2}
-              maxZoom={1.5}
-              proOptions={PRO_OPTIONS}
-              deleteKeyCode="Delete"
-              onBeforeDelete={handleBeforeDelete}
-            >
-              <Background
-                variant={BackgroundVariant.Dots}
-                gap={20}
-                size={1}
-                color="var(--sv-canvas-dot, rgba(255,255,255,0.06))"
-              />
-            </ReactFlow>
-          </PipelineEditorContext.Provider>
+          <PickedFoldersContext.Provider value={pickedFoldersValue}>
+            <PipelineEditorContext.Provider value={editorContextValue}>
+              <ReactFlow
+                nodes={nodes}
+                edges={flowEdges}
+                ariaLabelConfig={flowAriaLabels}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                onConnect={onConnect}
+                onNodeClick={onNodeClick}
+                onEdgeClick={onEdgeClick}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                snapToGrid
+                snapGrid={SNAP_GRID}
+                fitView
+                fitViewOptions={FIT_VIEW_OPTIONS}
+                minZoom={0.2}
+                maxZoom={1.5}
+                proOptions={PRO_OPTIONS}
+                deleteKeyCode="Delete"
+                onBeforeDelete={handleBeforeDelete}
+              >
+                <Background
+                  variant={BackgroundVariant.Dots}
+                  gap={20}
+                  size={1}
+                  color="var(--sv-canvas-dot, rgba(255,255,255,0.06))"
+                />
+              </ReactFlow>
+            </PipelineEditorContext.Provider>
+          </PickedFoldersContext.Provider>
         </div>
       </div>
 

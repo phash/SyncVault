@@ -978,6 +978,7 @@
     "errorNoName": "Introduce un nombre para el trabajo.",
     "errorInvalid": "La canalización tiene errores. Corríjalos primero.",
     "errorSave": "Error al guardar. Inténtalo de nuevo.",
+    "errorFolderNotGranted": "SyncVault aún no puede usar una carpeta de esta canalización. En el paso abierto, haz clic en «Autorizar carpeta» debajo de la carpeta y vuelve a guardar.",
     "errorInvalidStepValue": "Un valor de uno de los pasos no se acepta. Revisa los ajustes de los pasos: volver a intentarlo no cambia nada.",
     "errorCycle": "Las conexiones forman un bucle: un paso se esperaría a sí mismo. Quita una de las conexiones y vuelve a guardar.",
     "errorAdapterNotWired": "Este tipo de carpeta (FTP / SFTP) ya no es compatible. Elige una carpeta local o una unidad de red (p. ej., M:).",

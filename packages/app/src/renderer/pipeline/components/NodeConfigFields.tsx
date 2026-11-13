@@ -6,11 +6,12 @@
 // in inline / compact contexts (e.g. SuggestionPopup quick-config).
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ConfigField } from '../types.js';
 import { getNodeDefinition } from '../node-registry.js';
 import { FolderAccessNotice } from '../../components/FolderAccessNotice.js';
+import { PickedFoldersContext } from '../picked-folders.js';
 
 /** Safely convert an unknown config value to string for form fields. */
 function configToStr(val: unknown, fallback = ''): string {
@@ -48,7 +49,10 @@ function PathField({
   describedBy: string | undefined;
   purpose: 'source' | 'destination';
 }): React.JSX.Element {
+  // Review 2026-11-12 (3) #13: in the editor the pick outlives the field.
+  const editorPicks = useContext(PickedFoldersContext);
   const [picked, setPicked] = useState<string | null>(null);
+  const isPicked = editorPicks !== null ? editorPicks.picked.has(value) : picked === value;
   return (
     <>
       <div className="sv-node-config-panel__path-row">
@@ -71,6 +75,7 @@ function PathField({
               ?.then((dir) => {
                 if (dir === null) return;
                 setPicked(dir);
+                editorPicks?.onPicked(dir);
                 onChange(field.key, dir);
               })
               ?.catch((err: unknown) => {
@@ -83,7 +88,7 @@ function PathField({
       </div>
       <FolderAccessNotice
         path={value}
-        autoGrant={picked !== null && picked === value}
+        autoGrant={value !== '' && isPicked}
         purpose={purpose}
         // A source folder is only read; every other folder field is written.
         needsWrite={purpose !== 'source'}

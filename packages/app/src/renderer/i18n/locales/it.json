@@ -978,6 +978,7 @@
     "errorNoName": "Inserisci un nome per il job.",
     "errorInvalid": "La pipeline contiene errori. Correggerli prima di procedere.",
     "errorSave": "Salvataggio non riuscito. Riprova.",
+    "errorFolderNotGranted": "SyncVault non può ancora usare una cartella di questa pipeline. Nel passaggio aperto fai clic su «Autorizza cartella» sotto la cartella, poi salva di nuovo.",
     "errorInvalidStepValue": "Un valore in uno dei passaggi non è accettato. Controlla le impostazioni dei passaggi: riprovare non cambia nulla.",
     "errorCycle": "I collegamenti formano un ciclo: un passaggio aspetterebbe sé stesso. Rimuovi uno dei collegamenti e salva di nuovo.",
     "errorAdapterNotWired": "Questo tipo di cartella (FTP / SFTP) non è più supportato. Scegli una cartella locale o un'unità di rete (ad es. M:).",

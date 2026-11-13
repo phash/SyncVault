@@ -16,11 +16,14 @@
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import {
   makeRealSyncDirs,
   writeFileRel,
   launchRealApp,
   setAllowedRootsViaApi,
+  createJobViaApi,
   clickStartInUi,
   waitForDest,
   readRel,
@@ -323,5 +326,74 @@ test.describe('Folder access — the settings tab', () => {
     } finally {
       await app.close();
     }
+  });
+  // Review 2026-11-12 (3) #13: the advanced editor saved folders that were
+  // never granted (no check at save, and confirming the step cancelled the
+  // pending grant of a picked folder). Every run then failed.
+  test.describe('advanced editor', () => {
+    async function openInEditor(
+      page: import('@playwright/test').Page,
+      name: string,
+    ): Promise<void> {
+      await page.keyboard.press('Control+2');
+      const card = page.getByRole('listitem', { name });
+      await expect(card).toBeVisible({ timeout: 10_000 });
+      await card.getByRole('button', { name: 'Bearbeiten' }).click();
+      await page.waitForSelector('[data-testid="simple-advanced-link"]', { timeout: 10_000 });
+      await page.getByTestId('simple-advanced-link').click();
+      await page.waitForSelector('[data-testid="pipeline-editor"]', { timeout: 10_000 });
+    }
+
+    test('a folder picked in a step and confirmed at once is granted on Save, and the job copies', async () => {
+      const REL = 'praxis/editor.txt';
+      writeFileRel(dirs.sourceDir, REL, 'from the editor\n');
+      const { app, page } = await launchRealApp(dirs.userDataDir);
+      try {
+        // The job starts on another source; the real one is picked below.
+        const oldSource = path.join(dirs.root, 'old-source');
+        mkdirSync(oldSource, { recursive: true });
+        const jobId = await createJobViaApi(page, oldSource, dirs.destDir, {
+          name: 'Editor-Job',
+        });
+        // Only the destination stays granted; the new source is picked below.
+        await setAllowedRootsViaApi(page, [dirs.destDir]);
+        await app.evaluate(({ dialog }, pick) => {
+          Object.assign(dialog, {
+            showOpenDialog: async () => ({ canceled: false, filePaths: [pick] }),
+          });
+        }, dirs.sourceDir);
+
+        await openInEditor(page, 'Editor-Job');
+        await page.locator('.react-flow__node[data-id="node-0"]').click();
+        await page.getByRole('button', { name: /Durchsuchen/ }).click();
+        await expect(page.locator('#cfg-node-0-path')).toHaveValue(dirs.sourceDir);
+        // At once — before the notice under the field could grant it.
+        await page.getByRole('button', { name: 'Übernehmen' }).click();
+        await page.getByTestId('pipeline-save').click();
+        await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+        expect(await allowedRootsViaApi(page)).toContain(dirs.sourceDir);
+        await clickStartInUi(page, jobId);
+        const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes(REL));
+        expect(finalPaths).toContain(REL);
+      } finally {
+        await app.close();
+      }
+    });
+
+    test('a typed folder that is not granted stops the Save with the reason', async () => {
+      const { app, page } = await launchRealApp(dirs.userDataDir);
+      try {
+        await createJobViaApi(page, dirs.sourceDir, dirs.destDir, { name: 'Ungranted' });
+        await setAllowedRootsViaApi(page, [dirs.sourceDir]);
+        await openInEditor(page, 'Ungranted');
+        await page.getByTestId('pipeline-name-input').fill('Ungranted renamed');
+        await page.getByTestId('pipeline-save').click();
+        await expect(page.getByText(/darf einen Ordner dieser Pipeline/)).toBeVisible();
+        await expect(page.getByTestId('pipeline-editor')).toBeVisible();
+      } finally {
+        await app.close();
+      }
+    });
   });
 });

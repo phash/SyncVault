@@ -17,7 +17,7 @@ import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { PathAccess } from '../hooks/useServiceApi.js';
-import { grantFolder } from '../hooks/folder-access.js';
+import { checkFolderForSave, folderCheckErrorKey } from '../utils/check-folders.js';
 import { saveErrorKey } from '../utils/save-error-key.js';
 import { scrollBehavior } from '../utils/reduced-motion.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
@@ -593,29 +593,13 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     ];
     for (const { field, folder } of targets) {
       if (!folder || found[field]) continue;
-      let check = await api.checkPath(folder);
-      if (check.status === 'not-allowed' && picked.has(folder)) {
-        try {
-          await grantFolder(api, folder);
-          check = await api.checkPath(folder);
-        } catch {
-          // The notice under the field tried the same grant and names why
-          // it failed (e.g. a full list); the save stops here.
-        }
-      }
-      if (check.status === 'unreachable') {
-        // #0: the drive did not reply; saving would only be refused.
-        found[field] = 'simpleJob.error.driveUnreachable';
-      } else if (check.status === 'denied') {
-        found[field] =
-          check.reason === 'network-path'
-            ? 'simpleJob.error.networkPath'
-            : 'simpleJob.error.folderDenied';
-      } else if (check.status === 'not-allowed') {
-        found[field] =
-          (await missingFolderReason(field, folder, check.access)) ??
-          'simpleJob.error.folderNotGranted';
-      }
+      const check = await checkFolderForSave(api, folder, picked);
+      const key = folderCheckErrorKey(check);
+      if (key === null) continue;
+      found[field] =
+        check.status === 'not-allowed'
+          ? ((await missingFolderReason(field, folder, check.access)) ?? key)
+          : key;
     }
     return found;
   }, [api, form.destination, form.sources, missingFolderReason, picked]);

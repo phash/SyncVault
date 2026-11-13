@@ -978,6 +978,7 @@
     "errorNoName": "Veuillez saisir un nom de tâche.",
     "errorInvalid": "Le pipeline contient des erreurs. Veuillez les corriger d’abord.",
     "errorSave": "Échec de l’enregistrement. Veuillez réessayer.",
+    "errorFolderNotGranted": "SyncVault n'a pas encore le droit d'utiliser un dossier de ce pipeline. Dans l'étape ouverte, cliquez sur « Autoriser le dossier » sous le dossier, puis enregistrez à nouveau.",
     "errorInvalidStepValue": "Une valeur dans l'une des étapes n'est pas acceptée. Vérifiez les réglages des étapes – réessayer n'y changera rien.",
     "errorCycle": "Les connexions forment une boucle : une étape s’attendrait elle-même. Supprimez l’une des connexions et enregistrez à nouveau.",
     "errorAdapterNotWired": "Ce type de dossier (FTP / SFTP) n’est plus pris en charge. Choisissez un dossier local ou un lecteur réseau (p. ex. M:).",
