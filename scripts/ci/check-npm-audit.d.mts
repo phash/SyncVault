@@ -8,17 +8,33 @@ export interface AuditVia {
 }
 
 export interface AuditReport {
-  vulnerabilities?: Record<string, { severity: string; via?: ReadonlyArray<AuditVia | string> }>;
+  vulnerabilities?: Record<
+    string,
+    { severity: string; via?: ReadonlyArray<AuditVia | string>; nodes?: readonly string[] }
+  >;
 }
 
 export declare const ALLOWLIST: ReadonlyMap<string, string>;
 export declare const SHIPPED_ALLOWLIST: ReadonlyMap<string, string>;
+export declare const RENDERER_BUNDLED: ReadonlySet<string>;
 export declare const BLOCKING_ALL: ReadonlySet<string>;
 export declare const BLOCKING_SHIPPED: ReadonlySet<string>;
 
 export declare function evaluateAudit(
   report: AuditReport,
   options: { blocking: ReadonlySet<string>; allowlist: ReadonlyMap<string, string> },
+): {
+  offending: Array<{ id: string; title?: string; url?: string; severity?: string }>;
+  accepted: Set<string>;
+};
+
+export declare function evaluateBundledAudit(
+  report: AuditReport,
+  options: {
+    bundled: ReadonlySet<string>;
+    blocking: ReadonlySet<string>;
+    allowlist: ReadonlyMap<string, string>;
+  },
 ): {
   offending: Array<{ id: string; title?: string; url?: string; severity?: string }>;
   accepted: Set<string>;

@@ -2068,6 +2068,91 @@ describe('scripts/ci/check-npm-audit.mjs', () => {
     expect(full.offending).toEqual([]);
   });
 
+  // #112 moved the renderer libraries to devDependencies: `--omit=dev` no
+  // longer sees them, though Vite bundles them into every installer.
+  it('blocks a moderate advisory in a bundled renderer library and below it', async () => {
+    const { evaluateBundledAudit, RENDERER_BUNDLED, BLOCKING_SHIPPED, SHIPPED_ALLOWLIST } =
+      await load();
+    const report = {
+      vulnerabilities: {
+        'react-dom': {
+          severity: 'moderate',
+          via: [
+            'scheduler',
+            {
+              severity: 'moderate',
+              title: 'xss',
+              url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc',
+            },
+          ],
+          nodes: ['node_modules/react-dom'],
+        },
+        scheduler: {
+          severity: 'moderate',
+          via: [
+            {
+              severity: 'moderate',
+              title: 'dos',
+              url: 'https://github.com/advisories/GHSA-dddd-eeee-ffff',
+            },
+          ],
+          nodes: ['node_modules/scheduler'],
+        },
+        storybook: {
+          severity: 'moderate',
+          via: [
+            {
+              severity: 'moderate',
+              title: 'dev',
+              url: 'https://github.com/advisories/GHSA-gggg-hhhh-iiii',
+            },
+          ],
+          nodes: ['node_modules/storybook'],
+        },
+      },
+    };
+    const result = evaluateBundledAudit(report, {
+      bundled: RENDERER_BUNDLED,
+      blocking: BLOCKING_SHIPPED,
+      allowlist: SHIPPED_ALLOWLIST,
+    });
+    expect(result.offending.map((o) => o.id).sort()).toEqual([
+      'GHSA-aaaa-bbbb-cccc',
+      'GHSA-dddd-eeee-ffff',
+    ]);
+  });
+
+  it('lists every package the renderer imports as bundled', async () => {
+    const { RENDERER_BUNDLED } = await load();
+    const rendererDir = path.join(REPO_ROOT, 'packages', 'app', 'src', 'renderer');
+    const imported = new Set<string>();
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== 'test-utils' && entry.name !== '__tests__') walk(full);
+          continue;
+        }
+        if (
+          !/\.tsx?$/.test(entry.name) ||
+          /\.(spec|test|stories)\.tsx?$/.test(entry.name) ||
+          entry.name === 'test-setup.ts'
+        ) {
+          continue;
+        }
+        for (const m of readFileSync(full, 'utf8').matchAll(/from '([^.'][^']*)'/g)) {
+          const spec = m[1] ?? '';
+          if (spec.startsWith('node:') || spec.startsWith('@syncvault/')) continue;
+          const parts = spec.split('/');
+          imported.add(spec.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? ''));
+        }
+      }
+    };
+    walk(rendererDir);
+    const missing = [...imported].filter((name) => !RENDERER_BUNDLED.has(name));
+    expect(missing).toEqual([]);
+  });
+
   it('runs the shipped audit with --omit=dev', () => {
     const src = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'check-npm-audit.mjs'), 'utf8');
     expect(src).toContain("runAudit(['--omit=dev'])");

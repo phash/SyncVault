@@ -9,7 +9,9 @@
 //      audited too, but only the severe advisories block.
 //   2. `npm audit --omit=dev --json` (what ships in the installer): FAILS on
 //      any MODERATE, HIGH or CRITICAL advisory unless it is in
-//      SHIPPED_ALLOWLIST with a reason. Review 2026-11-12 #40: a moderate
+//      SHIPPED_ALLOWLIST with a reason. The renderer libraries Vite bundles
+//      are devDependencies, so the same threshold is applied to them and
+//      their dependencies from the full report (RENDERER_BUNDLED). Review 2026-11-12 #40: a moderate
 //      minimatch DoS and a basic-ftp process crash sat in the shipped tree
 //      while this gate printed green, because it only ever blocked HIGH+.
 //
@@ -37,6 +39,22 @@ export const ALLOWLIST = new Map([
 
 // GHSA IDs accepted in the SHIPPED tree (moderate or worse). Empty on purpose.
 export const SHIPPED_ALLOWLIST = new Map();
+
+// Review 2026-11-12 #112 follow-up: the renderer's runtime libraries are
+// devDependencies of packages/app (Vite bundles them, electron-builder need
+// not copy them), so `--omit=dev` skips them — yet every installer ships
+// them. They and everything they pull in are audited like the shipped tree.
+// `repo-tooling.spec.ts` fails when the renderer imports a package missing
+// here.
+export const RENDERER_BUNDLED = new Set([
+  'react',
+  'react-dom',
+  'i18next',
+  'react-i18next',
+  '@xyflow/react',
+  '@dagrejs/dagre',
+  'cron-parser',
+]);
 
 export const BLOCKING_ALL = new Set(['high', 'critical']);
 export const BLOCKING_SHIPPED = new Set(['moderate', 'high', 'critical']);
@@ -68,6 +86,34 @@ export function evaluateAudit(report, { blocking, allowlist }) {
     }
   }
   return { offending, accepted };
+}
+
+/**
+ * The advisories of one FULL `npm audit --json` report that reach a package
+ * Vite bundles into the renderer: the bundled packages themselves, every
+ * package below them (the `via` names of their entries, recursively) and
+ * every copy installed inside one of their folders (`nodes`). Judged like
+ * the shipped tree.
+ */
+export function evaluateBundledAudit(report, { bundled, blocking, allowlist }) {
+  const vulns = report.vulnerabilities ?? {};
+  const below = (node) =>
+    [...bundled].some((name) => String(node).includes(`node_modules/${name}/node_modules/`));
+  const visit = [
+    ...Object.keys(vulns).filter(
+      (name) => bundled.has(name) || (vulns[name].nodes ?? []).some(below),
+    ),
+  ];
+  const seen = new Set();
+  while (visit.length > 0) {
+    const name = visit.pop();
+    if (seen.has(name) || vulns[name] === undefined) continue;
+    seen.add(name);
+    for (const via of vulns[name].via ?? []) if (typeof via === 'string') visit.push(via);
+  }
+  const reached = {};
+  for (const name of seen) reached[name] = vulns[name];
+  return evaluateAudit({ vulnerabilities: reached }, { blocking, allowlist });
 }
 
 // npm audit exits non-zero whenever vulnerabilities exist, so we read stdout
@@ -114,7 +160,8 @@ function report(label, { offending, accepted }, allowlist, fixHint) {
 }
 
 function main() {
-  const all = evaluateAudit(runAudit([]), { blocking: BLOCKING_ALL, allowlist: ALLOWLIST });
+  const fullReport = runAudit([]);
+  const all = evaluateAudit(fullReport, { blocking: BLOCKING_ALL, allowlist: ALLOWLIST });
   const allOk = report(
     'the full tree (HIGH/CRITICAL)',
     all,
@@ -133,8 +180,22 @@ function main() {
     '\nThis code ships in the installer. Update the dependency, or add the advisory to\n' +
       'SHIPPED_ALLOWLIST with the reason the shipped code cannot reach it.',
   );
-  if (!allOk || !shippedOk) process.exit(1);
-  console.log('✓ npm audit: no non-allowlisted HIGH/CRITICAL advisories, shipped tree clean');
+  const bundled = evaluateBundledAudit(fullReport, {
+    bundled: RENDERER_BUNDLED,
+    blocking: BLOCKING_SHIPPED,
+    allowlist: SHIPPED_ALLOWLIST,
+  });
+  const bundledOk = report(
+    'the renderer bundle (MODERATE+)',
+    bundled,
+    new Map(),
+    '\nThis code is bundled into the renderer of every installer. Update the dependency, or\n' +
+      'add the advisory to SHIPPED_ALLOWLIST with the reason the shipped code cannot reach it.',
+  );
+  if (!allOk || !shippedOk || !bundledOk) process.exit(1);
+  console.log(
+    '✓ npm audit: no non-allowlisted HIGH/CRITICAL advisories, shipped tree and renderer bundle clean',
+  );
   process.exit(0);
 }
 
