@@ -363,6 +363,12 @@ describe('SyncEngineService — run control', () => {
       expect(parsed).toMatchObject({ sourceRoot: src, destRoot: dst });
       expect(parsed['remainingCount']).toBe(total - copiedAtPause);
       for (const key of ['plan', 'toCopy', 'toDelete']) expect(parsed).not.toHaveProperty(key);
+      // Review 2026-11-12 #40: the pause line is coded for the UI's language.
+      const pauseRow = repos.logs.findByRunId(runId).find((l) => l.code === 'JOB_RUN_PAUSED');
+      expect(pauseRow?.params).toEqual({
+        copied: copiedAtPause,
+        remaining: total - copiedAtPause,
+      });
 
       const done = settle(job.id);
       expect(syncEngine.resumeJob(job.id)).toBe(runId);

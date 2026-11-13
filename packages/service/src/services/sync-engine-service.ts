@@ -62,6 +62,7 @@ import type {
 } from '@syncvault/core';
 import type {
   Job,
+  LogParams,
   Run,
   UndoItem,
   Workflow,
@@ -360,6 +361,44 @@ export const RUN_REASON_CODES = {
   // Review 2026-11-12 #172: the destination refused modification times.
   timestampsNotKept: 'RUN_TIMESTAMPS_NOT_KEPT',
 } as const;
+
+/**
+ * Review 2026-11-12 #40: codes of a plain job's own run log lines. The
+ * English message stays (file log, CSV, tooltip); the renderer tells the
+ * line in the user's language from the code and its params.
+ */
+export const JOB_LOG_LINE_CODES = {
+  started: 'JOB_RUN_STARTED',
+  finished: 'JOB_RUN_FINISHED',
+  paused: 'JOB_RUN_PAUSED',
+  moreFileErrors: 'FILE_ERRORS_MORE',
+  linkSkipped: 'SOURCE_LINK_SKIPPED',
+} as const;
+
+/**
+ * Review 2026-11-12 #40: the explanation code of a per-file error row, from
+ * the executor's errno / SyncVaultError code. Undefined: no explanation, the
+ * English message alone.
+ */
+export function fileErrorCode(code: string | undefined): string | undefined {
+  switch (code) {
+    case 'EACCES':
+    case 'EPERM':
+      return 'FILE_ACCESS_DENIED';
+    case 'EBUSY':
+      return 'FILE_IN_USE';
+    case 'ENOSPC':
+      return 'FILE_DISK_FULL';
+    case 'ENOENT':
+      return 'FILE_VANISHED';
+    case 'ENAMETOOLONG':
+      return 'FILE_PATH_TOO_LONG';
+    case 'FILE_CASE_TWIN':
+      return 'FILE_CASE_TWIN';
+    default:
+      return undefined;
+  }
+}
 
 /**
  * The `errorMessage` a finished workflow run is recorded with (0.10.4 §A.3).
@@ -3176,6 +3215,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       filePath: string | null;
       timestamp: number;
       code?: string;
+      params?: LogParams;
     }> = [];
     const flushFileLogBuffer = (): void => {
       if (fileLogBuffer.length === 0) return;
@@ -3309,6 +3349,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           message: `Starting sync for job "${job.name}"`,
           filePath: null,
           timestamp: Date.now(),
+          code: JOB_LOG_LINE_CODES.started,
+          params: { job: job.name },
         });
       }
 
@@ -3471,13 +3513,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         ? `${mtimeLost.count} file(s) were copied, but the destination did not keep their modification time (${mtimeLost.code}, first: ${mtimeLost.firstPath}) — they will be compared and copied again on the next run`
         : undefined;
       const passDetail = (now: number): Array<(typeof fileLogBuffer)[number]> => [
-        ...result.errors.slice(0, MAX_FILE_ERROR_LOG_ROWS).map((e) => ({
-          runId: run.id,
-          level: LogLevel.Error,
-          message: e.error,
-          filePath: e.path,
-          timestamp: now,
-        })),
+        ...result.errors.slice(0, MAX_FILE_ERROR_LOG_ROWS).map((e) => {
+          // #40: the cause as a code the UI explains in the user's language.
+          const code = fileErrorCode(e.code);
+          return {
+            runId: run.id,
+            level: LogLevel.Error,
+            message: e.error,
+            filePath: e.path,
+            timestamp: now,
+            ...(code === undefined ? {} : { code }),
+          };
+        }),
         ...(result.errors.length > MAX_FILE_ERROR_LOG_ROWS
           ? [
               {
@@ -3486,6 +3533,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
                 message: `… and ${result.errors.length - MAX_FILE_ERROR_LOG_ROWS} more file error(s), not listed one by one (first: ${result.errors[0]?.error ?? 'unknown'})`,
                 filePath: null,
                 timestamp: now,
+                code: JOB_LOG_LINE_CODES.moreFileErrors,
+                params: { count: result.errors.length - MAX_FILE_ERROR_LOG_ROWS },
               },
             ]
           : []),
@@ -3512,6 +3561,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           message: `Link / junction in the source not followed: ${rel}`,
           filePath: rel,
           timestamp: now,
+          code: JOB_LOG_LINE_CODES.linkSkipped,
         })),
         ...(plan.withheldDeletes > 0
           ? [
@@ -3555,6 +3605,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           message: `Job paused: ${totals.filesCopied} copied so far, ${remaining} remaining`,
           filePath: null,
           timestamp: Date.now(),
+          code: JOB_LOG_LINE_CODES.paused,
+          params: { copied: totals.filesCopied, remaining },
         });
         getFileLogger().info(
           `Job "${job.name}" paused — ${totals.filesCopied} copied, ${remaining} remaining`,
@@ -3634,6 +3686,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         message: `Sync ${nothingDone ? 'failed' : 'completed'}${resumed ? ' (resumed)' : ''}: ${totals.filesCopied} copied, ${totals.filesDeleted} deleted, ${totals.filesSkipped} skipped`,
         filePath: null,
         timestamp: now,
+        code: JOB_LOG_LINE_CODES.finished,
+        params: {
+          status: nothingDone ? 'failed' : 'completed',
+          resumed,
+          copied: totals.filesCopied,
+          deleted: totals.filesDeleted,
+          skipped: totals.filesSkipped,
+        },
       });
       flushFileLogBuffer();
 

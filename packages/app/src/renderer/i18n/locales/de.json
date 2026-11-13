@@ -448,7 +448,14 @@
       "stepStarted": "Schritt {{position}}/{{total}} gestartet: {{step}}",
       "stepFinished": "Schritt {{position}}/{{total}} fertig: {{step}} ({{duration}})",
       "runFinished": "Sicherung beendet: {{status}} – Dateien gefunden: {{found}}, geschrieben: {{written}}, Größe: {{size}}",
-      "heldBackPaused": "Automatischer Start zurückgehalten: Der Auftrag ist bis {{until}} pausiert. Mit „Fortsetzen“ oder „Stoppen“ starten automatische Läufe früher wieder."
+      "heldBackPaused": "Automatischer Start zurückgehalten: Der Auftrag ist bis {{until}} pausiert. Mit „Fortsetzen“ oder „Stoppen“ starten automatische Läufe früher wieder.",
+      "jobStarted": "Job „{{job}}“ gestartet",
+      "jobCompleted": "Job beendet: {{copied}} kopiert, {{deleted}} gelöscht, {{skipped}} übersprungen",
+      "jobFailed": "Job fehlgeschlagen: {{copied}} kopiert, {{deleted}} gelöscht, {{skipped}} übersprungen",
+      "resumed": "(fortgesetzt)",
+      "jobPaused": "Job pausiert: {{copied}} bisher kopiert, {{remaining}} noch offen",
+      "fileErrorsMore_one": "… und {{count}} weiterer Dateifehler, nicht einzeln aufgeführt",
+      "fileErrorsMore_other": "… und {{count}} weitere Dateifehler, nicht einzeln aufgeführt"
     }
   },
   "settings": {
@@ -1506,5 +1513,14 @@
     "pauseLifted": "Die Pause endete nach 24 Stunden von selbst; der Job lief danach wieder automatisch.",
     "restoredSnapshot": "Diese Ausführung lief noch, als die wiederhergestellte Sicherung der Einstellungen erstellt wurde. Ihr Ergebnis ist darin nicht enthalten.",
     "timestampsNotKept": "Die Dateien wurden kopiert, aber das Ziel übernimmt keine Änderungszeiten. Deshalb werden sie bei jedem Lauf erneut kopiert. Prüfen Sie die Einstellungen der Freigabe bzw. wie das Laufwerk eingebunden ist."
+  },
+  "fileError": {
+    "accessDenied": "Zugriff verweigert: SyncVault darf diese Datei oder diesen Ordner nicht lesen bzw. schreiben. Bitte die Berechtigungen prüfen.",
+    "inUse": "Die Datei ist von einem anderen Programm geöffnet und gesperrt. Bitte das Programm schließen; beim nächsten Lauf wird sie kopiert.",
+    "diskFull": "Auf dem Ziel ist kein Platz mehr frei. Bitte Speicherplatz schaffen und den Lauf erneut starten.",
+    "vanished": "Die Datei war beim Kopieren nicht mehr da – sie wurde wohl während des Laufs verschoben oder gelöscht.",
+    "pathTooLong": "Der Pfad ist zu lang für das Ziel. Bitte den Ordner- oder Dateinamen kürzen.",
+    "caseTwin": "Eine zweite Datei hat denselben Namen bis auf Groß-/Kleinschreibung. Windows kann nur eine davon behalten – bitte eine umbenennen.",
+    "linkSkipped": "Eine Verknüpfung bzw. ein Junction im Quellordner wird bewusst nicht verfolgt. Soll ihr Inhalt gesichert werden, bitte den Ordner, auf den sie zeigt, selbst als Quelle eintragen."
   }
 }

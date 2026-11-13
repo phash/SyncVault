@@ -263,6 +263,8 @@ describe('SyncExecutor', () => {
     expect(result.filesCopied).toBe(1);
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]?.path).toBe('missing-source.txt');
+    // Review 2026-11-12 #40: the cause as a code, for the UI to explain.
+    expect(result.errors[0]?.code).toBe('ENOENT');
 
     // file-error event should have been emitted.
     expect(errorEvents).toHaveLength(1);

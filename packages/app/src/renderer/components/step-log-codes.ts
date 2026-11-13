@@ -144,6 +144,15 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   RUN_RESTORED_SNAPSHOT: 'runReason.restoredSnapshot',
   // Review 2026-11-12 #172: the destination refused modification times.
   RUN_TIMESTAMPS_NOT_KEPT: 'runReason.timestampsNotKept',
+  // Review 2026-11-12 #40: a plain job's per-file errors, from the errno.
+  FILE_ACCESS_DENIED: 'fileError.accessDenied',
+  FILE_IN_USE: 'fileError.inUse',
+  FILE_DISK_FULL: 'fileError.diskFull',
+  FILE_VANISHED: 'fileError.vanished',
+  FILE_PATH_TOO_LONG: 'fileError.pathTooLong',
+  FILE_CASE_TWIN: 'fileError.caseTwin',
+  // ENG-3: a link or junction in the source is not followed.
+  SOURCE_LINK_SKIPPED: 'fileError.linkSkipped',
   // Source and destination nested (ENG-1), refused when the run starts.
   'nested-sync-roots': 'runReason.nestedRoots',
 

@@ -179,6 +179,15 @@ const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 export const BIG_FILE_BYTES = 64 * 1024 * 1024;
 
 /**
+ * Review 2026-11-12 #40: the cause of a per-file error as a code — Node's
+ * errno code or a SyncVaultError's — or nothing.
+ */
+function errorCodeOf(err: unknown): { code?: string } {
+  if (typeof err !== 'object' || err === null || !('code' in err)) return {};
+  return typeof err.code === 'string' ? { code: err.code } : {};
+}
+
+/**
  * Executes a `SyncPlan` by physically copying and deleting files on disk.
  *
  * - Emits `'progress'`    — {@link SyncProgress} after each file operation.
@@ -256,7 +265,7 @@ export class SyncExecutor extends EventEmitter {
     const policy = createRunPathPolicy();
     /** Display-only: the run's start for the live average (see options). */
     const runStartedAt = this.options.runStartedAt ?? startedAt;
-    const errors: Array<{ path: string; error: string }> = [];
+    const errors: Array<{ path: string; error: string; code?: string }> = [];
 
     const filesTotal = plan.toCopy.length + plan.toDelete.length;
     // v0.3.0: planned total bytes for the whole run, computed once and
@@ -315,7 +324,7 @@ export class SyncExecutor extends EventEmitter {
           const message =
             `${relPath}: another file in this run has the same name apart from upper/lower ` +
             'case; Windows keeps only one of them, so this one was not copied';
-          errors.push({ path: relPath, error: message });
+          errors.push({ path: relPath, error: message, code: 'FILE_CASE_TWIN' });
           this.emit('file-error', { path: relPath, error: message });
           return;
         }
@@ -355,7 +364,7 @@ export class SyncExecutor extends EventEmitter {
           this.emit('file-copied', { source, dest, size });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          errors.push({ path: relPath, error: message });
+          errors.push({ path: relPath, error: message, ...errorCodeOf(err) });
           this.emit('file-error', { path: relPath, error: message });
         }
         this.emitProgress(
@@ -413,7 +422,7 @@ export class SyncExecutor extends EventEmitter {
           this.emit('file-deleted', { path: destPath });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          errors.push({ path: relPath, error: message });
+          errors.push({ path: relPath, error: message, ...errorCodeOf(err) });
           this.emit('file-error', { path: relPath, error: message });
         }
         this.emitProgress(

@@ -448,7 +448,14 @@
       "stepStarted": "Passo {{position}}/{{total}} avviato: {{step}}",
       "stepFinished": "Passo {{position}}/{{total}} completato: {{step}} ({{duration}})",
       "runFinished": "Backup terminato: {{status}} – file trovati: {{found}}, scritti: {{written}}, dimensione: {{size}}",
-      "heldBackPaused": "Avvio automatico trattenuto: il lavoro è in pausa fino a {{until}}. Riprendilo o fermalo perché le esecuzioni automatiche ripartano prima."
+      "heldBackPaused": "Avvio automatico trattenuto: il lavoro è in pausa fino a {{until}}. Riprendilo o fermalo perché le esecuzioni automatiche ripartano prima.",
+      "jobStarted": "Job «{{job}}» avviato",
+      "jobCompleted": "Job terminato: {{copied}} copiati, {{deleted}} eliminati, {{skipped}} saltati",
+      "jobFailed": "Job non riuscito: {{copied}} copiati, {{deleted}} eliminati, {{skipped}} saltati",
+      "resumed": "(ripreso)",
+      "jobPaused": "Job in pausa: {{copied}} copiati finora, {{remaining}} rimanenti",
+      "fileErrorsMore_one": "… e {{count}} altro errore sui file, non elencato singolarmente",
+      "fileErrorsMore_other": "… e altri {{count}} errori sui file, non elencati uno per uno"
     }
   },
   "settings": {
@@ -1506,5 +1513,14 @@
     "pauseLifted": "La pausa è terminata da sola dopo 24 ore; poi il job è stato di nuovo eseguito automaticamente.",
     "restoredSnapshot": "Questa esecuzione era ancora in corso quando è stato creato il backup delle impostazioni ripristinato. Il suo esito non vi è incluso.",
     "timestampsNotKept": "I file sono stati copiati, ma la destinazione non mantiene le date di modifica, quindi vengono copiati di nuovo a ogni esecuzione. Controlla le impostazioni della condivisione o come è montata l'unità."
+  },
+  "fileError": {
+    "accessDenied": "Accesso negato: SyncVault non può leggere o scrivere questo file o cartella. Controlla le autorizzazioni.",
+    "inUse": "Il file è aperto e bloccato da un altro programma. Chiudi quel programma; la prossima esecuzione lo copierà.",
+    "diskFull": "Sulla destinazione non c’è più spazio libero. Libera spazio e avvia di nuovo l’esecuzione.",
+    "vanished": "Il file non c’era più al momento della copia: probabilmente è stato spostato o eliminato durante l’esecuzione.",
+    "pathTooLong": "Il percorso è troppo lungo per la destinazione. Accorcia il nome della cartella o del file.",
+    "caseTwin": "Un altro file ha lo stesso nome a parte maiuscole/minuscole. Windows può tenerne solo uno: rinominane uno.",
+    "linkSkipped": "Un collegamento o una junction nella cartella di origine non viene seguito di proposito. Per salvarne il contenuto, aggiungi come origine la cartella a cui punta."
   }
 }

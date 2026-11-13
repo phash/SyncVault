@@ -27,3 +27,19 @@ describe('step-log codes — modification times not kept (review 2026-11-12 #172
     expect(stepLogCodeKey('RUN_TIMESTAMPS_NOT_KEPT')).toBe('runReason.timestampsNotKept');
   });
 });
+
+// Review 2026-11-12 #40: a plain job's per-file errors showed the raw errno
+// text ("EBUSY: resource busy or locked, copyfile …") with no explanation.
+describe("step-log codes — a plain job's file errors (review 2026-11-12 #40)", () => {
+  it.each([
+    ['FILE_ACCESS_DENIED', 'fileError.accessDenied'],
+    ['FILE_IN_USE', 'fileError.inUse'],
+    ['FILE_DISK_FULL', 'fileError.diskFull'],
+    ['FILE_VANISHED', 'fileError.vanished'],
+    ['FILE_PATH_TOO_LONG', 'fileError.pathTooLong'],
+    ['FILE_CASE_TWIN', 'fileError.caseTwin'],
+    ['SOURCE_LINK_SKIPPED', 'fileError.linkSkipped'],
+  ])('explains %s', (code, key) => {
+    expect(stepLogCodeKey(code)).toBe(key);
+  });
+});

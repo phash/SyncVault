@@ -749,6 +749,16 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
           .filter((l) => l.level === LogLevel.Error);
         expect(errors).toHaveLength(501);
         expect(errors[500]?.message).toMatch(/101 more file error\(s\)/);
+        // Review 2026-11-12 #40: coded, so the UI tells them in the user's language.
+        expect(errors[0]?.code).toBe('FILE_ACCESS_DENIED');
+        expect(errors[500]?.code).toBe('FILE_ERRORS_MORE');
+        expect(errors[500]?.params).toEqual({ count: 101 });
+        const all = repos.logs.findByRunId(runId, { limit: 2000, offset: 0 });
+        expect(all[0]).toMatchObject({ code: 'JOB_RUN_STARTED', params: { job: 'Unreachable' } });
+        expect(all.at(-1)).toMatchObject({
+          code: 'JOB_RUN_FINISHED',
+          params: { status: 'failed', resumed: false, copied: 0, deleted: 0, skipped: 0 },
+        });
         expect(readdirSync(dst)).toEqual([]);
       } finally {
         chmodSync(dst, 0o755);

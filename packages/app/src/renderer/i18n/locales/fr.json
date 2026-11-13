@@ -448,7 +448,14 @@
       "stepStarted": "Étape {{position}}/{{total}} démarrée : {{step}}",
       "stepFinished": "Étape {{position}}/{{total}} terminée : {{step}} ({{duration}})",
       "runFinished": "Sauvegarde terminée : {{status}} – fichiers trouvés : {{found}}, écrits : {{written}}, taille : {{size}}",
-      "heldBackPaused": "Démarrage automatique retenu : la tâche est en pause jusqu’à {{until}}. Reprenez-la ou arrêtez-la pour que les exécutions automatiques redémarrent plus tôt."
+      "heldBackPaused": "Démarrage automatique retenu : la tâche est en pause jusqu’à {{until}}. Reprenez-la ou arrêtez-la pour que les exécutions automatiques redémarrent plus tôt.",
+      "jobStarted": "Tâche « {{job}} » démarrée",
+      "jobCompleted": "Tâche terminée : {{copied}} copiés, {{deleted}} supprimés, {{skipped}} ignorés",
+      "jobFailed": "Tâche échouée : {{copied}} copiés, {{deleted}} supprimés, {{skipped}} ignorés",
+      "resumed": "(reprise)",
+      "jobPaused": "Tâche en pause : {{copied}} copiés jusqu’ici, {{remaining}} restants",
+      "fileErrorsMore_one": "… et {{count}} autre erreur de fichier, non listée",
+      "fileErrorsMore_other": "… et {{count}} autres erreurs de fichier, non listées une par une"
     }
   },
   "settings": {
@@ -1506,5 +1513,14 @@
     "pauseLifted": "La pause s'est terminée d'elle-même après 24 heures ; la tâche s'est ensuite exécutée automatiquement.",
     "restoredSnapshot": "Cette exécution était encore en cours lors de la création de la sauvegarde des paramètres restaurée. Son résultat n’y figure pas.",
     "timestampsNotKept": "Les fichiers ont été copiés, mais la destination ne conserve pas les dates de modification : ils sont donc recopiés à chaque exécution. Vérifiez les paramètres du partage ou la façon dont le lecteur est monté."
+  },
+  "fileError": {
+    "accessDenied": "Accès refusé : SyncVault ne peut pas lire ou écrire ce fichier ou ce dossier. Vérifiez les autorisations.",
+    "inUse": "Un autre programme a ouvert et verrouillé le fichier. Fermez ce programme ; la prochaine exécution le copiera.",
+    "diskFull": "Il n’y a plus d’espace libre sur la destination. Libérez de l’espace et relancez l’exécution.",
+    "vanished": "Le fichier n’existait plus au moment de la copie – il a sans doute été déplacé ou supprimé pendant l’exécution.",
+    "pathTooLong": "Le chemin est trop long pour la destination. Raccourcissez le nom du dossier ou du fichier.",
+    "caseTwin": "Un autre fichier porte le même nom à la casse près. Windows ne peut en garder qu’un – renommez-en un.",
+    "linkSkipped": "Un lien ou une jonction dans le dossier source n’est volontairement pas suivi. Pour sauvegarder son contenu, ajoutez vous-même comme source le dossier vers lequel il pointe."
   }
 }

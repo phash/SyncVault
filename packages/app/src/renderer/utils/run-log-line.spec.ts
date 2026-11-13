@@ -107,6 +107,46 @@ describe('runLogLineText (#58)', () => {
     expect(runLogLineText(entry('RUN_HELD_BACK_PAUSED', {}), t)).toBeNull();
   });
 
+  // Review 2026-11-12 #40: a plain job's own lines were English only.
+  it("tells a plain job's start, end, pause and error overflow in German", async () => {
+    const t = await realT('de');
+    expect(runLogLineText(entry('JOB_RUN_STARTED', { job: 'Praxisdaten' }), t)).toContain(
+      'Praxisdaten',
+    );
+    const end = runLogLineText(
+      entry('JOB_RUN_FINISHED', {
+        status: 'completed',
+        resumed: false,
+        copied: 120,
+        deleted: 0,
+        skipped: 3,
+      }),
+      t,
+    );
+    expect(end).toContain('120');
+    expect(end).toContain('kopiert');
+    expect(end).not.toContain('fortgesetzt');
+    const resumedFail = runLogLineText(
+      entry('JOB_RUN_FINISHED', {
+        status: 'failed',
+        resumed: true,
+        copied: 0,
+        deleted: 0,
+        skipped: 0,
+      }),
+      t,
+    );
+    expect(resumedFail).toContain('fehlgeschlagen');
+    expect(resumedFail).toContain('fortgesetzt');
+    expect(runLogLineText(entry('JOB_RUN_PAUSED', { copied: 4, remaining: 596 }), t)).toContain(
+      '596',
+    );
+    expect(runLogLineText(entry('FILE_ERRORS_MORE', { count: 101 }), t)).toContain('101');
+    // A bad shape keeps the English message.
+    expect(runLogLineText(entry('JOB_RUN_FINISHED', { status: 'odd' }), t)).toBeNull();
+    expect(runLogLineText(entry('JOB_RUN_STARTED', {}), t)).toBeNull();
+  });
+
   it('leaves every other line alone', async () => {
     const t = await realT('de');
     expect(runLogLineText(entry(null, null), t)).toBeNull();
@@ -129,6 +169,19 @@ describe('runLogLineText (#58)', () => {
         t,
       ),
       runLogLineText(entry('RUN_HELD_BACK_PAUSED', { until: 1 }), t),
+      runLogLineText(entry('JOB_RUN_STARTED', { job: 'x' }), t),
+      runLogLineText(
+        entry('JOB_RUN_FINISHED', {
+          status: 'completed',
+          resumed: true,
+          copied: 1,
+          deleted: 0,
+          skipped: 0,
+        }),
+        t,
+      ),
+      runLogLineText(entry('JOB_RUN_PAUSED', { copied: 1, remaining: 2 }), t),
+      runLogLineText(entry('FILE_ERRORS_MORE', { count: 3 }), t),
     ];
     for (const line of lines) {
       expect(line).not.toBeNull();

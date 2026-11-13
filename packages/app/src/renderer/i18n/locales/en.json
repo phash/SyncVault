@@ -448,7 +448,14 @@
       "stepStarted": "Step {{position}}/{{total}} started: {{step}}",
       "stepFinished": "Step {{position}}/{{total}} finished: {{step}} ({{duration}})",
       "runFinished": "Backup finished: {{status}} – files found: {{found}}, written: {{written}}, size: {{size}}",
-      "heldBackPaused": "Automatic start held back: the job is paused until {{until}}. Resume or stop it to let automatic runs start again sooner."
+      "heldBackPaused": "Automatic start held back: the job is paused until {{until}}. Resume or stop it to let automatic runs start again sooner.",
+      "jobStarted": "Job \"{{job}}\" started",
+      "jobCompleted": "Job finished: {{copied}} copied, {{deleted}} deleted, {{skipped}} skipped",
+      "jobFailed": "Job failed: {{copied}} copied, {{deleted}} deleted, {{skipped}} skipped",
+      "resumed": "(resumed)",
+      "jobPaused": "Job paused: {{copied}} copied so far, {{remaining}} remaining",
+      "fileErrorsMore_one": "… and {{count}} more file error, not listed one by one",
+      "fileErrorsMore_other": "… and {{count}} more file errors, not listed one by one"
     }
   },
   "settings": {
@@ -1506,5 +1513,14 @@
     "pauseLifted": "The pause ended by itself after 24 hours; the job then ran automatically again.",
     "restoredSnapshot": "This run was still in progress when the restored settings backup was taken. Its outcome is not part of it.",
     "timestampsNotKept": "The files were copied, but the destination does not keep modification times, so they are copied again on every run. Check the share's settings or how the drive is mounted."
+  },
+  "fileError": {
+    "accessDenied": "Access denied: SyncVault may not read or write this file or folder. Please check the permissions.",
+    "inUse": "Another program has the file open and locked. Close that program; the next run copies it.",
+    "diskFull": "The destination has no free space left. Free up space and start the run again.",
+    "vanished": "The file was gone when it was copied – it was probably moved or deleted during the run.",
+    "pathTooLong": "The path is too long for the destination. Shorten the folder or file name.",
+    "caseTwin": "Another file has the same name apart from upper/lower case. Windows can keep only one of them – please rename one.",
+    "linkSkipped": "A link or junction in the source folder is deliberately not followed. To back up its contents, add the folder it points to as a source itself."
   }
 }

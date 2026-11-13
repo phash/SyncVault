@@ -399,7 +399,12 @@ export interface SyncResult {
   filesCopied: number;
   filesDeleted: number;
   filesSkipped: number;
-  errors: Array<{ path: string; error: string }>;
+  /**
+   * `code` (review 2026-11-12 #40): the cause — Node's errno code (`EACCES`,
+   * `EBUSY`, ...), a SyncVaultError's code, or `FILE_CASE_TWIN` — so the UI
+   * can explain the English message in the user's language.
+   */
+  errors: Array<{ path: string; error: string; code?: string }>;
   bytesTotal: number;
   startedAt: number;
   finishedAt: number;

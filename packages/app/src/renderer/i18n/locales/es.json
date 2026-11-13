@@ -448,7 +448,14 @@
       "stepStarted": "Paso {{position}}/{{total}} iniciado: {{step}}",
       "stepFinished": "Paso {{position}}/{{total}} terminado: {{step}} ({{duration}})",
       "runFinished": "Copia terminada: {{status}} – archivos encontrados: {{found}}, escritos: {{written}}, tamaño: {{size}}",
-      "heldBackPaused": "Inicio automático retenido: la tarea está en pausa hasta {{until}}. Reanúdala o detenla para que las ejecuciones automáticas vuelvan a empezar antes."
+      "heldBackPaused": "Inicio automático retenido: la tarea está en pausa hasta {{until}}. Reanúdala o detenla para que las ejecuciones automáticas vuelvan a empezar antes.",
+      "jobStarted": "Trabajo «{{job}}» iniciado",
+      "jobCompleted": "Trabajo terminado: {{copied}} copiados, {{deleted}} eliminados, {{skipped}} omitidos",
+      "jobFailed": "Trabajo fallido: {{copied}} copiados, {{deleted}} eliminados, {{skipped}} omitidos",
+      "resumed": "(reanudado)",
+      "jobPaused": "Trabajo en pausa: {{copied}} copiados hasta ahora, {{remaining}} pendientes",
+      "fileErrorsMore_one": "… y {{count}} error de archivo más, no enumerado",
+      "fileErrorsMore_other": "… y {{count}} errores de archivo más, no enumerados uno a uno"
     }
   },
   "settings": {
@@ -1506,5 +1513,14 @@
     "pauseLifted": "La pausa terminó sola tras 24 horas; después, el trabajo volvió a ejecutarse automáticamente.",
     "restoredSnapshot": "Esta ejecución seguía en curso cuando se creó la copia de la configuración restaurada. Su resultado no está incluido.",
     "timestampsNotKept": "Los archivos se copiaron, pero el destino no conserva las fechas de modificación, por lo que se vuelven a copiar en cada ejecución. Revisa la configuración del recurso compartido o cómo está montada la unidad."
+  },
+  "fileError": {
+    "accessDenied": "Acceso denegado: SyncVault no puede leer ni escribir este archivo o carpeta. Comprueba los permisos.",
+    "inUse": "Otro programa tiene el archivo abierto y bloqueado. Cierra ese programa; la próxima ejecución lo copiará.",
+    "diskFull": "No queda espacio libre en el destino. Libera espacio y vuelve a iniciar la ejecución.",
+    "vanished": "El archivo ya no estaba al copiarlo: probablemente se movió o se eliminó durante la ejecución.",
+    "pathTooLong": "La ruta es demasiado larga para el destino. Acorta el nombre de la carpeta o del archivo.",
+    "caseTwin": "Otro archivo tiene el mismo nombre salvo mayúsculas/minúsculas. Windows solo puede conservar uno: cambia el nombre de uno.",
+    "linkSkipped": "Un enlace o una unión en la carpeta de origen no se sigue a propósito. Para guardar su contenido, añade tú mismo como origen la carpeta a la que apunta."
   }
 }

@@ -89,6 +89,43 @@ export function runLogLineText(
         size: formatBytes(bytes),
       });
     }
+    // Review 2026-11-12 #40: a plain job's own lines.
+    case 'JOB_RUN_STARTED': {
+      const job = str(params, 'job');
+      return job === undefined ? null : t('runLog.line.jobStarted', { job });
+    }
+    case 'JOB_RUN_FINISHED': {
+      const status = str(params, 'status');
+      const resumed = params['resumed'];
+      const copied = num(params, 'copied');
+      const deleted = num(params, 'deleted');
+      const skipped = num(params, 'skipped');
+      if (
+        (status !== 'completed' && status !== 'failed') ||
+        typeof resumed !== 'boolean' ||
+        copied === undefined ||
+        deleted === undefined ||
+        skipped === undefined
+      ) {
+        return null;
+      }
+      const line = t(status === 'failed' ? 'runLog.line.jobFailed' : 'runLog.line.jobCompleted', {
+        copied,
+        deleted,
+        skipped,
+      });
+      return resumed ? `${line} ${t('runLog.line.resumed')}` : line;
+    }
+    case 'JOB_RUN_PAUSED': {
+      const copied = num(params, 'copied');
+      const remaining = num(params, 'remaining');
+      if (copied === undefined || remaining === undefined) return null;
+      return t('runLog.line.jobPaused', { copied, remaining });
+    }
+    case 'FILE_ERRORS_MORE': {
+      const count = num(params, 'count');
+      return count === undefined ? null : t('runLog.line.fileErrorsMore', { count });
+    }
     case 'RUN_HELD_BACK_PAUSED': {
       // Review 2026-11-12 #135: local time, as on the job card.
       const until = num(params, 'until');
