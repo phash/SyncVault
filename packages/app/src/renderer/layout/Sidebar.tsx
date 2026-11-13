@@ -3,9 +3,6 @@ import { useTranslation } from 'react-i18next';
 import type { Page } from '../context/NavigationContext.js';
 import { useWebSocketStatus } from '../hooks/useWebSocket.js';
 
-/** @deprecated Use Page from NavigationContext instead */
-export type PageId = Page;
-
 export interface SidebarProps {
   collapsed: boolean;
   onToggle: () => void;
@@ -19,7 +16,7 @@ export interface SidebarProps {
 const AUTO_COLLAPSE_WIDTH = 1100;
 
 interface NavItem {
-  id: PageId;
+  id: Page;
   labelKey: string;
   icon: string;
   shortcutKey: string;

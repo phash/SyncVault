@@ -2557,3 +2557,34 @@ describe('scripts/check-bundle-size.mjs', () => {
     expect(vite).not.toMatch(/^\s*(rollupOptions|manualChunks)\s*[:(]/m);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Lint flags deprecated APIs; the security gate claims only what it runs
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #144 (and #142): z.nativeEnum and z.string().email()
+// piled up unnoticed, and `ci:local:security` printed PASS for an "ESLint
+// security" step that only re-ran the ordinary lint.
+describe('eslint.config.mjs and scripts/ci/security.sh', () => {
+  it('errors on deprecated APIs in source files', async () => {
+    const { ESLint } = await import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+    // Test-only cast: calculateConfigForFile is typed as Promise<any>.
+    const config = (await eslint.calculateConfigForFile('packages/core/src/models/schemas.ts')) as {
+      rules: Record<string, unknown>;
+    };
+    const rule = config.rules['@typescript-eslint/no-deprecated'];
+    const level = Array.isArray(rule) ? (rule[0] as unknown) : rule;
+    expect([2, 'error']).toContain(level);
+  }, 60_000);
+
+  it('uses eslint’s own defineConfig, not the deprecated tseslint.config', () => {
+    const src = readFileSync(path.join(REPO_ROOT, 'eslint.config.mjs'), 'utf8');
+    expect(src).not.toContain('tseslint.config(');
+    expect(src).toContain("from 'eslint/config'");
+  });
+
+  it('does not report a security lint that does not exist', () => {
+    const sh = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'security.sh'), 'utf8');
+    expect(sh).not.toMatch(/ESLint security|eslint-plugin-security/);
+  });
+});

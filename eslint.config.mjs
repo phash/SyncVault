@@ -1,9 +1,11 @@
 import eslint from '@eslint/js';
+import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
 import reactHooks from 'eslint-plugin-react-hooks';
 
-export default tseslint.config(
+// eslint's own defineConfig — typescript-eslint deprecated its config helper.
+export default defineConfig(
   // Global ignores
   {
     ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/vite.config.ts', '**/e2e/**', '.remember/**', '.win-build/**', '.win-test/**', '.claude/**'],
@@ -31,6 +33,15 @@ export default tseslint.config(
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unsafe-assignment': 'error',
       '@typescript-eslint/no-floating-promises': 'error',
+      // Review 2026-11-12 #144: a deprecated API (z.nativeEnum, a Vite or
+      // Electron option) is removed by the next major. Allowed: our own
+      // keytar migration, still called on every start until it is removed.
+      '@typescript-eslint/no-deprecated': [
+        'error',
+        {
+          allow: [{ from: 'file', name: ['migrateAiKeysToKeytar', '_legacyDecryptApiKey'] }],
+        },
+      ],
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'warn',
       'no-console': ['warn', { allow: ['warn', 'error'] }],

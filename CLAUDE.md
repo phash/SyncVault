@@ -75,7 +75,7 @@ npm run check:bundle-size  # Gzip budget check against scripts/check-bundle-size
 npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
-npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
+npm run ci:local:security  # npm audit (MODERATE+ in shipped deps) + (optional) semgrep
 npm run ci:local:e2e       # Playwright e2e (87 Electron tests)
 
 # Playwright e2e (from packages/app)
