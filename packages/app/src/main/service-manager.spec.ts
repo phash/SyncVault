@@ -911,6 +911,70 @@ describe('ServiceManager', () => {
       expect(activity).toHaveBeenLastCalledWith('idle');
     });
 
+    // Review 2026-11-12 #41 (owner decision R3 #41): a desktop notification
+    // for a failed or warned run, once per owner until it succeeds again,
+    // never for failures read from the history at connect.
+    describe('run-failed listener (#41)', () => {
+      let failed: Mock<(info: unknown) => void>;
+      beforeEach(() => {
+        failed = vi.fn<(info: unknown) => void>();
+        tokenManager.setRunFailedListener(failed);
+      });
+
+      it('fires once per owner until that owner succeeds again', async () => {
+        send('workflow:finished', { runId: 'w1', workflowId: 'wf1', status: 'error' });
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+        expect(failed).toHaveBeenLastCalledWith({
+          ownerId: 'wf1',
+          ownerName: null,
+          kind: 'workflow',
+          status: 'error',
+        });
+        send('workflow:finished', { runId: 'w2', workflowId: 'wf1', status: 'error' });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(failed).toHaveBeenCalledTimes(1);
+        send('workflow:finished', { runId: 'w3', workflowId: 'wf1', status: 'success' });
+        send('workflow:finished', { runId: 'w4', workflowId: 'wf1', status: 'error' });
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(2));
+      });
+
+      it('fires for job:error and for a warning, not for a cancel', async () => {
+        send('job:finished', { runId: 'r1', jobId: 'A', status: 'cancelled' });
+        send('job:error', { runId: 'r2', jobId: 'B', error: 'x' });
+        send('job:finished', { runId: 'r3', jobId: 'C', status: 'warning' });
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(2));
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({ ownerId: 'B', kind: 'job', status: 'error' }),
+        );
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({ ownerId: 'C', kind: 'job', status: 'warning' }),
+        );
+      });
+
+      it('names the owner it looked up', async () => {
+        fetchMock.mockImplementation((url: string) =>
+          url.endsWith('/api/jobs/A')
+            ? Promise.resolve(respond({ data: { id: 'A', name: 'Praxisdaten' } }))
+            : Promise.reject(new Error('offline')),
+        );
+        mockWs.emit('open');
+        send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+        await vi.waitFor(() =>
+          expect(failed).toHaveBeenCalledWith(
+            expect.objectContaining({ ownerId: 'A', ownerName: 'Praxisdaten' }),
+          ),
+        );
+      });
+
+      it('replays nothing from the history at connect', async () => {
+        seed([{ jobId: 'A', status: 'error' }], [{ id: 'A', enabled: true }]);
+        mockWs.emit('open');
+        await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('error'));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(failed).not.toHaveBeenCalled();
+      });
+    });
+
     // Review 2026-11-12 #127: a paused job shows in the tray until it runs again.
     it('paused → resumed → finished goes paused, running, idle', () => {
       send('job:started', { runId: 'r1', jobId: 'A' });

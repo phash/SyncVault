@@ -25,6 +25,18 @@ export interface FailedSummary {
   count: number;
 }
 
+/** Review 2026-11-12 #41: a live run end that should raise a desktop notification. */
+export interface RunFailedInfo {
+  ownerId: string;
+  /** The job / Sicherung name, when the service told it; null otherwise. */
+  ownerName: string | null;
+  kind: 'job' | 'workflow';
+  status: 'error' | 'warning';
+}
+
+/** How long a name lookup may take before the notification goes out without it. */
+const NAME_LOOKUP_TIMEOUT_MS = 5_000;
+
 function ownerOf(fields: Record<string, unknown>): string {
   const owner = fields['jobId'] ?? fields['workflowId'];
   return typeof owner === 'string' ? owner : '*';
@@ -54,6 +66,8 @@ export class ServiceManager {
   // a sync (previously the WS forwarded to dead-ended renderer channels and
   // TrayManager.updateStatus was never called in production).
   private onActivityChange: ((status: ActivityStatus) => void) | null = null;
+  /** Review 2026-11-12 #41: a live failure of an owner that was not failed yet. */
+  private onRunFailed: ((info: RunFailedInfo) => void) | null = null;
   // APP-30: run ids currently active, so one finishing/paused run doesn't
   // flip the tray to idle while another is still copying.
   private readonly activeRuns = new Set<string>();
@@ -114,6 +128,15 @@ export class ServiceManager {
     this.lastReported = null;
   }
 
+  /**
+   * Review 2026-11-12 #41 (owner decision R3 #41): called for a live failed
+   * or warned run end — once per owner until that owner succeeds again.
+   * Failures read from the history at connect are never reported here.
+   */
+  setRunFailedListener(listener: (info: RunFailedInfo) => void): void {
+    this.onRunFailed = listener;
+  }
+
   private reportActivity(): void {
     const activity = this.currentActivity();
     // #165: a new name for the red tray is a change too.
@@ -153,10 +176,17 @@ export class ServiceManager {
   }
 
   /** Mark `owner` failed, as the most recent one. */
-  private addFailed(owner: string, kind: 'job' | 'workflow'): void {
+  private addFailed(owner: string, kind: 'job' | 'workflow', status: 'error' | 'warning'): void {
+    // #41: only the first failure since the owner's last success notifies.
+    const isNew = !this.failedOwners.has(owner);
     this.failedOwners.delete(owner);
     this.failedOwners.add(owner);
-    void this.lookupName(owner, kind);
+    const lookup = this.lookupName(owner, kind);
+    const listener = this.onRunFailed;
+    if (!isNew || listener === null) return;
+    void lookup.then(() => {
+      listener({ ownerId: owner, ownerName: this.ownerNames.get(owner) ?? null, kind, status });
+    });
   }
 
   /**
@@ -171,6 +201,8 @@ export class ServiceManager {
       const path = kind === 'job' ? 'jobs' : 'workflows';
       const response = await fetch(`${this.baseUrl}/api/${path}/${encodeURIComponent(owner)}`, {
         headers: { Authorization: `Bearer ${connection.token}` },
+        // #41: a notification waits for this answer — never for long.
+        signal: AbortSignal.timeout(NAME_LOOKUP_TIMEOUT_MS),
       });
       if (!response.ok) return;
       const body: unknown = await response.json();
@@ -339,7 +371,7 @@ export class ServiceManager {
           }
           this.seedTouched?.add(ownerOf(fields));
           this.pausedOwners.delete(ownerOf(fields));
-          this.addFailed(ownerOf(fields), 'job');
+          this.addFailed(ownerOf(fields), 'job', 'error');
           break;
         case 'job:paused':
           // APP-30: a paused run is no longer copying.
@@ -398,7 +430,7 @@ export class ServiceManager {
     if (status === undefined || status === 'cancelled') return;
     this.seedTouched?.add(owner);
     if (status === 'success') this.failedOwners.delete(owner);
-    else this.addFailed(owner, kind);
+    else this.addFailed(owner, kind, status === 'warning' ? 'warning' : 'error');
   }
 
   /**

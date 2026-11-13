@@ -1,6 +1,6 @@
 // Review 2026-11-12 #19: before any other import — libuv sizes its pool once.
 import './threadpool-size.js';
-import { app, BrowserWindow, dialog, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, dialog, nativeImage, Notification, shell } from 'electron';
 import path from 'node:path';
 import { appendFileSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
@@ -23,6 +23,7 @@ import {
 import type { StartupBreadcrumbs } from './startup-timing.js';
 import { setupDeepLinks, setPendingDeepLink, toDeepLinkPayload } from './deep-links.js';
 import type { DeepLinkPayload } from './deep-links.js';
+import { createRunFailureNotifier } from './run-failure-notifier.js';
 import { startEmbedded } from './embedded-start.js';
 import { startFailureKeyFor, startupResultFor } from './startup-adoption.js';
 import { reportServiceStartFailure } from './service-start-failure.js';
@@ -105,6 +106,9 @@ const trayManager = new TrayManager({
 
 // Review 2026-11-12 #43: developer flags count only in an unpackaged app.
 const runMode = resolveRunMode({ isPackaged: app.isPackaged, env: process.env });
+// Review 2026-11-12 #41: Windows shows toasts reliably only for an app with
+// its AppUserModelID — the same value the installer's shortcut carries.
+if (process.platform === 'win32') app.setAppUserModelId('com.syncvault.app');
 const isDevMode = runMode.dev;
 // SEC-16: the one document allowed to be shown in the window and to invoke
 // the IPC bridge (prod: this exact index.html; dev: the Vite origin).
@@ -235,6 +239,29 @@ const runShutdownDrain = createShutdownDrain({
     trayManager.destroy();
   },
   getServer: () => embeddedServer,
+});
+
+/**
+ * Review 2026-11-12 #41: notifications still on screen. Windows drops the
+ * click handler of a Notification that was garbage-collected.
+ */
+const shownNotifications = new Set<Notification>();
+const notifyRunFailed = createRunFailureNotifier({
+  isSupported: () => Notification.isSupported(),
+  show: (options, onClick) => {
+    const notification = new Notification(options);
+    shownNotifications.add(notification);
+    const forget = (): void => {
+      shownNotifications.delete(notification);
+    };
+    notification.on('click', () => {
+      forget();
+      onClick();
+    });
+    notification.on('close', forget);
+    notification.show();
+  },
+  onClick: () => dispatchNavigation({ action: 'logs', params: { status: 'problems' } }),
 });
 
 /** APP-22: how long a config restore waits for running syncs to finish. */
@@ -753,6 +780,10 @@ function createWindow(startHidden = false): void {
     lastActivity = status;
     refreshTray();
   });
+  // Review 2026-11-12 #41 (owner decision R3 #41): a failed or warned run
+  // raises one desktop notification per job until it succeeds again. Not
+  // in e2e runs, where jobs fail on purpose.
+  if (!runMode.e2e) serviceManager.setRunFailedListener(notifyRunFailed);
   serviceManager.connectWebSocket();
 
   // Tray icon
