@@ -11,6 +11,7 @@ import type { TFunction } from 'i18next';
 import { UNDO_AGE_LIMIT_KEY, UNDO_SIZE_LIMIT_KEY } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import type { UndoPageItem } from '../hooks/useServiceApi.js';
+import type { UndoOwner } from '@syncvault/core';
 import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -206,6 +207,10 @@ export function UndoPage(): React.JSX.Element {
   const queryRef = useRef('');
   /** The search the shown list answers (queryRef, for rendering). */
   const [activeQuery, setActiveQuery] = useState('');
+  /** #57: the owners the list can be narrowed to, and the chosen one ('' = all). */
+  const [owners, setOwners] = useState<UndoOwner[]>([]);
+  const [ownerFilter, setOwnerFilter] = useState('');
+  const ownerRef = useRef('');
   const [page, setPage] = useState(0);
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError: boolean } | null>(
     null,
@@ -234,16 +239,23 @@ export function UndoPage(): React.JSX.Element {
         let pageToShow = targetPage;
         // The service refuses a longer `q` (400) — never send one.
         const q = queryRef.current.slice(0, UNDO_SEARCH_MAX_LENGTH);
+        const jobId = ownerRef.current;
         let result = await api.fetchUndoPage({
           limit: PAGE_SIZE,
           offset: pageToShow * PAGE_SIZE,
           q,
+          jobId,
         });
         if (seq !== loadSeqRef.current) return;
         // A restore can empty the last page: show the one before it.
         if (result.items.length === 0 && result.total > 0 && pageToShow > 0) {
           pageToShow = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
-          result = await api.fetchUndoPage({ limit: PAGE_SIZE, offset: pageToShow * PAGE_SIZE, q });
+          result = await api.fetchUndoPage({
+            limit: PAGE_SIZE,
+            offset: pageToShow * PAGE_SIZE,
+            q,
+            jobId,
+          });
           if (seq !== loadSeqRef.current) return;
         }
         setItems(result.items);
@@ -251,6 +263,13 @@ export function UndoPage(): React.JSX.Element {
         setTotalSize(result.totalSize);
         setPage(pageToShow);
         loadedOnce.current = true;
+        // #57: a restore changes the owners' counts; the list is optional.
+        api.fetchUndoOwners().then(
+          (list) => {
+            if (seq === loadSeqRef.current) setOwners(list);
+          },
+          () => undefined,
+        );
       } catch {
         if (seq === loadSeqRef.current) setError(t('common.serviceUnavailable'));
       } finally {
@@ -301,6 +320,17 @@ export function UndoPage(): React.JSX.Element {
     }, SEARCH_DEBOUNCE_MS);
     return (): void => clearTimeout(timer);
   }, [search, loadItems]);
+
+  // #57: a new owner starts on the first page, like a new search.
+  const handleOwnerChange = useCallback(
+    (next: string) => {
+      setOwnerFilter(next);
+      ownerRef.current = next;
+      setSelected(new Set());
+      void loadItems(0);
+    },
+    [loadItems],
+  );
 
   // -- Handlers -------------------------------------------------------------
 
@@ -605,8 +635,33 @@ export function UndoPage(): React.JSX.Element {
         />
       )}
 
+      {/* #57: which job wrote it — the service filters. */}
+      {(owners.length > 0 || ownerFilter !== '') && (
+        <div className="sv-form-group" style={{ maxWidth: 420 }}>
+          <label htmlFor="undo-owner" className="sv-label">
+            {t('undo.ownerFilter')}
+          </label>
+          <select
+            id="undo-owner"
+            className="sv-input"
+            value={ownerFilter}
+            onChange={(e) => handleOwnerChange(e.target.value)}
+          >
+            <option value="">{t('undo.ownerAll')}</option>
+            {owners.map((o) => (
+              <option key={o.id} value={o.id}>
+                {t('undo.ownerOption', { name: o.name, n: o.count })}
+              </option>
+            ))}
+            {ownerFilter !== '' && !owners.some((o) => o.id === ownerFilter) && (
+              <option value={ownerFilter}>{t('undo.ownerGone')}</option>
+            )}
+          </select>
+        </div>
+      )}
+
       {/* #57: find one file among thousands — the service filters. */}
-      {(total > 0 || search.trim() !== '') && (
+      {(total > 0 || search.trim() !== '' || ownerFilter !== '') && (
         <div className="sv-form-group" style={{ maxWidth: 420 }}>
           <label htmlFor="undo-search" className="sv-label">
             {t('undo.search')}
@@ -640,6 +695,10 @@ export function UndoPage(): React.JSX.Element {
       {total === 0 && activeQuery !== '' ? (
         <p className="sv-help-text" role="status" data-testid="undo-no-match">
           {t('undo.noMatch', { q: activeQuery })}
+        </p>
+      ) : total === 0 && ownerFilter !== '' ? (
+        <p className="sv-help-text" role="status" data-testid="undo-no-match">
+          {t('undo.noMatchOwner')}
         </p>
       ) : total === 0 ? (
         <EmptyState

@@ -696,7 +696,12 @@
     "owner": "Job",
     "search": "Suchen",
     "searchPlaceholder": "Datei- oder Ordnername",
-    "noMatch": "Kein Eintrag enthält „{{q}}“."
+    "noMatch": "Kein Eintrag enthält „{{q}}“.",
+    "ownerFilter": "Job",
+    "ownerAll": "Alle Jobs",
+    "ownerOption": "{{name}} ({{n}})",
+    "ownerGone": "Gewählter Job (keine Einträge mehr)",
+    "noMatchOwner": "Für diesen Job gibt es keine Einträge."
   },
   "emptyStates": {
     "onboardingTitle": "Willkommen bei SyncVault",

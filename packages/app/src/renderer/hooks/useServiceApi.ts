@@ -13,6 +13,7 @@ import type {
   LogEntry,
   UndoItem,
   UndoListItem,
+  UndoOwner,
   ComparePreview,
   OrganizePlan,
   Workflow,
@@ -482,8 +483,18 @@ export interface ServiceApi {
    * One page of undo entries, newest first, with the number and the size of
    * ALL entries (review 2026-11-12 #14).
    */
-  /** One page of the Undo list; `q` keeps the entries whose path contains it (#57). */
-  fetchUndoPage: (options: { limit: number; offset: number; q?: string }) => Promise<UndoItemsPage>;
+  /**
+   * One page of the Undo list; `q` keeps the entries whose path contains it,
+   * `jobId` those of one job or workflow (#57).
+   */
+  fetchUndoPage: (options: {
+    limit: number;
+    offset: number;
+    q?: string;
+    jobId?: string;
+  }) => Promise<UndoItemsPage>;
+  /** The jobs and workflows that own undo entries, for the owner filter (#57). */
+  fetchUndoOwners: () => Promise<UndoOwner[]>;
   /** Restore a single undo item by ID. */
   restoreUndoItem: (id: string) => Promise<void>;
   /**
@@ -869,13 +880,19 @@ export function useServiceApi(): ServiceApi {
   );
 
   const fetchUndoPage = useCallback(
-    async (options: { limit: number; offset: number; q?: string }): Promise<UndoItemsPage> => {
+    async (options: {
+      limit: number;
+      offset: number;
+      q?: string;
+      jobId?: string;
+    }): Promise<UndoItemsPage> => {
       const params = new URLSearchParams({
         limit: String(options.limit),
         offset: String(options.offset),
       });
       const q = options.q?.trim() ?? '';
       if (q !== '') params.set('q', q);
+      if (options.jobId !== undefined && options.jobId !== '') params.set('jobId', options.jobId);
       const json = await requestRaw(`/api/undo?${params.toString()}`);
       const body = typeof json === 'object' && json !== null ? json : {};
       // A bare array (no envelope, as the showcase mock answers) is the page.
@@ -900,6 +917,23 @@ export function useServiceApi(): ServiceApi {
     },
     [],
   );
+
+  const fetchUndoOwners = useCallback(async (): Promise<UndoOwner[]> => {
+    const data = await request<unknown>('/api/undo/owners');
+    if (!Array.isArray(data)) return [];
+    return data.flatMap((o: unknown): UndoOwner[] =>
+      typeof o === 'object' &&
+      o !== null &&
+      'id' in o &&
+      typeof o.id === 'string' &&
+      'name' in o &&
+      typeof o.name === 'string' &&
+      'count' in o &&
+      typeof o.count === 'number'
+        ? [{ id: o.id, name: o.name, count: o.count }]
+        : [],
+    );
+  }, []);
 
   const restoreUndoItems = useCallback(async (ids: string[]): Promise<UndoRestoreResult[]> => {
     const data = await request<{ results?: unknown }>('/api/undo/restore', {
@@ -1218,6 +1252,7 @@ export function useServiceApi(): ServiceApi {
       fetchComparePreview,
       fetchUndoItems,
       fetchUndoPage,
+      fetchUndoOwners,
       restoreUndoItem,
       restoreUndoItems,
       fetchPhotoSyncPlan,
@@ -1274,6 +1309,7 @@ export function useServiceApi(): ServiceApi {
       fetchComparePreview,
       fetchUndoItems,
       fetchUndoPage,
+      fetchUndoOwners,
       restoreUndoItem,
       restoreUndoItems,
       fetchPhotoSyncPlan,

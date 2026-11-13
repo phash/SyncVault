@@ -696,7 +696,12 @@
     "owner": "Tarea",
     "search": "Buscar",
     "searchPlaceholder": "Nombre de archivo o carpeta",
-    "noMatch": "Ninguna entrada contiene «{{q}}»."
+    "noMatch": "Ninguna entrada contiene «{{q}}».",
+    "ownerFilter": "Tarea",
+    "ownerAll": "Todas las tareas",
+    "ownerOption": "{{name}} ({{n}})",
+    "ownerGone": "Tarea elegida (ya sin entradas)",
+    "noMatchOwner": "Esta tarea no tiene entradas."
   },
   "emptyStates": {
     "onboardingTitle": "Bienvenido a SyncVault",

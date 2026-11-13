@@ -696,7 +696,12 @@
     "owner": "Lavoro",
     "search": "Cerca",
     "searchPlaceholder": "Nome di file o cartella",
-    "noMatch": "Nessuna voce contiene “{{q}}”."
+    "noMatch": "Nessuna voce contiene “{{q}}”.",
+    "ownerFilter": "Lavoro",
+    "ownerAll": "Tutti i lavori",
+    "ownerOption": "{{name}} ({{n}})",
+    "ownerGone": "Lavoro scelto (nessuna voce rimasta)",
+    "noMatchOwner": "Questo lavoro non ha voci."
   },
   "emptyStates": {
     "onboardingTitle": "Benvenuti in SyncVault",

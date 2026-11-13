@@ -527,6 +527,54 @@ describe('Run Routes', () => {
       expect(body.data[0]).toMatchObject({ ownerName: job.name, changedAt: expect.any(Number) });
     });
 
+    // Review 2026-11-12 #57 (rest): the owner filter and its choices.
+    it("keeps one job's entries and lists the owners to choose from", async () => {
+      const ids: string[] = [];
+      for (const name of ['Job A', 'Job B']) {
+        const jobRes = await app.inject({
+          method: 'POST',
+          url: '/api/jobs',
+          payload: { ...makeJobPayload(), name },
+        });
+        const job = jobRes.json<{ data: { id: string } }>().data;
+        ids.push(job.id);
+        const run = app.repos.runs.create({ jobId: job.id });
+        for (const file of ['Angebot.docx', 'Rechnung.pdf']) {
+          app.repos.undo.create({
+            runId: run.id,
+            originalPath: `/${name}/${file}`,
+            backupPath: `/backup/${name}-${file}`,
+            action: 'overwrite',
+            size: 5,
+            expiresAt: Date.now() + 60_000,
+          });
+        }
+      }
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/undo?jobId=${ids[1] ?? ''}&q=angebot&limit=20`,
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: Array<{ originalPath: string }>;
+        pagination: { total: number; totalSize: number };
+      }>();
+      expect(body.data.map((i) => i.originalPath)).toEqual(['/Job B/Angebot.docx']);
+      expect(body.pagination).toMatchObject({ total: 1, totalSize: 5 });
+
+      const owners = await app.inject({ method: 'GET', url: '/api/undo/owners' });
+      expect(owners.statusCode).toBe(200);
+      expect(owners.json<{ data: unknown[] }>().data).toEqual([
+        { id: ids[0], name: 'Job A', count: 2 },
+        { id: ids[1], name: 'Job B', count: 2 },
+      ]);
+    });
+
+    it('refuses an owner id longer than 100 characters', async () => {
+      const res = await app.inject({ method: 'GET', url: `/api/undo?jobId=${'a'.repeat(101)}` });
+      expect(res.statusCode).toBe(400);
+    });
+
     it('refuses a search longer than 200 characters', async () => {
       const res = await app.inject({ method: 'GET', url: `/api/undo?q=${'a'.repeat(201)}` });
       expect(res.statusCode).toBe(400);

@@ -4,6 +4,7 @@ import { createDatabase } from '../database.js';
 import { UndoRepository } from './undo-repository.js';
 import { RunRepository } from './run-repository.js';
 import { JobRepository } from './job-repository.js';
+import { WorkflowRepository } from '../workflow-repository.js';
 import { JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
 import type { Job, Trigger } from '../../models/types.js';
 
@@ -302,6 +303,68 @@ describe('UndoRepository', () => {
       expect(
         undoRepo.findPage({ limit: 20, offset: 0, q: '100%_' }).map((i) => i.originalPath),
       ).toEqual(['/dest/100%_final.txt']);
+    });
+
+    // Review 2026-11-12 #57 (rest): "which job wrote it" as a filter, not
+    // only as a column — a job's or a workflow's entries, alone.
+    describe('owner filter', () => {
+      let otherRun: string;
+      let workflowRun: string;
+      let workflowId: string;
+      let otherJobId: string;
+
+      beforeEach(() => {
+        const other = jobRepo.create({ ...makeJobInput(), name: 'Anderer Job' });
+        otherJobId = other.id;
+        otherRun = runRepo.create({ jobId: other.id }).id;
+        const wf = new WorkflowRepository(db).create({
+          name: 'Ablauf',
+          description: '',
+          steps: [],
+          edges: [],
+          triggers: [],
+          enabled: true,
+        });
+        workflowId = wf.id;
+        workflowRun = runRepo.create({ workflowId: wf.id }).id;
+        entry(runId, '/dest/Angebot.docx');
+        entry(otherRun, '/other/Angebot.docx');
+        entry(otherRun, '/other/Rechnung.pdf');
+        entry(workflowRun, '/wf/Angebot.docx');
+      });
+
+      it("keeps only one job's entries, and counts and sums only those", () => {
+        const items = undoRepo.findPage({ limit: 20, offset: 0, jobId: otherJobId });
+        expect(items.map((i) => i.originalPath).sort()).toEqual([
+          '/other/Angebot.docx',
+          '/other/Rechnung.pdf',
+        ]);
+        expect(undoRepo.countMatching({ jobId: otherJobId })).toBe(2);
+        expect(undoRepo.totalSizeMatching({ jobId: otherJobId })).toBe(20);
+      });
+
+      it("keeps only a workflow's entries", () => {
+        expect(
+          undoRepo.findPage({ limit: 20, offset: 0, jobId: workflowId }).map((i) => i.originalPath),
+        ).toEqual(['/wf/Angebot.docx']);
+      });
+
+      it('combines the owner with the search', () => {
+        expect(
+          undoRepo
+            .findPage({ limit: 20, offset: 0, q: 'angebot', jobId: otherJobId })
+            .map((i) => i.originalPath),
+        ).toEqual(['/other/Angebot.docx']);
+        expect(undoRepo.countMatching({ q: 'angebot', jobId: otherJobId })).toBe(1);
+      });
+
+      it('lists every owner that has entries, with its count, by name', () => {
+        expect(undoRepo.listOwners()).toEqual([
+          { id: workflowId, name: 'Ablauf', count: 1 },
+          { id: otherJobId, name: 'Anderer Job', count: 2 },
+          { id: expect.any(String), name: 'Test Job', count: 1 },
+        ]);
+      });
     });
 
     it('marks entries the next run of a one-way job reverses', () => {

@@ -27,6 +27,7 @@ export type {
   UndoItem,
   UndoListItem,
   UndoFilter,
+  UndoOwner,
   FileInfo,
   FileTree,
   SyncAction,

@@ -520,7 +520,8 @@ describe('UndoPage', () => {
       'fetch',
       vi.fn().mockImplementation((url: string) => {
         if (url.includes('/api/undo')) {
-          urls.push(url);
+          // The page requests; the owner list (#57) is asked for alongside.
+          if (url.includes('/api/undo?')) urls.push(url);
           return undoResponse(items, url, { total: 450, totalSize: 5 * 1024 * 1024 * 1024 });
         }
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
@@ -905,6 +906,54 @@ describe('UndoPage', () => {
       const call = fetchMock.mock.calls.find(([u]) => String(u).includes('q=D'));
       const q = new URL(String(call?.[0]), 'http://127.0.0.1').searchParams.get('q') ?? '';
       expect(q.length).toBeLessThanOrEqual(200);
+    });
+
+    // #57 (rest): "which job wrote it" as a filter.
+    it('offers the owners with entries and asks for one owner from the first page', async () => {
+      const owners = [
+        { id: 'job-a', name: 'Nachtsicherung', count: 2 },
+        { id: 'wf-b', name: 'Ablauf Fotos', count: 1 },
+      ];
+      const fetchMock = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/undo/owners')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ data: owners }),
+          });
+        }
+        if (url.includes('/api/undo')) {
+          const jobId = new URL(url, 'http://127.0.0.1').searchParams.get('jobId');
+          return undoResponse(jobId === 'wf-b' ? [] : sampleUndoItems, url);
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      const select = await screen.findByRole('combobox', { name: 'Job' });
+      expect(within(select).getByRole('option', { name: 'Alle Jobs' })).toBeInTheDocument();
+      expect(
+        within(select).getByRole('option', { name: 'Nachtsicherung (2)' }),
+      ).toBeInTheDocument();
+      fireEvent.change(select, { target: { value: 'wf-b' } });
+      await waitFor(() =>
+        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('jobId=wf-b'))).toBe(true),
+      );
+      const call = fetchMock.mock.calls.find(([u]) => String(u).includes('jobId=wf-b'));
+      expect(String(call?.[0])).toContain('offset=0');
+      expect(await screen.findByTestId('undo-no-match')).toHaveTextContent(
+        'Für diesen Job gibt es keine Einträge.',
+      );
+      // The filter stays on screen, so the user can go back to every job.
+      expect(screen.getByRole('combobox', { name: 'Job' })).toHaveValue('wf-b');
+    });
+
+    it('shows no owner filter while the service lists no owners', async () => {
+      vi.stubGlobal('fetch', createMockFetch());
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      expect(screen.queryByRole('combobox', { name: 'Job' })).not.toBeInTheDocument();
     });
 
     // An earlier, slower search must not overwrite the answer to the

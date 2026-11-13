@@ -696,7 +696,12 @@
     "owner": "Tâche",
     "search": "Rechercher",
     "searchPlaceholder": "Nom de fichier ou de dossier",
-    "noMatch": "Aucune entrée ne contient « {{q}} »."
+    "noMatch": "Aucune entrée ne contient « {{q}} ».",
+    "ownerFilter": "Tâche",
+    "ownerAll": "Toutes les tâches",
+    "ownerOption": "{{name}} ({{n}})",
+    "ownerGone": "Tâche choisie (plus aucune entrée)",
+    "noMatchOwner": "Cette tâche n'a aucune entrée."
   },
   "emptyStates": {
     "onboardingTitle": "Bienvenue dans SyncVault",

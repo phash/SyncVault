@@ -264,9 +264,20 @@ export interface UndoListItem extends UndoItem {
   reversedByNextRun: boolean;
 }
 
-/** Filter of the Undo page: a part of the original path, any case. */
+/**
+ * Filter of the Undo page: a part of the original path, any case, and the
+ * job or workflow whose runs wrote the entries (`jobId` takes either id).
+ */
 export interface UndoFilter {
   q?: string;
+  jobId?: string;
+}
+
+/** A job or workflow that has entries on the Undo page (#57). */
+export interface UndoOwner {
+  id: string;
+  name: string;
+  count: number;
 }
 
 // ── File Info & Tree ───────────────────────────────────────────────────────

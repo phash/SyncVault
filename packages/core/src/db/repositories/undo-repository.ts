@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { durableWrite } from '../database.js';
-import type { UndoFilter, UndoItem, UndoListItem } from '../../models/types.js';
+import type { UndoFilter, UndoItem, UndoListItem, UndoOwner } from '../../models/types.js';
 
 interface UndoRow {
   id: string;
@@ -65,15 +65,24 @@ function likePattern(q: string): string {
 
 /** WHERE clause and parameters of a page filter. */
 function filterClause(filter: UndoFilter): { where: string; params: string[] } {
+  const conditions: string[] = [];
+  const params: string[] = [];
   const q = filter.q?.trim() ?? '';
-  return q === ''
-    ? { where: '', params: [] }
-    : // SQLite's LIKE folds ASCII only: "ärzte" missed "Ärzte" (#57).
-      // `sv_lower` is JavaScript's Unicode lower-casing, registered below.
-      {
-        where: "WHERE sv_lower(u.original_path) LIKE ? ESCAPE '\\'",
-        params: [likePattern(q.toLowerCase())],
-      };
+  if (q !== '') {
+    // SQLite's LIKE folds ASCII only: "ärzte" missed "Ärzte" (#57).
+    // `sv_lower` is JavaScript's Unicode lower-casing, registered below.
+    conditions.push("sv_lower(u.original_path) LIKE ? ESCAPE '\\'");
+    params.push(likePattern(q.toLowerCase()));
+  }
+  if (filter.jobId !== undefined && filter.jobId !== '') {
+    // #57: a job's or a workflow's entries. A subquery, not a join, so the
+    // count and the sum stay single-table statements.
+    conditions.push('u.run_id IN (SELECT id FROM runs WHERE job_id = ? OR workflow_id = ?)');
+    params.push(filter.jobId, filter.jobId);
+  }
+  return conditions.length === 0
+    ? { where: '', params }
+    : { where: `WHERE ${conditions.join(' AND ')}`, params };
 }
 
 function rowToUndoListItem(row: UndoListRow): UndoListItem {
@@ -176,6 +185,28 @@ export class UndoRepository {
       .prepare(`SELECT COALESCE(SUM(u.size), 0) AS s FROM undo_items u ${where}`)
       .get(...params) as { s: number };
     return row.s;
+  }
+
+  /**
+   * Review 2026-11-12 #57: the jobs and workflows that own undo entries, by
+   * name, for the Undo page's owner filter. An owner that was deleted has no
+   * name left to pick and is not listed.
+   */
+  listOwners(): UndoOwner[] {
+    return this.db
+      .prepare(
+        `SELECT COALESCE(r.job_id, r.workflow_id) AS id,
+                COALESCE(j.name, w.name) AS name,
+                COUNT(*) AS count
+           FROM undo_items u
+           JOIN runs r ON r.id = u.run_id
+           LEFT JOIN jobs j ON j.id = r.job_id
+           LEFT JOIN workflows w ON w.id = r.workflow_id
+          WHERE COALESCE(j.name, w.name) IS NOT NULL
+          GROUP BY COALESCE(r.job_id, r.workflow_id)
+          ORDER BY sv_lower(COALESCE(j.name, w.name)), 1`,
+      )
+      .all() as UndoOwner[];
   }
 
   /**

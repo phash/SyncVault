@@ -5,7 +5,7 @@
 import { promises as fs, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import type { Run } from '@syncvault/core';
+import type { Run, UndoFilter } from '@syncvault/core';
 import {
   LogLevel,
   PathNotAllowedError,
@@ -286,12 +286,14 @@ export default function runRoutes(app: FastifyInstance): void {
             offset: { type: 'string' },
             // Review 2026-11-12 #57: part of the original path, any case.
             q: { type: 'string', maxLength: 200 },
+            // #57: the job or workflow whose runs wrote the entries.
+            jobId: { type: 'string', maxLength: 100 },
           },
         },
       },
     },
     async (
-      request: FastifyRequest<{ Querystring: PaginationQuery & { q?: string } }>,
+      request: FastifyRequest<{ Querystring: PaginationQuery & { q?: string; jobId?: string } }>,
       reply: FastifyReply,
     ) => {
       const page = parsePaginationQuery(request.query, MAX_PAGE_LIMIT);
@@ -299,7 +301,10 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
       }
       const { limit, offset } = page;
-      const filter = request.query.q === undefined ? {} : { q: request.query.q };
+      const filter: UndoFilter = {
+        ...(request.query.q === undefined ? {} : { q: request.query.q }),
+        ...(request.query.jobId === undefined ? {} : { jobId: request.query.jobId }),
+      };
 
       // Review 2026-11-12 #14: newest first, and the size of every matching
       // entry — the page header showed one page's sum. #57 / #55: each row
@@ -311,6 +316,12 @@ export default function runRoutes(app: FastifyInstance): void {
       return reply.send({ data: items, pagination: { limit, offset, total, totalSize } });
     },
   );
+
+  // ── GET /undo/owners ──────────────────────────────────────────────────
+  // Review 2026-11-12 #57: the jobs and workflows the Undo page can filter by.
+  app.get('/undo/owners', async (_request, reply) => {
+    return reply.send({ data: repos.undo.listOwners() });
+  });
 
   /** The answer to one restore: HTTP status and body (also one batch result). */
   interface RestoreAnswer {
