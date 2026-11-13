@@ -26,10 +26,12 @@ vi.mock('@syncvault/service/client', () => ({
   ownedFileReadScript: () => 'script',
   parseOwnedFileRead: () => null,
   ACL_TARGET_ENV: 'SV_ACL_TARGET',
+  serviceSid: () => 'S-1-5-80-1',
 }));
 
 import {
   createPairingDeps,
+  currentHardeningStatus,
   elevatedArgumentLine,
   findUnreachableAfterConnect,
   isServiceRegistered,
@@ -312,5 +314,39 @@ describe('isMappedNetworkDrive', () => {
     expect(await isMappedNetworkDrive('D:\\Daten', realpath)).toBe(false);
     expect(await isMappedNetworkDrive('X:\\gone', realpath)).toBe(false);
     expect(await isMappedNetworkDrive('\\\\nas\\share', realpath)).toBe(false);
+  });
+});
+
+// Review 2026-11-12 #114: /health never gets a credential (hard rule).
+describe('currentHardeningStatus', () => {
+  it('asks /health without a token and the API with the verified one', async () => {
+    const original = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    folders.list = [];
+    setPairedClient({ clientId: 'c', token: 'tok' });
+    const fetchMock = vi.fn(async (input: unknown, _init?: RequestInit) =>
+      String(input).endsWith('/health')
+        ? new Response(JSON.stringify({ serviceAccount: 'localsystem' }), { status: 200 })
+        : new Response(JSON.stringify({ data: [] }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await currentHardeningStatus('http://127.0.0.1:7432');
+      const auth = new Map(
+        fetchMock.mock.calls.map(([url, init]) => [
+          String(url).replace('http://127.0.0.1:7432', ''),
+          new Headers(init?.headers).get('authorization'),
+        ]),
+      );
+      expect(auth.get('/health')).toBeNull();
+      expect(auth.get('/api/jobs')).toBe('Bearer tok');
+      expect(auth.get('/api/workflows')).toBe('Bearer tok');
+      expect(auth.get('/api/settings/backup-staging')).toBe('Bearer tok');
+    } finally {
+      folders.list = ['D:\\Daten'];
+      setPairedClient(null);
+      vi.unstubAllGlobals();
+      Object.defineProperty(process, 'platform', { value: original });
+    }
   });
 });

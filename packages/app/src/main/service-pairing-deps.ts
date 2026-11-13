@@ -398,7 +398,10 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
     getJson: async (p) => {
       try {
         const res = await fetch(`${baseUrl}${p}`, {
-          headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+          // Review 2026-11-12 #114: a credential only for the API, never
+          // for /health (hard rule; /health answers unauthenticated).
+          headers:
+            token === null || !p.startsWith('/api/') ? {} : { Authorization: `Bearer ${token}` },
           redirect: 'error',
           signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
         });
