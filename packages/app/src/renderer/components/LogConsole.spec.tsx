@@ -2,8 +2,8 @@
 // SyncVault — LogConsole unit tests
 // ---------------------------------------------------------------------------
 
-import { render, screen } from '@testing-library/react';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import type { RunSummaryEvent } from '@syncvault/core';
@@ -218,5 +218,56 @@ describe('LogConsole', () => {
     expect(socket.listenerCount()).toBe(1);
     unmount();
     expect(socket.listenerCount()).toBe(0);
+  });
+});
+
+// Review 2026-11-12 #130: a window hidden in the tray renders and lays out
+// nothing; what came in shows, complete, once the window is visible again.
+describe('LogConsole — hidden window', () => {
+  let visibility: DocumentVisibilityState = 'visible';
+  const setVisibility = (value: DocumentVisibilityState): void => {
+    visibility = value;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  };
+
+  beforeEach(async () => {
+    socket = createFakeWebSocket();
+    await i18n.changeLanguage('en');
+    visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'visibilityState');
+  });
+
+  it('keeps the lines while hidden and shows them all once visible', () => {
+    renderConsole();
+    setVisibility('hidden');
+    const el = screen.getByTestId('log-console');
+    let scrolls = 0;
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => 0,
+      set: () => {
+        scrolls++;
+      },
+    });
+    socket.emit(
+      { type: 'job:started', payload: { runId: 'run-1', jobId: 'job-1' } },
+      { type: 'job:finished', payload: { runId: 'run-1', jobId: 'job-1', status: 'success' } },
+    );
+    expect(lines()).toHaveLength(0);
+    expect(scrolls).toBe(0);
+
+    setVisibility('visible');
+    expect(lines()).toHaveLength(2);
+    expect(lines()[0]).toContain('Test Backup');
+    expect(scrolls).toBeGreaterThan(0);
   });
 });

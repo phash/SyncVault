@@ -7,11 +7,15 @@
 // mock does not intercept calls made inside the module itself).
 // ---------------------------------------------------------------------------
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { act } from '@testing-library/react';
 import type { SyncProgress } from '@syncvault/core';
-import { WebSocketSharedContext } from '../hooks/websocket-shared-context.js';
+import {
+  WebSocketSharedContext,
+  WebSocketStatusContext,
+} from '../hooks/websocket-shared-context.js';
+import { anyRunActiveIn } from '../hooks/useWebSocket.js';
 import type {
   ServiceEvent,
   ServiceEventListener,
@@ -67,9 +71,18 @@ export function FakeWebSocketProvider({
   socket: FakeWebSocket;
   children: ReactNode;
 }): React.JSX.Element {
+  const { isConnected, subscribe, jobProgress, workflowRuns } = socket.value;
+  const anyRunActive = anyRunActiveIn(jobProgress, workflowRuns);
+  // Both contexts, like the real provider (Review 2026-11-12 #24).
+  const status = useMemo(
+    () => ({ isConnected, subscribe, anyRunActive }),
+    [isConnected, subscribe, anyRunActive],
+  );
   return (
-    <WebSocketSharedContext.Provider value={socket.value}>
-      {children}
-    </WebSocketSharedContext.Provider>
+    <WebSocketStatusContext.Provider value={status}>
+      <WebSocketSharedContext.Provider value={socket.value}>
+        {children}
+      </WebSocketSharedContext.Provider>
+    </WebSocketStatusContext.Provider>
   );
 }

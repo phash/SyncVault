@@ -33,6 +33,11 @@ vi.mock('./hooks/useWebSocket.js', () => ({
     workflowRuns: new Map(),
     subscribe: () => () => undefined,
   }),
+  useWebSocketStatus: () => ({
+    isConnected: false,
+    subscribe: () => () => undefined,
+    anyRunActive: false,
+  }),
   useServiceEvents: () => undefined,
   jobErrorText: (p: { error?: string; message?: string }) => p.error ?? p.message ?? '',
 }));

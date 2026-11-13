@@ -4,6 +4,8 @@ import { stepLogCodeKey } from './step-log-codes.js';
 import { formatTimeWithSeconds } from '../utils/format.js';
 
 export interface LogEntry {
+  /** Stable per line (see useWorkflowProgress); the row's React key. */
+  id?: number;
   timestamp: number;
   message: string;
   level: 'info' | 'warn' | 'error';
@@ -49,7 +51,12 @@ export function LiveLog({ logs, maxHeight = 200 }: LiveLogProps): React.JSX.Elem
         // language the reader does not have.
         const explanationKey = stepLogCodeKey(entry.code);
         return (
-          <div key={i} className={`sv-live-log__entry sv-live-log__entry--${entry.level}`}>
+          <div
+            // #24: a stable key — with the index, evicting the oldest line
+            // shifted and re-rendered every row.
+            key={entry.id ?? `i${i}`}
+            className={`sv-live-log__entry sv-live-log__entry--${entry.level}`}
+          >
             <time className="sv-live-log__time">{formatTimeWithSeconds(entry.timestamp)}</time>
             <span className="sv-live-log__msg">
               {entry.message}

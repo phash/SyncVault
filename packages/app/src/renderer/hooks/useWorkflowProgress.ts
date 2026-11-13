@@ -13,6 +13,11 @@ export interface StepProgress {
   filesTotal: number;
   currentFile: string;
   logs: Array<{
+    /**
+     * Unique per line in this renderer (Review 2026-11-12 #24): the live
+     * log's React key, so evicting the oldest line does not re-key every row.
+     */
+    id?: number;
     timestamp: number;
     message: string;
     level: 'info' | 'warn' | 'error';
@@ -99,6 +104,9 @@ const MAX_PROBLEM_LOGS_PER_STEP = 1_000;
 export const MAX_FINISHED_RUNS = 50;
 
 type StepLogEntry = StepProgress['logs'][number];
+
+/** Source of `StepLogEntry.id` — only ever counts up. */
+let nextLogId = 1;
 
 /** The step's current phase as a finished one, when it moved bytes. */
 function closePhase(step: StepProgress, now: number): FinishedPhase[] | undefined {
@@ -461,6 +469,7 @@ function reduceEvent(
       run.steps.set(e.stepId, {
         ...step,
         logs: appendLog(step.logs, {
+          id: nextLogId++,
           timestamp: e.timestamp,
           message: e.message,
           level: e.level,

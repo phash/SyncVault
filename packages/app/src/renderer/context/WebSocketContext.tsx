@@ -14,8 +14,11 @@
 
 import React from 'react';
 import type { ReactNode } from 'react';
-import { useWebSocketConnection } from '../hooks/useWebSocket.js';
-import { WebSocketSharedContext } from '../hooks/websocket-shared-context.js';
+import { useWebSocketProviderValues } from '../hooks/useWebSocket.js';
+import {
+  WebSocketSharedContext,
+  WebSocketStatusContext,
+} from '../hooks/websocket-shared-context.js';
 
 export interface WebSocketProviderProps {
   children: ReactNode;
@@ -25,8 +28,12 @@ export interface WebSocketProviderProps {
  * Owns the single shared WebSocket connection. Mount once near the app root.
  */
 export function WebSocketProvider({ children }: WebSocketProviderProps): React.JSX.Element {
-  const value = useWebSocketConnection(true);
+  const { full, status } = useWebSocketProviderValues();
+  // Two contexts (Review 2026-11-12 #24): the status one changes only when
+  // the connection or "anything running" does, not on every frame.
   return (
-    <WebSocketSharedContext.Provider value={value}>{children}</WebSocketSharedContext.Provider>
+    <WebSocketStatusContext.Provider value={status}>
+      <WebSocketSharedContext.Provider value={full}>{children}</WebSocketSharedContext.Provider>
+    </WebSocketStatusContext.Provider>
   );
 }

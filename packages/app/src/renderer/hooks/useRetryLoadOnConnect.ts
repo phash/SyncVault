@@ -13,14 +13,14 @@
 
 import { useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
-import { useWebSocket } from './useWebSocket.js';
+import { useWebSocketStatus } from './useWebSocket.js';
 
 /**
  * @param loadedRef true once a load of the page succeeded
  * @param reload    the page's load function (the latest one is used)
  */
 export function useRetryLoadOnConnect(loadedRef: RefObject<boolean>, reload: () => void): void {
-  const { isConnected } = useWebSocket();
+  const { isConnected } = useWebSocketStatus();
   const reloadRef = useRef(reload);
   useEffect(() => {
     reloadRef.current = reload;

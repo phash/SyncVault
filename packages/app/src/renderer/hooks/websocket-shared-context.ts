@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
-// SyncVault — shared WebSocket React context object (UI-04)
+// SyncVault — shared WebSocket React context objects (UI-04)
 // ---------------------------------------------------------------------------
 // Lives in its own module to avoid a circular import between useWebSocket.ts
 // (which consumes the context) and the WebSocketProvider (which supplies it).
 // ---------------------------------------------------------------------------
 
 import { createContext } from 'react';
-import type { UseWebSocketReturn } from './useWebSocket.js';
+import type { UseWebSocketReturn, WebSocketStatus } from './useWebSocket.js';
 
 /**
  * Holds the single shared WebSocket state when a `WebSocketProvider` is
@@ -14,3 +14,11 @@ import type { UseWebSocketReturn } from './useWebSocket.js';
  * connection (the standalone fallback used by unit tests).
  */
 export const WebSocketSharedContext = createContext<UseWebSocketReturn | null>(null);
+
+/**
+ * The slow-changing part of the same state: connected, subscribe, and whether
+ * anything runs (Review 2026-11-12 #24). Its value changes only when one of
+ * those does, so the Sidebar and every `useServiceEvents` host no longer
+ * re-render on each progress or log frame. `null` without a provider.
+ */
+export const WebSocketStatusContext = createContext<WebSocketStatus | null>(null);

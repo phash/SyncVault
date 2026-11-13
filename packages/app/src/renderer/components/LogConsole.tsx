@@ -70,6 +70,12 @@ export function LogConsole({
   const lastProgressRef = useRef<string>('');
   // UI-09: monotonic id source for stable React keys (survives head-slicing).
   const nextIdRef = useRef(0);
+  /**
+   * Review 2026-11-12 #130: lines that came in while the window was hidden
+   * (tray). They are added — all of them — when it is visible again, so a
+   * hidden window neither renders nor lays out the console per event.
+   */
+  const pendingRef = useRef<LogEntry[]>([]);
 
   const nameOf = (id: string): string => names.get(id) ?? t('common.unknown');
 
@@ -171,12 +177,35 @@ export function LogConsole({
         type: event.type,
         id: nextIdRef.current++,
       };
+      if (document.visibilityState === 'hidden') {
+        pendingRef.current.push(withId);
+        return;
+      }
       setEntries((prev) => {
         const next = [...prev, withId];
         return next.length > maxLines ? next.slice(-maxLines) : next;
       });
     }
   });
+
+  // #130: shown again — add what came in while hidden, in one render.
+  useEffect(() => {
+    const onVisible = (): void => {
+      if (document.visibilityState === 'hidden' || pendingRef.current.length === 0) return;
+      const pending = pendingRef.current;
+      pendingRef.current = [];
+      setEntries((prev) => {
+        const next = [...prev, ...pending];
+        return next.length > maxLines ? next.slice(-maxLines) : next;
+      });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return (): void => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [maxLines]);
 
   // Auto-scroll
   useEffect(() => {

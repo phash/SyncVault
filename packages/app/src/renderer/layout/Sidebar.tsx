@@ -1,7 +1,7 @@
 import React, { useEffect, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Page } from '../context/NavigationContext.js';
-import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useWebSocketStatus } from '../hooks/useWebSocket.js';
 
 /** @deprecated Use Page from NavigationContext instead */
 export type PageId = Page;
@@ -298,7 +298,8 @@ export function Sidebar({
   updateAvailableVersion = null,
 }: SidebarProps): React.JSX.Element {
   const { t } = useTranslation();
-  const { isConnected } = useWebSocket();
+  // #24: the status only — the Sidebar does not re-render on progress frames.
+  const { isConnected } = useWebSocketStatus();
   const [version, setVersion] = useState<string | null>(null);
 
   useEffect(() => {

@@ -178,4 +178,24 @@ describe('LiveLog', () => {
       }),
     );
   });
+
+  // Review 2026-11-12 #24: rows keep their DOM node when the oldest is evicted.
+  it('keeps the DOM node of every surviving row when the oldest line goes', () => {
+    const entries = Array.from({ length: 200 }, (_, i) => ({
+      id: i + 1,
+      timestamp: 1709300000000 + i,
+      message: `line ${i}`,
+      level: 'info' as const,
+    }));
+    const { container, rerender } = render(<LiveLog logs={entries} />);
+    const second = container.querySelectorAll('.sv-live-log__entry')[1];
+    expect(second?.textContent).toContain('line 1');
+    const next = [
+      ...entries.slice(1),
+      { id: 201, timestamp: 1709300000200, message: 'line 200', level: 'info' as const },
+    ];
+    rerender(<LiveLog logs={next} />);
+    const first = container.querySelectorAll('.sv-live-log__entry')[0];
+    expect(first).toBe(second);
+  });
 });

@@ -4,7 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useWebSocket } from './useWebSocket.js';
+import { useWebSocket, WS_COMMIT_INTERVAL_MS } from './useWebSocket.js';
 import type { ServiceEvent } from './useWebSocket.js';
 
 /** Render the hook and record every event delivered to a subscriber. */
@@ -43,6 +43,16 @@ function createMockWs(): MockWs {
       for (const fn of listeners[type] ?? []) fn(event);
     },
   };
+}
+
+/**
+ * Review 2026-11-12 #24: progress and log frames render within
+ * WS_COMMIT_INTERVAL_MS, not per frame. Advance past it before asserting.
+ */
+function flushFrames(): void {
+  act(() => {
+    vi.advanceTimersByTime(WS_COMMIT_INTERVAL_MS);
+  });
 }
 
 /** What the service sends right after it accepted the token. */
@@ -149,6 +159,7 @@ describe('useWebSocket', () => {
     });
 
     expect(events.at(-1)?.type).toBe('job:progress');
+    flushFrames();
     expect(result.current.jobProgress.has('run-1')).toBe(true);
   });
 
@@ -176,6 +187,7 @@ describe('useWebSocket', () => {
         }),
       });
     });
+    flushFrames();
     expect(result.current.jobProgress.has('run-1')).toBe(true);
 
     act(() => {
@@ -562,6 +574,7 @@ describe('useWebSocket', () => {
     const { result } = renderHook(() => useWebSocket());
     await act(() => vi.runAllTimersAsync());
     act(() => mockWs.emit('message', progressMessage('run-1')));
+    flushFrames();
     expect(result.current.jobProgress.has('run-1')).toBe(true);
 
     act(() => mockWs.emit('message', { data: JSON.stringify({ type, payload }) }));
@@ -583,6 +596,7 @@ describe('useWebSocket', () => {
       }),
     );
     act(() => mockWs.emit('message', progressMessage('run-1')));
+    flushFrames();
     expect(result.current.jobProgress.size).toBe(0);
   });
 
@@ -597,6 +611,7 @@ describe('useWebSocket', () => {
     act(() => send('job:paused'));
     act(() => send('job:resumed'));
     act(() => mockWs.emit('message', progressMessage('run-1')));
+    flushFrames();
     expect(result.current.jobProgress.has('run-1')).toBe(true);
   });
 
@@ -608,6 +623,7 @@ describe('useWebSocket', () => {
       mockWs.emit('open');
     });
     act(() => mockWs.emit('message', progressMessage('run-1')));
+    flushFrames();
     expect(result.current.jobProgress.size).toBe(1);
 
     // A run that finished while we were disconnected never sends its
@@ -665,6 +681,7 @@ describe('useWebSocket', () => {
         }),
       });
     });
+    flushFrames();
     expect(result.current.workflowRuns.get('wr')?.workflowId).toBe('wf-1');
     expect(result.current.workflowRuns.get('wr')?.isRunning).toBe(true);
   });
@@ -725,6 +742,7 @@ describe('useWebSocket', () => {
         }),
       );
     });
+    flushFrames();
     expect(result.current.workflowRuns.get('wr')?.isRunning).toBe(false);
     expect(result.current.workflowRuns.get('wr')?.summary).toEqual(summary);
     expect(result.current.workflowRuns.get('other')?.workflowId).toBe('');

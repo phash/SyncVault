@@ -2,7 +2,7 @@
 // SyncVault — Settings Page (Redesigned with Tabs)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import type {
@@ -10,7 +10,7 @@ import type {
   EmailConfigInput,
   EmailNotificationMode,
 } from '../hooks/useServiceApi.js';
-import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useWebSocketStatus } from '../hooks/useWebSocket.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
 import { applyTheme, isThemeSetting } from '../utils/theme.js';
 import { rememberUiSettings } from '../startup-settings.js';
@@ -72,7 +72,6 @@ export function SettingsPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const api = useServiceApi();
   const pipelineSettings = usePipelineSettings();
-  const { jobProgress, workflowRuns } = useWebSocket();
   /**
    * F3 / F6: linked to the Windows Service. The app's own database is then
    * not the one in use (restore would change nothing real), and relaunching
@@ -80,11 +79,12 @@ export function SettingsPage(): React.JSX.Element {
    */
   const serviceLink = useServiceLink();
   const serviceMode = serviceLink !== null && serviceLink !== 'embedded';
-  /** True while any sync job or Sicherung is running (APP-3, APP-22). */
-  const jobsRunning = useMemo(
-    () => jobProgress.size > 0 || [...workflowRuns.values()].some((r) => r.isRunning),
-    [jobProgress, workflowRuns],
-  );
+  /**
+   * True while any sync job or Sicherung is running (APP-3, APP-22). Read from
+   * the status context, so Settings re-renders only when it flips, not on
+   * every progress frame (Review 2026-11-12 #24).
+   */
+  const { anyRunActive: jobsRunning } = useWebSocketStatus();
 
   const [activeSection, setActiveSection] = useState<SettingsSection>('general');
   const [loading, setLoading] = useState(true);
