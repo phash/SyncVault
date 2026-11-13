@@ -124,6 +124,7 @@
       "deleteFailed": "Some files could not be deleted (see the line above) — they may be open or read-only.",
       "copyTargetOutside": "A file would have ended up outside the destination folder (e.g. through a link inside it) — nothing was written, for safety. Please check for links in the destination folder.",
       "copyDestInsideSource": "The target lies inside the source folder — every run would copy the previous copy into it again until the drive is full. Nothing was written. Please choose a target outside the source.",
+      "syncDestInsideSource": "The destination lies inside the source folder – every run would copy the previous copy into it again until the drive is full. Please choose a destination outside the source.",
       "workflowAborted": "The run was cancelled before all steps had finished.",
       "workflowCycle": "This step waits for itself (the connections form a loop) and never ran. Please remove the loop in the editor and save again.",
       "workflowEmpty": "This backup has no steps, so nothing was backed up. Please add steps in the editor and save again.",

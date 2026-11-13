@@ -124,6 +124,7 @@
       "deleteFailed": "Certains fichiers n’ont pas pu être supprimés (voir la ligne ci-dessus) — ils sont peut-être ouverts ou en lecture seule.",
       "copyTargetOutside": "Un fichier aurait abouti hors du dossier de destination (p. ex. via un lien) — par sécurité, rien n’a été écrit. Vérifiez les liens dans le dossier de destination.",
       "copyDestInsideSource": "La cible se trouve à l’intérieur du dossier source — chaque exécution y recopierait la copie précédente jusqu’à saturer le disque. Rien n’a été écrit. Choisissez une cible en dehors de la source.",
+      "syncDestInsideSource": "La destination se trouve dans le dossier source : chaque exécution y recopierait la copie précédente jusqu’à saturer le disque. Choisissez une destination en dehors de la source.",
       "workflowAborted": "L’exécution a été annulée avant la fin de toutes les étapes.",
       "workflowCycle": "Cette étape s’attend elle-même (les liaisons forment une boucle) et ne s’est jamais exécutée. Supprimez la boucle dans l’éditeur et enregistrez à nouveau.",
       "workflowEmpty": "Cette sauvegarde n’a aucune étape, rien n’a donc été sauvegardé. Ajoutez des étapes dans l’éditeur et enregistrez à nouveau.",

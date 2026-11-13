@@ -16,7 +16,7 @@ describe('saveErrorKey', () => {
     ],
     [
       { code: 'nested-sync-roots', overlap: 'dest-inside-source' },
-      'simpleJob.error.destInsideSource',
+      'simpleJob.error.syncDestInsideSource',
     ],
     [{ code: 'BACKUP_DEST_INSIDE_SOURCE' }, 'simpleJob.error.destInsideSource'],
     [{ code: 'COPY_DEST_INSIDE_SOURCE' }, 'simpleJob.error.copyDestInsideSource'],

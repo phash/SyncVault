@@ -41,7 +41,9 @@ export function saveErrorKey(err: unknown, fallbackKey: string): string {
     const overlap = err.body?.['overlap'];
     if (overlap === 'same') return 'simpleJob.error.sameAsSource';
     if (overlap === 'source-inside-dest') return 'simpleJob.error.sourceInsideDest';
-    return 'simpleJob.error.destInsideSource';
+    // Review 2026-11-12 #119: only a sync JOB is refused this way — the
+    // Sicherung's wording ("backs up the previous Sicherung") did not fit.
+    return 'simpleJob.error.syncDestInsideSource';
   }
   if (err.code === 'BACKUP_DEST_INSIDE_SOURCE') return 'simpleJob.error.destInsideSource';
   if (err.code === 'COPY_DEST_INSIDE_SOURCE') return 'simpleJob.error.copyDestInsideSource';

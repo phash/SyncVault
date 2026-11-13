@@ -15,7 +15,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import type { PathAccess } from '../hooks/useServiceApi.js';
 import { checkFolderForSave, folderCheckErrorKey } from '../utils/check-folders.js';
 import { saveErrorKey } from '../utils/save-error-key.js';
@@ -32,6 +32,7 @@ import {
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import {
   applyTemplate,
+  defaultNameTemplate,
   dotFilesDefaultForMode,
   buildJobPayload,
   hasMultiSourceSync,
@@ -437,8 +438,9 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // so a rename never clobbers a template they already customised.
   useEffect(() => {
     if (form.mode !== 'backup' || templateTouched) return;
-    const base = form.name.trim();
-    setForm((f) => ({ ...f, nameTemplate: base ? `${base}_%YYYY%MM%DD` : '' }));
+    // Review 2026-11-12 #84: characters a file name cannot hold become `_`.
+    const template = defaultNameTemplate(form.name);
+    setForm((f) => ({ ...f, nameTemplate: template }));
   }, [form.name, form.mode, templateTouched]);
 
   // -- Template selection ---------------------------------------------------
@@ -699,7 +701,14 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       }
       navigate('jobs');
     } catch (err) {
-      setSaveError(saveErrorKey(err, 'simpleJob.error.save'));
+      const key = saveErrorKey(err, 'simpleJob.error.save');
+      // Review 2026-11-12 #119: nested folders are the destination's error —
+      // shown and focused there, not in the footer.
+      if (err instanceof ServiceApiError && err.code === 'nested-sync-roots') {
+        showErrors({ destination: key });
+      } else {
+        setSaveError(key);
+      }
     } finally {
       setIsSaving(false);
     }

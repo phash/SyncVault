@@ -422,6 +422,41 @@ export function hasMultiSourceSync(f: SimpleJobForm): boolean {
   return f.mode !== 'backup' && cleanSourcesOf(f).length > 1;
 }
 
+// Characters Windows forbids in a file name, plus C0 control characters —
+// the same set `assertValidNameTemplate` refuses.
+// eslint-disable-next-line no-control-regex
+const FORBIDDEN_NAME_CHARS = /[<>:"/\\|?*\u0000-\u001f]/g;
+
+/**
+ * Review 2026-11-12 #84: the job name as the literal start of a Sicherung's
+ * name pattern. Characters a file name cannot hold become `_` (runs of them
+ * one `_`); leading/trailing blanks and underscores and trailing dots go.
+ * `''` when nothing is left. Only for the auto-fill — a pattern the user types
+ * is still refused, never repaired.
+ */
+export function templateBaseFromName(name: string): string {
+  return name
+    .trim()
+    .replace(FORBIDDEN_NAME_CHARS, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[\s_]+/, '')
+    .replace(/[\s_.]+$/, '');
+}
+
+/** The pattern a new Sicherung starts with for `name`; `''` for no name. */
+export function defaultNameTemplate(name: string): string {
+  if (name.trim() === '') return '';
+  const base = templateBaseFromName(name);
+  const template = `${base || 'backup'}_%YYYY%MM%DD`;
+  try {
+    assertValidNameTemplate(template);
+    return template;
+  } catch {
+    // A name the cleanup cannot rescue (a device name such as `CON.x`).
+    return 'backup_%YYYY%MM%DD';
+  }
+}
+
 export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof SimpleJobForm, string>> {
   const e: Partial<Record<keyof SimpleJobForm, string>> = {};
   if (!f.name.trim()) e.name = 'simpleJob.error.name';
@@ -471,6 +506,17 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
       // growth to ENOSPC. See `isInsideFolder` for why the naive
       // `startsWith(s + sep)` this replaced missed the common spellings.
       e.destination = 'simpleJob.error.destInsideSource';
+    }
+  } else if (e.destination === undefined) {
+    // Review 2026-11-12 #119: the service refuses a sync job whose folders
+    // nest (`nested-sync-roots`). Said here, at the field, before the mirror
+    // question — a structural pre-check only: the service, which follows
+    // links, stays the authority.
+    const dest = f.destination.trim();
+    if (sources.some((s) => isInsideFolder(dest, s))) {
+      e.destination = 'simpleJob.error.syncDestInsideSource';
+    } else if (sources.some((s) => isInsideFolder(s, dest))) {
+      e.destination = 'simpleJob.error.sourceInsideDest';
     }
   }
 
@@ -803,6 +849,13 @@ export interface SimpleTemplate {
   apply: Partial<SimpleJobForm>;
 }
 
+/**
+ * When a Sicherung runs unless the user says otherwise: daily at 03:00. The
+ * Sicherung template uses it, and so does the builder when a new job is
+ * switched to "sichern" with WANN untouched (review 2026-11-12 #32).
+ */
+export const DEFAULT_BACKUP_CRON = '0 3 * * *';
+
 const ALL_EVENTS: TriggerEvents = { changed: true, added: true, deleted: true };
 const CHANGE_EVENTS: TriggerEvents = { changed: true, added: true, deleted: false };
 
@@ -853,7 +906,7 @@ export const SIMPLE_TEMPLATES: SimpleTemplate[] = [
     icon: '🛡️',
     labelKey: 'simpleJob.tpl.backup',
     descKey: 'simpleJob.tpl.backupDesc',
-    apply: { mode: 'backup', when: 'schedule', cron: '0 3 * * *' },
+    apply: { mode: 'backup', when: 'schedule', cron: DEFAULT_BACKUP_CRON },
   },
   {
     id: 'custom',

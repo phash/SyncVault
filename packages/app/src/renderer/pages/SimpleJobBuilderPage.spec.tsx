@@ -503,9 +503,12 @@ describe('SimpleJobBuilderPage', () => {
   // Review 2026-10-04 (ENG-1): the service refuses a job whose source lies
   // inside its destination (a mirror deleted the source as an "orphan"). The
   // user must learn WHY, not read "Speichern fehlgeschlagen".
+  // Review 2026-11-12 #119: the typed folders do not nest (the service saw a
+  // link the renderer cannot) — the answer belongs at the destination field,
+  // in sync wording, not in the footer as "Sicherung" text.
   it.each([
     ['source-inside-dest', /Quellordner liegt innerhalb des Zielordners/],
-    ['dest-inside-source', /nicht innerhalb eines Quellordners/],
+    ['dest-inside-source', /Das Ziel liegt im Quellordner/],
     ['same', /nicht identisch/],
   ])('explains a refused %s overlap instead of a generic save error', async (overlap, text) => {
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -527,13 +530,43 @@ describe('SimpleJobBuilderPage', () => {
     await gotoForm(user, 'custom');
     await user.type(screen.getByTestId('simple-name'), 'Backup');
     await user.type(screen.getByTestId('simple-source-0'), 'C:\\Daten\\Docs');
-    await user.type(screen.getByTestId('simple-destination'), 'C:\\Daten');
+    await user.type(screen.getByTestId('simple-destination'), 'E:\\Link');
     await user.click(screen.getByTestId('simple-when-manual'));
     await user.click(screen.getByTestId('simple-save'));
 
     expect(await screen.findByText(text)).toBeInTheDocument();
     expect(screen.queryByText('Speichern fehlgeschlagen. Bitte erneut versuchen.')).toBeNull();
+    const dest = screen.getByTestId('simple-destination');
+    expect(dest).toHaveAttribute('aria-invalid', 'true');
+    expect(dest).toHaveAccessibleDescription(text);
+    expect(dest).not.toHaveAccessibleDescription(/Sicherung/);
+    await waitFor(() => expect(dest).toHaveFocus());
     expect(screen.getByTestId('current-page')).not.toHaveTextContent(/^jobs$/);
+  });
+
+  // Review 2026-11-12 #119: a nested mirror is refused at the field, before
+  // the deletion question and without a request.
+  it('refuses a mirror into its own source before asking about deletions', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+
+    await gotoForm(user, 'mirror');
+    await user.type(screen.getByTestId('simple-name'), 'Spiegel');
+    await user.type(screen.getByTestId('simple-source-0'), 'D:\\Daten');
+    await user.type(screen.getByTestId('simple-destination'), 'D:\\Daten\\Spiegel');
+    await user.click(screen.getByTestId('simple-when-manual'));
+    await user.click(screen.getByTestId('simple-save'));
+
+    const dest = screen.getByTestId('simple-destination');
+    await waitFor(() => expect(dest).toHaveFocus());
+    expect(dest).toHaveAttribute('aria-invalid', 'true');
+    expect(dest).toHaveAccessibleDescription(i18n.t('simpleJob.error.syncDestInsideSource'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(lastPostBody(fetchMock, '/api/jobs')).toBeUndefined();
   });
 
   it('navigates to jobs when cancel is clicked', async () => {
@@ -1060,6 +1093,30 @@ describe('Sicherung mode fields', () => {
     await user.type(screen.getByTestId('simple-name'), '2');
     // The user took over: renaming the job must not clobber their template.
     expect(screen.getByTestId('simple-name-template')).toHaveValue('eigenes');
+  });
+
+  // Review 2026-11-12 #84: a name with a colon made a pattern the save refused.
+  it('fills the pattern with a name a file can carry, and saves', async () => {
+    vi.stubGlobal(
+      'fetch',
+      fetchRouter({
+        'POST /api/settings/allowed-roots/check': { data: { status: 'allowed', access: 'ok' } },
+        'GET /api/backup/capabilities': { data: { sevenZip: true } },
+        'POST /api/workflows': { data: { id: 'wf-new' } },
+      }),
+    );
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    await user.type(screen.getByTestId('simple-name'), 'Praxis: täglich');
+    expect(screen.getByTestId('simple-name-template')).toHaveValue('Praxis_ täglich_%YYYY%MM%DD');
+
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\Daten');
+    await user.type(screen.getByTestId('simple-destination'), 'E:\\Sicherung');
+    await user.click(screen.getByTestId('simple-save'));
+
+    expect(screen.queryByTestId('simple-error-nameTemplate')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
   });
 
   it('gives every new control an accessible name', async () => {

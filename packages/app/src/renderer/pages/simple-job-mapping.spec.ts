@@ -25,8 +25,12 @@ import {
   previewBackupPath,
   keepSpanHint,
   SIMPLE_TEMPLATES,
+  DEFAULT_BACKUP_CRON,
+  defaultNameTemplate,
+  templateBaseFromName,
   type SimpleJobForm,
 } from './simple-job-mapping.js';
+import { assertValidNameTemplate } from '@syncvault/core';
 
 function form(over: Partial<SimpleJobForm> = {}): SimpleJobForm {
   return {
@@ -836,6 +840,88 @@ describe('validateSimpleForm — destination inside a source', () => {
     // legal configuration.
     const errors = validateSimpleForm(backupForm(['/daten'], '/Daten/sicherung'));
     expect(errors.destination).toBeUndefined();
+  });
+});
+
+// Review 2026-11-12 #119: a nested sync job was refused only by the service,
+// after the mirror question, with a footer text about a "Sicherung".
+describe('validateSimpleForm — nested folders in a sync job (#119)', () => {
+  const sync = (mode: SimpleJobForm['mode'], source: string, destination: string) =>
+    validateSimpleForm(form({ mode, sources: [source], destination, when: 'manual' }));
+
+  it.each(['copy', 'mirror', 'two-way'] as const)(
+    '%s: a destination inside the source gets the sync wording',
+    (mode) => {
+      expect(sync(mode, 'D:\\Daten', 'D:\\Daten\\Spiegel').destination).toBe(
+        'simpleJob.error.syncDestInsideSource',
+      );
+    },
+  );
+
+  it.each(['copy', 'mirror', 'two-way'] as const)(
+    '%s: a source inside the destination is refused before the save',
+    (mode) => {
+      expect(sync(mode, 'D:\\Daten\\Quelle', 'D:\\Daten').destination).toBe(
+        'simpleJob.error.sourceInsideDest',
+      );
+    },
+  );
+
+  it('a Sicherung keeps its own wording, and may write next to its sources', () => {
+    const backup = (sources: string[], destination: string) =>
+      validateSimpleForm(
+        form({ mode: 'backup', sources, destination, when: 'manual', nameTemplate: 'x_%DD' }),
+      );
+    expect(backup(['D:\\Daten'], 'D:\\Daten\\Sich').destination).toBe(
+      'simpleJob.error.destInsideSource',
+    );
+    expect(backup(['D:\\Daten\\Quelle'], 'D:\\Daten').destination).toBeUndefined();
+  });
+
+  it('a sibling folder is fine', () => {
+    expect(sync('mirror', 'D:\\Daten', 'D:\\Daten-Spiegel').destination).toBeUndefined();
+  });
+});
+
+// Review 2026-11-12 #84: the auto-filled name pattern took the job name as it
+// was — "Praxis: täglich" made a pattern the save then refused.
+describe('the name pattern filled in from the job name (#84)', () => {
+  it.each([
+    ['Praxis: täglich', 'Praxis_ täglich'],
+    ['Server/Praxis', 'Server_Praxis'],
+    ['A|B?', 'A_B'],
+    ['x.', 'x'],
+    [':', ''],
+    ['  Dokumente  ', 'Dokumente'],
+    ['a<<>>b', 'a_b'],
+  ])('%j -> %j', (name, base) => {
+    expect(templateBaseFromName(name)).toBe(base);
+    if (base !== '') expect(() => assertValidNameTemplate(`${base}_%YYYY%MM%DD`)).not.toThrow();
+  });
+
+  it('builds a valid pattern for every name, and none for an empty one', () => {
+    expect(defaultNameTemplate('')).toBe('');
+    expect(defaultNameTemplate('   ')).toBe('');
+    expect(defaultNameTemplate('Praxis: täglich')).toBe('Praxis_ täglich_%YYYY%MM%DD');
+    for (const name of [':', '???', 'CON.daily', 'Dokumente']) {
+      const template = defaultNameTemplate(name);
+      expect(() => assertValidNameTemplate(template), name).not.toThrow();
+    }
+  });
+
+  it('a pattern the user types is still refused, not repaired', () => {
+    const errors = validateSimpleForm(
+      form({ mode: 'backup', when: 'manual', nameTemplate: 'Praxis: täglich_%DD' }),
+    );
+    expect(errors.nameTemplate).toBe('simpleJob.error.nameTemplateInvalid');
+  });
+});
+
+// Review 2026-11-12 #32: the Sicherung template's schedule, shared with the
+// builder's switch to "sichern".
+describe('DEFAULT_BACKUP_CRON (#32)', () => {
+  it('is what the Sicherung template schedules', () => {
+    expect(applyTemplate('backup')).toMatchObject({ when: 'schedule', cron: DEFAULT_BACKUP_CRON });
   });
 });
 

@@ -124,6 +124,7 @@
       "deleteFailed": "Alcuni file non sono stati eliminati (vedi la riga sopra): potrebbero essere aperti o di sola lettura.",
       "copyTargetOutside": "Un file sarebbe finito fuori dalla cartella di destinazione (ad es. tramite un collegamento): per sicurezza non è stato scritto nulla. Verifica i collegamenti nella cartella di destinazione.",
       "copyDestInsideSource": "La destinazione si trova all’interno della cartella di origine: ogni esecuzione copierebbe di nuovo la copia precedente finché il disco non è pieno. Non è stato scritto nulla. Scegli una destinazione esterna all’origine.",
+      "syncDestInsideSource": "La destinazione si trova all’interno della cartella di origine: ogni esecuzione copierebbe di nuovo la copia precedente finché il disco non è pieno. Scegli una destinazione esterna all’origine.",
       "workflowAborted": "L’esecuzione è stata annullata prima che tutti i passaggi fossero completati.",
       "workflowCycle": "Questo passaggio attende se stesso (i collegamenti formano un ciclo) e non è mai stato eseguito. Rimuovi il ciclo nell’editor e salva di nuovo.",
       "workflowEmpty": "Questo backup non ha passaggi, quindi non è stato salvato nulla. Aggiungi i passaggi nell’editor e salva di nuovo.",
