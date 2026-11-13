@@ -25,6 +25,8 @@ import { formatBytes, formatDate } from '../utils/format.js';
 // time. Fetching the first 200 rows and paging them here left every entry
 // past 200, the newest ones included, on no page.
 const PAGE_SIZE = 20;
+/** The longest search `GET /api/undo` accepts (`q`, maxLength 200). */
+const UNDO_SEARCH_MAX_LENGTH = 200;
 
 /** Review 2026-11-12 #57: the search asks the service after typing pauses. */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -219,24 +221,30 @@ export function UndoPage(): React.JSX.Element {
 
   // -- Data fetching --------------------------------------------------------
 
+  /** #57: the newest load; an older one that answers later is dropped. */
+  const loadSeqRef = useRef(0);
   const loadItems = useCallback(
     async (targetPage = 0): Promise<void> => {
+      const seq = ++loadSeqRef.current;
       // The full-page spinner is for the first load only; paging keeps the
       // table on screen until the next page arrives.
       if (!loadedOnce.current) setLoading(true);
       setError(null);
       try {
         let pageToShow = targetPage;
-        const q = queryRef.current;
+        // The service refuses a longer `q` (400) — never send one.
+        const q = queryRef.current.slice(0, UNDO_SEARCH_MAX_LENGTH);
         let result = await api.fetchUndoPage({
           limit: PAGE_SIZE,
           offset: pageToShow * PAGE_SIZE,
           q,
         });
+        if (seq !== loadSeqRef.current) return;
         // A restore can empty the last page: show the one before it.
         if (result.items.length === 0 && result.total > 0 && pageToShow > 0) {
           pageToShow = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
           result = await api.fetchUndoPage({ limit: PAGE_SIZE, offset: pageToShow * PAGE_SIZE, q });
+          if (seq !== loadSeqRef.current) return;
         }
         setItems(result.items);
         setTotal(result.total);
@@ -244,9 +252,9 @@ export function UndoPage(): React.JSX.Element {
         setPage(pageToShow);
         loadedOnce.current = true;
       } catch {
-        setError(t('common.serviceUnavailable'));
+        if (seq === loadSeqRef.current) setError(t('common.serviceUnavailable'));
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) setLoading(false);
       }
     },
     [api, t],
@@ -609,6 +617,7 @@ export function UndoPage(): React.JSX.Element {
             className="sv-input"
             value={search}
             placeholder={t('undo.searchPlaceholder')}
+            maxLength={UNDO_SEARCH_MAX_LENGTH}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>

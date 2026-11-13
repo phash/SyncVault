@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -886,6 +886,59 @@ describe('UndoPage', () => {
       );
       const call = fetchMock.mock.calls.find(([u]) => String(u).includes('q=report'));
       expect(String(call?.[0])).toContain('offset=0');
+    });
+
+    // The service refuses a `q` over 200 characters with a 400; a pasted
+    // deep path then replaced the page, search field included, with
+    // "service unavailable" — and Retry sent the same query again.
+    it('never sends a search longer than the service accepts', async () => {
+      const fetchMock = createMockFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      const box = screen.getByRole('searchbox', { name: /Suchen/ });
+      expect(box).toHaveAttribute('maxLength', '200');
+      fireEvent.change(box, { target: { value: `D:\\${'x'.repeat(250)}` } });
+      await waitFor(() =>
+        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('q=D'))).toBe(true),
+      );
+      const call = fetchMock.mock.calls.find(([u]) => String(u).includes('q=D'));
+      const q = new URL(String(call?.[0]), 'http://127.0.0.1').searchParams.get('q') ?? '';
+      expect(q.length).toBeLessThanOrEqual(200);
+    });
+
+    // An earlier, slower search must not overwrite the answer to the
+    // newer one.
+    it('shows the answer to the newest search, not a slower older one', async () => {
+      const slow: Array<() => void> = [];
+      const fetchMock = vi.fn().mockImplementation((url: string) => {
+        if (!url.includes('/api/undo')) {
+          return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+        }
+        const q = new URL(url, 'http://127.0.0.1').searchParams.get('q');
+        const rows = sampleUndoItems.filter((i) => q === null || i.originalPath.includes(q));
+        if (q === 'o') {
+          return new Promise((resolve) => slow.push(() => resolve(undoResponse(rows, url))));
+        }
+        return undoResponse(rows, url);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      render(<UndoPage />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Wiederherstellen' });
+      const box = screen.getByRole('searchbox', { name: /Suchen/ });
+      fireEvent.change(box, { target: { value: 'o' } });
+      await waitFor(() => expect(slow).toHaveLength(1));
+      fireEvent.change(box, { target: { value: 'config' } });
+      await waitFor(() =>
+        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('q=config'))).toBe(true),
+      );
+      await waitFor(() => expect(screen.queryAllByText(/vacation\.jpg/)).toHaveLength(0));
+      await act(async () => {
+        slow[0]?.();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(screen.queryAllByText(/vacation\.jpg/)).toHaveLength(0);
+      expect(screen.getAllByText(/config\.json/).length).toBeGreaterThan(0);
     });
   });
 });
