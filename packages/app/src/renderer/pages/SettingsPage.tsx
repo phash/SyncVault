@@ -14,6 +14,7 @@ import type {
 import { useWebSocketStatus } from '../hooks/useWebSocket.js';
 import { useServiceLink, type ServiceLink } from '../hooks/useServiceLink.js';
 import { runsUnattended } from '../utils/trigger-utils.js';
+import { reopenHardeningPanel } from '../components/hardening-dismissal.js';
 import { applyTheme, isThemeSetting } from '../utils/theme.js';
 import { rememberUiSettings } from '../startup-settings.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
@@ -180,6 +181,8 @@ export function SettingsPage(): React.JSX.Element {
   const [emailLoadFailed, setEmailLoadFailed] = useState(false);
   const [emailTest, setEmailTest] = useState<EmailTestState>({ state: 'idle' });
   const [restartConfirm, setRestartConfirm] = useState(false);
+  /** #79: the service still runs as LocalSystem and can be hardened. */
+  const [hardeningOffered, setHardeningOffered] = useState(false);
   /** What the OS login item was when loaded or last saved (#78). */
   const osAutostartRef = useRef(false);
   /**
@@ -413,6 +416,25 @@ export function SettingsPage(): React.JSX.Element {
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  // #79: after "Später" the hardening notice is reachable from here again.
+  useEffect(() => {
+    if (!serviceMode) {
+      setHardeningOffered(false);
+      return;
+    }
+    let alive = true;
+    void (window.syncvault?.service?.getHardening?.() ?? Promise.resolve(null))
+      .then((h) => {
+        if (alive) setHardeningOffered(h?.offer === true);
+      })
+      .catch(() => {
+        if (alive) setHardeningOffered(false);
+      });
+    return (): void => {
+      alive = false;
+    };
+  }, [serviceMode]);
 
   useEffect(() => {
     if (window.syncvault?.service) {
@@ -1074,6 +1096,23 @@ export function SettingsPage(): React.JSX.Element {
                   ? t('settings.restartAppServiceModeHint')
                   : t('settings.restartServiceHint')}
               </p>
+              {hardeningOffered && (
+                <>
+                  <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      aria-describedby="settings-harden-hint"
+                      onClick={reopenHardeningPanel}
+                    >
+                      {t('settings.hardenService')}
+                    </button>
+                  </div>
+                  <p id="settings-harden-hint" className="sv-help-text">
+                    {t('settings.hardenServiceHint')}
+                  </p>
+                </>
+              )}
             </div>
 
             <div className="sv-form-group">

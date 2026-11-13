@@ -579,7 +579,9 @@
     "autostartOffMessage": "Diese Aufträge starten von selbst: {{names}}. Ohne Start bei der Anmeldung laufen sie nur noch, wenn SyncVault von Hand geöffnet wurde.",
     "autostartOffMessageUnknown": "Geplante und überwachte Aufträge laufen ohne Start bei der Anmeldung nur noch, wenn SyncVault von Hand geöffnet wurde.",
     "autostartOffConfirm": "Trotzdem ausschalten",
-    "discardConfirm": "Ihre Einstellungen sind noch nicht gespeichert und gehen verloren. Seite trotzdem verlassen?"
+    "discardConfirm": "Ihre Einstellungen sind noch nicht gespeichert und gehen verloren. Seite trotzdem verlassen?",
+    "hardenService": "Dienst härten …",
+    "hardenServiceHint": "Der Dienst läuft noch mit dem Systemkonto. Öffnet wieder den Hinweis, mit dem Sie ihn auf ein eingeschränktes Konto umstellen."
   },
   "compareView": {
     "title": "Vergleichsansicht",
@@ -1404,7 +1406,7 @@
       "granted": "freigegeben",
       "needsGrant": "Freigabe nötig",
       "missing": "existiert nicht",
-      "network": "Netzlaufwerk – nach der Umstellung Zugriff als Computerkonto",
+      "network": "Netzwerkpfad – verhindert die Umstellung",
       "mappedDrive": "Zugeordnetes Netzlaufwerk – der Dienst sieht die Laufwerksbuchstaben Ihrer Anmeldung nicht. Verwenden Sie im Job den Netzwerkpfad (\\\\server\\freigabe)."
     },
     "grant": "Ausgewählte freigeben ({{count}})",
@@ -1415,9 +1417,13 @@
       "cancelled": "Die Administrator-Bestätigung wurde abgebrochen. Der Dienst läuft unverändert weiter.",
       "failed": "Die Umstellung ist fehlgeschlagen. Der Dienst läuft unverändert mit dem Systemkonto weiter.",
       "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden.",
-      "needs-installed-app": "Diese Aktion braucht die installierte SyncVault-Version. Die portable Version kann keine Administrator-Freigabe anfordern – öffnen Sie dafür die installierte App."
+      "needs-installed-app": "Diese Aktion braucht die installierte SyncVault-Version. Die portable Version kann keine Administrator-Freigabe anfordern – öffnen Sie dafür die installierte App.",
+      "grant-cancelled": "Die Freigabe wurde abgebrochen. Der Dienst hat weiterhin keinen Zugriff auf die ausgewählten Ordner.",
+      "grant-refused": "Freigabe verweigert: SyncVault gibt mindestens einen der Ordner nicht automatisch für den Dienst frei, etwa weil der Pfad über eine Verknüpfung führt oder andere Benutzer den Ordner ersetzen können. Eine Wiederholung hilft nicht. Ein Administrator sieht den Grund mit „syncvault service grant <Ordner>“ in einer Konsole.",
+      "grant-mapped-drive": "Mindestens ein Ordner liegt auf einem Laufwerk, das nur in Ihrer Anmeldung verbunden ist. Der Dienst sieht es nicht, eine Freigabe hilft hier nicht."
     },
-    "done": "Geschafft: Der Dienst läuft jetzt mit dem eingeschränkten Dienstkonto und verwendet nur noch die freigegebenen Ordner."
+    "done": "Geschafft: Der Dienst läuft jetzt mit dem eingeschränkten Dienstkonto und verwendet nur noch die freigegebenen Ordner.",
+    "blocked": "Zuerst beheben: Fehlende Ordner anlegen oder den Job korrigieren. Netzwerkpfade und nur in Ihrer Anmeldung verbundene Laufwerke verhindern die Umstellung – den Job auf einen lokalen Ordner ändern. Erst dann lässt sich der Dienst härten."
   },
   "errorBoundary": {
     "appTitle": "Die Oberfläche ist auf einen Fehler gestoßen",

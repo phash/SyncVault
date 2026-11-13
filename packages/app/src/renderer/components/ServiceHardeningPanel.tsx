@@ -13,13 +13,50 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './ui/Button.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
+import {
+  dismissHardening,
+  HARDENING_REOPEN_EVENT,
+  isHardeningDismissed,
+} from './hardening-dismissal.js';
 
 type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
 interface Status {
   offer: boolean;
   folders: Array<{ path: string; state: FolderState }>;
 }
-type Problem = 'not-ready' | 'cancelled' | 'failed' | 'grant-failed' | 'needs-installed-app';
+type Problem =
+  | 'not-ready'
+  | 'cancelled'
+  | 'failed'
+  | 'grant-failed'
+  | 'grant-cancelled'
+  | 'grant-refused'
+  | 'grant-mapped-drive'
+  | 'needs-installed-app';
+
+/**
+ * Folder states the elevated switch refuses whatever is granted (#79): the
+ * CLI exits "not ready" for a missing folder or a network path, so asking an
+ * administrator for UAC first could never succeed. `needs-grant` is not one —
+ * the elevated step grants admin-owned folders itself.
+ */
+const BLOCKING_STATES: ReadonlySet<FolderState> = new Set(['missing', 'network', 'mapped-drive']);
+
+/** A refused grant → what to say (#79; the same answers as the job builder's). */
+function grantProblem(error: string | undefined): Problem {
+  switch (error) {
+    case 'needs-installed-app':
+      return 'needs-installed-app';
+    case 'cancelled':
+      return 'grant-cancelled';
+    case 'refused':
+      return 'grant-refused';
+    case 'mapped-drive':
+      return 'grant-mapped-drive';
+    default:
+      return 'grant-failed';
+  }
+}
 
 export function ServiceHardeningPanel(): React.JSX.Element | null {
   const { t } = useTranslation();
@@ -27,7 +64,8 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
-  const [dismissed, setDismissed] = useState(false);
+  // #79: "Später" holds across starts; Settings › Dienst can undo it.
+  const [dismissed, setDismissed] = useState(() => isHardeningDismissed());
   /** F10: the switch succeeded — said out loud instead of silently vanishing. */
   const [done, setDone] = useState(false);
   // F4 / F10: main offers the switch only to a PAIRED app (it needs the job
@@ -54,6 +92,15 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const reopen = (): void => {
+      setDismissed(false);
+      void refresh();
+    };
+    window.addEventListener(HARDENING_REOPEN_EVENT, reopen);
+    return (): void => window.removeEventListener(HARDENING_REOPEN_EVENT, reopen);
   }, [refresh]);
 
   // Re-ask only on a real CHANGE of a known link — the first answer arriving
@@ -96,10 +143,7 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
     setProblem(null);
     try {
       const result = await window.syncvault?.service?.grant?.([...selected]);
-      if (result?.ok !== true)
-        setProblem(
-          result?.error === 'needs-installed-app' ? 'needs-installed-app' : 'grant-failed',
-        );
+      if (result?.ok !== true) setProblem(grantProblem(result?.error));
       setSelected(new Set());
       await refresh();
     } catch {
@@ -125,6 +169,8 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
       setBusy(false);
     }
   };
+
+  const blocked = status.folders.some((f) => BLOCKING_STATES.has(f.state));
 
   const stateText: Record<FolderState, string> = {
     granted: t('serviceHardening.state.granted'),
@@ -172,6 +218,12 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
           ))}
         </ul>
       )}
+      {blocked && (
+        <p id="sv-hardening-blocked" data-testid="service-hardening-blocked">
+          <span aria-hidden="true">⚠ </span>
+          {t('serviceHardening.blocked')}
+        </p>
+      )}
       {problem !== null && (
         <p role="alert" className="sv-pairing-notice__problem">
           {t(`serviceHardening.problem.${problem}`)}
@@ -187,10 +239,23 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
             {t('serviceHardening.grant', { count: selected.size })}
           </Button>
         )}{' '}
-        <Button variant="primary" loading={busy} disabled={busy} onClick={() => void harden()}>
+        <Button
+          variant="primary"
+          loading={busy}
+          disabled={busy || blocked}
+          aria-describedby={blocked ? 'sv-hardening-blocked' : undefined}
+          onClick={() => void harden()}
+        >
           {t('serviceHardening.harden')}
         </Button>{' '}
-        <Button variant="ghost" disabled={busy} onClick={() => setDismissed(true)}>
+        <Button
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            dismissHardening();
+            setDismissed(true);
+          }}
+        >
           {t('serviceHardening.later')}
         </Button>
       </div>

@@ -579,7 +579,9 @@
     "autostartOffMessage": "Estas tareas se inician solas: {{names}}. Sin el inicio al iniciar sesión solo se ejecutan si SyncVault se ha abierto a mano.",
     "autostartOffMessageUnknown": "Sin el inicio al iniciar sesión, las tareas programadas y vigiladas solo se ejecutan si SyncVault se ha abierto a mano.",
     "autostartOffConfirm": "Desactivar de todos modos",
-    "discardConfirm": "Sus ajustes aún no se han guardado y se perderán. ¿Salir de la página de todos modos?"
+    "discardConfirm": "Sus ajustes aún no se han guardado y se perderán. ¿Salir de la página de todos modos?",
+    "hardenService": "Reforzar el servicio …",
+    "hardenServiceHint": "El servicio aún se ejecuta con la cuenta del sistema. Vuelve a abrir el aviso para cambiarlo a una cuenta restringida."
   },
   "compareView": {
     "title": "Vista de comparación",
@@ -1404,7 +1406,7 @@
       "granted": "autorizada",
       "needsGrant": "necesita autorización",
       "missing": "no existe",
-      "network": "unidad de red – tras el cambio, acceso como cuenta del equipo",
+      "network": "Ruta de red – impide el cambio",
       "mappedDrive": "Unidad de red asignada – el servicio no ve las letras de unidad de tu sesión. Usa en el trabajo la ruta de red (\\\\servidor\\recurso)."
     },
     "grant": "Autorizar seleccionadas ({{count}})",
@@ -1415,9 +1417,13 @@
       "cancelled": "Se canceló la confirmación del administrador. El servicio sigue igual.",
       "failed": "El cambio falló. El servicio sigue igual con la cuenta del sistema.",
       "grant-failed": "No se pudo autorizar al menos una carpeta.",
-      "needs-installed-app": "Esta acción necesita la versión instalada de SyncVault. La versión portátil no puede pedir la aprobación de un administrador: abre para ello la aplicación instalada."
+      "needs-installed-app": "Esta acción necesita la versión instalada de SyncVault. La versión portátil no puede pedir la aprobación de un administrador: abre para ello la aplicación instalada.",
+      "grant-cancelled": "La concesión se canceló. El servicio sigue sin acceso a las carpetas seleccionadas.",
+      "grant-refused": "Concesión rechazada: SyncVault no concede automáticamente al servicio al menos una de las carpetas, por ejemplo porque la ruta pasa por un vínculo u otros usuarios pueden sustituir la carpeta. Volver a intentarlo no servirá. Un administrador ve el motivo con «syncvault service grant <carpeta>» en una consola.",
+      "grant-mapped-drive": "Al menos una carpeta está en una unidad conectada solo en su sesión. El servicio no la ve y una concesión no ayuda."
     },
-    "done": "Listo: el servicio ahora usa la cuenta de servicio restringida y solo accede a las carpetas autorizadas."
+    "done": "Listo: el servicio ahora usa la cuenta de servicio restringida y solo accede a las carpetas autorizadas.",
+    "blocked": "Primero hay que corregir: cree las carpetas que faltan o corrija la tarea. Las rutas de red y las unidades conectadas solo en su sesión impiden el cambio; cambie la tarea a una carpeta local. Solo entonces se puede reforzar el servicio."
   },
   "errorBoundary": {
     "appTitle": "La interfaz ha encontrado un error",

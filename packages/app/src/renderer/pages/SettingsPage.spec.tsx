@@ -1503,7 +1503,7 @@ describe('SettingsPage', () => {
       expect(screen.getByTestId('probe')).toHaveTextContent('true');
       fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
       await screen.findByTestId('ai-save-ok');
-      expect(screen.getByTestId('probe')).toHaveTextContent('false');
+      await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('false'));
     });
   });
 
@@ -1900,6 +1900,49 @@ describe('SettingsPage', () => {
       stubBridge('needs-pairing');
       await openService();
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/nicht gekoppelt/));
+    });
+  });
+
+  // Review 2026-11-12 #79: after "Später" the hardening panel had no way back.
+  describe('harden the service from the service tab (#79)', () => {
+    function stubBridge(offer: boolean): void {
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: {
+            getStatus: vi.fn().mockResolvedValue('running'),
+            getLink: vi.fn().mockResolvedValue('paired'),
+            getHardening: vi.fn().mockResolvedValue({ offer, folders: [] }),
+          },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    it('offers "Dienst härten …" while the service runs as LocalSystem and reopens the panel', async () => {
+      stubBridge(true);
+      stubRoutes(() => ({}));
+      const reopened = vi.fn();
+      window.addEventListener('sv:hardening-reopen', reopened);
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /Dienst härten/ }));
+      expect(reopened).toHaveBeenCalledTimes(1);
+      window.removeEventListener('sv:hardening-reopen', reopened);
+    });
+
+    it('has no such button once the service is hardened', async () => {
+      stubBridge(false);
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      await act(async () => {});
+      expect(screen.queryByRole('button', { name: /Dienst härten/ })).toBeNull();
     });
   });
 

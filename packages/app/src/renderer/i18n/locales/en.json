@@ -579,7 +579,9 @@
     "autostartOffMessage": "These jobs start by themselves: {{names}}. Without start at sign-in they only run once SyncVault has been opened by hand.",
     "autostartOffMessageUnknown": "Without start at sign-in, scheduled and watched jobs only run once SyncVault has been opened by hand.",
     "autostartOffConfirm": "Turn off anyway",
-    "discardConfirm": "Your settings are not saved yet and will be lost. Leave the page anyway?"
+    "discardConfirm": "Your settings are not saved yet and will be lost. Leave the page anyway?",
+    "hardenService": "Harden the service …",
+    "hardenServiceHint": "The service still runs as the system account. Opens the notice again that switches it to a restricted account."
   },
   "compareView": {
     "title": "Compare View",
@@ -1404,7 +1406,7 @@
       "granted": "granted",
       "needsGrant": "needs access",
       "missing": "does not exist",
-      "network": "network share – accessed as the computer account after the switch",
+      "network": "Network path – prevents the switch",
       "mappedDrive": "Mapped network drive – the service does not see the drive letters of your sign-in. Use the network path (\\\\server\\share) in the job."
     },
     "grant": "Grant selected ({{count}})",
@@ -1415,9 +1417,13 @@
       "cancelled": "The administrator confirmation was cancelled. The service keeps running unchanged.",
       "failed": "The switch failed. The service keeps running unchanged as the system account.",
       "grant-failed": "At least one folder could not be granted.",
-      "needs-installed-app": "This action needs the installed version of SyncVault. The portable version cannot ask for administrator approval – open the installed app for it."
+      "needs-installed-app": "This action needs the installed version of SyncVault. The portable version cannot ask for administrator approval – open the installed app for it.",
+      "grant-cancelled": "The grant was cancelled. The service still has no access to the selected folders.",
+      "grant-refused": "Grant refused: SyncVault does not grant at least one of the folders to the service automatically, for example because the path goes through a link or other users can replace the folder. Trying again will not help. An administrator sees the reason with “syncvault service grant <folder>” in a console.",
+      "grant-mapped-drive": "At least one folder is on a drive connected only in your sign-in. The service cannot see it, and a grant does not help."
     },
-    "done": "Done: the service now runs with the restricted service account and only uses the folders you granted."
+    "done": "Done: the service now runs with the restricted service account and only uses the folders you granted.",
+    "blocked": "Fix this first: create missing folders or correct the job. Network paths and drives connected only in your sign-in prevent the switch – change the job to a local folder. Only then can the service be hardened."
   },
   "errorBoundary": {
     "appTitle": "The interface ran into an error",

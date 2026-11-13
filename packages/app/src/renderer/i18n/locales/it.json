@@ -579,7 +579,9 @@
     "autostartOffMessage": "Questi lavori partono da soli: {{names}}. Senza avvio all'accesso vengono eseguiti solo se SyncVault è stato aperto a mano.",
     "autostartOffMessageUnknown": "Senza avvio all'accesso, i lavori pianificati e sorvegliati vengono eseguiti solo se SyncVault è stato aperto a mano.",
     "autostartOffConfirm": "Disattiva comunque",
-    "discardConfirm": "Le impostazioni non sono ancora salvate e andranno perse. Lasciare comunque la pagina?"
+    "discardConfirm": "Le impostazioni non sono ancora salvate e andranno perse. Lasciare comunque la pagina?",
+    "hardenService": "Proteggi il servizio …",
+    "hardenServiceHint": "Il servizio gira ancora con l'account di sistema. Riapre l'avviso con cui passarlo a un account limitato."
   },
   "compareView": {
     "title": "Vista confronto",
@@ -1404,7 +1406,7 @@
       "granted": "autorizzata",
       "needsGrant": "serve l'autorizzazione",
       "missing": "non esiste",
-      "network": "unità di rete – dopo il passaggio accesso come account del computer",
+      "network": "Percorso di rete – impedisce il passaggio",
       "mappedDrive": "Unità di rete mappata – il servizio non vede le lettere di unità del tuo accesso. Usa nel job il percorso di rete (\\\\server\\condivisione)."
     },
     "grant": "Autorizza le selezionate ({{count}})",
@@ -1415,9 +1417,13 @@
       "cancelled": "La conferma dell'amministratore è stata annullata. Il servizio continua invariato.",
       "failed": "Il passaggio non è riuscito. Il servizio continua invariato con l'account di sistema.",
       "grant-failed": "Non è stato possibile autorizzare almeno una cartella.",
-      "needs-installed-app": "Questa azione richiede la versione installata di SyncVault. La versione portatile non può chiedere l'approvazione di un amministratore: apri l'app installata."
+      "needs-installed-app": "Questa azione richiede la versione installata di SyncVault. La versione portatile non può chiedere l'approvazione di un amministratore: apri l'app installata.",
+      "grant-cancelled": "La concessione è stata annullata. Il servizio continua a non avere accesso alle cartelle selezionate.",
+      "grant-refused": "Concessione rifiutata: SyncVault non concede automaticamente al servizio almeno una delle cartelle, ad esempio perché il percorso passa per un collegamento o altri utenti possono sostituire la cartella. Riprovare non serve. Un amministratore vede il motivo con “syncvault service grant <cartella>” in una console.",
+      "grant-mapped-drive": "Almeno una cartella si trova su un'unità collegata solo nella propria sessione. Il servizio non la vede e una concessione non aiuta."
     },
-    "done": "Fatto: il servizio ora usa l'account di servizio limitato e accede solo alle cartelle autorizzate."
+    "done": "Fatto: il servizio ora usa l'account di servizio limitato e accede solo alle cartelle autorizzate.",
+    "blocked": "Da risolvere prima: creare le cartelle mancanti o correggere il lavoro. Percorsi di rete e unità collegate solo nella propria sessione impediscono il passaggio – cambiare il lavoro su una cartella locale. Solo allora il servizio può essere protetto."
   },
   "errorBoundary": {
     "appTitle": "L'interfaccia ha riscontrato un errore",

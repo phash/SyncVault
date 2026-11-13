@@ -6,6 +6,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { ServiceHardeningPanel } from './ServiceHardeningPanel.js';
+import { reopenHardeningPanel } from './hardening-dismissal.js';
 
 type State = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
 
@@ -60,7 +61,7 @@ describe('ServiceHardeningPanel', () => {
     render(<ServiceHardeningPanel />);
     expect(await screen.findByText('M:\\Backup')).toBeVisible();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
-    expect(screen.getByText(/Netzwerkpfad/)).toBeVisible();
+    expect(screen.getByText(/Zugeordnetes Netzlaufwerk/)).toBeVisible();
   });
 
   // F10: the panel used to vanish without a word after the switch.
@@ -139,5 +140,82 @@ describe('ServiceHardeningPanel — review 2026-10-04', () => {
     await waitFor(() => expect(onLink).not.toBeNull());
     act(() => onLink?.('paired'));
     expect(await screen.findByText('E:\\Backup')).toBeVisible();
+  });
+});
+
+// Review 2026-11-12 #79
+describe('ServiceHardeningPanel — review 2026-11-12 #79', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it.each(['missing', 'network', 'mapped-drive'] as const)(
+    'does not ask for UAC while a folder is %s, and says what to fix first',
+    async (state) => {
+      const service = stub([
+        { path: 'E:\\Backup', state: 'granted' },
+        { path: 'F:\\Ziel', state },
+      ]);
+      render(<ServiceHardeningPanel />);
+      const button = await screen.findByRole('button', { name: /jetzt härten/i });
+      expect(button).toBeDisabled();
+      expect(screen.getByTestId('service-hardening-blocked')).toHaveTextContent(/Zuerst/);
+      await userEvent.click(button);
+      expect(service.harden).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the switch open for folders that only need a grant (the elevated step grants them)', async () => {
+    const service = stub([{ path: 'D:\\Praxisdaten', state: 'needs-grant' }]);
+    render(<ServiceHardeningPanel />);
+    const button = await screen.findByRole('button', { name: /jetzt härten/i });
+    expect(button).toBeEnabled();
+    await userEvent.click(button);
+    expect(service.harden).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that a network path blocks the switch', async () => {
+    stub([{ path: '\\\\nas\\share', state: 'network' }]);
+    render(<ServiceHardeningPanel />);
+    expect(await screen.findByText(/verhindert die Umstellung/)).toBeVisible();
+  });
+
+  it.each([
+    ['cancelled', /abgebrochen/],
+    ['refused', /Wiederholung hilft nicht/],
+  ])('names a grant that ended as %s', async (error, text) => {
+    stub([{ path: 'C:\\Users\\m\\Docs', state: 'needs-grant' }], {
+      grant: vi.fn().mockResolvedValue({ ok: false, error }),
+    });
+    render(<ServiceHardeningPanel />);
+    await userEvent.click(await screen.findByRole('checkbox'));
+    await userEvent.click(screen.getByRole('button', { name: /freigeben/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+  });
+
+  it('"Später" holds across a restart, and the settings can bring it back', async () => {
+    stub([{ path: 'E:\\Backup', state: 'granted' }]);
+    const first = render(<ServiceHardeningPanel />);
+    await userEvent.click(await screen.findByRole('button', { name: /später/i }));
+    expect(screen.queryByTestId('service-hardening')).toBeNull();
+    first.unmount();
+
+    render(<ServiceHardeningPanel />);
+    await act(async () => {});
+    expect(screen.queryByTestId('service-hardening')).toBeNull();
+
+    act(() => reopenHardeningPanel());
+    expect(await screen.findByTestId('service-hardening')).toBeVisible();
+  });
+
+  it('shows the panel when the browser storage cannot be read', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    stub([{ path: 'E:\\Backup', state: 'granted' }]);
+    render(<ServiceHardeningPanel />);
+    expect(await screen.findByTestId('service-hardening')).toBeVisible();
   });
 });

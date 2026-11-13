@@ -579,7 +579,9 @@
     "autostartOffMessage": "Ces tâches démarrent d'elles-mêmes : {{names}}. Sans démarrage à l'ouverture de session, elles ne s'exécutent que si SyncVault a été ouvert à la main.",
     "autostartOffMessageUnknown": "Sans démarrage à l'ouverture de session, les tâches planifiées et surveillées ne s'exécutent que si SyncVault a été ouvert à la main.",
     "autostartOffConfirm": "Désactiver quand même",
-    "discardConfirm": "Vos paramètres ne sont pas encore enregistrés et seront perdus. Quitter la page quand même ?"
+    "discardConfirm": "Vos paramètres ne sont pas encore enregistrés et seront perdus. Quitter la page quand même ?",
+    "hardenService": "Renforcer le service …",
+    "hardenServiceHint": "Le service tourne encore sous le compte système. Rouvre l'avis qui permet de le passer à un compte restreint."
   },
   "compareView": {
     "title": "Vue de comparaison",
@@ -1404,7 +1406,7 @@
       "granted": "autorisé",
       "needsGrant": "autorisation nécessaire",
       "missing": "n'existe pas",
-      "network": "lecteur réseau – accès en tant que compte ordinateur après le changement",
+      "network": "Chemin réseau – empêche le changement",
       "mappedDrive": "Lecteur réseau mappé – le service ne voit pas les lettres de lecteur de votre session. Utilisez le chemin réseau (\\\\serveur\\partage) dans la tâche."
     },
     "grant": "Autoriser la sélection ({{count}})",
@@ -1415,9 +1417,13 @@
       "cancelled": "La confirmation de l'administrateur a été annulée. Le service continue sans changement.",
       "failed": "Le changement a échoué. Le service continue sans changement avec le compte système.",
       "grant-failed": "Au moins un dossier n'a pas pu être autorisé.",
-      "needs-installed-app": "Cette action nécessite la version installée de SyncVault. La version portable ne peut pas demander l'accord d'un administrateur – ouvrez pour cela l'application installée."
+      "needs-installed-app": "Cette action nécessite la version installée de SyncVault. La version portable ne peut pas demander l'accord d'un administrateur – ouvrez pour cela l'application installée.",
+      "grant-cancelled": "L'autorisation a été annulée. Le service n'a toujours pas accès aux dossiers sélectionnés.",
+      "grant-refused": "Autorisation refusée : SyncVault n'autorise pas automatiquement au moins un des dossiers pour le service, par exemple parce que le chemin passe par un lien ou que d'autres utilisateurs peuvent remplacer le dossier. Réessayer ne servira à rien. Un administrateur voit la raison avec « syncvault service grant <dossier> » dans une console.",
+      "grant-mapped-drive": "Au moins un dossier se trouve sur un lecteur connecté uniquement dans votre session. Le service ne le voit pas et une autorisation n'y change rien."
     },
-    "done": "C'est fait : le service s'exécute désormais avec le compte de service restreint et n'utilise que les dossiers autorisés."
+    "done": "C'est fait : le service s'exécute désormais avec le compte de service restreint et n'utilise que les dossiers autorisés.",
+    "blocked": "À corriger d'abord : créez les dossiers manquants ou corrigez la tâche. Les chemins réseau et les lecteurs connectés uniquement dans votre session empêchent le changement – faites pointer la tâche vers un dossier local. Ce n'est qu'ensuite que le service peut être renforcé."
   },
   "errorBoundary": {
     "appTitle": "L'interface a rencontré une erreur",
