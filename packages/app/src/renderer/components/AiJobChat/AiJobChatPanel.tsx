@@ -62,6 +62,8 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   const [setupPullError, setSetupPullError] = useState('');
   /** #54: without a running Ollama a model download cannot work. */
   const [ollamaRunning, setOllamaRunning] = useState(false);
+  /** #177: Ollama runs, but the configured model is not installed. */
+  const [ollamaModelMissing, setOllamaModelMissing] = useState(false);
   const pullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -85,6 +87,9 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       const resolvedBackend: AiBackend = ollamaStatus?.backend ?? 'ollama';
       setBackend(resolvedBackend);
       setOllamaRunning(ollamaStatus?.running === true);
+      setOllamaModelMissing(
+        ollamaStatus?.running === true && ollamaStatus.modelInstalled === false,
+      );
       if (ollamaStatus?.ollamaModel) setOllamaModel(ollamaStatus.ollamaModel);
 
       // Not configured: no backend properly set up yet
@@ -343,7 +348,14 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
                 </>
               ) : (
                 <>
-                  <p className="sv-help-text">{t('ai.ollamaModelDefault')}</p>
+                  {ollamaModelMissing ? (
+                    <p className="sv-help-text" role="status" data-testid="ai-setup-model-missing">
+                      <span aria-hidden="true">⚠ </span>
+                      {t('ai.ollamaModelMissing', { model: ollamaModel })}
+                    </p>
+                  ) : (
+                    <p className="sv-help-text">{t('ai.ollamaModelDefault')}</p>
+                  )}
                   <button
                     type="button"
                     className="sv-btn sv-btn--primary"

@@ -6,6 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import { assertFetchOk } from './fetch-guard.js';
+import { OllamaModelMissingError } from '../service-errors.js';
 
 export interface OllamaChatMessage {
   role: 'user' | 'assistant' | 'system';
@@ -38,6 +39,17 @@ export async function listOllamaModels(): Promise<string[]> {
   await assertFetchOk(res, { buildMessage: (status) => `Ollama /api/tags responded ${status}` });
   const json = (await res.json()) as { models?: Array<{ name: string }> };
   return (json.models ?? []).map((m) => m.name);
+}
+
+/**
+ * Review 2026-11-12 #177: whether `model` is among the installed `models`.
+ * Ollama names an untagged model `<name>:latest`, so `llama3` and
+ * `llama3:latest` are the same model.
+ */
+export function isModelInstalled(model: string, models: readonly string[]): boolean {
+  const withTag = (name: string): string => (name.includes(':') ? name : `${name}:latest`);
+  const wanted = withTag(model.trim());
+  return models.some((m) => withTag(m.trim()) === wanted);
 }
 
 /**
@@ -106,6 +118,8 @@ export async function ollamaChat(model: string, messages: OllamaChatMessage[]): 
     body: JSON.stringify({ model, messages, stream: false }),
     signal: AbortSignal.timeout(120_000),
   });
+  // #177: Ollama answers 404 for a model that is not installed.
+  if (res.status === 404) throw new OllamaModelMissingError(model);
   await assertFetchOk(res, { buildMessage: (status) => `Ollama chat failed: ${status}` });
   const json = (await res.json()) as { message?: { content?: string } };
   return json.message?.content ?? '';

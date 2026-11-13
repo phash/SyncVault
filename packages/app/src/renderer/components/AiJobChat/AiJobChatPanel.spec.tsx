@@ -445,6 +445,34 @@ describe('AiJobChatPanel — plain messages (#54)', () => {
     expect(error).not.toHaveTextContent('Pull failed');
   });
 
+  // Review 2026-11-12 #177: Ollama ran without the chosen model, the panel
+  // opened into the chat and every message failed with a generic error.
+  it('offers the download when Ollama runs without the chosen model', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(
+      ollamaStatus({
+        configured: false,
+        running: true,
+        modelInstalled: false,
+        ollamaModel: 'llama3',
+        models: ['phi3:mini'],
+      }),
+    );
+    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+    const hint = await screen.findByTestId('ai-setup-model-missing');
+    expect(hint).toHaveTextContent(/llama3/);
+    expect(hint).toHaveTextContent(/nicht installiert/);
+    expect(screen.getByTestId('ai-setup-pull-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('ai-chat-input')).toBeNull();
+  });
+
+  it('says the model is missing when a chat answers 409 ai-model-missing (#177)', async () => {
+    const bubble = await sendOne(
+      new ServiceApiError('{"error":"AI model not installed","code":"ai-model-missing"}', 409),
+    );
+    expect(bubble).toHaveTextContent(/nicht installiert/);
+    expect(bubble).not.toHaveTextContent(/Fehler bei der KI-Antwort/);
+  });
+
   it('speaks "Sie" in the setup hint', () => {
     expect(i18n.t('ai.notConfiguredHint', { lng: 'de' })).not.toMatch(/\b(Konfiguriere|lade)\b/);
   });

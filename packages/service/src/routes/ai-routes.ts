@@ -28,6 +28,7 @@ import {
   listOllamaModels,
   pullOllamaModel,
   ollamaChat,
+  isModelInstalled,
 } from '../services/ollama-service.js';
 import type { OllamaPullProgress } from '../services/ollama-service.js';
 import {
@@ -44,7 +45,7 @@ import type { AiProviderType, AiChatMessage } from '../services/ai-providers.js'
 import { assertSafeExternalUrl, createPinnedDispatcher } from './url-safety.js';
 import type { Dispatcher } from 'undici';
 import { RATE_LIMIT_AI_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
-import { KeyringUnavailableError } from '../service-errors.js';
+import { KeyringUnavailableError, OllamaModelMissingError } from '../service-errors.js';
 import { getFileLogger } from '../logger.js';
 
 // ---------------------------------------------------------------------------
@@ -482,6 +483,11 @@ export default function aiRoutes(app: FastifyInstance): void {
       app.log.warn({ err }, `${what}: timed out`);
       return reply.status(504).send({ error: 'AI request timed out', code: AI_TIMEOUT_CODE });
     }
+    // #177: Ollama runs but the chosen model is not installed.
+    if (err instanceof OllamaModelMissingError) {
+      app.log.warn({ err }, `${what}: model not installed`);
+      return reply.status(409).send({ error: 'AI model not installed', code: err.code });
+    }
     app.log.error({ err }, what);
     const code = (err as NodeJS.ErrnoException | null)?.code;
     return reply.status(500).send({ error: what, ...(typeof code === 'string' ? { code } : {}) });
@@ -601,8 +607,13 @@ export default function aiRoutes(app: FastifyInstance): void {
         custom: Boolean(cfg.customUrl),
       };
 
+      // #177: Ollama is only ready when the model the chat will ask for is
+      // installed — otherwise every message failed with a generic error and
+      // the panel never offered the download.
+      const ollamaModel = settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini';
+      const modelInstalled = running && isModelInstalled(ollamaModel, models);
       const configured =
-        (backend === 'ollama' && (running || models.length > 0)) ||
+        (backend === 'ollama' && modelInstalled) ||
         (backend !== 'ollama' && Boolean(keySet[backend]));
 
       return reply.send({
@@ -610,7 +621,8 @@ export default function aiRoutes(app: FastifyInstance): void {
           running,
           models,
           backend,
-          ollamaModel: settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini',
+          ollamaModel,
+          modelInstalled,
           // Anthropic
           anthropicKeySet: keySet.anthropic,
           anthropicModel: cfg.anthropicModel,

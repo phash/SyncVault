@@ -1083,4 +1083,66 @@ describe('AI Routes', () => {
       expect(authHeaders).toEqual(['sk-stored-anthropic']);
     });
   });
+
+  // ── Review 2026-11-12 #177: Ollama running without the chosen model ─────
+  describe('Ollama without the configured model (#177)', () => {
+    function ollamaWith(tags: string[], chatStatus = 200): void {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (String(url).endsWith('/api/tags')) {
+            return new Response(JSON.stringify({ models: tags.map((name) => ({ name })) }));
+          }
+          if (String(url).endsWith('/api/chat')) {
+            return chatStatus === 200
+              ? new Response(JSON.stringify({ message: { content: 'ok' } }))
+              : new Response('{"error":"model \\"phi3:mini\\" not found, try pulling it first"}', {
+                  status: chatStatus,
+                });
+          }
+          return new Response('', { status: 404 });
+        }),
+      );
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    async function status(): Promise<{ configured: boolean; modelInstalled: boolean }> {
+      const res = await app.inject({ method: 'GET', url: '/api/ai/ollama/status' });
+      return res.json<{ data: { configured: boolean; modelInstalled: boolean } }>().data;
+    }
+
+    it('is not configured while the default model is missing', async () => {
+      ollamaWith(['llama3:latest']);
+      expect(await status()).toMatchObject({ configured: false, modelInstalled: false });
+    });
+
+    it('is configured once the model is installed', async () => {
+      ollamaWith(['phi3:mini']);
+      expect(await status()).toMatchObject({ configured: true, modelInstalled: true });
+    });
+
+    it("a model without a tag matches its ':latest' install", async () => {
+      app.repos.settings.set('ai_ollama_model', 'llama3');
+      ollamaWith(['llama3:latest']);
+      expect(await status()).toMatchObject({ configured: true, modelInstalled: true });
+    });
+
+    it.each(['/api/ai/provider/chat', '/api/ai/ollama/chat'])(
+      '%s names a missing model without the upstream text',
+      async (url) => {
+        ollamaWith([], 404);
+        const res = await app.inject({
+          method: 'POST',
+          url,
+          payload: { messages: [{ role: 'user', content: 'hi' }] },
+        });
+        expect(res.statusCode).toBe(409);
+        expect(res.json<{ code?: string }>().code).toBe('ai-model-missing');
+        expect(res.body).not.toContain('try pulling');
+      },
+    );
+  });
 });

@@ -580,6 +580,8 @@ export interface ServiceApi {
     models: string[];
     backend: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
     ollamaModel: string;
+    /** #177: the configured Ollama model is installed (false while Ollama is down). */
+    modelInstalled?: boolean;
     anthropicKeySet: boolean;
     anthropicModel: string;
     configured: boolean;
@@ -1111,6 +1113,7 @@ export function useServiceApi(): ServiceApi {
       models: string[];
       backend: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
       ollamaModel: string;
+      modelInstalled?: boolean;
       anthropicKeySet: boolean;
       anthropicModel: string;
       configured: boolean;

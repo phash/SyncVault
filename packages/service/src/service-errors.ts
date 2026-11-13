@@ -31,6 +31,18 @@ export class AiProviderError extends SyncVaultError {
 }
 
 /**
+ * Review 2026-11-12 #177: Ollama runs, but the model the chat asks for is not
+ * installed (its /api/chat answers 404). The routes answer 409 with this code,
+ * so the chat can say what to do instead of "Fehler bei der KI-Antwort".
+ */
+export class OllamaModelMissingError extends SyncVaultError {
+  constructor(model: string) {
+    super(`Ollama model not installed: ${model}`, 'ai-model-missing', { model });
+    this.name = 'OllamaModelMissingError';
+  }
+}
+
+/**
  * Thrown when a license key payload fails structural validation before any
  * checksum derivation (e.g. wrong length / charset).
  */

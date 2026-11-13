@@ -65,11 +65,14 @@ export type AiChatErrorKey =
   | 'jobs.errors.unreachable'
   | 'jobs.errors.rateLimited'
   | 'ai.chatError'
-  | 'ai.chatTimeout';
+  | 'ai.chatTimeout'
+  | 'ai.modelMissing';
 
 export function aiChatErrorKey(err: unknown): AiChatErrorKey {
   if (!(err instanceof ServiceApiError)) return 'jobs.errors.unreachable';
   // #110: the provider did not answer within the service's time limit.
   if (err.code === 'ai-timeout') return 'ai.chatTimeout';
+  // #177: Ollama runs, but the chosen model is not installed.
+  if (err.code === 'ai-model-missing') return 'ai.modelMissing';
   return err.status === 429 ? 'jobs.errors.rateLimited' : 'ai.chatError';
 }

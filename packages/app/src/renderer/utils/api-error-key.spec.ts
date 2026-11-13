@@ -49,6 +49,10 @@ describe('aiChatErrorKey', () => {
     expect(aiChatErrorKey(refused('ai-timeout', 504))).toBe('ai.chatTimeout');
   });
 
+  it('a missing Ollama model (409 ai-model-missing) names the model problem (#177)', () => {
+    expect(aiChatErrorKey(refused('ai-model-missing', 409))).toBe('ai.modelMissing');
+  });
+
   it('a rate limit and any other failure keep their texts', () => {
     expect(aiChatErrorKey(refused(null, 429))).toBe('jobs.errors.rateLimited');
     expect(aiChatErrorKey(refused(null, 500))).toBe('ai.chatError');
