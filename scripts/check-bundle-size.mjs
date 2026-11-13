@@ -146,10 +146,14 @@ export const BUDGETS = [
   // 25 -> 27. 1309 keys: the same review's settings, undo, help and AI
   // assistant texts (relay without login, restore questions, service-mode
   // help). fr 26.31 KB, es 25.32, it 24.97, en 23.22.
-  { name: 'locale (en)', pattern: /^en\.js$/, sample: 'en.js', maxKbGzip: 27 },
-  { name: 'locale (it)', pattern: /^it\.js$/, sample: 'it.js', maxKbGzip: 27 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, sample: 'fr.js', maxKbGzip: 27 },
-  { name: 'locale (es)', pattern: /^es\.js$/, sample: 'es.js', maxKbGzip: 27 },
+  // 27 -> 28. 1341 keys: the read-only compare preview (#0/#65/#10) — one
+  // label per action and side, held-back deletions, unread paths, and one
+  // error text per refusal instead of "Dienst nicht erreichbar".
+  // fr 27.00 KB, es 26.00, it 25.64, en 23.88.
+  { name: 'locale (en)', pattern: /^en\.js$/, sample: 'en.js', maxKbGzip: 28 },
+  { name: 'locale (it)', pattern: /^it\.js$/, sample: 'it.js', maxKbGzip: 28 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, sample: 'fr.js', maxKbGzip: 28 },
+  { name: 'locale (es)', pattern: /^es\.js$/, sample: 'es.js', maxKbGzip: 28 },
 
   // React runtime — separate chunk via codeSplitting (vite.config.ts)
   { name: 'react runtime', pattern: /^react\.js$/, sample: 'react.js', maxKbGzip: 65 },
