@@ -63,6 +63,7 @@ import {
   pointWinswLogs,
   vetFolderForGrant,
   vetDataDirAncestors,
+  TREE_HARDENED_MARKER,
   type FolderReadiness,
   type GrantRefusal,
   type GrantVetDeps,
@@ -2179,16 +2180,47 @@ async function reconfigureService(
     // so it is only read after this. Also reduces an older FullControl grant of
     // the service SID to Modify (F9).
     const vet = await grantVetDeps();
+    // Review 2026-11-12 #64: the re-own + reset walks run once per tree, not
+    // on every click — a marker only SYSTEM / Administrators can have written
+    // (never a link) says they already did. Without one (a 0.10.0 tree, M10)
+    // they still run before the database is read.
+    const marker = path.join(dataDir, TREE_HARDENED_MARKER);
+    const markerTrusted = ((): boolean => {
+      try {
+        if (lstatSync(marker).isSymbolicLink()) return false;
+      } catch {
+        return false;
+      }
+      const markerOwner = readOwnerSid(marker);
+      return markerOwner === 'S-1-5-18' || markerOwner === 'S-1-5-32-544';
+    })();
+    const dataDirHasChildren = readdirSync(dataDir).length > 0;
     const lockPlan = planReconfigure({
       dataDir,
       folders: [],
-      dataDirHasChildren: readdirSync(dataDir).length > 0,
+      dataDirHasChildren,
+      treeHardened: markerTrusted,
       sc,
       icacls: system32Binary('icacls.exe'),
       powershell: windowsPowerShell(),
     });
     try {
       for (const cmd of lockPlan) await runPlanned(cmd);
+      if (dataDirHasChildren && !markerTrusted) {
+        // Like service-main: never through an existing entry — a link is
+        // refused, a stale (untrusted) marker replaced, ours created exclusively.
+        let stale = false;
+        try {
+          if (lstatSync(marker).isSymbolicLink()) {
+            throw new Error(`${marker} is a symbolic link or junction`);
+          }
+          stale = true;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+        if (stale) unlinkSyncImmediate(marker);
+        writeFileSyncImmediate(marker, `${new Date().toISOString()}\n`, { flag: 'wx' });
+      }
     } catch (err) {
       console.error(
         chalk.red(`Reconfigure failed: ${err instanceof Error ? err.message : String(err)}`),

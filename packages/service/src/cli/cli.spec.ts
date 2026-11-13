@@ -926,6 +926,53 @@ describe('CLI', () => {
         expect(consoleErrors.join('\n')).toMatch(/runs again as LocalSystem/);
       });
 
+      // Review 2026-11-12 #64: the re-own + reset walks over the whole data
+      // dir (undo trash included) ran on every "Jetzt härten", also after a
+      // 'not ready' — minutes each on a large trash. A tree the service (or an
+      // earlier reconfigure) already hardened carries an admin-owned marker.
+      describe('tree walks only once (#64)', () => {
+        const walks = (): number =>
+          execCalls().filter((c) => /icacls/i.test(c.file) && c.args.includes('/T')).length;
+
+        it('skips both walks under a trusted marker, walks and marks without one', async () => {
+          const dataDir = await emptyServiceDb();
+          packagedLayout(dataDir);
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', { account: 'LocalSystem' }),
+          );
+          mockExecFileSync.mockClear();
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+          expect(walks()).toBe(2);
+          expect(existsSync(join(dataDir, '.syncvault-acl-v2'))).toBe(true);
+
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', { account: 'LocalSystem' }),
+          );
+          mockExecFileSync.mockClear();
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+          expect(walks()).toBe(0);
+        });
+
+        it('walks again when the marker is owned by a standard user', async () => {
+          const dataDir = await emptyServiceDb();
+          packagedLayout(dataDir);
+          const marker = join(dataDir, '.syncvault-acl-v2');
+          writeFileSync(marker, 'planted');
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              account: 'LocalSystem',
+              acl: (target) =>
+                target === marker ? 'OWNER S-1-5-21-1-2-3-1001\r\nPROTECTED False\r\n' : undefined,
+            }),
+          );
+          mockExecFileSync.mockClear();
+          await runCommand(['service', 'reconfigure']).catch(() => undefined);
+          expect(walks()).toBe(2);
+          // Replaced by our own, never written through the planted one.
+          expect(readFileSync(marker, 'utf8')).not.toBe('planted');
+        });
+      });
+
       // Review 2026-11-12 #62 (owner decision R3 #62): an ancestor a standard
       // user can rename lets them aim the elevated Set-Acl / icacls /T at any
       // folder. Vetted before ANY privileged write — also the dir's creation.

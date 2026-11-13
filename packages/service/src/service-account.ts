@@ -35,12 +35,26 @@ export type PlannedCommand = {
   env?: Record<string, string>;
 };
 
+/**
+ * Written into the data directory once the recursive icacls walk succeeded
+ * (by the LocalSystem service or by `reconfigure`), so later runs touch only
+ * the directory itself. Trusted only when SYSTEM / Administrators own it and
+ * it is not a link.
+ */
+export const TREE_HARDENED_MARKER = '.syncvault-acl-v2';
+
 export interface ReconfigurePlanInput {
   dataDir: string;
   /** Existing job/workflow/allowlist folders the service must keep reaching. */
   folders: readonly string[];
   /** Whether the data dir already has entries (the icacls glob needs one). */
   dataDirHasChildren: boolean;
+  /**
+   * Review 2026-11-12 #64: the tree below already carries an administrator-
+   * owned hardening marker (see service-main's TREE_HARDENED_MARKER) — the
+   * re-own and reset walks are not repeated; the data dir's own ACL is.
+   */
+  treeHardened?: boolean;
   sc: string;
   icacls: string;
   powershell: string;
@@ -69,7 +83,7 @@ export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
       ],
     },
   ];
-  if (input.dataDirHasChildren) {
+  if (input.dataDirHasChildren && input.treeHardened !== true) {
     const glob = `${input.dataDir}\\*`;
     plan.push(
       {

@@ -54,7 +54,7 @@ import {
   SID_LOCAL_SYSTEM,
   type AclReport,
 } from './windows-acl.js';
-import { vetDataDirAncestors, type GrantVetDeps } from './service-account.js';
+import { TREE_HARDENED_MARKER, vetDataDirAncestors, type GrantVetDeps } from './service-account.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
 import { resolveDataDir } from './paths.js';
@@ -228,11 +228,10 @@ export function assertNoLinksInDataDir(
  */
 export const DATA_DIR_CONTENT_TREES: ReadonlySet<string> = new Set(['undo-trash', 'staging']);
 
-/**
- * Written into the data directory once the recursive icacls walk succeeded,
- * so later starts touch only the directory itself.
- */
-export const TREE_HARDENED_MARKER = '.syncvault-acl-v2';
+// Written into the data directory once the recursive icacls walk succeeded,
+// so later starts touch only the directory itself. Defined beside the
+// reconfigure plan, which honours it too (review 2026-11-12 #64).
+export { TREE_HARDENED_MARKER };
 
 /** Owner SIDs a pre-existing data directory may legitimately have on Windows. */
 const TRUSTED_OWNER_SIDS = new Set([

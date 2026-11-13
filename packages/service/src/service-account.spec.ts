@@ -42,6 +42,22 @@ describe('planReconfigure', () => {
 
   // The switch is planned SEPARATELY and runs last, so a refusal (folders
   // not ready) leaves the service exactly as it was.
+  // Review 2026-11-12 #64: a tree the service already hardened (trusted
+  // marker) is not walked again on every "Jetzt härten" — minutes on a large
+  // undo trash, and past the 10-minute timeout on a slow disk.
+  it('skips the two /T walks over a tree that is already hardened', () => {
+    const skipped = planReconfigure({
+      ...TOOLS,
+      dataDir: 'C:\\ProgramData\\SyncVault',
+      folders: [],
+      dataDirHasChildren: true,
+      treeHardened: true,
+    });
+    expect(skipped.map((c) => c.label)).toEqual(['lock down C:\\ProgramData\\SyncVault']);
+    expect(skipped.some((c) => c.args.includes('/T'))).toBe(false);
+    expect(plan.filter((c) => c.args.includes('/T'))).toHaveLength(2);
+  });
+
   it('never switches the account as part of preparing', () => {
     expect(plan.some((c) => c.args.includes('obj='))).toBe(false);
   });
