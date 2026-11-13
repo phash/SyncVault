@@ -577,10 +577,14 @@ const RESOURCES_SEARCH_DEPTH = 12;
 export function resolveBundledResourcesDir(
   scriptPath: string,
   env: NodeJS.ProcessEnv = process.env,
+  trustExplicit: (dir: string) => boolean = explicitResourcesDirIsTrusted,
 ): string | null {
+  // Review 2026-11-12 #111: the installation's OWN folders first. The
+  // elevated install inherits the administrator's user environment, so a
+  // SYNCVAULT_RESOURCES_DIR set there (HKCU\Environment, writable by any
+  // program of that user) would hand the service a 7za.exe it runs as
+  // LocalSystem / the virtual account.
   const candidates: string[] = [];
-  const explicit = env['SYNCVAULT_RESOURCES_DIR'];
-  if (explicit) candidates.push(path.resolve(explicit));
   // Set by Electron only — present when the CLI runs inside the packaged app.
   const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   if (resources) candidates.push(resources);
@@ -598,7 +602,33 @@ export function resolveBundledResourcesDir(
   for (const candidate of candidates) {
     if (findSevenZipInDir(candidate)) return candidate;
   }
+  // Only when the installation has none (a manual or dev setup): an explicit
+  // directory, and only one that no standard user can change.
+  const explicit = env['SYNCVAULT_RESOURCES_DIR'];
+  if (explicit) {
+    const explicitDir = path.resolve(explicit);
+    if (findSevenZipInDir(explicitDir)) {
+      if (trustExplicit(explicitDir)) return explicitDir;
+      console.error(
+        chalk.yellow(
+          `  Ignoring SYNCVAULT_RESOURCES_DIR (${explicitDir}): it, or a folder above it, can be ` +
+            'changed by a standard user, and the service would run its 7-Zip with full rights.',
+        ),
+      );
+    }
+  }
   return null;
+}
+
+/**
+ * The default vet for an explicit SYNCVAULT_RESOURCES_DIR on Windows: the same
+ * chain check an elevated grant needs (owned by SYSTEM / Administrators /
+ * TrustedInstaller up to the root, no one else may delete, re-own or
+ * re-permission it). Off Windows there is no service to hand it to.
+ */
+function explicitResourcesDirIsTrusted(dir: string): boolean {
+  if (process.platform !== 'win32') return true;
+  return vetFolderForGrant(dir, grantVetDepsNow()) === null;
 }
 
 /**
@@ -1573,8 +1603,12 @@ function readSecurity(p: string): AclReport | null {
 }
 
 /** Real filesystem + path policy for `vetFolderForGrant`. */
-async function grantVetDeps(): Promise<GrantVetDeps> {
-  const fs = await import('node:fs');
+function grantVetDeps(): Promise<GrantVetDeps> {
+  return Promise.resolve(grantVetDepsNow());
+}
+
+/** {@link grantVetDeps}, synchronously. */
+function grantVetDepsNow(): GrantVetDeps {
   return {
     securityOf: readSecurity,
     policyAllows: (p) => {
@@ -1587,14 +1621,14 @@ async function grantVetDeps(): Promise<GrantVetDeps> {
     },
     lstat: (p) => {
       try {
-        return fs.lstatSync(p);
+        return lstatSyncImmediate(p);
       } catch {
         return null;
       }
     },
     realpath: (p) => {
       try {
-        return fs.realpathSync.native(p);
+        return realpathSyncImmediate.native(p);
       } catch {
         return null;
       }

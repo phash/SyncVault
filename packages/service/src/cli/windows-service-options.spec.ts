@@ -66,14 +66,43 @@ describe('resolveBundledResourcesDir', () => {
     expect(resolveBundledResourcesDir(scriptPath, {})).toBe(resourcesDir);
   });
 
-  it('prefers an explicit SYNCVAULT_RESOURCES_DIR that really holds the binary', () => {
+  // Review 2026-11-12 #111: the elevated install inherits the admin's USER
+  // environment; a SYNCVAULT_RESOURCES_DIR set there (HKCU\Environment) put a
+  // user-writable 7za.exe into the service, run as LocalSystem from then on.
+  it('prefers the resources of the installation over SYNCVAULT_RESOURCES_DIR', () => {
     const explicit = path.join(tmp, 'anderswo');
     fs.mkdirSync(explicit);
     fs.writeFileSync(path.join(explicit, BINARY_NAME), 'binary');
     fs.writeFileSync(path.join(resourcesDir, BINARY_NAME), 'binary');
-    expect(resolveBundledResourcesDir(scriptPath, { SYNCVAULT_RESOURCES_DIR: explicit })).toBe(
-      explicit,
-    );
+    expect(
+      resolveBundledResourcesDir(scriptPath, { SYNCVAULT_RESOURCES_DIR: explicit }, () => true),
+    ).toBe(resourcesDir);
+    expect(
+      windowsServiceOptions(scriptPath, { SYNCVAULT_RESOURCES_DIR: explicit }).env,
+    ).toContainEqual({ name: 'SYNCVAULT_RESOURCES_DIR', value: resourcesDir });
+  });
+
+  it('ignores an explicit directory that fails the ownership vet', () => {
+    const explicit = path.join(tmp, 'anderswo');
+    fs.mkdirSync(explicit);
+    fs.writeFileSync(path.join(explicit, BINARY_NAME), 'binary');
+    const vetted: string[] = [];
+    expect(
+      resolveBundledResourcesDir(scriptPath, { SYNCVAULT_RESOURCES_DIR: explicit }, (dir) => {
+        vetted.push(dir);
+        return false;
+      }),
+    ).toBeNull();
+    expect(vetted).toEqual([explicit]);
+  });
+
+  it('accepts an explicit directory that passes the vet when the install has none', () => {
+    const explicit = path.join(tmp, 'anderswo');
+    fs.mkdirSync(explicit);
+    fs.writeFileSync(path.join(explicit, BINARY_NAME), 'binary');
+    expect(
+      resolveBundledResourcesDir(scriptPath, { SYNCVAULT_RESOURCES_DIR: explicit }, () => true),
+    ).toBe(explicit);
   });
 
   it('ignores a candidate directory that holds no 7-Zip binary', () => {
