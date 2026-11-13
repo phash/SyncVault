@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
 import type { SyncProgress } from '@syncvault/core';
 import type { StepProgress, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 import { reduceWorkflowEvent } from '../hooks/useWorkflowProgress.js';
@@ -9,6 +10,7 @@ import {
   formatStallDuration,
   nextSyncTrack,
   syncFilesDone,
+  useNow,
   type SyncTrack,
 } from './live-transfer.js';
 
@@ -464,5 +466,38 @@ describe('deriveWorkflowLive — a run joined mid-step (#44)', () => {
     expect(live.phaseLabel).toBe('pack');
     expect(live.bytesDone).not.toBeNull();
     expect(live.bytesTotal).not.toBeNull();
+  });
+});
+
+// Review 2026-11-12 #96: the 1 Hz clock stops while the window is hidden (the
+// progress it is compared with is frozen too) and catches up when shown.
+describe('useNow — hidden window (#96)', () => {
+  function setVisibility(state: 'visible' | 'hidden'): void {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+  }
+  afterEach(() => {
+    setVisibility('visible');
+    vi.useRealTimers();
+  });
+
+  it('does not tick while hidden and jumps to the current time when shown', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { result } = renderHook(() => useNow(1000));
+    setVisibility('hidden');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const frozen = result.current;
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(result.current).toBe(frozen);
+    setVisibility('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(result.current).toBe(Date.now());
+    expect(result.current).toBeGreaterThanOrEqual(frozen + 5_000);
   });
 });

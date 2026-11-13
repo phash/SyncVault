@@ -16,6 +16,7 @@ import { useEffect, useState } from 'react';
 import { BYTE_MOVING_PHASES, SPEED_WINDOW_MS, averageBytesPerSecond } from '@syncvault/core';
 import type { SyncProgress, TransferPhaseLabel } from '@syncvault/core';
 import type { StepProgress, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+import { isDocumentHidden } from './visibility.js';
 
 /**
  * No completed file for this long: a completion-counted stream stops naming
@@ -325,8 +326,23 @@ export function deriveSyncLive(
 export function useNow(intervalMs: number): number {
   const [now, setNow] = useState<number>(Date.now);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return (): void => clearInterval(timer);
+    // Review 2026-11-12 #96: while the window is hidden the live progress is
+    // not committed, so a ticking clock turned every card "stalled" and
+    // re-rendered a page nobody saw. The clock stops with it and catches up
+    // the moment the window is shown.
+    const timer = setInterval(() => {
+      if (!isDocumentHidden()) setNow(Date.now());
+    }, intervalMs);
+    const onShown = (): void => {
+      if (!isDocumentHidden()) setNow(Date.now());
+    };
+    document.addEventListener('visibilitychange', onShown);
+    window.addEventListener('focus', onShown);
+    return (): void => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onShown);
+      window.removeEventListener('focus', onShown);
+    };
   }, [intervalMs]);
   return now;
 }
