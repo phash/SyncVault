@@ -1458,6 +1458,7 @@
     "unreachableTitle_one": "Il servizio non raggiunge {{count}} cartella dei tuoi backup",
     "unreachableTitle_other": "Il servizio non raggiunge {{count}} cartelle dei tuoi backup",
     "unreachableExplain": "Il servizio SyncVault usa un account con privilegi limitati e ha bisogno di un'autorizzazione per ogni cartella. Seleziona solo le cartelle che hai configurato tu per i tuoi backup.",
+    "unreachableDismiss": "Nascondi",
     "grantAction": "Autorizza le cartelle selezionate ({{count}})",
     "grantCancelled": "L'autorizzazione è stata annullata. I backup di queste cartelle continueranno a non riuscire.",
     "grantUnsupportedName": "Almeno un nome di cartella contiene caratteri (%, virgolette, $ o `) che non possono essere autorizzati automaticamente. Chiedi a un amministratore di eseguire 'syncvault service grant'.",

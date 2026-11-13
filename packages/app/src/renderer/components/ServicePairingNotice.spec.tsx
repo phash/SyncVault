@@ -196,6 +196,57 @@ describe('ServicePairingNotice — job folders the service cannot reach', () => 
     expect(alert).toHaveTextContent(/syncvault service grant/);
   });
 
+  // Review 2026-11-12 #149: the notice could not be hidden, also for folders
+  // that can never be granted.
+  describe('Ausblenden (#149)', () => {
+    afterEach(() => window.localStorage.clear());
+
+    function stubFolders(folders: string[]): { push: (f: string[]) => void } {
+      let listener: ((f: string[]) => void) | null = null;
+      vi.stubGlobal('syncvault', {
+        service: {
+          getLink: vi.fn().mockResolvedValue('paired'),
+          getUnreachableFolders: vi.fn().mockResolvedValue(folders),
+          onUnreachableFoldersChanged: vi.fn((cb: (f: string[]) => void) => {
+            listener = cb;
+            return () => undefined;
+          }),
+          grant: vi.fn().mockResolvedValue({ ok: false, error: 'refused' }),
+        },
+      });
+      return { push: (f) => act(() => listener?.(f)) };
+    }
+
+    it('hides the list for that set of folders, also after a new mount', async () => {
+      stubFolders(['D:\\x']);
+      const first = render(<ServicePairingNotice onPaired={vi.fn()} />);
+      await userEvent.click(await screen.findByRole('button', { name: /Ausblenden/ }));
+      expect(screen.queryByTestId('service-unreachable-folders')).not.toBeInTheDocument();
+      first.unmount();
+      render(<ServicePairingNotice onPaired={vi.fn()} />);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(screen.queryByTestId('service-unreachable-folders')).not.toBeInTheDocument();
+    });
+
+    it('shows it again when the set of folders changes', async () => {
+      const bridge = stubFolders(['D:\\x']);
+      render(<ServicePairingNotice onPaired={vi.fn()} />);
+      await userEvent.click(await screen.findByRole('button', { name: /Ausblenden/ }));
+      bridge.push(['D:\\x', 'D:\\y']);
+      expect(await screen.findByTestId('service-unreachable-folders')).toBeVisible();
+    });
+
+    it('can still be hidden after a refused grant', async () => {
+      stubFolders(['D:\\x']);
+      render(<ServicePairingNotice onPaired={vi.fn()} />);
+      await userEvent.click(await screen.findByRole('checkbox', { name: /D:/ }));
+      await userEvent.click(screen.getByRole('button', { name: /freigeben/ }));
+      await screen.findByRole('alert');
+      await userEvent.click(screen.getByRole('button', { name: /Ausblenden/ }));
+      expect(screen.queryByTestId('service-unreachable-folders')).not.toBeInTheDocument();
+    });
+  });
+
   it('shows nothing when the service reaches every folder', async () => {
     vi.stubGlobal('syncvault', {
       service: {

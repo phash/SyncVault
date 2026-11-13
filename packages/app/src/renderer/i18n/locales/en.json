@@ -1458,6 +1458,7 @@
     "unreachableTitle_one": "The service cannot reach {{count}} folder of your backups",
     "unreachableTitle_other": "The service cannot reach {{count}} folders of your backups",
     "unreachableExplain": "The SyncVault service runs with a restricted account and needs access granted for each folder. Select only folders you set up for your own backups.",
+    "unreachableDismiss": "Hide",
     "grantAction": "Grant selected folders ({{count}})",
     "grantCancelled": "The approval was cancelled. Backups of these folders will keep failing.",
     "grantUnsupportedName": "At least one folder name contains characters (%, quotes, $ or `) that cannot be granted automatically. Ask an administrator to run 'syncvault service grant'.",

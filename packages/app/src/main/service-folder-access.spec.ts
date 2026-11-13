@@ -35,7 +35,10 @@ describe('findUnreachableJobFolders', () => {
         p === '/api/jobs'
           ? { data: [{ source: { path: 'C:\\Users\\m\\Docs' }, destination: { path: 'E:\\B' } }] }
           : { data: [] },
-      checkAccess: async (f) => (f === 'C:\\Users\\m\\Docs' ? 'no-access' : 'ok'),
+      checkAccess: async (f) => ({
+        access: f === 'C:\\Users\\m\\Docs' ? 'no-access' : 'ok',
+        readable: f !== 'C:\\Users\\m\\Docs',
+      }),
       collectFolders: ({ jobs }) =>
         jobs.flatMap((j) => {
           const job = JSON.parse(j) as { source: { path: string }; destination: { path: string } };
@@ -50,7 +53,7 @@ describe('findUnreachableJobFolders', () => {
 // duplicate React keys, and two checkboxes for one grant.
 describe('findUnreachableJobFolders — one entry per folder (F11)', () => {
   it('dedupes case-insensitively and asks the service once per folder', async () => {
-    const checkAccess = vi.fn(async () => 'no-access');
+    const checkAccess = vi.fn(async () => ({ access: 'no-access', readable: false }));
     const left = await findUnreachableJobFolders({
       getJson: async () => ({ data: [] }),
       checkAccess,
@@ -68,7 +71,7 @@ describe('findUnreachableJobFolders — stops when told to', () => {
     let go = true;
     const checkAccess = vi.fn(async () => {
       go = false;
-      return 'no-access';
+      return { access: 'no-access', readable: false };
     });
     const left = await findUnreachableJobFolders({
       getJson: async () => ({ data: [] }),
@@ -78,5 +81,91 @@ describe('findUnreachableJobFolders — stops when told to', () => {
     });
     expect(checkAccess).toHaveBeenCalledTimes(1);
     expect(left).toEqual(['D:\\A']);
+  });
+});
+
+// Review 2026-11-12 #149: a read-only source (the service may read, not
+// write) was listed as "not reachable" with a grant the job does not need.
+describe('findUnreachableJobFolders — read-only sources (#149)', () => {
+  const collect = ({
+    jobs,
+    workflows,
+  }: {
+    jobs: readonly string[];
+    workflows: readonly string[];
+  }) => {
+    const out: string[] = [];
+    const visit = (v: unknown, k?: string): void => {
+      if (typeof v === 'string') {
+        if (k === 'path' && /^[A-Z]:/i.test(v)) out.push(v);
+      } else if (Array.isArray(v)) v.forEach((x) => visit(x));
+      else if (v !== null && typeof v === 'object')
+        for (const [kk, vv] of Object.entries(v)) visit(vv, kk);
+    };
+    for (const r of [...jobs, ...workflows]) visit(JSON.parse(r));
+    return out;
+  };
+  const readOnlyOk = async () => ({ access: 'no-access', readable: true, writable: false });
+
+  it('does not list a readable source of a one-way job, but its destination', async () => {
+    const left = await findUnreachableJobFolders({
+      getJson: async (p) =>
+        p === '/api/jobs'
+          ? {
+              data: [
+                { type: 'sync-one', source: { path: 'D:\\src' }, destination: { path: 'E:\\dst' } },
+              ],
+            }
+          : { data: [] },
+      checkAccess: readOnlyOk,
+      collectFolders: collect,
+    });
+    expect(left).toEqual(['E:\\dst']);
+  });
+
+  it('lists the source of a two-way job, which is written too', async () => {
+    const left = await findUnreachableJobFolders({
+      getJson: async (p) =>
+        p === '/api/jobs'
+          ? {
+              data: [
+                { type: 'sync-two', source: { path: 'D:\\src' }, destination: { path: 'E:\\dst' } },
+              ],
+            }
+          : { data: [] },
+      checkAccess: readOnlyOk,
+      collectFolders: collect,
+    });
+    expect(left).toEqual(['D:\\src', 'E:\\dst']);
+  });
+
+  it('lists a source the service cannot even read', async () => {
+    const left = await findUnreachableJobFolders({
+      getJson: async (p) =>
+        p === '/api/workflows'
+          ? { data: [{ steps: [{ type: 'source', config: { path: 'D:\\src' } }] }] }
+          : { data: [] },
+      checkAccess: async () => ({ access: 'no-access', readable: false }),
+      collectFolders: collect,
+    });
+    expect(left).toEqual(['D:\\src']);
+  });
+
+  it('a folder that is a source here and a destination elsewhere needs write', async () => {
+    const left = await findUnreachableJobFolders({
+      getJson: async (p) =>
+        p === '/api/jobs'
+          ? {
+              data: [
+                { type: 'backup', source: { path: 'D:\\x' }, destination: { path: 'E:\\y' } },
+                { type: 'backup', source: { path: 'F:\\z' }, destination: { path: 'd:\\X' } },
+              ],
+            }
+          : { data: [] },
+      checkAccess: readOnlyOk,
+      collectFolders: collect,
+    });
+    expect(left).toContain('D:\\x');
+    expect(left).not.toContain('F:\\z');
   });
 });

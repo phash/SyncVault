@@ -7,6 +7,7 @@
 // pairing in one click instead of leaving the user with "service unavailable".
 // ---------------------------------------------------------------------------
 
+import { dismissFolderSet, dismissedFolderSet, folderSetKey } from './unreachable-dismissal.js';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './ui/Button.js';
@@ -57,6 +58,8 @@ export function ServicePairingNotice({
     | null
   >(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
+  /** #149: the folder set the user hid the notice for. */
+  const [dismissedSet, setDismissedSet] = useState<string | null>(() => dismissedFolderSet());
   // Opt-in per folder, nothing preselected: the list comes from jobs any
   // paired client may have written, so the user must pick each folder they
   // recognise as their own — one click must not open everything.
@@ -156,7 +159,11 @@ export function ServicePairingNotice({
       </div>
     );
   }
-  if (link === 'paired' && unreachable.length > 0) {
+  if (link === 'paired' && unreachable.length > 0 && folderSetKey(unreachable) !== dismissedSet) {
+    const dismiss = (): void => {
+      dismissFolderSet(unreachable);
+      setDismissedSet(folderSetKey(unreachable));
+    };
     const grant = async (): Promise<void> => {
       setBusy(true);
       setProblem(null);
@@ -246,6 +253,9 @@ export function ServicePairingNotice({
           onClick={() => void grant()}
         >
           {t('servicePairing.grantAction', { count: selected.size })}
+        </Button>{' '}
+        <Button variant="secondary" disabled={busy} onClick={dismiss}>
+          {t('servicePairing.unreachableDismiss')}
         </Button>
       </section>
     );

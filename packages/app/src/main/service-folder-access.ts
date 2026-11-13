@@ -37,11 +37,63 @@ export async function grantAsOwner(
   return remaining;
 }
 
+export interface FolderAccessCheck {
+  access: string | null;
+  readable?: boolean;
+}
+
+/**
+ * Review 2026-11-12 #149: folders that every job and Sicherung only READS —
+ * the source of a one-way job and the folder of a workflow `source` step.
+ * Keyed lower-case. A folder that is also written somewhere (a destination,
+ * a two-way job) is not in the set: the write requirement wins.
+ */
+export function readOnlyFolders(
+  jobs: readonly unknown[],
+  workflows: readonly unknown[],
+  folders: readonly string[],
+): Set<string> {
+  const readCount = new Map<string, number>();
+  const count = (p: unknown): void => {
+    if (typeof p !== 'string') return;
+    const key = p.toLowerCase();
+    readCount.set(key, (readCount.get(key) ?? 0) + 1);
+  };
+  for (const job of jobs) {
+    const j = record(job);
+    if (j['type'] === 'sync-two') continue;
+    count(record(j['source'])['path']);
+  }
+  for (const workflow of workflows) {
+    const steps = record(workflow)['steps'];
+    if (!Array.isArray(steps)) continue;
+    for (const step of steps) {
+      const st = record(step);
+      if (st['type'] !== 'source') continue;
+      const config = record(st['config']);
+      count(config['path']);
+      count(config['localPath']);
+    }
+  }
+  const total = new Map<string, number>();
+  for (const f of folders) total.set(f.toLowerCase(), (total.get(f.toLowerCase()) ?? 0) + 1);
+  const out = new Set<string>();
+  for (const [key, n] of total) if ((readCount.get(key) ?? 0) >= n) out.add(key);
+  return out;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
 export interface RegrantDeps {
   /** GET a JSON API path with the client token; null on failure. */
   getJson: (path: string) => Promise<unknown>;
-  /** POST the allowed-roots check for one folder; returns its `access`. */
-  checkAccess: (folder: string) => Promise<string | null>;
+  /**
+   * POST the allowed-roots check for one folder: its `access` verdict and
+   * (#149) whether the service can read it; null when there is no answer.
+   */
+  checkAccess: (folder: string) => Promise<FolderAccessCheck | null>;
   collectFolders: (sources: {
     jobs: readonly string[];
     workflows: readonly string[];
@@ -94,13 +146,21 @@ function dataArray(body: unknown): unknown[] {
  * confirms.
  */
 export async function findUnreachableJobFolders(deps: RegrantDeps): Promise<string[]> {
-  const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
-  const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));
-  const folders = dedupeFolders(deps.collectFolders({ jobs, workflows, allowedRoots: null }));
+  const jobRows = dataArray(await deps.getJson('/api/jobs'));
+  const workflowRows = dataArray(await deps.getJson('/api/workflows'));
+  const jobs = jobRows.map((j) => JSON.stringify(j));
+  const workflows = workflowRows.map((w) => JSON.stringify(w));
+  const all = deps.collectFolders({ jobs, workflows, allowedRoots: null });
+  const readOnly = readOnlyFolders(jobRows, workflowRows, all);
+  const folders = dedupeFolders(all);
   const unreachable: string[] = [];
   for (const folder of folders) {
     if (deps.shouldContinue?.() === false) break;
-    if ((await deps.checkAccess(folder)) === 'no-access') unreachable.push(folder);
+    const check = await deps.checkAccess(folder);
+    if (check?.access !== 'no-access') continue;
+    // #149: a folder that is only read needs only read access.
+    if (readOnly.has(folder.toLowerCase()) && check.readable === true) continue;
+    unreachable.push(folder);
   }
   return unreachable;
 }

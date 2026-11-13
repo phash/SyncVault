@@ -1458,6 +1458,7 @@
     "unreachableTitle_one": "Der Dienst erreicht {{count}} Ordner Ihrer Sicherungen nicht",
     "unreachableTitle_other": "Der Dienst erreicht {{count}} Ordner Ihrer Sicherungen nicht",
     "unreachableExplain": "Der SyncVault-Dienst läuft mit einem eingeschränkten Konto und braucht für jeden Ordner eine Freigabe. Wählen Sie nur Ordner aus, die Sie selbst für Ihre Sicherungen eingerichtet haben.",
+    "unreachableDismiss": "Ausblenden",
     "grantAction": "Ausgewählte Ordner freigeben ({{count}})",
     "grantCancelled": "Die Freigabe wurde abgebrochen. Sicherungen dieser Ordner schlagen weiter fehl.",
     "grantUnsupportedName": "Mindestens ein Ordnername enthält Zeichen (%, Anführungszeichen, $ oder `), die nicht automatisch freigegeben werden können. Bitte einen Administrator, 'syncvault service grant' auszuführen.",

@@ -340,8 +340,12 @@ export async function findUnreachableAfterConnect(baseUrl: string): Promise<stri
           signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
         });
         if (!res.ok) return null;
-        const body = (await res.json()) as { data?: { access?: unknown } };
-        return typeof body.data?.access === 'string' ? body.data.access : null;
+        const body = (await res.json()) as { data?: { access?: unknown; readable?: unknown } };
+        const access = typeof body.data?.access === 'string' ? body.data.access : null;
+        // #149: the read half, for a folder every job only reads.
+        return typeof body.data?.readable === 'boolean'
+          ? { access, readable: body.data.readable }
+          : { access };
       } catch {
         return null;
       }
