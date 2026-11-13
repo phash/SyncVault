@@ -474,7 +474,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sv-space-2);
-  padding: var(--sv-space-2) var(--sv-space-4);
+  /* 12 px per side: the German Settings tabs fit the 1200 px window. */
+  padding: var(--sv-space-2) var(--sv-space-3);
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -560,6 +561,13 @@
 .sv-table--jobs,
 .sv-table--runs {
   table-layout: auto;
+}
+
+/* Nine columns fit the default 1200x800 window only with 12 px per side;
+   at 16 px the Verlauf scrolled sideways and cut off the log buttons. */
+.sv-table--runs .sv-table__th,
+.sv-table--runs .sv-table__td {
+  padding-inline: var(--sv-space-3);
 }
 
 .sv-table__th {

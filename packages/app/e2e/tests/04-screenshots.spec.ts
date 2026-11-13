@@ -308,10 +308,13 @@ test('screen-05: Pipeline-Editor (Validierungsfehler)', async ({ page }) => {
     .getByRole('button', { name: 'Lokaler Ordner' })
     .first()
     .click();
+  await expectSettledInsideCanvas(page, page.locator('.sv-pipeline-node__inline-config'));
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('validation-error-panel')).toBeVisible({ timeout: 10_000 });
   await page.getByTestId('pipeline-save').click();
   await expect(page.locator('.sv-pipeline-toolbar__save-error')).toBeVisible({ timeout: 10_000 });
+  // The save error makes the toolbar taller and the canvas shorter.
+  await expectSettledInsideCanvas(page, page.locator('.react-flow__node-pipelineNode').first());
   await capture(page, 'screen-05-pipeline-save.png');
 });
 
@@ -336,6 +339,14 @@ test('screen-06: Verlauf & Logs', async ({ page }) => {
     .first()
     .click();
   await expect(page.getByTestId('page-logs')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('table.sv-table--runs tbody tr')).toHaveCount(MOCK_RUNS.length);
+  // At the default window the nine columns fit: no sideways scroll that cuts
+  // off the log buttons (it did once "Dauer" and "Ø Geschwindigkeit" came).
+  const overflow = await page
+    .locator('.sv-table-wrapper')
+    .first()
+    .evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow, 'the Verlauf table scrolls sideways').toBeLessThanOrEqual(0);
   await capture(page, 'screen-06-logs.png');
 });
 
@@ -345,6 +356,13 @@ test('screen-07: Einstellungen', async ({ page }) => {
     .first()
     .click();
   await expect(page.getByTestId('page-settings')).toBeVisible({ timeout: 15_000 });
+  // Every tab is visible: the strip hides its scrollbar, so a tab beyond its
+  // edge ("Info", once) is one a mouse user does not know about.
+  const tabOverflow = await page
+    .locator('.sv-tabs__bar')
+    .first()
+    .evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(tabOverflow, 'the Settings tabs run past the window edge').toBeLessThanOrEqual(0);
   await capture(page, 'screen-07-settings.png');
 });
 
