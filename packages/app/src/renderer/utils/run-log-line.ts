@@ -122,6 +122,10 @@ export function runLogLineText(
       if (copied === undefined || remaining === undefined) return null;
       return t('runLog.line.jobPaused', { copied, remaining });
     }
+    case 'JOB_DRIVE_WAIT': {
+      const volume = str(params, 'volume');
+      return volume === undefined ? null : t('runLog.line.driveWait', { volume });
+    }
     case 'FILE_ERRORS_MORE': {
       const count = num(params, 'count');
       return count === undefined ? null : t('runLog.line.fileErrorsMore', { count });

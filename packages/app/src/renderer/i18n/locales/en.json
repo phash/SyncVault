@@ -460,6 +460,7 @@
       "jobFailed": "Job failed: {{copied}} copied, {{deleted}} deleted, {{skipped}} skipped",
       "resumed": "(resumed)",
       "jobPaused": "Job paused: {{copied}} copied so far, {{remaining}} remaining",
+      "driveWait": "Drive {{volume}} is not answering yet – the job waits once more",
       "fileErrorsMore_one": "… and {{count}} more file error, not listed one by one",
       "fileErrorsMore_other": "… and {{count}} more file errors, not listed one by one"
     }

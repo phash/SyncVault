@@ -107,6 +107,15 @@ describe('runLogLineText (#58)', () => {
     expect(runLogLineText(entry('RUN_HELD_BACK_PAUSED', {}), t)).toBeNull();
   });
 
+  // Review of fix run 4: the drive-wait row was the one English line left.
+  it('tells the wait for a sleeping drive in German', async () => {
+    const t = await realT('de');
+    const text = runLogLineText(entry('JOB_DRIVE_WAIT', { volume: 'M:' }), t);
+    expect(text).toContain('M:');
+    expect(text).toMatch(/Laufwerk/);
+    expect(runLogLineText(entry('JOB_DRIVE_WAIT', {}), t)).toBeNull();
+  });
+
   // Review 2026-11-12 #40: a plain job's own lines were English only.
   it("tells a plain job's start, end, pause and error overflow in German", async () => {
     const t = await realT('de');

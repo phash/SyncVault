@@ -460,6 +460,7 @@
       "jobFailed": "Job fehlgeschlagen: {{copied}} kopiert, {{deleted}} gelöscht, {{skipped}} übersprungen",
       "resumed": "(fortgesetzt)",
       "jobPaused": "Job pausiert: {{copied}} bisher kopiert, {{remaining}} noch offen",
+      "driveWait": "Laufwerk {{volume}} antwortet noch nicht – der Job wartet ein weiteres Mal",
       "fileErrorsMore_one": "… und {{count}} weiterer Dateifehler, nicht einzeln aufgeführt",
       "fileErrorsMore_other": "… und {{count}} weitere Dateifehler, nicht einzeln aufgeführt"
     }

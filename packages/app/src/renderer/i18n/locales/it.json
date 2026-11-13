@@ -469,6 +469,7 @@
       "jobFailed": "Job non riuscito: {{copied}} copiati, {{deleted}} eliminati, {{skipped}} saltati",
       "resumed": "(ripreso)",
       "jobPaused": "Job in pausa: {{copied}} copiati finora, {{remaining}} rimanenti",
+      "driveWait": "L’unità {{volume}} non risponde ancora – il job attende ancora una volta",
       "fileErrorsMore_one": "… e {{count}} altro errore sui file, non elencato singolarmente",
       "fileErrorsMore_other": "… e altri {{count}} errori sui file, non elencati uno per uno",
       "fileErrorsMore_many": "… e altri {{count}} errori sui file, non elencati uno per uno"

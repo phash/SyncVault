@@ -668,6 +668,12 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
         ).toBe(true),
       );
 
+      // Review of fix run 4: the row carries a code, so the run log can tell
+      // it in the user's language like the other plain-job lines (#40).
+      expect(
+        repos.logs.findByRunId(runId).find((l) => l.message.includes('waits once more')),
+      ).toMatchObject({ code: 'JOB_DRIVE_WAIT', params: { volume: expect.any(String) } });
+
       syncEngine.cancelJob(job.id);
 
       await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]), { timeout: 200 });

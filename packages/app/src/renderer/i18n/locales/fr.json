@@ -469,6 +469,7 @@
       "jobFailed": "Tâche échouée : {{copied}} copiés, {{deleted}} supprimés, {{skipped}} ignorés",
       "resumed": "(reprise)",
       "jobPaused": "Tâche en pause : {{copied}} copiés jusqu’ici, {{remaining}} restants",
+      "driveWait": "Le lecteur {{volume}} ne répond pas encore – la tâche attend une fois de plus",
       "fileErrorsMore_one": "… et {{count}} autre erreur de fichier, non listée",
       "fileErrorsMore_other": "… et {{count}} autres erreurs de fichier, non listées une par une",
       "fileErrorsMore_many": "… et {{count}} autres erreurs de fichier, non listées une par une"

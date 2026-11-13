@@ -394,6 +394,8 @@ export const JOB_LOG_LINE_CODES = {
   paused: 'JOB_RUN_PAUSED',
   moreFileErrors: 'FILE_ERRORS_MORE',
   linkSkipped: 'SOURCE_LINK_SKIPPED',
+  // #55: the job waits a second time for a drive that is not answering yet.
+  driveWait: 'JOB_DRIVE_WAIT',
 } as const;
 
 /**
@@ -3414,6 +3416,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
               message: `Drive ${volume} is not answering yet; the job waits once more`,
               filePath: null,
               timestamp: Date.now(),
+              code: JOB_LOG_LINE_CODES.driveWait,
+              params: { volume },
             });
           } catch (err) {
             this.app.log.warn({ err, runId: run.id }, 'Failed to persist the drive wait note');
