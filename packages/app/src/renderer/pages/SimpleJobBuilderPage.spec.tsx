@@ -1105,16 +1105,51 @@ describe('Editing an existing Sicherung workflow', () => {
     expect(screen.getByLabelText(i18n.t('simpleJob.filterInclude'))).toBeInTheDocument();
     expect(screen.getByLabelText(i18n.t('simpleJob.filterExclude'))).toBeInTheDocument();
     expect(screen.queryByLabelText(i18n.t('simpleJob.conflict'))).not.toBeInTheDocument();
-    expect(screen.queryByText(i18n.t('simpleJob.includeHidden'))).not.toBeInTheDocument();
+    expect(screen.queryByText(i18n.t('simpleJob.skipDotFiles'))).not.toBeInTheDocument();
     expect(screen.getByText(i18n.t('simpleJob.backupFilterHint'))).toBeInTheDocument();
   });
 
-  it('keeps the hidden-files control for a non-backup mode, where it applies', async () => {
+  it('keeps the dot-files control for a non-backup mode, where it applies', async () => {
     const user = userEvent.setup();
     renderBuilder();
     await gotoForm(user, 'copy-change');
 
-    expect(screen.getByText(i18n.t('simpleJob.includeHidden'))).toBeInTheDocument();
+    expect(screen.getByText(i18n.t('simpleJob.skipDotFiles'))).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #50: the option says what it does — it leaves out
+  // names starting with a dot, not what Windows calls hidden — and a new
+  // copy job no longer leaves them out. A mirror does (NAS metadata).
+  describe('names starting with a dot (#50)', () => {
+    const skipBox = (): HTMLElement =>
+      screen.getByRole('checkbox', { name: i18n.t('simpleJob.skipDotFiles') });
+
+    it('names dot-files, not Windows hidden files, in German', () => {
+      expect(i18n.t('simpleJob.skipDotFiles')).toMatch(/Punkt/);
+      expect(i18n.t('simpleJob.skipDotFiles')).not.toMatch(/[Vv]ersteckt/);
+    });
+
+    it('a new copy job copies them; a switch to mirror leaves them out, and back', async () => {
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'copy-change');
+      expect(skipBox()).not.toBeChecked();
+      expect(screen.getByText(i18n.t('simpleJob.skipDotFilesHint'))).toBeInTheDocument();
+      await user.click(screen.getByTestId('simple-mode-mirror'));
+      expect(skipBox()).toBeChecked();
+      await user.click(screen.getByTestId('simple-mode-two-way'));
+      expect(skipBox()).not.toBeChecked();
+    });
+
+    it("a mode switch keeps the user's own choice", async () => {
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'copy-change');
+      await user.click(skipBox());
+      expect(skipBox()).toBeChecked();
+      await user.click(screen.getByTestId('simple-mode-two-way'));
+      expect(skipBox()).toBeChecked();
+    });
   });
 
   // Review 2026-11-12 #162: "Manuell entscheiden" promised a decision step
@@ -1759,6 +1794,18 @@ describe('A save that deletes something asks first', () => {
     await user.click(screen.getByTestId('simple-save'));
     await screen.findByRole('alertdialog');
     expect(calls(fetchMock, 'PATCH', '/api/jobs/j-1')).toBe(0);
+  });
+
+  // #50: a stored job keeps its value; a mode switch while editing does
+  // not change what it copies.
+  it('an edited job keeps leaving dot-files out across a mode switch', async () => {
+    vi.stubGlobal('fetch', saveFetch({ '/api/jobs/j-1': jobFixture('j-1') }));
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    const box = await screen.findByRole('checkbox', { name: i18n.t('simpleJob.skipDotFiles') });
+    expect(box).toBeChecked();
+    await user.click(screen.getByTestId('simple-mode-two-way'));
+    expect(screen.getByRole('checkbox', { name: i18n.t('simpleJob.skipDotFiles') })).toBeChecked();
   });
 
   it('a copy job switched to mirror asks', async () => {

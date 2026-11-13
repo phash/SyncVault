@@ -100,6 +100,61 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
     }
   });
 
+  // Review 2026-11-12 #50: a copy job made in the builder skipped every name
+  // starting with a dot (.git, .ssh, .env) on a green run. A new copy job now
+  // copies them; the option to leave them out says so in its own words.
+  test('a new copy job copies files and folders whose name starts with a dot', async () => {
+    const JOB_NAME = 'Builder Dotfiles';
+    writeFileRel(dirs.sourceDir, 'visible.txt', 'v\n');
+    writeFileRel(dirs.sourceDir, '.env', 'SECRET=1\n');
+    writeFileRel(dirs.sourceDir, '.config/a.txt', 'a\n');
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      await setAllowedRootsViaApi(page, [dirs.sourceDir, dirs.destDir]);
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-copy-schedule').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+      await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
+      await page.getByTestId('simple-destination').fill(dirs.destDir);
+      // The option is offered, and off for a new copy job.
+      await expect(
+        page.getByRole('checkbox', { name: /Punkt am Anfang|mit einem Punkt beginnt/ }),
+      ).not.toBeChecked();
+      // Started by a click here; the schedule is not what is under test.
+      await page.getByTestId('simple-when-manual').check();
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      await clickStartInUi(page, jobId);
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs[0]?.status).toBe('success');
+      expect(readRel(dirs.destDir, 'visible.txt')).toBe('v\n');
+      expect(readRel(dirs.destDir, '.env')).toBe('SECRET=1\n');
+      expect(readRel(dirs.destDir, '.config/a.txt')).toBe('a\n');
+    } finally {
+      await app.close();
+    }
+  });
+
   test('the job card says in plain words what the saved job does and when', async () => {
     // The card used to show only the name and "Einweg-Sync"/"Workflow". It
     // now reads back the saved job — real paths, real schedule — as

@@ -66,7 +66,9 @@ export function defaultSimpleForm(): SimpleJobForm {
     cron: '0 2 * * *',
     include: [],
     exclude: [],
-    includeHidden: false,
+    // Review 2026-11-12 #50: names starting with a dot (.git, .ssh, .env)
+    // are copied by default — see dotFilesDefaultForMode.
+    includeHidden: dotFilesDefaultForMode('copy'),
     conflict: ConflictStrategy.NewerWins,
     packed: true,
     packFormat: '7z',
@@ -80,6 +82,18 @@ const MODE_TO_TYPE: Record<'copy' | 'mirror' | 'two-way', JobType> = {
   mirror: JobType.SyncOne,
   'two-way': JobType.SyncTwo,
 };
+
+/**
+ * Review 2026-11-12 #50: whether a NEW job of `mode` includes files and
+ * folders whose name starts with a dot. Copy and two-way include them (a
+ * green run used to leave out .git, .ssh and .env). A mirror skips them: on
+ * both sides, so it never deletes destination-only dot-folders such as a
+ * NAS's .@__thumb or .snapshot as orphans. A Sicherung always includes them
+ * (its own branch). Stored jobs keep the value they were saved with.
+ */
+export function dotFilesDefaultForMode(mode: SimpleMode): boolean {
+  return mode !== 'mirror';
+}
 
 /** Default orphan-deletion behaviour implied by a sync mode. */
 export function orphanDefaultForMode(mode: SimpleMode): boolean {
@@ -815,7 +829,12 @@ export const SIMPLE_TEMPLATES: SimpleTemplate[] = [
     icon: '🪞',
     labelKey: 'simpleJob.tpl.mirror',
     descKey: 'simpleJob.tpl.mirrorDesc',
-    apply: { mode: 'mirror', when: 'auto', events: { ...ALL_EVENTS } },
+    apply: {
+      mode: 'mirror',
+      when: 'auto',
+      events: { ...ALL_EVENTS },
+      includeHidden: dotFilesDefaultForMode('mirror'),
+    },
   },
   {
     id: 'backup',

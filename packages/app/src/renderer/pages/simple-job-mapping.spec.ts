@@ -21,6 +21,7 @@ import {
   jobToSimpleForm,
   workflowToSimpleForm,
   applyTemplate,
+  dotFilesDefaultForMode,
   previewBackupPath,
   keepSpanHint,
   SIMPLE_TEMPLATES,
@@ -316,6 +317,65 @@ describe('SIMPLE_TEMPLATES / applyTemplate', () => {
 
   it('applyTemplate(unknown) falls back to defaults', () => {
     expect(applyTemplate('nope').mode).toBe('copy');
+  });
+});
+
+// Review 2026-11-12 #50: copy and two-way jobs skipped every name that
+// starts with a dot (.git, .ssh, .env) on a green run. A new copy or two-way
+// job now includes them; a mirror keeps skipping them, because including
+// them would delete destination-only dot-folders (NAS metadata such as
+// .@__thumb or .snapshot) as orphans. Stored jobs keep their value.
+describe('dot-files by mode (#50)', () => {
+  it.each(['copy-change', 'copy-schedule', 'two-way', 'custom'])(
+    'a new %s job includes names starting with a dot',
+    (id) => {
+      const built = buildJobPayload({
+        ...applyTemplate(id),
+        name: 'N',
+        sources: ['C:\\a'],
+        destination: 'D:\\b',
+      });
+      expect(built.kind).toBe('job');
+      if (built.kind !== 'job') return;
+      expect(built.payload.filters.includeHidden).toBe(true);
+    },
+  );
+
+  it('a new mirror job keeps skipping them, and stores no flag', () => {
+    expect(dotFilesDefaultForMode('mirror')).toBe(false);
+    const built = buildJobPayload({
+      ...applyTemplate('mirror'),
+      name: 'N',
+      sources: ['C:\\a'],
+      destination: 'D:\\b',
+    });
+    expect(built.kind).toBe('job');
+    if (built.kind !== 'job') return;
+    expect(built.payload.filters).not.toHaveProperty('includeHidden');
+  });
+
+  it('a stored job without the flag opens as skipping and saves back without it', () => {
+    const job = {
+      id: '1',
+      name: 'Alt',
+      description: '',
+      type: JobType.Backup,
+      source: { type: 'local', path: 'C:\\a' },
+      destination: { type: 'local', path: 'D:\\b' },
+      triggers: [{ type: TriggerType.Manual }],
+      filters: {},
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+    } as Job;
+    const f = jobToSimpleForm(job);
+    expect(f?.includeHidden).toBe(false);
+    if (!f) return;
+    const built = buildJobPayload(f);
+    expect(built.kind).toBe('job');
+    if (built.kind !== 'job') return;
+    expect(built.payload.filters).not.toHaveProperty('includeHidden');
   });
 });
 

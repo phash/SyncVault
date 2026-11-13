@@ -28,6 +28,7 @@ import { BackupHistoryList, type BackupHistoryApi } from '../components/BackupHi
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import {
   applyTemplate,
+  dotFilesDefaultForMode,
   buildJobPayload,
   hasMultiSourceSync,
   jobToEditableForm,
@@ -287,6 +288,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // Review 2026-11-12 (2) #156: a new job is named after its first source
   // folder until the user types a name. Never for a job being edited.
   const nameTouchedRef = useRef(isEditing);
+  /**
+   * #50: a NEW job's dot-file setting follows the chosen mode until the user
+   * sets it; an edited job keeps the value it was stored with.
+   */
+  const dotFilesTouchedRef = useRef(isEditing);
   // APP-10: the entity created by a cross-kind save (job ↔ Sicherung). Set
   // as soon as the create succeeded, BEFORE the old entity is deleted, so a
   // failed delete followed by "Save" again repeats only the delete instead
@@ -434,6 +440,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // -- Template selection ---------------------------------------------------
   const selectTemplate = useCallback((id: string) => {
     const f = applyTemplate(id);
+    dotFilesTouchedRef.current = false;
     setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
     // #53: the clicked card is gone; the focus goes to the form's title,
     // not to <body>.
@@ -478,6 +485,17 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         : next;
     });
   }, []);
+
+  /** #50: a mode change; a new job's dot-file default follows it. */
+  const selectMode = useCallback(
+    (mode: SimpleMode) => {
+      patch('mode', mode);
+      if (!dotFilesTouchedRef.current) {
+        setForm((prev) => ({ ...prev, includeHidden: dotFilesDefaultForMode(mode) }));
+      }
+    },
+    [patch],
+  );
 
   const setEvent = useCallback((key: keyof TriggerEvents, value: boolean) => {
     setForm((prev) => ({ ...prev, events: { ...prev.events, [key]: value } }));
@@ -998,7 +1016,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   name="simple-mode"
                   data-testid={`simple-mode-${m}`}
                   checked={form.mode === m}
-                  onChange={() => patch('mode', m)}
+                  onChange={() => selectMode(m)}
                 />
                 <span className="sv-simple-job__mode-label">
                   {t(MODE_LABEL[m])}
@@ -1364,21 +1382,31 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           {/* Both of these are meaningless for a Sicherung, and showing an
               inert control is the same lie the discarded filters were.
               — hidden files: a backup always contains them (see the
-                `includeHidden: true` in simple-job-mapping's backup branch),
+                `includeHidden: true` in simple-job-mapping's backup branch;
+                the control reads "skip names starting with a dot", #50),
               — conflict strategy: a Sicherung writes a NEW dated artifact
                 every run and never overwrites (invariant 2), so there is no
                 conflict to have a strategy about (nor in copy / mirror,
                 see below). */}
           {!isBackup && (
             <>
+              {/* Review 2026-11-12 #50: says what it does — names starting
+                  with a dot. Windows' hidden attribute is not read. */}
               <label className="sv-checkbox-label">
                 <input
                   type="checkbox"
-                  checked={form.includeHidden}
-                  onChange={(e) => patch('includeHidden', e.target.checked)}
+                  checked={!form.includeHidden}
+                  aria-describedby="simple-skip-dotfiles-hint"
+                  onChange={(e) => {
+                    dotFilesTouchedRef.current = true;
+                    patch('includeHidden', !e.target.checked);
+                  }}
                 />
-                <span>{t('simpleJob.includeHidden')}</span>
+                <span>{t('simpleJob.skipDotFiles')}</span>
               </label>
+              <p id="simple-skip-dotfiles-hint" className="sv-simple-job__hint">
+                {t('simpleJob.skipDotFilesHint')}
+              </p>
               {/* Review 2026-11-12 #162: only a two-way job has conflicts —
                   Kopieren and Spiegeln always let the source win, and the
                   engine ignores the strategy there. Hidden, not reset:
