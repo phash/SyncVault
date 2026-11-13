@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createProgram,
+  EXIT_UNINSTALL_BACKUP_NOTHING,
   resourcesDirVetDeps,
   revokeGrantsFs,
   serviceTiming,
@@ -1745,6 +1746,52 @@ describe('CLI', () => {
 
           expect(mockExit).not.toHaveBeenCalled();
           expect(removals()).toEqual([]);
+        });
+      });
+
+      // Review 2026-11-12 #115: the uninstaller's copy of the databases goes
+      // to an admin-only ProgramData folder, scrubbed (uninstall-backup.spec
+      // covers the copy itself). The uninstaller reads only the exit code.
+      describe('service uninstall-backup (#115)', () => {
+        const ENV_KEYS = [
+          'SV_UNINSTALL_BACKUP_DIR',
+          'SV_UNINSTALL_APP_DIR',
+          'SV_UNINSTALL_LEGACY_DIR',
+          'SV_UNINSTALL_MACHINE_DIR',
+          'SV_UNINSTALL_VERSION',
+        ];
+        afterEach(() => {
+          for (const key of ENV_KEYS) delete process.env[key];
+        });
+        const powerShellCalls = (): number =>
+          execCalls().filter((c) => /powershell\.exe$/i.test(c.file)).length;
+
+        it('exits 4 and creates nothing when there is no database', async () => {
+          process.env['SV_UNINSTALL_APP_DIR'] = join(tmp, 'user', 'app');
+          process.env['SV_UNINSTALL_MACHINE_DIR'] = join(tmp, 'pd');
+          process.env['SV_UNINSTALL_BACKUP_DIR'] = join(tmp, 'pd', 'SyncVault-backup', 'x');
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'uninstall-backup'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(EXIT_UNINSTALL_BACKUP_NOTHING);
+          expect(powerShellCalls()).toBe(0);
+          expect(existsSync(join(tmp, 'pd'))).toBe(false);
+        });
+
+        it('exits 1 and writes nothing when the uninstaller named no valid folder', async () => {
+          const user = join(tmp, 'user', 'app');
+          mkdirSync(user, { recursive: true });
+          writeFileSync(join(user, 'syncvault.db'), 'db');
+          process.env['SV_UNINSTALL_APP_DIR'] = user;
+          process.env['SV_UNINSTALL_BACKUP_DIR'] = join(tmp, 'Desktop', 'SyncVault-Backup-x');
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'uninstall-backup'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(powerShellCalls()).toBe(0);
+          expect(existsSync(join(tmp, 'Desktop'))).toBe(false);
         });
       });
 

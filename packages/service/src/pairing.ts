@@ -54,8 +54,8 @@ const ADMIN_OWNERS: ReadonlySet<string> = new Set([
   SID_ADMINISTRATORS.slice(1),
 ]);
 
-/** What `preparePairingDir` needs; the CLI wires the real filesystem + PowerShell. */
-export interface PairingDirDeps {
+/** What `prepareAdminOnlyDir` needs; the CLI wires the real filesystem + PowerShell. */
+export interface AdminOnlyDirDeps {
   exists: (p: string) => boolean;
   /** Create `dir` WITH its protected ACL in one call (createProtectedDirectoryScript). */
   createProtected: (dir: string) => void;
@@ -64,6 +64,10 @@ export interface PairingDirDeps {
   isLink: (p: string) => boolean;
   realpath: (p: string) => string;
   securityOf: (p: string) => AclReport | null;
+}
+
+/** What `preparePairingDir` needs on top of {@link AdminOnlyDirDeps}. */
+export interface PairingDirDeps extends AdminOnlyDirDeps {
   /** Full paths of the entries in `dir`. */
   list: (dir: string) => string[];
   /** Remove one entry (a link itself, never its target). Throws on failure. */
@@ -71,19 +75,13 @@ export interface PairingDirDeps {
 }
 
 /**
- * Make the pairing folder safe to write a token into (F8). Returns the
- * entries it removed.
- *
- * `mkdirSync` left it, until a Set-Acl a second later, with ProgramData's
- * inherited `Users:(CI)(WD,AD)` — long enough for a standard user to plant a
- * `<victim SID>.json` carrying a token of their own, which the victim's app
- * would then use to "verify" a listener the planter controls. So: a missing
- * folder is created with its ACL in one call; an existing one must not be or
+ * Make `dir` an administrator-only folder, or throw: a missing folder is
+ * created with its protected ACL in one call; an existing one must not be or
  * pass through a link, must be owned by SYSTEM/Administrators, and is
- * re-locked if it is not protected; and every entry that SYSTEM or
- * Administrators did not create — or that is a link — is removed.
+ * re-locked if it is not protected. Shared by the pairing hand-over folder
+ * and the uninstall backup (#115).
  */
-export function preparePairingDir(dir: string, deps: PairingDirDeps): string[] {
+export function prepareAdminOnlyDir(dir: string, deps: AdminOnlyDirDeps): void {
   if (!deps.exists(dir)) deps.createProtected(dir);
   if (deps.isLink(dir)) throw new Error(`${dir} is a link`);
   if (deps.realpath(dir).toLowerCase() !== path.win32.resolve(dir).toLowerCase()) {
@@ -103,6 +101,23 @@ export function preparePairingDir(dir: string, deps: PairingDirDeps): string[] {
       throw new Error(`${dir} could not be protected (administrators only)`);
     }
   }
+}
+
+/**
+ * Make the pairing folder safe to write a token into (F8). Returns the
+ * entries it removed.
+ *
+ * `mkdirSync` left it, until a Set-Acl a second later, with ProgramData's
+ * inherited `Users:(CI)(WD,AD)` — long enough for a standard user to plant a
+ * `<victim SID>.json` carrying a token of their own, which the victim's app
+ * would then use to "verify" a listener the planter controls. So: a missing
+ * folder is created with its ACL in one call; an existing one must not be or
+ * pass through a link, must be owned by SYSTEM/Administrators, and is
+ * re-locked if it is not protected; and every entry that SYSTEM or
+ * Administrators did not create — or that is a link — is removed.
+ */
+export function preparePairingDir(dir: string, deps: PairingDirDeps): string[] {
+  prepareAdminOnlyDir(dir, deps);
   const removed: string[] = [];
   for (const entry of deps.list(dir)) {
     const entrySecurity = deps.isLink(entry) ? null : deps.securityOf(entry);

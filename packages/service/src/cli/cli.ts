@@ -10,6 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
 import {
+  constants as fsConstantsImmediate,
   existsSync as existsSyncImmediate,
   lstatSync as lstatSyncImmediate,
   mkdirSync as mkdirSyncImmediate,
@@ -67,6 +68,12 @@ import {
   type PlannedCommand,
   type ServiceAccountKind,
 } from '../service-account.js';
+import {
+  UNINSTALL_BACKUP_ENV,
+  runUninstallBackup,
+  scrubbedUninstallSnapshot,
+  uninstallBackupSources,
+} from '../uninstall-backup.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -2724,6 +2731,69 @@ async function revokeServiceGrants(): Promise<void> {
   }
 }
 
+/** `service uninstall-backup`: no database was found, nothing was created. */
+export const EXIT_UNINSTALL_BACKUP_NOTHING = 4;
+/** `service uninstall-backup`: some databases were copied, others failed. */
+export const EXIT_UNINSTALL_BACKUP_PARTIAL = 5;
+
+/**
+ * `syncvault service uninstall-backup` — Review 2026-11-12 #115: run by the
+ * uninstaller on a real uninstall. Writes a scrubbed copy (no service token,
+ * client hashes, SMTP password) of the app's and the service's database to
+ * the administrator-only `%ProgramData%\SyncVault-backup\<timestamp>` the
+ * uninstaller names in `SV_UNINSTALL_BACKUP_DIR` (see uninstall-backup.ts).
+ * The uninstaller judges it by its exit code: 0 copied, 4 nothing to copy,
+ * 5 partly copied, 1 failed.
+ */
+async function uninstallBackup(): Promise<void> {
+  if (process.platform !== 'win32') {
+    console.error(chalk.red('Only the Windows uninstaller makes this backup.'));
+    process.exit(EXIT_ERROR);
+  }
+  const { createConsoleLogger } = await import('@syncvault/core');
+  const { copyFile, mkdir, rm } = await import('node:fs/promises');
+  const logger = createConsoleLogger('uninstall-backup');
+  const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
+  const result = await runUninstallBackup(
+    {
+      target: process.env[UNINSTALL_BACKUP_ENV.target] ?? '',
+      sources: uninstallBackupSources({
+        env: process.env,
+        installedServiceDataDir:
+          daemonRoot === null ? null : dataDirOfInstalledService(path.join(daemonRoot, 'daemon')),
+      }),
+      appVersion: process.env[UNINSTALL_BACKUP_ENV.version] ?? 'unknown',
+    },
+    {
+      dir: adminOnlyDirDeps(),
+      fileExists: existsSyncImmediate,
+      copyFile: (from, to) => copyFile(from, to, fsConstantsImmediate.COPYFILE_EXCL),
+      mkdir: async (p) => {
+        await mkdir(p);
+      },
+      rm: (p) => rm(p, { recursive: true, force: true }),
+      snapshot: (input) => scrubbedUninstallSnapshot({ ...input, logger }),
+    },
+  );
+  for (const copy of result.copies) {
+    console.log(chalk.green(`Backed up (without credentials): ${copy.backupDir}`));
+  }
+  for (const error of result.errors) console.error(chalk.red(`  ✗ ${error}`));
+  switch (result.outcome) {
+    case 'done':
+      return;
+    case 'nothing':
+      console.log('No SyncVault database found; nothing to back up.');
+      process.exit(EXIT_UNINSTALL_BACKUP_NOTHING);
+      break;
+    case 'partial':
+      process.exit(EXIT_UNINSTALL_BACKUP_PARTIAL);
+      break;
+    case 'failed':
+      process.exit(EXIT_ERROR);
+  }
+}
+
 interface PairOptions {
   userSid?: string;
   name?: string;
@@ -2805,8 +2875,8 @@ async function pairClient(opts: PairOptions): Promise<void> {
   }
 }
 
-/** The real filesystem + PowerShell behind `preparePairingDir`. */
-function pairingDirDeps(): import('../pairing.js').PairingDirDeps {
+/** The real filesystem + PowerShell behind `prepareAdminOnlyDir`. */
+function adminOnlyDirDeps(): import('../pairing.js').AdminOnlyDirDeps {
   const runPs = (script: string, env: Record<string, string> = {}): void => {
     execFileSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', script], {
       stdio: 'ignore',
@@ -2822,6 +2892,13 @@ function pairingDirDeps(): import('../pairing.js').PairingDirDeps {
     isLink: (p) => lstatSyncImmediate(p).isSymbolicLink(),
     realpath: (p) => realpathSyncImmediate.native(p),
     securityOf: readSecurity,
+  };
+}
+
+/** The real filesystem + PowerShell behind `preparePairingDir`. */
+function pairingDirDeps(): import('../pairing.js').PairingDirDeps {
+  return {
+    ...adminOnlyDirDeps(),
     list: (dir) => readdirSyncImmediate(dir).map((name) => path.win32.join(dir, name)),
     remove: (p) => unlinkSyncImmediate(p),
   };
@@ -2873,6 +2950,10 @@ async function manageService(
     }
     case 'revoke-grants': {
       await revokeServiceGrants();
+      break;
+    }
+    case 'uninstall-backup': {
+      await uninstallBackup();
       break;
     }
     case 'clients': {
@@ -3344,7 +3425,7 @@ export function createProgram(): Command {
   program
     .command('service')
     .description(
-      'Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant|revoke-grants)',
+      'Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant|revoke-grants|uninstall-backup)',
     )
     .argument('<action>', 'Action: install, uninstall, start, stop, status, pair, clients, unpair')
     .argument('[args...]', 'unpair: client id; grant: folders')
