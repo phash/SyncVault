@@ -1202,7 +1202,9 @@ export class WorkflowExecutor extends EventEmitter {
         status: 'failed',
         attempt: 0,
       });
-      this.emitStepLog(runId, step.id, message, 'warn');
+      // Review 2026-11-12 #126: coded, so the run view shows the step as
+      // cancelled, not as a step that failed on its own.
+      this.emitStepLog(runId, step.id, message, 'warn', 'WORKFLOW_ABORTED');
       await this.followEdges(step.id, false, workflow, results, outputs, runId, join, ctx, signal);
       return;
     }

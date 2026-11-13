@@ -50,7 +50,7 @@ export type EdgeCondition = 'always' | 'on-success' | 'on-failure';
 export type DestType = 'local' | 'ftp' | 'sftp';
 
 /** Live run status for pipeline nodes (set during workflow execution). */
-export type NodeRunStatus = 'pending' | 'running' | 'success' | 'error';
+export type NodeRunStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled' | 'skipped';
 
 /** Data payload stored on each React Flow node. */
 export interface PipelineNodeData extends Record<string, unknown> {

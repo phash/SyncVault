@@ -3,7 +3,11 @@ import { BYTE_MOVING_PHASES } from '@syncvault/core';
 import type { RunSummaryEvent, StepProgressEvent, TransferPhaseLabel } from '@syncvault/core';
 import type { ServiceEvent } from './useWebSocket.js';
 
-export type StepStatus = 'pending' | 'running' | 'success' | 'error';
+/**
+ * `cancelled` and `skipped` exist only after the run ended (Review 2026-11-12
+ * #126): the step a Stop interrupted, and a step that never ran.
+ */
+export type StepStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled' | 'skipped';
 
 export interface StepProgress {
   stepId: string;
@@ -245,6 +249,38 @@ function settleSteps(
   }
   for (const [id, step] of next) {
     if (step.status === 'running') next.set(id, { ...step, status: 'error' });
+  }
+  return next;
+}
+
+/** The executor's code for a step the cancel stopped or kept from starting. */
+const ABORTED_CODE = 'WORKFLOW_ABORTED';
+
+/**
+ * Review 2026-11-12 #126: the run row is final. After a Stop, the step it
+ * interrupted (the focus step, or one whose log carries the abort code) is
+ * `cancelled`, not a failure of its own; a step that failed before the Stop
+ * keeps `error`. A step that never ran is `skipped`, not "waiting". Display
+ * only — the step still did not succeed.
+ */
+function finishSteps(
+  steps: Map<string, StepProgress>,
+  cancelled: boolean,
+  currentStepId: string | null,
+): Map<string, StepProgress> {
+  const next = new Map(steps);
+  for (const [id, step] of next) {
+    const aborted = step.logs.some((l) => l.code === ABORTED_CODE);
+    if (
+      cancelled &&
+      (step.status === 'running' ||
+        (step.status === 'error' && (id === currentStepId || aborted)) ||
+        (step.status === 'pending' && aborted))
+    ) {
+      next.set(id, { ...step, status: 'cancelled' });
+    } else if (step.status === 'pending') {
+      next.set(id, { ...step, status: 'skipped' });
+    }
   }
   return next;
 }
@@ -529,7 +565,7 @@ function reduceEvent(
       next.set(e.runId, {
         ...known,
         workflowId: known.workflowId || e.workflowId,
-        steps: settleSteps(known.steps, summary),
+        steps: finishSteps(settleSteps(known.steps, summary), e.cancelled, known.currentStepId),
         summary,
         isRunning: false,
         finalStatus: e.status,

@@ -750,6 +750,29 @@ describe('cancellation (CORE-9)', () => {
   });
 });
 
+// Review 2026-11-12 #126: a step the cancel kept from starting says so with
+// the abort code, so the run view can tell it from a step that failed.
+describe('a step the cancel kept from starting (#126)', () => {
+  it('logs its not-started line with WORKFLOW_ABORTED', async () => {
+    const controller = new AbortController();
+    const wf = makeWorkflow({
+      steps: [
+        step('wait-1', 'wait', { waitMinutes: 60 }),
+        step('wait-2', 'wait', { waitMinutes: 0 }),
+      ],
+      edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+    });
+    const executor = new WorkflowExecutor();
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    setTimeout(() => controller.abort(), 50);
+    await executor.execute(wf, 'run-not-started', controller.signal);
+    const notStarted = logs.find((l) => l.stepId === 'wait-2');
+    expect(notStarted?.message).toMatch(/not started/);
+    expect(notStarted?.code).toBe('WORKFLOW_ABORTED');
+  });
+});
+
 // ── CORE-10: a cycle is never a green no-op ───────────────────────────────
 
 describe('cyclic workflows (CORE-10)', () => {

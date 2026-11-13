@@ -936,6 +936,94 @@ describe('the end of a Sicherung run (#45 / #46)', () => {
   });
 });
 
+// Review 2026-11-12 #126: after a Stop the interrupted step reads
+// "abgebrochen", not "fehlgeschlagen", and a step that never ran reads
+// "nicht ausgeführt", not "wartet".
+describe('step statuses after the run ended (#126)', () => {
+  function completedEv(runId: string, stepId: string, code?: string): Ev[] {
+    return [
+      {
+        type: 'step:log',
+        payload: {
+          runId,
+          stepId,
+          message: 'Cancelled after 3 of 9 file(s)',
+          level: 'error',
+          timestamp: 2,
+          ...(code === undefined ? {} : { code }),
+        },
+      },
+      { type: 'step:completed', payload: { runId, stepId, status: 'error', durationMs: 5 } },
+    ];
+  }
+
+  it('a cancelled run: the interrupted step is cancelled, a never-run step skipped', () => {
+    const summary = summaryEv('r1', [
+      { stepId: 'source-1', status: 'success' },
+      { stepId: 'backup', status: 'error' },
+    ]);
+    const runs = reduceAll([
+      startedEv('r1', 'source-1'),
+      {
+        type: 'step:completed',
+        payload: { runId: 'r1', stepId: 'source-1', status: 'success', durationMs: 1 },
+      },
+      startedEv('r1', 'backup', 1),
+      ...completedEv('r1', 'backup', 'WORKFLOW_ABORTED'),
+      {
+        type: 'step:log',
+        payload: {
+          runId: 'r1',
+          stepId: 'retention',
+          message: 'Step not started: the run was cancelled',
+          level: 'warn',
+          timestamp: 3,
+          code: 'WORKFLOW_ABORTED',
+        },
+      },
+      { type: 'run:summary', payload: summary },
+      finishedEv('r1', 'cancelled', summary),
+    ]);
+    const steps = runs.get('r1')?.steps;
+    expect(steps?.get('source-1')?.status).toBe('success');
+    expect(steps?.get('backup')?.status).toBe('cancelled');
+    expect(steps?.get('retention')?.status).toBe('cancelled');
+  });
+
+  it('a failed run: the failed step stays an error, a pending one is skipped', () => {
+    const summary = summaryEv('r1', [{ stepId: 'backup', status: 'error' }]);
+    const runs = reduceAll([
+      startedEv('r1', 'backup'),
+      ...completedEv('r1', 'backup', 'BACKUP_VERIFY_MISMATCH'),
+      {
+        type: 'step:log',
+        payload: { runId: 'r1', stepId: 'later', message: 'x', level: 'info', timestamp: 3 },
+      },
+      { type: 'run:summary', payload: summary },
+      finishedEv('r1', 'error', summary),
+    ]);
+    expect(runs.get('r1')?.steps.get('backup')?.status).toBe('error');
+    expect(runs.get('r1')?.steps.get('later')?.status).toBe('skipped');
+  });
+
+  it('a step that failed before the cancel stays an error', () => {
+    const summary = summaryEv('r1', [
+      { stepId: 'a', status: 'error' },
+      { stepId: 'b', status: 'error' },
+    ]);
+    const runs = reduceAll([
+      startedEv('r1', 'a'),
+      ...completedEv('r1', 'a', 'FILE_IN_USE'),
+      startedEv('r1', 'b', 1),
+      ...completedEv('r1', 'b', 'WORKFLOW_ABORTED'),
+      { type: 'run:summary', payload: summary },
+      finishedEv('r1', 'cancelled', summary),
+    ]);
+    expect(runs.get('r1')?.steps.get('a')?.status).toBe('error');
+    expect(runs.get('r1')?.steps.get('b')?.status).toBe('cancelled');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Review 2026-11-12 #44 — focus step of a run joined mid-step
 // ---------------------------------------------------------------------------

@@ -8,6 +8,11 @@ interface LivePipelineGraphProps {
   steps: WorkflowStep[];
   edges: WorkflowEdge[];
   stepStatuses: Map<string, StepStatus>;
+  /**
+   * Review 2026-11-12 #126: the run is over — a step without a status never
+   * ran ("nicht ausgeführt"), it is no longer waiting.
+   */
+  ended?: boolean;
 }
 
 const STATUS_ICONS: Record<StepStatus, string> = {
@@ -15,6 +20,8 @@ const STATUS_ICONS: Record<StepStatus, string> = {
   running: '◉',
   success: '✓',
   error: '✗',
+  cancelled: '⊘',
+  skipped: '–',
 };
 
 /**
@@ -30,6 +37,7 @@ export function LivePipelineGraph({
   steps,
   edges,
   stepStatuses,
+  ended = false,
 }: LivePipelineGraphProps): React.JSX.Element {
   const { t } = useTranslation();
   // `edges` is kept in the props for the card's memo; the list follows the
@@ -39,7 +47,7 @@ export function LivePipelineGraph({
   return (
     <ol className="sv-live-pipeline" aria-label={t('liveLog.title')}>
       {steps.map((step, i) => {
-        const status = stepStatuses.get(step.id) ?? 'pending';
+        const status = stepStatuses.get(step.id) ?? (ended ? 'skipped' : 'pending');
         const hasNext = i < steps.length - 1;
         const name = stepLabel(t, step, step.type);
         const statusText = t(`liveLog.stepStatus.${status}`);

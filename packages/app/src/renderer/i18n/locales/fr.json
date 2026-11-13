@@ -1381,7 +1381,9 @@
       "pending": "en attente",
       "running": "en cours",
       "success": "terminé",
-      "error": "échoué"
+      "error": "échoué",
+      "cancelled": "annulé",
+      "skipped": "non exécuté"
     }
   },
   "pipelineSidebar": {

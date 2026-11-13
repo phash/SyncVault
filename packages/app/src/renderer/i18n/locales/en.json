@@ -1381,7 +1381,9 @@
       "pending": "waiting",
       "running": "running",
       "success": "done",
-      "error": "failed"
+      "error": "failed",
+      "cancelled": "cancelled",
+      "skipped": "not run"
     }
   },
   "pipelineSidebar": {

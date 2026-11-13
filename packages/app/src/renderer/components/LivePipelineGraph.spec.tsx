@@ -94,4 +94,31 @@ describe('LivePipelineGraph — words and list semantics (#95)', () => {
     expect(items[1]).toHaveTextContent('liveLog.stepStatus.running');
     expect(items[0]).toHaveTextContent('liveLog.stepStatus.pending');
   });
+
+  // Review 2026-11-12 #126
+  it('after the run, a step without status reads "nicht ausgeführt"', () => {
+    const statuses = new Map<string, StepStatus>([['s1', 'success']]);
+    const { container } = render(
+      <LivePipelineGraph steps={steps} edges={edges} stepStatuses={statuses} ended />,
+    );
+    expect(container.querySelectorAll('.sv-live-pipeline__node--skipped')).toHaveLength(2);
+    expect(screen.getAllByText(/liveLog\.stepStatus\.skipped/)).toHaveLength(2);
+  });
+
+  it('a cancelled step reads "abgebrochen" with its own glyph', () => {
+    const statuses = new Map<string, StepStatus>([['s2', 'cancelled']]);
+    const { container } = render(
+      <LivePipelineGraph steps={steps} edges={edges} stepStatuses={statuses} ended />,
+    );
+    const node = container.querySelector('.sv-live-pipeline__node--cancelled');
+    expect(node).toHaveTextContent('⊘');
+    expect(node).toHaveTextContent('liveLog.stepStatus.cancelled');
+  });
+
+  it('while the run goes, a step without status is still waiting', () => {
+    const { container } = render(
+      <LivePipelineGraph steps={steps} edges={edges} stepStatuses={new Map()} />,
+    );
+    expect(container.querySelectorAll('.sv-live-pipeline__node--pending')).toHaveLength(3);
+  });
 });

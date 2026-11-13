@@ -774,6 +774,8 @@ function JobCardImpl({
               steps={workflow.steps}
               edges={workflow.edges}
               stepStatuses={stepStatuses}
+              // #126: after the run, a step that never ran is not "waiting".
+              ended={runProgress !== undefined && !runProgress.isRunning}
             />
           )}
 

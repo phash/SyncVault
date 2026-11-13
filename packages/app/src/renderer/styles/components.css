@@ -4296,6 +4296,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   background: rgba(239, 68, 68, 0.1);
 }
 
+/* Review 2026-11-12 #126: glyph and word carry the status; the frame only
+   sets these apart from a failure and from a step still to come. */
+.sv-live-pipeline__node--cancelled {
+  border-color: var(--sv-color-warning, #f59e0b);
+  border-style: dashed;
+}
+
+.sv-live-pipeline__node--skipped {
+  opacity: 0.5;
+  border-style: dashed;
+}
+
 .sv-live-pipeline__icon {
   font-size: 0.875rem;
 }
