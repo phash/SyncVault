@@ -1240,12 +1240,15 @@ describe('registerIpcHandlers', () => {
       it('restores from a copy inside the backups folder and leaves the source untouched', async () => {
         const { registerIpcHandlers } = await import('./ipc-handlers.js');
         let seen = '';
+        let copied: string[] = [];
         stubHooks.restoreConfig.mockImplementation(async (src) => {
           seen = src;
           expect(await readFile(path.join(src, 'syncvault.db'), 'utf-8')).toBe('db-bytes');
           expect(await readFile(path.join(src, 'manifest.json'), 'utf-8')).toBe(
             '{"reason":"manual"}',
           );
+          const { readdir } = await import('node:fs/promises');
+          copied = (await readdir(src)).sort();
         });
         registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
         const result = await (await getHandler('backup:restore'))(undefined, exported);
@@ -1254,7 +1257,7 @@ describe('registerIpcHandlers', () => {
         // The shape core's own snapshots have, so it can be deleted from the list.
         expect(path.basename(seen)).toMatch(/^imported-\d{8}-\d{6}$/);
         const { readdir } = await import('node:fs/promises');
-        expect((await readdir(seen)).sort()).toEqual(['manifest.json', 'syncvault.db']);
+        expect(copied).toEqual(['manifest.json', 'syncvault.db']);
         expect((await readdir(exported)).sort()).toEqual([
           'manifest.json',
           'stray.txt',
@@ -1262,8 +1265,33 @@ describe('registerIpcHandlers', () => {
         ]);
       });
 
-      it('imports a folder without a manifest', async () => {
+      // Review of fix run 4: core's delete (#151) accepts only a folder with
+      // its own manifest. A copy without one was listed, and "Löschen"
+      // failed on it every time. Such a copy is not kept after the restore.
+      it('imports a folder without a manifest and keeps no undeletable copy', async () => {
         await rm(path.join(exported, 'manifest.json'));
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        stubHooks.restoreConfig.mockResolvedValue(undefined);
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({ success: true });
+        expect(await importedEntries()).toEqual([]);
+      });
+
+      it('keeps an imported copy whose manifest is one of our own', async () => {
+        const { KEYRING_NOTE } = await import('@syncvault/core');
+        await writeFile(
+          path.join(exported, 'manifest.json'),
+          JSON.stringify({
+            appVersion: '0.10.8',
+            schemaVersion: 1,
+            createdAt: '2026-11-01T10:00:00.000Z',
+            reason: 'manual',
+            dbFileName: 'syncvault.db',
+            sha256: 'a'.repeat(64),
+            keyringNote: KEYRING_NOTE,
+          }),
+        );
         const { registerIpcHandlers } = await import('./ipc-handlers.js');
         stubHooks.restoreConfig.mockResolvedValue(undefined);
         registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);

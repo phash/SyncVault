@@ -9,7 +9,7 @@ import type { MainLocale, MainStringKey } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync, createWriteStream } from 'node:fs';
-import { lstat, mkdir, open, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import type { ServiceManager } from './service-manager.js';
 import {
@@ -592,8 +592,12 @@ export function registerIpcHandlers(
       }
     }
     const result = await restoreFrom(canonical);
-    // A refused or failed attempt leaves no extra entry in the list.
-    if (imported !== null && !result.success) await removeImported(imported);
+    // A refused or failed attempt leaves no extra entry in the list — and
+    // neither does a copy without our own manifest: core's delete (#151)
+    // refuses such a folder, so "Löschen" could never remove it.
+    if (imported !== null && (!result.success || !(await hasOwnManifest(imported)))) {
+      await removeImported(imported);
+    }
     return result;
   });
 
@@ -683,6 +687,30 @@ async function importBackupFolder(source: string, root: string): Promise<string 
   } catch {
     await removeImported(dest);
     return null;
+  }
+}
+
+/**
+ * Whether `folder` carries a manifest of the shape core writes — what its
+ * delete (#151, `isOwnBackup`) requires.
+ */
+async function hasOwnManifest(folder: string): Promise<boolean> {
+  try {
+    const raw: unknown = JSON.parse(
+      await readFile(path.join(folder, BACKUP_MANIFEST_FILE), 'utf-8'),
+    );
+    if (typeof raw !== 'object' || raw === null) return false;
+    const m = raw as Record<string, unknown>;
+    const { KEYRING_NOTE } = await import('@syncvault/core');
+    return (
+      m['dbFileName'] === BACKUP_DB_FILE &&
+      m['keyringNote'] === KEYRING_NOTE &&
+      typeof m['sha256'] === 'string' &&
+      /^[0-9a-f]{64}$/.test(m['sha256']) &&
+      typeof m['createdAt'] === 'string'
+    );
+  } catch {
+    return false;
   }
 }
 
