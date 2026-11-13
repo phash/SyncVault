@@ -24,15 +24,30 @@ import { SENSITIVE_KEYS } from './settings-keys.js';
 
 /** What the manifest tells a reader about the credentials that are missing. */
 export const SECRETS_NOTE =
-  'Credentials (service token, SMTP password, licence and API-key markers) are removed from ' +
-  'this copy. After a restore the service issues a new token; re-enter the SMTP password.';
+  'Credentials (service token, SMTP password, licence and API-key markers, FTP/SFTP job ' +
+  'passwords and keys) are removed from this copy. After a restore the service issues a new ' +
+  'token; re-enter the SMTP password.';
+
+/**
+ * Review 2026-11-12 #117: job rows saved before the FTP/SFTP adapters were
+ * removed can still carry their credentials. The FTP schema requires a
+ * `password` string, so it is blanked; SFTP's are optional and removed —
+ * every row still parses after a restore.
+ */
+const JOB_CREDENTIAL_SCRUBS: readonly string[] = ['source', 'destination'].flatMap((col) => [
+  `UPDATE jobs SET ${col} = json_set(${col}, '$.password', '') ` +
+    `WHERE json_valid(${col}) AND json_extract(${col}, '$.type') = 'ftp' ` +
+    `AND json_type(${col}, '$.password') IS NOT NULL`,
+  `UPDATE jobs SET ${col} = json_remove(${col}, '$.password', '$.privateKey', '$.passphrase') ` +
+    `WHERE json_valid(${col}) AND json_extract(${col}, '$.type') = 'sftp'`,
+]);
 
 /** Pre-update snapshots kept in the app's backups folder (#122). */
 export const PRE_UPDATE_BACKUP_KEEP = 3;
 
 /**
- * Remove every sensitive settings row from a snapshot copy and rewrite the
- * file so the old pages are gone too.
+ * Remove every sensitive settings row (and legacy job credentials, #117)
+ * from a snapshot copy and rewrite the file so the old pages are gone too.
  *
  * `DELETE` alone leaves the values readable in the freelist; `VACUUM`
  * rebuilds the file from live rows only. `journal_mode = DELETE` first, so
@@ -45,8 +60,12 @@ async function scrubSnapshot(dbFile: string): Promise<void> {
   try {
     db.pragma('journal_mode = DELETE');
     const del = db.prepare('DELETE FROM settings WHERE key = ?');
+    const hasJobs =
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'`).get() !==
+      undefined;
     db.transaction(() => {
       for (const key of SENSITIVE_KEYS) del.run(key);
+      if (hasJobs) for (const sql of JOB_CREDENTIAL_SCRUBS) db.exec(sql);
     })();
     db.exec('VACUUM');
   } finally {

@@ -81,6 +81,74 @@ describe('createPreUpdateBackup', () => {
     expect(readdirSync(dataDir).filter((n) => n.startsWith('.backup-staging-'))).toEqual([]);
   });
 
+  // Review 2026-11-12 #117: job rows saved by a pre-0.5 editor still carry
+  // FTP/SFTP passwords and private keys, and the "credential-free" copy kept
+  // them while its manifest said otherwise.
+  it('blanks FTP/SFTP credentials of legacy job rows and keeps every row parseable', async () => {
+    const insert = db.prepare(
+      `INSERT INTO jobs (id, name, type, source, destination, triggers, filters, options,
+         created_at, updated_at) VALUES (?, ?, 'backup', ?, ?, '[]', '{}', '{}', 1, 1)`,
+    );
+    const local = JSON.stringify({ type: 'local', path: '/tmp/a' });
+    insert.run(
+      'ftp',
+      'ftp',
+      JSON.stringify({ type: 'ftp', host: 'h', user: 'u', password: 'hunter2-ftp', path: '/' }),
+      local,
+    );
+    insert.run(
+      'sftp',
+      'sftp',
+      local,
+      JSON.stringify({
+        type: 'sftp',
+        host: 'h',
+        user: 'u',
+        password: 'hunter2-sftp',
+        privateKey: '-----BEGIN KEY-----SECRETKEY',
+        passphrase: 'PASSPHRASE-SECRET',
+        path: '/',
+      }),
+    );
+    insert.run('local', 'local', local, local);
+    const before = db.prepare(`SELECT * FROM jobs WHERE id = 'local'`).get();
+
+    const res = await createPreUpdateBackup({
+      db,
+      dataDir,
+      destDir: join(dataDir, 'backups'),
+      appVersion: '0.10.8',
+      logger,
+    });
+
+    const dbFile = join(res.backupDir, 'syncvault.db');
+    const bytes = readFileSync(dbFile);
+    for (const secret of ['hunter2-ftp', 'hunter2-sftp', 'SECRETKEY', 'PASSPHRASE-SECRET']) {
+      expect(bytes.includes(Buffer.from(secret)), secret).toBe(false);
+    }
+    const copy = new Database(dbFile, { readonly: true });
+    try {
+      const row = (id: string): { source: string; destination: string } =>
+        copy.prepare('SELECT source, destination FROM jobs WHERE id = ?').get(id) as {
+          source: string;
+          destination: string;
+        };
+      expect(JSON.parse(row('ftp').source)).toMatchObject({ type: 'ftp', password: '' });
+      const sftp = JSON.parse(row('sftp').destination) as Record<string, unknown>;
+      expect(sftp).toMatchObject({ type: 'sftp', host: 'h' });
+      expect(sftp).not.toHaveProperty('password');
+      expect(sftp).not.toHaveProperty('privateKey');
+      expect(sftp).not.toHaveProperty('passphrase');
+      expect(copy.prepare(`SELECT * FROM jobs WHERE id = 'local'`).get()).toEqual(before);
+    } finally {
+      copy.close();
+    }
+    // The live database is not touched.
+    expect(
+      (db.prepare(`SELECT source FROM jobs WHERE id = 'ftp'`).get() as { source: string }).source,
+    ).toContain('hunter2-ftp');
+  });
+
   it(`keeps the newest ${PRE_UPDATE_BACKUP_KEEP} pre-update snapshots and never prunes manual ones`, async () => {
     const destDir = join(dataDir, 'backups');
     const svc = new ConfigBackupService(db, logger);
