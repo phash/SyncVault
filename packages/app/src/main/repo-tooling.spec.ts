@@ -3112,9 +3112,15 @@ describe('vitest coverage thresholds (#107)', () => {
   };
   type VitestConfig = { test?: { projects?: unknown[]; coverage?: Coverage } };
 
-  it('the root config carries the coverage block with the documented thresholds', async () => {
+  // A computed path: tsc does not compile the root config into this program.
+  const loadRoot = async (): Promise<VitestConfig> => {
+    const mod: unknown = await import(path.join(REPO_ROOT, 'vitest.config.ts'));
     // Test-only cast: the default export of our own vitest.config.ts.
-    const root = (await import('../../../../vitest.config.ts')).default as VitestConfig;
+    return (mod as { default: VitestConfig }).default;
+  };
+
+  it('the root config carries the coverage block with the documented thresholds', async () => {
+    const root = await loadRoot();
     const coverage = root.test?.coverage;
     expect(coverage?.provider).toBe('v8');
     expect(coverage?.include).toContain('packages/*/src/**/*.{ts,tsx}');
@@ -3125,8 +3131,7 @@ describe('vitest coverage thresholds (#107)', () => {
   });
 
   it('runs every package config as a root project and keeps no coverage block there', async () => {
-    // Test-only cast: as above.
-    const root = (await import('../../../../vitest.config.ts')).default as VitestConfig;
+    const root = await loadRoot();
     const projects = root.test?.projects ?? [];
     for (const pkg of ['core', 'service', 'app']) {
       const rel = `packages/${pkg}/vitest.config.ts`;
