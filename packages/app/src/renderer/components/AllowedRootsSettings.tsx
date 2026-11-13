@@ -132,6 +132,8 @@ export function AllowedRootsSettings(): React.JSX.Element {
    */
   const save = useCallback(
     async (change: (current: string[]) => string[]): Promise<boolean> => {
+      // A notice about the list as it was no longer holds once it changes.
+      setNotice(null);
       setBusy(true);
       let next: string[];
       try {
@@ -180,7 +182,23 @@ export function AllowedRootsSettings(): React.JSX.Element {
     const listed = roots.find((root) => sameFolder(root, dir));
     if (listed !== undefined) {
       setError(null);
-      setNotice(t('settings.paths.alreadyAllowed', { path: listed }));
+      // Allowed is not "nothing more to do" while the row says the folder
+      // cannot be used (service access, a missing folder): asked again now.
+      let answer: Awaited<ReturnType<typeof api.checkPath>> | null = null;
+      try {
+        answer = await api.checkPath(listed);
+        const fresh = answer;
+        setAccess((current) => ({ ...current, [listed]: fresh }));
+      } catch {
+        answer = null;
+      }
+      const usable =
+        answer === null || (answer.access !== 'missing' && answer.access !== 'no-access');
+      setNotice(
+        t(usable ? 'settings.paths.alreadyAllowed' : 'settings.paths.alreadyAllowedSeeNote', {
+          path: listed,
+        }),
+      );
       return;
     }
 

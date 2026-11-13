@@ -568,6 +568,7 @@
       "intro": "SyncVault may only read and write inside these folders. A folder on another drive — an external disk, for example — is granted access here once.",
       "add": "Add folder",
       "alreadyAllowed": "“{{path}}” is already allowed – there is nothing more to do.",
+      "alreadyAllowedSeeNote": "“{{path}}” is already allowed. Its row below says what is still missing.",
       "empty": "No folder granted yet. Jobs will fail until you add one.",
       "removeAria": "Remove {{path}}",
       "removeTitle": "Remove folder?",

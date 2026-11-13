@@ -568,6 +568,7 @@
       "intro": "SyncVault darf nur in diesen Ordnern lesen und schreiben. Ordner auf anderen Laufwerken — etwa eine externe Festplatte — erlauben Sie hier einmal.",
       "add": "Ordner hinzufügen",
       "alreadyAllowed": "„{{path}}“ ist bereits erlaubt – Sie müssen nichts weiter tun.",
+      "alreadyAllowedSeeNote": "„{{path}}“ ist bereits erlaubt. Was noch fehlt, steht in seiner Zeile darunter.",
       "empty": "Noch kein Ordner erlaubt. Jobs schlagen fehl, bis Sie einen hinzufügen.",
       "removeAria": "{{path}} entfernen",
       "removeTitle": "Ordner entfernen?",

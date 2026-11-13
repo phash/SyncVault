@@ -187,6 +187,21 @@ describe('AllowedRootsSettings', () => {
     expect(lastPutRoots(fetchMock)).toBeNull();
   });
 
+  // Review of fix run 4: the notice outlived the folder it was about.
+  it('removing the folder clears the "already allowed" notice', async () => {
+    mockFolderPick(DOCS);
+    vi.stubGlobal('fetch', createMockFetch({ roots: [DOCS] }));
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+    expect(await screen.findByTestId('allowed-roots-notice')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('allowed-root-remove'));
+    fireEvent.click((await dialogButtons()).confirm);
+
+    await waitFor(() => expect(screen.queryByTestId('allowed-roots-notice')).toBeNull());
+  });
+
   // Review 2026-11-12 #156: Windows paths are case-insensitive.
   it('does not add a folder twice when only the case differs', async () => {
     mockFolderPick('D:\\Daten');
@@ -557,6 +572,29 @@ describe('AllowedRootsSettings — can the service reach the folder?', () => {
     });
     return grant;
   }
+
+  // Review of fix run 4: "nothing more to do" next to a row that says the
+  // service cannot use the folder is a misleading success message.
+  it('a listed folder the service cannot reach is not "nothing more to do"', async () => {
+    const { fetchMock } = accessFetch([PRAXIS], () => ({
+      status: 'allowed',
+      access: 'no-access',
+      readable: false,
+      writable: false,
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired', {}, PRAXIS);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByTestId('allowed-root-access');
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const notice = await screen.findByTestId('allowed-roots-notice');
+    expect(notice).toHaveTextContent(
+      i18n.t('settings.paths.alreadyAllowedSeeNote', { path: PRAXIS }),
+    );
+    expect(notice).not.toHaveTextContent(/nichts weiter tun/);
+  });
 
   it('in service mode marks a root the service cannot reach and offers the service grant', async () => {
     let access = 'no-access';
