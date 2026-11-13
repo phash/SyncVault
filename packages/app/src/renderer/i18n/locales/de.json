@@ -8,6 +8,8 @@
     "whenIntro": "sich Dateien in diesen Ordnern ändern oder neu hinzukommen:",
     "addFolder": "Ordner hinzufügen",
     "removeFolder": "Ordner entfernen",
+    "removeFolderN": "Quellordner {{n}} entfernen",
+    "sourceFolderN": "Quellordner {{n}}",
     "then": "DANN",
     "modeCopy": "kopieren",
     "modeMirror": "spiegeln",

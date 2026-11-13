@@ -8,6 +8,8 @@
     "whenIntro": "files in these folders change or are added:",
     "addFolder": "Add folder",
     "removeFolder": "Remove folder",
+    "removeFolderN": "Remove source folder {{n}}",
+    "sourceFolderN": "Source folder {{n}}",
     "then": "THEN",
     "modeCopy": "copy",
     "modeMirror": "mirror",

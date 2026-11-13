@@ -13,6 +13,7 @@ import { NavigationProvider, useNavigation } from '../context/NavigationContext.
 import { SimpleJobBuilderPage } from './SimpleJobBuilderPage.js';
 import { buildJobPayload, defaultSimpleForm } from './simple-job-mapping.js';
 import { ConflictStrategy } from '@syncvault/core';
+import { axe } from 'jest-axe';
 
 function NavigationSpy() {
   const { currentPage, params } = useNavigation();
@@ -1578,7 +1579,8 @@ describe('The source clause follows WANN', () => {
 
       expect(screen.queryByText(/ändern oder neu hinzukommen/)).not.toBeInTheDocument();
       expect(screen.getByText('Diese Ordner:')).toBeInTheDocument();
-      expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('QUELLE 1');
+      // (2) #177: the field says what it is, not the clause marker.
+      expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('Quellordner 1');
     },
   );
 
@@ -1590,7 +1592,7 @@ describe('The source clause follows WANN', () => {
     await user.click(screen.getByTestId('simple-when-auto'));
 
     expect(screen.getByText(/ändern oder neu hinzukommen/)).toBeInTheDocument();
-    expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('WENN 1');
+    expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('Quellordner 1');
   });
 });
 
@@ -1776,5 +1778,130 @@ describe('A save that deletes something asks first', () => {
     await user.click(screen.getByTestId('simple-save'));
     await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 (2) #53 / #177 — errors are found, linked and cleared
+// ---------------------------------------------------------------------------
+
+describe('Form errors and field names', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.stubGlobal('fetch', fetchRouter({}));
+    // jsdom has no layout: scrolling is recorded only.
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const NAME_ERROR = 'Bitte geben Sie dem Job einen Namen.';
+
+  async function saveWithoutName(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\Docs');
+    await user.type(screen.getByTestId('simple-destination'), 'E:\\Ziel');
+    await user.click(screen.getByTestId('simple-save'));
+  }
+
+  it('moves focus to the first field with an error and scrolls it into view', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await saveWithoutName(user);
+    await waitFor(() => expect(screen.getByTestId('simple-name')).toHaveFocus());
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it('links the error to its field', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await saveWithoutName(user);
+    expect(await screen.findByText(NAME_ERROR)).toBeInTheDocument();
+    expect(screen.getByTestId('simple-name')).toHaveAccessibleDescription(NAME_ERROR);
+  });
+
+  it("clears only the fixed field's error once it is edited", async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.click(screen.getByTestId('simple-save'));
+    expect(await screen.findByText(NAME_ERROR)).toBeInTheDocument();
+    const destError = i18n.t('simpleJob.error.destination');
+    expect(screen.getByText(destError)).toBeInTheDocument();
+
+    await user.type(screen.getByTestId('simple-name'), 'Docs');
+    expect(screen.queryByText(NAME_ERROR)).not.toBeInTheDocument();
+    expect(screen.getByTestId('simple-name')).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.getByText(destError)).toBeInTheDocument();
+    expect(screen.getByTestId('simple-destination')).toHaveAccessibleDescription(destError);
+  });
+
+  it('names the destination field as the visible text says, also for a Sicherung', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+    expect(screen.getByTestId('simple-destination')).toHaveAccessibleName(
+      'Die Sicherung landet in diesem Ordner:',
+    );
+    await user.click(screen.getByTestId('simple-mode-copy'));
+    expect(screen.getByTestId('simple-destination')).toHaveAccessibleName('nach diesem Ordner:');
+  });
+
+  it('names each remove button after its folder', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+    await user.click(screen.getByTestId('simple-add-source'));
+    await user.click(screen.getByTestId('simple-add-source'));
+    await user.type(screen.getByTestId('simple-source-1'), 'C:\\Zwei');
+    expect(screen.getByRole('button', { name: 'Quellordner 1 entfernen' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Quellordner 3 entfernen' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Quellordner 2 entfernen' }));
+    expect(screen.queryByDisplayValue('C:\\Zwei')).not.toBeInTheDocument();
+  });
+
+  it('a Sicherung field error is described next to its hint', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+    const template = screen.getByTestId('simple-name-template');
+    await user.clear(template);
+    await user.type(template, 'x/y');
+    await user.click(screen.getByTestId('simple-save'));
+    const error = await screen.findByTestId('simple-error-nameTemplate');
+    expect(template.getAttribute('aria-describedby')?.split(' ')).toEqual(
+      expect.arrayContaining(['backup-template-hint', error.id]),
+    );
+  });
+
+  it('puts the focus on the title once a template is picked', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'copy-change');
+    expect(screen.getByRole('heading', { level: 2 })).toHaveFocus();
+  });
+
+  it.each(['copy-change', 'copy-schedule'])(
+    'has no axe violations on the %s form after a failed Save',
+    async (tpl) => {
+      const user = userEvent.setup();
+      const { container } = renderBuilder();
+      await gotoForm(user, tpl);
+      await user.click(screen.getByTestId('simple-save'));
+      await screen.findByText(NAME_ERROR);
+      expect(await axe(container)).toHaveNoViolations();
+    },
+  );
+
+  it('groups the WANN options without calling the checkboxes radios', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'copy-change');
+    const radios = screen.getAllByRole('radiogroup');
+    for (const group of radios) {
+      expect(within(group).queryAllByRole('checkbox')).toHaveLength(0);
+    }
+    expect(screen.getByRole('group', { name: i18n.t('simpleJob.trigger') })).toBeInTheDocument();
   });
 });

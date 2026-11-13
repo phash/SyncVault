@@ -19,6 +19,7 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { PathAccess } from '../hooks/useServiceApi.js';
 import { grantFolder } from '../hooks/folder-access.js';
 import { saveErrorKey } from '../utils/save-error-key.js';
+import { scrollBehavior } from '../utils/reduced-motion.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
 import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
@@ -112,6 +113,47 @@ function formatSelectValue(f: Pick<SimpleJobForm, 'packed' | 'packFormat'>): str
   return f.packed ? f.packFormat.replace('.', '') : 'unpacked';
 }
 
+type FormErrors = Partial<Record<keyof SimpleJobForm, string>>;
+
+/**
+ * Review 2026-11-12 (2) #53: the field a failed Save puts the focus on, in
+ * the order the form shows them.
+ */
+const ERROR_FOCUS_ORDER: ReadonlyArray<[keyof SimpleJobForm, string]> = [
+  ['name', '[data-testid="simple-name"]'],
+  ['sources', '[data-testid="simple-source-0"]'],
+  ['destination', '[data-testid="simple-destination"]'],
+  ['packFormat', '#backup-format'],
+  ['nameTemplate', '#backup-template'],
+  ['keepCount', '#backup-keep'],
+  ['events', '[data-testid="simple-event-changed"]'],
+  ['cron', '.sv-simple-job__schedule select, .sv-simple-job__schedule input'],
+];
+
+/**
+ * Errors an edit of `key` makes stale (#53): the field's own, plus those of
+ * fields the edit hides or changes the meaning of.
+ */
+const ERRORS_CLEARED_BY: Partial<Record<keyof SimpleJobForm, ReadonlyArray<keyof SimpleJobForm>>> =
+  {
+    packed: ['packFormat'],
+    when: ['events', 'cron'],
+    mode: ['nameTemplate', 'keepCount', 'packFormat'],
+  };
+
+function withoutErrors(prev: FormErrors, keys: ReadonlyArray<keyof SimpleJobForm>): FormErrors {
+  if (!keys.some((k) => k in prev)) return prev;
+  const next = { ...prev };
+  for (const k of keys) delete next[k];
+  return next;
+}
+
+/** The `aria-describedby` value for the ids that are shown, or none. */
+function describedBy(...ids: Array<string | false | undefined>): string | undefined {
+  const shown = ids.filter((id): id is string => Boolean(id));
+  return shown.length > 0 ? shown.join(' ') : undefined;
+}
+
 /** A typed pattern list, split at commas. */
 function csvToList(s: string): string[] {
   return s
@@ -182,7 +224,13 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const rememberPick = useCallback((dir: string) => {
     setPicked((prev) => (prev.has(dir) ? prev : new Set(prev).add(dir)));
   }, []);
-  const [errors, setErrors] = useState<Partial<Record<keyof SimpleJobForm, string>>>({});
+  const [errors, setErrors] = useState<FormErrors>({});
+  // #53: set by a failed Save; the effect below focuses the first field with
+  // an error once the error texts are on screen.
+  const focusErrorsRef = useRef(false);
+  const sectionRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const focusTitleRef = useRef(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
@@ -342,7 +390,33 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const selectTemplate = useCallback((id: string) => {
     const f = applyTemplate(id);
     setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
+    // #53: the clicked card is gone; the focus goes to the form's title,
+    // not to <body>.
+    focusTitleRef.current = true;
     setStep('form');
+  }, []);
+
+  useEffect(() => {
+    if (step !== 'form' || !focusTitleRef.current) return;
+    focusTitleRef.current = false;
+    titleRef.current?.focus();
+  }, [step]);
+
+  useEffect(() => {
+    if (!focusErrorsRef.current) return;
+    focusErrorsRef.current = false;
+    const first = ERROR_FOCUS_ORDER.find(([key]) => errors[key] !== undefined);
+    if (!first) return;
+    const field = sectionRef.current?.querySelector<HTMLElement>(first[1]);
+    if (!field) return;
+    field.focus();
+    field.scrollIntoView?.({ block: 'center', behavior: scrollBehavior() });
+  }, [errors]);
+
+  /** Show `found` and put the focus on the first field it names. */
+  const showErrors = useCallback((found: FormErrors) => {
+    focusErrorsRef.current = Object.keys(found).length > 0;
+    setErrors(found);
   }, []);
 
   // -- Form mutation helpers ------------------------------------------------
@@ -350,11 +424,20 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     setForm((prev) => ({ ...prev, [key]: value }));
     setIsDirty(true);
     setSaveError(null);
+    // #53: an edited field no longer shows the error of the last Save.
+    setErrors((prev) => {
+      const next = withoutErrors(prev, [key, ...(ERRORS_CLEARED_BY[key] ?? [])]);
+      // "Several folders only for a Sicherung" is answered by a mode change.
+      return key === 'mode' && next.sources === MULTI_SOURCE_BACKUP_ONLY
+        ? withoutErrors(next, ['sources'])
+        : next;
+    });
   }, []);
 
   const setEvent = useCallback((key: keyof TriggerEvents, value: boolean) => {
     setForm((prev) => ({ ...prev, events: { ...prev.events, [key]: value } }));
     setIsDirty(true);
+    setErrors((prev) => withoutErrors(prev, ['events']));
   }, []);
 
   const setSource = useCallback((idx: number, value: string) => {
@@ -364,6 +447,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       return { ...prev, sources };
     });
     setIsDirty(true);
+    setErrors((prev) => withoutErrors(prev, ['sources']));
   }, []);
 
   const addSource = useCallback(() => {
@@ -374,6 +458,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const removeSource = useCallback((idx: number) => {
     setForm((prev) => ({ ...prev, sources: prev.sources.filter((_, i) => i !== idx) }));
     setIsDirty(true);
+    setErrors((prev) => withoutErrors(prev, ['sources']));
   }, []);
 
   // -- Save -----------------------------------------------------------------
@@ -427,10 +512,8 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     [link],
   );
 
-  const checkFolders = useCallback(async (): Promise<
-    Partial<Record<keyof SimpleJobForm, string>>
-  > => {
-    const found: Partial<Record<keyof SimpleJobForm, string>> = {};
+  const checkFolders = useCallback(async (): Promise<FormErrors> => {
+    const found: FormErrors = {};
     const targets: Array<{ field: 'sources' | 'destination'; folder: string }> = [
       ...[...new Set(form.sources.map((s) => s.trim()).filter(Boolean))].map((folder) => ({
         field: 'sources' as const,
@@ -477,7 +560,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     }
 
     const validation = validateSimpleForm(form);
-    setErrors(validation);
+    showErrors(validation);
     if (Object.keys(validation).length > 0) return;
 
     // STABILITY (fix round 3): defense-in-depth, on top of the `loadError`
@@ -496,7 +579,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     try {
       const folderErrors = await checkFolders();
       if (Object.keys(folderErrors).length > 0) {
-        setErrors(folderErrors);
+        showErrors(folderErrors);
         return;
       }
       const result = buildJobPayload(form, preservedRef.current);
@@ -563,6 +646,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     navigate,
     deleteOriginal,
     checkFolders,
+    showErrors,
     ask,
     t,
   ]);
@@ -723,9 +807,14 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
 
   // ── Sentence form ───────────────────────────────────────────────────────
   const sourceMarker = form.when === 'auto' ? t('simpleJob.when') : t('simpleJob.sources');
+  const showSourcesError =
+    errors.sources !== undefined &&
+    !(multiSourceSync && errors.sources === MULTI_SOURCE_BACKUP_ONLY);
   return (
-    <section className="sv-page sv-simple-job" data-testid="simple-job-builder">
-      <h2 className="sv-page__title">{title}</h2>
+    <section className="sv-page sv-simple-job" data-testid="simple-job-builder" ref={sectionRef}>
+      <h2 className="sv-page__title" ref={titleRef} tabIndex={-1}>
+        {title}
+      </h2>
 
       {/* Name */}
       <div className="sv-simple-job__name">
@@ -741,9 +830,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           placeholder={t('simpleJob.namePlaceholder')}
           onChange={(e) => patch('name', e.target.value)}
           aria-invalid={Boolean(errors.name)}
+          aria-describedby={describedBy(errors.name && 'simple-name-error')}
         />
         {errors.name && (
-          <p className="sv-error-text" role="alert">
+          <p id="simple-name-error" className="sv-error-text" role="alert">
             {t(errors.name)}
           </p>
         )}
@@ -767,8 +857,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   className="sv-input"
                   value={src}
                   placeholder="C:\\…"
-                  aria-label={`${sourceMarker} ${idx + 1}`}
+                  aria-label={t('simpleJob.sourceFolderN', { n: idx + 1 })}
                   aria-invalid={Boolean(errors.sources)}
+                  aria-describedby={describedBy(
+                    multiSourceSync && 'simple-multi-source-hint',
+                    showSourcesError && 'simple-sources-error',
+                  )}
                   onChange={(e) => setSource(idx, e.target.value)}
                 />
                 <button
@@ -783,7 +877,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   <button
                     type="button"
                     className="sv-btn sv-btn--icon sv-btn--danger"
-                    aria-label={t('simpleJob.removeFolder')}
+                    aria-label={t('simpleJob.removeFolderN', { n: idx + 1 })}
                     onClick={() => removeSource(idx)}
                   >
                     ×
@@ -812,13 +906,18 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             </button>
           )}
           {multiSourceSync && (
-            <p className="sv-error-text" role="alert" data-testid="simple-multi-source-hint">
+            <p
+              id="simple-multi-source-hint"
+              className="sv-error-text"
+              role="alert"
+              data-testid="simple-multi-source-hint"
+            >
               <span aria-hidden="true">⚠</span> {t(MULTI_SOURCE_BACKUP_ONLY)}
             </p>
           )}
-          {errors.sources && !(multiSourceSync && errors.sources === MULTI_SOURCE_BACKUP_ONLY) && (
-            <p className="sv-error-text" role="alert">
-              {t(errors.sources)}
+          {showSourcesError && (
+            <p id="simple-sources-error" className="sv-error-text" role="alert">
+              {t(errors.sources ?? '')}
             </p>
           )}
         </div>
@@ -851,7 +950,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           </div>
 
           {!isBackup && <p className="sv-simple-job__hint">{t('simpleJob.sameStructure')}</p>}
-          <p className="sv-simple-job__intro">
+          <p id="simple-dest-intro" className="sv-simple-job__intro">
             {isBackup ? t('simpleJob.backupDestIntro') : t('simpleJob.destIntro')}
           </p>
           <div className="sv-simple-job__folder-row">
@@ -861,9 +960,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               className="sv-input"
               value={form.destination}
               placeholder="D:\\…"
-              aria-label={t('simpleJob.destIntro')}
+              // #177: named by the text above it, in both modes.
+              aria-labelledby="simple-dest-intro"
               onChange={(e) => patch('destination', e.target.value)}
               aria-invalid={Boolean(errors.destination)}
+              aria-describedby={describedBy(errors.destination && 'simple-destination-error')}
             />
             <button
               type="button"
@@ -880,7 +981,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             purpose="destination"
           />
           {errors.destination && (
-            <p className="sv-error-text" role="alert">
+            <p id="simple-destination-error" className="sv-error-text" role="alert">
               {t(errors.destination)}
             </p>
           )}
@@ -900,11 +1001,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   data-testid="simple-backup-format"
                   className="sv-select"
                   value={currentFormatValue}
-                  aria-describedby={
-                    isLegacyFormat
-                      ? 'backup-format-zip-hint backup-format-hint'
-                      : 'backup-format-zip-hint'
-                  }
+                  aria-describedby={describedBy(
+                    'backup-format-zip-hint',
+                    isLegacyFormat && 'backup-format-hint',
+                    errors.packFormat && 'backup-format-error',
+                  )}
                   aria-invalid={Boolean(errors.packFormat)}
                   onChange={(e) => {
                     const choice = FORMAT_CHOICES.find((c) => c.value === e.target.value);
@@ -945,7 +1046,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   </p>
                 )}
                 {errors.packFormat && (
-                  <p className="sv-error-text" role="alert" data-testid="simple-error-packFormat">
+                  <p
+                    id="backup-format-error"
+                    className="sv-error-text"
+                    role="alert"
+                    data-testid="simple-error-packFormat"
+                  >
                     {t(errors.packFormat)}
                   </p>
                 )}
@@ -962,7 +1068,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   className="sv-input"
                   value={form.nameTemplate}
                   placeholder="sicherung_%YYYY%MM%DD"
-                  aria-describedby="backup-template-hint"
+                  aria-describedby={describedBy(
+                    'backup-template-hint',
+                    errors.nameTemplate && 'backup-template-error',
+                  )}
                   aria-invalid={Boolean(errors.nameTemplate)}
                   onChange={(e) => {
                     setTemplateTouched(true);
@@ -973,7 +1082,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   {t('simpleJob.nameTemplateHint')}
                 </p>
                 {errors.nameTemplate && (
-                  <p className="sv-error-text" role="alert" data-testid="simple-error-nameTemplate">
+                  <p
+                    id="backup-template-error"
+                    className="sv-error-text"
+                    role="alert"
+                    data-testid="simple-error-nameTemplate"
+                  >
                     {t(errors.nameTemplate)}
                   </p>
                 )}
@@ -991,7 +1105,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   min={0}
                   max={999}
                   value={form.keepCount}
-                  aria-describedby="backup-keep-hint"
+                  aria-describedby={describedBy(
+                    'backup-keep-hint',
+                    errors.keepCount && 'backup-keep-error',
+                  )}
                   aria-invalid={Boolean(errors.keepCount)}
                   onChange={(e) => patch('keepCount', Number(e.target.value))}
                 />
@@ -999,7 +1116,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   {t('simpleJob.keepCountHint')}
                 </p>
                 {errors.keepCount && (
-                  <p className="sv-error-text" role="alert" data-testid="simple-error-keepCount">
+                  <p
+                    id="backup-keep-error"
+                    className="sv-error-text"
+                    role="alert"
+                    data-testid="simple-error-keepCount"
+                  >
                     {t(errors.keepCount)}
                   </p>
                 )}
@@ -1036,9 +1158,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       {/* WANN — trigger conditions */}
       <div className="sv-simple-job__clause">
         <span className="sv-simple-job__marker">{t('simpleJob.trigger')}</span>
+        {/* #53: a group — it holds checkboxes and the schedule, too; the
+            radios are grouped by their shared name. */}
         <div
           className="sv-simple-job__clause-body"
-          role="radiogroup"
+          role="group"
           aria-label={t('simpleJob.trigger')}
         >
           {/* Automatic */}
@@ -1060,13 +1184,14 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                     type="checkbox"
                     data-testid={`simple-event-${key}`}
                     checked={form.events[key]}
+                    aria-describedby={describedBy(errors.events && 'simple-events-error')}
                     onChange={(e) => setEvent(key, e.target.checked)}
                   />
                   <span>{t(EVENT_LABEL[key])}</span>
                 </label>
               ))}
               {errors.events && (
-                <p className="sv-error-text" role="alert">
+                <p id="simple-events-error" className="sv-error-text" role="alert">
                   {t(errors.events)}
                 </p>
               )}

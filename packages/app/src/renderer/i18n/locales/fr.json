@@ -8,6 +8,8 @@
     "whenIntro": "des fichiers de ces dossiers changent ou sont ajoutés :",
     "addFolder": "Ajouter un dossier",
     "removeFolder": "Supprimer le dossier",
+    "removeFolderN": "Retirer le dossier source {{n}}",
+    "sourceFolderN": "Dossier source {{n}}",
     "then": "ALORS",
     "modeCopy": "copier",
     "modeMirror": "mettre en miroir",

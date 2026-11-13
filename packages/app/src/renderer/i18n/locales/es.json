@@ -8,6 +8,8 @@
     "whenIntro": "los archivos de estas carpetas cambien o se añadan:",
     "addFolder": "Añadir carpeta",
     "removeFolder": "Quitar carpeta",
+    "removeFolderN": "Quitar carpeta de origen {{n}}",
+    "sourceFolderN": "Carpeta de origen {{n}}",
     "then": "ENTONCES",
     "modeCopy": "copiar",
     "modeMirror": "reflejar",

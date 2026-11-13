@@ -8,6 +8,8 @@
     "whenIntro": "i file in queste cartelle cambiano o vengono aggiunti:",
     "addFolder": "Aggiungi cartella",
     "removeFolder": "Rimuovi cartella",
+    "removeFolderN": "Rimuovi cartella di origine {{n}}",
+    "sourceFolderN": "Cartella di origine {{n}}",
     "then": "ALLORA",
     "modeCopy": "copia",
     "modeMirror": "rispecchia",
