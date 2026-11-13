@@ -64,7 +64,6 @@ import type {
   PipelineMetadata,
   PipelineEdgeData,
 } from '../pipeline/types.js';
-import { DEFAULT_SCHEDULE_CRON } from '../pipeline/types.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -1084,30 +1083,11 @@ function PipelineEditorInner(): React.JSX.Element {
         />
       )}
 
-      {/* Edge condition + trigger selector — (2) #171: a modal dialog */}
+      {/* Edge condition selector — (2) #171: a modal dialog */}
       {selectedEdgeId && (
         <EdgeOptionsPopup
           condition={selectedEdgeData?.condition ?? 'always'}
-          trigger={selectedEdgeData?.trigger}
           onConditionChange={(cond) => handleEdgeConditionChange(selectedEdgeId, cond)}
-          onTriggerChange={(type) => {
-            setEdges((eds) =>
-              eds.map((e) => {
-                if (e.id !== selectedEdgeId) return e;
-                const data = { ...((e.data as Record<string, unknown>) ?? {}) };
-                if (type === '') {
-                  delete data['trigger'];
-                } else {
-                  data['trigger'] = {
-                    type,
-                    cron: type === 'schedule' ? DEFAULT_SCHEDULE_CRON : undefined,
-                  };
-                }
-                return { ...e, data };
-              }),
-            );
-            setIsDirty(true);
-          }}
           onClose={() => setSelectedEdgeId(null)}
         />
       )}

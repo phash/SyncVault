@@ -3031,22 +3031,6 @@
   opacity: 1;
 }
 
-/* ── Edge Trigger Icon ── */
-
-.sv-pipeline-edge__trigger-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  font-size: 14px;
-  background: var(--sv-surface-card, #1a1a2e);
-  border: 1px solid var(--sv-accent, #6d28d9);
-  border-radius: 50%;
-  cursor: pointer;
-  user-select: none;
-}
-
 /* ── Delete / generic confirm dialog ── */
 
 .sv-confirm-dialog {

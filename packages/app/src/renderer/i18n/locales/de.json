@@ -1019,8 +1019,7 @@
     "edge": {
       "delete": "Verbindung löschen",
       "onSuccess": "Bei Erfolg",
-      "onFailure": "Bei Fehler",
-      "trigger": "Auslöser: {{type}}"
+      "onFailure": "Bei Fehler"
     },
     "loadError": "Der Job konnte nicht geladen werden. Es wurde nichts geändert.",
     "errorConvertPartial": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. Erneut speichern entfernt nur den alten Job.",
@@ -1080,7 +1079,6 @@
     "removeTrigger": "Trigger entfernen",
     "type": "Trigger-Typ",
     "noTriggers": "Keine Trigger konfiguriert. Job kann nur manuell ausgeführt werden.",
-    "noTriggerOnEdge": "Kein Trigger",
     "manual": "Manuell",
     "schedule": "Zeitplan (Cron)",
     "file-watcher": "Dateiüberwachung",

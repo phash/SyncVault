@@ -945,32 +945,13 @@ export function compileWorkflow(
         typeof e.data?.['condition'] === 'string' ? e.data['condition'] : 'always'
       ) as EdgeCondition;
 
-      const edgeTrigger = e.data?.['trigger'] as Record<string, unknown> | undefined;
-      const trigger =
-        edgeTrigger && typeof edgeTrigger === 'object' && edgeTrigger['type']
-          ? (edgeTrigger as { type: string; cron?: string; debounceMs?: number })
-          : undefined;
-
-      return { id: e.id, from: e.source, to: e.target, condition, ...(trigger ? { trigger } : {}) };
+      return { id: e.id, from: e.source, to: e.target, condition };
     });
 
-  // Collect triggers: from metadata (global) + edge triggers
+  // Review 2026-11-12 (3) #79: the workflow's own triggers only. An edge
+  // trigger an older editor left on a graph is ignored — the engine has none
+  // per edge, and folding it in made the whole workflow run on it.
   const triggers: Trigger[] = metadata.triggers.map(metaTriggerToTrigger);
-
-  // Also include edge triggers in the workflow-level triggers list
-  for (const e of edges) {
-    const edgeTrigger = e.data?.['trigger'] as Record<string, unknown> | undefined;
-    if (edgeTrigger && typeof edgeTrigger === 'object' && typeof edgeTrigger['type'] === 'string') {
-      triggers.push(
-        metaTriggerToTrigger({
-          type: edgeTrigger['type'],
-          cron: typeof edgeTrigger['cron'] === 'string' ? edgeTrigger['cron'] : undefined,
-          debounceMs:
-            typeof edgeTrigger['debounceMs'] === 'number' ? edgeTrigger['debounceMs'] : undefined,
-        }),
-      );
-    }
-  }
 
   if (triggers.length === 0) {
     triggers.push({ type: TriggerType.Manual });

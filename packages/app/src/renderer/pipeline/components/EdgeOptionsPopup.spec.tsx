@@ -20,9 +20,7 @@ function renderPopup(
       <button type="button">canvas</button>
       <EdgeOptionsPopup
         condition="on-failure"
-        trigger={undefined}
         onConditionChange={vi.fn()}
-        onTriggerChange={vi.fn()}
         onClose={onClose}
         {...props}
       />
@@ -39,18 +37,28 @@ describe('EdgeOptionsPopup', () => {
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
   });
 
-  it('shows the current condition and trigger as pressed', () => {
+  it('shows the current condition as pressed', () => {
     renderPopup({ condition: 'on-failure' });
     const pressed = screen
       .getAllByRole('button')
       .filter((b) => b.getAttribute('aria-pressed') === 'true')
       .map((b) => b.textContent);
-    expect(pressed).toHaveLength(2);
+    expect(pressed).toHaveLength(1);
     expect(pressed[0]).toContain(i18n.t('pipeline.config.edgeConditionOnFailure'));
-    expect(pressed[1]).toContain(i18n.t('trigger.noTriggerOnEdge'));
     expect(
       screen.getByRole('button', { name: i18n.t('pipeline.config.edgeConditionAlways') }),
     ).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  // Review 2026-11-12 (3) #79: the engine has no per-edge trigger. One set
+  // here was folded into a whole-workflow 02:00 schedule and never shown again.
+  it('offers no trigger on an edge', () => {
+    renderPopup();
+    const labels = screen.getAllByRole('button').map((b) => b.textContent ?? '');
+    for (const key of ['trigger.schedule', 'trigger.file-watcher', 'trigger.manual']) {
+      expect(labels.some((l) => l.includes(i18n.t(key)))).toBe(false);
+    }
+    expect(screen.getByRole('dialog').querySelectorAll('button')).toHaveLength(3);
   });
 
   it('closes on Escape', () => {

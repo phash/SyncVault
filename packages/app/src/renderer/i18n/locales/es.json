@@ -1019,8 +1019,7 @@
     "edge": {
       "delete": "Eliminar conexión",
       "onSuccess": "Si tiene éxito",
-      "onFailure": "Si falla",
-      "trigger": "Disparador: {{type}}"
+      "onFailure": "Si falla"
     },
     "loadError": "No se pudo cargar la tarea. No se ha modificado nada.",
     "errorConvertPartial": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. Al guardar de nuevo solo se elimina la tarea antigua.",
@@ -1080,7 +1079,6 @@
     "removeTrigger": "Quitar disparador",
     "type": "Tipo de disparador",
     "noTriggers": "No hay disparadores configurados. El trabajo solo se puede ejecutar manualmente.",
-    "noTriggerOnEdge": "Sin disparador",
     "manual": "Manual",
     "schedule": "Programación (cron)",
     "file-watcher": "Vigilante de archivos",

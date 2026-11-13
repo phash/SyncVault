@@ -1365,3 +1365,38 @@ describe('a shutdown trigger through the advanced editor (#78)', () => {
     }
   });
 });
+
+// Review 2026-11-12 (3) #79: an edge trigger was folded into a workflow-wide
+// trigger on every save — and added again on the next one.
+describe('no triggers on edges (#79)', () => {
+  it('ignores a trigger an old graph still carries on an edge', () => {
+    const nodes = [
+      makeNode('s1', 'source', 'local-source', { path: 'C:\\Source' }),
+      makeNode('d1', 'destination', 'local-dest', { path: 'D:\\Backup' }),
+    ];
+    const edge: Edge = {
+      ...makeEdge('s1', 'd1'),
+      data: { condition: 'always', trigger: { type: 'schedule', cron: '0 2 * * *' } },
+    };
+    const result = compileWorkflow(nodes, [edge], { name: 'W', triggers: [] });
+    expect(result.triggers).toEqual([{ type: TriggerType.Manual }]);
+    expect(result.edges[0]).not.toHaveProperty('trigger');
+  });
+
+  it('keeps exactly the workflow’s own schedule through a round trip', () => {
+    const nodes = [
+      makeNode('s1', 'source', 'local-source', { path: 'C:\\Source' }),
+      makeNode('d1', 'destination', 'local-dest', { path: 'D:\\Backup' }),
+    ];
+    const meta: PipelineMetadata = {
+      name: 'W',
+      triggers: [{ type: TriggerType.Schedule, cron: '0 3 * * *' }],
+    };
+    const once = compileWorkflow(nodes, [makeEdge('s1', 'd1')], meta);
+    const wf: Workflow = { id: 'w', createdAt: 0, updatedAt: 0, description: '', ...once } as never;
+    const back = decompileWorkflow(wf);
+    expect(compileWorkflow(back.nodes, back.edges, back.metadata).triggers).toEqual([
+      { type: TriggerType.Schedule, cron: '0 3 * * *' },
+    ]);
+  });
+});

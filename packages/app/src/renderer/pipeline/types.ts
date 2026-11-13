@@ -124,17 +124,9 @@ export interface NodeDefinition {
   advanced?: boolean;
 }
 
-/** Trigger configuration stored on an edge. */
-export interface EdgeTrigger {
-  type: string;
-  cron?: string;
-  debounceMs?: number;
-}
-
 /** Data payload stored on each React Flow edge. */
 export interface PipelineEdgeData extends Record<string, unknown> {
   condition: EdgeCondition;
-  trigger?: EdgeTrigger;
 }
 
 /** Pipeline validation error. */

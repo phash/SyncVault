@@ -1019,8 +1019,7 @@
     "edge": {
       "delete": "Supprimer la connexion",
       "onSuccess": "En cas de succès",
-      "onFailure": "En cas d'échec",
-      "trigger": "Déclencheur : {{type}}"
+      "onFailure": "En cas d'échec"
     },
     "loadError": "Impossible de charger la tâche. Rien n'a été modifié.",
     "errorConvertPartial": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. Enregistrer à nouveau supprime uniquement l'ancienne tâche.",
@@ -1080,7 +1079,6 @@
     "removeTrigger": "Supprimer le déclencheur",
     "type": "Type de déclencheur",
     "noTriggers": "Aucun déclencheur configuré. La tâche ne peut être exécutée que manuellement.",
-    "noTriggerOnEdge": "Aucun déclencheur",
     "manual": "Manuel",
     "schedule": "Planification (cron)",
     "file-watcher": "Surveillance de fichiers",

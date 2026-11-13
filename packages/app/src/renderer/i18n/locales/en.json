@@ -1019,8 +1019,7 @@
     "edge": {
       "delete": "Delete connection",
       "onSuccess": "On success",
-      "onFailure": "On failure",
-      "trigger": "Trigger: {{type}}"
+      "onFailure": "On failure"
     },
     "loadError": "The job could not be loaded. Nothing was changed.",
     "errorConvertPartial": "The new backup was saved, but the old job could not be removed. Saving again only removes the old job.",
@@ -1080,7 +1079,6 @@
     "removeTrigger": "Remove trigger",
     "type": "Trigger type",
     "noTriggers": "No triggers configured. Job can only be run manually.",
-    "noTriggerOnEdge": "No trigger",
     "manual": "Manual",
     "schedule": "Schedule (cron)",
     "file-watcher": "File watcher",
