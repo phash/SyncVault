@@ -25,7 +25,6 @@
 import crypto from 'node:crypto';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import { openPlainFile, resolveSafePath } from '@syncvault/core';
 
 export interface VerifiedCopyOptions {
@@ -62,13 +61,18 @@ export async function copyIntoAllowedFolder(
 ): Promise<'copied' | 'exists'> {
   const parent = path.dirname(dest);
   const temp = path.join(parent, `.syncvault-${crypto.randomBytes(8).toString('hex')}.part`);
-  const source = await openPlainFile(src, fsConstants.O_RDONLY);
+  // Reading changes nothing through a second hard link — accept one.
+  const source = await openPlainFile(src, fsConstants.O_RDONLY, { allowHardLinks: true });
   let landed: string | null = null;
   try {
     await options.beforeWrite?.();
     const out = await fs.open(temp, 'wx');
     try {
-      await pipeline(source.handle.createReadStream({ autoClose: false }), out.createWriteStream());
+      // Written through the handle (not a stream that closes it), so the
+      // timestamps below are set on the very file we wrote.
+      await out.writeFile(source.handle.createReadStream({ autoClose: false }));
+      // Keep the capture date: CopyFileW carried the last-write time over.
+      await out.utimes(source.stat.atime, source.stat.mtime);
     } finally {
       await out.close().catch(() => undefined);
     }

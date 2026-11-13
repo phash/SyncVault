@@ -44,7 +44,20 @@ export interface PlainFile {
  * other hard link (a chmod on a second name of an outside file changes that
  * file). Anything else closes the handle and throws {@link NotAPlainFileError}.
  */
-export async function openPlainFile(p: string, flags: number): Promise<PlainFile> {
+export interface OpenPlainFileOptions {
+  /**
+   * Accept a file with other hard links. Only for a read-only open: the
+   * nlink rule protects a chmod / flush through the handle, a read changes
+   * nothing a second name could expose (photo copy of a `--link-dest` file).
+   */
+  allowHardLinks?: boolean;
+}
+
+export async function openPlainFile(
+  p: string,
+  flags: number,
+  options: OpenPlainFileOptions = {},
+): Promise<PlainFile> {
   const handle = await fs.open(p, flags | NO_FOLLOW | NON_BLOCK);
   try {
     const stat = await handle.stat({ bigint: true });
@@ -55,7 +68,7 @@ export async function openPlainFile(p: string, flags: number): Promise<PlainFile
         ? 'it is a link (symlink or junction)'
         : atName.ino !== stat.ino || atName.dev !== stat.dev
           ? 'it was replaced while it was being opened'
-          : stat.nlink !== 1n
+          : stat.nlink !== 1n && options.allowHardLinks !== true
             ? 'it has other hard links'
             : null;
     if (reason !== null) throw new NotAPlainFileError(p, reason);

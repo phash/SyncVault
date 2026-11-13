@@ -80,4 +80,20 @@ describe('copyIntoAllowedFolder', () => {
     ).rejects.toThrow();
     expect(fs.existsSync(path.join(allowed, 'dest', 'x'))).toBe(false);
   });
+
+  it('copies a source that has a second hard link (rsync --link-dest snapshots)', async () => {
+    fs.linkSync(path.join(allowed, 'a.jpg'), path.join(allowed, 'a-second-name.jpg'));
+    const dest = path.join(allowed, 'dest', 'a.jpg');
+    expect(await copyIntoAllowedFolder(path.join(allowed, 'a.jpg'), dest, opts())).toBe('copied');
+    expect(fs.readFileSync(dest, 'utf8')).toBe('photo');
+  });
+
+  it('keeps the source modification time, as CopyFileW did', async () => {
+    const src = path.join(allowed, 'a.jpg');
+    const taken = new Date('2019-06-01T12:00:00Z');
+    fs.utimesSync(src, taken, taken);
+    const dest = path.join(allowed, 'dest', 'a.jpg');
+    expect(await copyIntoAllowedFolder(src, dest, opts())).toBe('copied');
+    expect(fs.statSync(dest).mtime.getTime()).toBe(taken.getTime());
+  });
 });

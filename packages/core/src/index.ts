@@ -78,7 +78,7 @@ export {
   NotAPlainFileError,
   PERMISSION_BITS,
 } from './sync-engine/plain-file.js';
-export type { PlainFile } from './sync-engine/plain-file.js';
+export type { PlainFile, OpenPlainFileOptions } from './sync-engine/plain-file.js';
 export type {
   SyncExecutorOptions,
   SyncExecutorResult,
