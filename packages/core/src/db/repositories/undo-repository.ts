@@ -68,7 +68,12 @@ function filterClause(filter: UndoFilter): { where: string; params: string[] } {
   const q = filter.q?.trim() ?? '';
   return q === ''
     ? { where: '', params: [] }
-    : { where: "WHERE u.original_path LIKE ? ESCAPE '\\'", params: [likePattern(q)] };
+    : // SQLite's LIKE folds ASCII only: "ärzte" missed "Ärzte" (#57).
+      // `sv_lower` is JavaScript's Unicode lower-casing, registered below.
+      {
+        where: "WHERE sv_lower(u.original_path) LIKE ? ESCAPE '\\'",
+        params: [likePattern(q.toLowerCase())],
+      };
 }
 
 function rowToUndoListItem(row: UndoListRow): UndoListItem {
@@ -95,7 +100,11 @@ function rowToUndoItem(row: UndoRow): UndoItem {
 export class UndoRepository {
   private insert: Database.Statement | undefined;
 
-  constructor(private db: Database.Database) {}
+  constructor(private db: Database.Database) {
+    db.function('sv_lower', { deterministic: true }, (value: unknown) =>
+      typeof value === 'string' ? value.toLowerCase() : value,
+    );
+  }
 
   private insertStatement(): Database.Statement {
     this.insert ??= this.db.prepare(`

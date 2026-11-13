@@ -287,6 +287,15 @@ describe('UndoRepository', () => {
       expect(undoRepo.countMatching({})).toBe(3);
     });
 
+    it('ignores the case of umlauts too, not only of ASCII', () => {
+      entry(runId, 'D:\\Praxisdaten\\Ärzte\\Übersicht.xlsx');
+      entry(runId, 'D:\\Praxisdaten\\Rechnung.pdf');
+      expect(undoRepo.countMatching({ q: 'ärzte' })).toBe(1);
+      expect(
+        undoRepo.findPage({ limit: 20, offset: 0, q: 'übersicht' }).map((i) => i.originalPath),
+      ).toEqual(['D:\\Praxisdaten\\Ärzte\\Übersicht.xlsx']);
+    });
+
     it('matches % and _ literally', () => {
       entry(runId, '/dest/100%_final.txt');
       entry(runId, '/dest/100x-final.txt');
