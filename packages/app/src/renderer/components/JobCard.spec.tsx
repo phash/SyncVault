@@ -1627,3 +1627,31 @@ describe('JobCard — the Sicherungen of a Sicherung', () => {
     expect(listBackups).not.toHaveBeenCalled();
   });
 });
+
+// Review 2026-11-12 #140: counts follow the UI language, not the OS locale.
+describe('JobCard — counts in the UI language', () => {
+  afterEach(() => {
+    document.documentElement.lang = '';
+    vi.restoreAllMocks();
+  });
+
+  it('groups the copied count the German way in a German UI', () => {
+    // The OS locale is English (an en-US Windows Server), the UI German.
+    const osLocale = Number.prototype.toLocaleString;
+    vi.spyOn(Number.prototype, 'toLocaleString').mockImplementation(function (this: number) {
+      return osLocale.call(this, 'en-US');
+    });
+    document.documentElement.lang = 'de';
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, filesCopied: 1234, filesDeleted: 5678 }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(document.body.textContent).toContain('jobs.cardCopied(1.234)');
+    expect(document.body.textContent).toContain('jobs.cardDeleted(5.678)');
+  });
+});

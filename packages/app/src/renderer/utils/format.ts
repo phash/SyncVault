@@ -133,6 +133,28 @@ function sizeFormat(language: string, digits: 0 | 1): Intl.NumberFormat {
   return format;
 }
 
+/** One count formatter per UI language (construction is the cost). */
+const COUNT_FORMATS = new Map<string, Intl.NumberFormat>();
+
+/**
+ * A file or row count with digit grouping in the UI language ("1.234" in
+ * German). Review 2026-11-12 #140: `toLocaleString()` followed the OS locale,
+ * so a German UI on English Windows read "1,234 kopiert" — about 1.2.
+ */
+export function formatCount(n: number): string {
+  const language = uiLanguage();
+  let format = COUNT_FORMATS.get(language);
+  if (!format) {
+    try {
+      format = new Intl.NumberFormat(language);
+    } catch {
+      format = new Intl.NumberFormat('de');
+    }
+    COUNT_FORMATS.set(language, format);
+  }
+  return format.format(n);
+}
+
 /**
  * Human-readable byte count (e.g. `1,5 MB` in German, `1.5 MB` in English).
  * Whole numbers for bytes, one decimal place for KB and up. Caps at TB.

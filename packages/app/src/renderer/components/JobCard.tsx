@@ -25,7 +25,7 @@ import {
 import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
-import { formatBytes, formatDate, formatRunDuration } from '../utils/format.js';
+import { formatBytes, formatCount, formatDate, formatRunDuration } from '../utils/format.js';
 import { stepLogCodeKey } from './step-log-codes.js';
 import { describeJob } from '../utils/job-summary.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
@@ -352,9 +352,9 @@ function JobCardImpl({
     if (lastRun.filesCopied === 0 && lastRun.filesDeleted === 0) {
       if (lastRun.status === RunStatus.Success) parts.push(t('jobs.cardNoChanges'));
     } else {
-      parts.push(t('jobs.cardCopied', { files: lastRun.filesCopied.toLocaleString() }));
+      parts.push(t('jobs.cardCopied', { files: formatCount(lastRun.filesCopied) }));
       if (lastRun.filesDeleted > 0) {
-        parts.push(t('jobs.cardDeleted', { files: lastRun.filesDeleted.toLocaleString() }));
+        parts.push(t('jobs.cardDeleted', { files: formatCount(lastRun.filesDeleted) }));
       }
       if (lastRun.bytesTotal > 0) parts.push(formatBytes(lastRun.bytesTotal));
     }

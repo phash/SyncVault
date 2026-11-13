@@ -7,6 +7,7 @@ import { runStatusIcon, runStatusLabelKey } from '../utils/run-status.js';
 import { useDialogFocus } from './ui/useDialogFocus.js';
 import { stepLogCodeKey } from './step-log-codes.js';
 import { runLogLineText } from '../utils/run-log-line.js';
+import { formatCount } from '../utils/format.js';
 
 // Review 2026-11-12 #95: the host locale like every other date in the app
 // (utils/format.ts), not a pinned de-DE. Built once — construction is the cost.
@@ -300,8 +301,8 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
             logs.length > 0 && (
               <p className="sv-run-log__count" data-testid="run-log-count">
                 {t('runLog.showing', {
-                  shown: logs.length.toLocaleString(),
-                  total: run.total.toLocaleString(),
+                  shown: formatCount(logs.length),
+                  total: formatCount(run.total),
                 })}
               </p>
             )}

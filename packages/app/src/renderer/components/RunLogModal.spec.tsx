@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { LogLevel } from '@syncvault/core';
 import type { LogEntry } from '@syncvault/core';
 import { RunLogModal, RUN_LOG_PAGE_SIZE } from './RunLogModal.js';
+import { formatCount } from '../utils/format.js';
 
 // Mock useServiceApi. The REAL hook returns a STABLE (useMemo) reference, so
 // the modal's fetch effect (deps: [runId, api]) runs once per run. The mock
@@ -433,11 +434,35 @@ describe('RunLogModal — problems first (#59)', () => {
     render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
     const more = await screen.findByRole('button', { name: 'Weitere Einträge laden' });
     expect(screen.getByTestId('run-log-count')).toHaveTextContent(
-      `runLog.showing(${(200).toLocaleString()}|${(250).toLocaleString()})`,
+      `runLog.showing(${formatCount(200)}|${formatCount(250)})`,
     );
     await userEvent.click(more);
     await screen.findByText('info-249');
     expect(screen.queryByRole('button', { name: 'Weitere Einträge laden' })).toBeNull();
+  });
+
+  // Review 2026-11-12 #140: counts follow the UI language, not the OS locale.
+  it('groups the row counts in the UI language', async () => {
+    // The OS locale is English (an en-US Windows Server), the UI German.
+    const osLocale = Number.prototype.toLocaleString;
+    vi.spyOn(Number.prototype, 'toLocaleString').mockImplementation(function (this: number) {
+      return osLocale.call(this, 'en-US');
+    });
+    document.documentElement.lang = 'de';
+    try {
+      mockFetchRunDetails.mockResolvedValueOnce({
+        id: 'run-1',
+        status: 'success',
+        total: 12345,
+        logs: entries(0, 200),
+      });
+      render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
+      await screen.findByText('info-0');
+      expect(screen.getByTestId('run-log-count')).toHaveTextContent('runLog.showing(200|12.345)');
+    } finally {
+      document.documentElement.lang = '';
+      vi.restoreAllMocks();
+    }
   });
 
   it('stays on all rows when the first page already holds every problem', async () => {

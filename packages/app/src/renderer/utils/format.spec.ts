@@ -5,6 +5,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import {
   formatBytes,
+  formatCount,
   formatDate,
   formatRelativeFromNow,
   formatRunDuration,
@@ -155,5 +156,25 @@ describe('one formatter for sizes and run durations', () => {
         /function (formatBytes|formatDuration)\b/.test(readFileSync(path.join(root, f), 'utf8')),
       );
     expect(offenders).toEqual([]);
+  });
+});
+
+// Review 2026-11-12 #140: counts follow the UI language, not the OS locale —
+// "1,234 kopiert" in a German UI on English Windows read as about 1.2.
+describe('formatCount', () => {
+  afterEach(() => {
+    document.documentElement.lang = '';
+  });
+
+  it('groups digits for the UI language', () => {
+    document.documentElement.lang = 'de';
+    expect(formatCount(1234)).toBe('1.234');
+    document.documentElement.lang = 'en';
+    expect(formatCount(1234)).toBe('1,234');
+  });
+
+  it('uses German before the language is set', () => {
+    document.documentElement.lang = '';
+    expect(formatCount(1234567)).toBe('1.234.567');
   });
 });
