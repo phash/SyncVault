@@ -1836,6 +1836,77 @@ describe('destination inside a source (CORE-20)', () => {
   });
 });
 
+// Review 2026-11-12 #35: the pre-flight realpath-ed every input although the
+// executor hands canonical paths, and the zip writer stat-ed every input a
+// second time. On a NAS that is two SMB round trips per file, serially.
+describe('createBackup pre-flight cost (#35)', () => {
+  it('canonicalises per folder, measures each input once and lets the zip writer reuse it', async () => {
+    const files: string[] = [];
+    for (let d = 0; d < 5; d++) {
+      for (let f = 0; f < 10; f++) {
+        const file = path.join(src, 'a', `d${d}`, `f${f}.txt`);
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        await fsp.writeFile(file, `${d}-${f}`);
+        files.push(file);
+      }
+    }
+    const inputSet = new Set(files);
+    const realpaths: string[] = [];
+    const measured: string[] = [];
+    const realRealpath = fsp.realpath.bind(fsp);
+    const realStat = fsp.stat.bind(fsp);
+    const realLstat = fsp.lstat.bind(fsp);
+    vi.spyOn(fsp, 'realpath').mockImplementation(async (p, o) => {
+      realpaths.push(String(p));
+      return realRealpath(p, o);
+    });
+    vi.spyOn(fsp, 'stat').mockImplementation(async (p, o) => {
+      if (inputSet.has(String(p))) measured.push(String(p));
+      return realStat(p, o);
+    });
+    vi.spyOn(fsp, 'lstat').mockImplementation(async (p, o) => {
+      if (inputSet.has(String(p))) measured.push(String(p));
+      return realLstat(p, o);
+    });
+
+    const result = await createBackup(
+      files,
+      options({ packed: true, format: 'zip', sourceRoots: [path.join(src, 'a')] }),
+      ctx,
+    );
+
+    expect(zipEntryNames(result.path)).toHaveLength(50);
+    // Five folders, one root, the destination — never one per file.
+    expect(realpaths.filter((p) => inputSet.has(p))).toEqual([]);
+    expect(realpaths.length).toBeLessThanOrEqual(10);
+    // Exactly one metadata call per input, from the pre-flight.
+    expect(measured.length).toBe(50);
+  });
+
+  it('a leaf symlink into the destination is still excluded (CORE-20)', async () => {
+    const nestedDest = path.join(src, 'a', 'backups');
+    await fsp.mkdir(nestedDest, { recursive: true });
+    const previous = path.join(nestedDest, 'old.zip');
+    await fsp.writeFile(previous, 'PK previous backup');
+    const link = path.join(src, 'a', 'looks-harmless.zip');
+    try {
+      await fsp.symlink(previous, link, 'file');
+    } catch {
+      return; // no symlink privilege (Windows without developer mode)
+    }
+    const errors: string[] = [];
+
+    const result = await createBackup(
+      [...inputs(), link],
+      options({ destDir: nestedDest, packed: true, format: 'zip' }),
+      collectingCtx(errors),
+    );
+
+    expect(zipEntryNames(result.path).sort()).toEqual(['a/sub/one.txt', 'b/two.txt']);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe('findNestedBackupPaths (CORE-20 validator)', () => {
   it('flags a destination inside a source, and the same folder', () => {
     expect(findNestedBackupPaths(['/home/u/Dokumente'], '/home/u/Dokumente/Backups')).toEqual([

@@ -1077,6 +1077,53 @@ describe('streaming archive writers (CORE-5/6/13/14/26)', () => {
       if (py) expect(py.bad).toBeNull();
     });
 
+    // Review 2026-11-12 #35: the caller (a Sicherung) already measured every
+    // input. With `knownSizes` the zip writer does not stat them again; the
+    // bytes really read stay the authority for the headers and the limits.
+    it('ZIP with knownSizes: no second stat, sizes from the real bytes', async () => {
+      const grower = join(dir, 'known.log');
+      const after = join(dir, 'known-after.txt');
+      const content = 'measured as zero, really longer\n';
+      await writeFile(grower, content);
+      await writeFile(after, 'next entry');
+      const statSpy = vi.spyOn(fspNs, 'stat');
+
+      const out = await packEntries(
+        [
+          { absolutePath: grower, entryName: 'a/known.log' },
+          { absolutePath: after, entryName: 'a/known-after.txt' },
+        ],
+        {
+          format: 'zip',
+          outputName: 'known',
+          destDir: dest,
+          knownSizes: new Map([
+            [grower, 0],
+            [after, 10],
+          ]),
+        },
+      );
+
+      expect(statSpy.mock.calls.filter(([p]) => p === grower || p === after)).toEqual([]);
+      const entries = await parseZip(out);
+      expect(entries.map((e) => e.name)).toEqual(['a/known.log', 'a/known-after.txt']);
+      expect(entries[0]?.data.toString()).toBe(content);
+      expect(entries[1]?.data.toString()).toBe('next entry');
+    });
+
+    it('ZIP with knownSizes: a size beyond the limit is still refused before writing', async () => {
+      const f = join(dir, 'huge.bin');
+      await writeFile(f, 'small on disk');
+      await expect(
+        packEntries([{ absolutePath: f, entryName: 'huge.bin' }], {
+          format: 'zip',
+          outputName: 'huge',
+          destDir: dest,
+          knownSizes: new Map([[f, 5 * 1024 * 1024 * 1024]]),
+        }),
+      ).rejects.toMatchObject({ code: 'PACK_TOO_LARGE' });
+    });
+
     it('TAR: a file that GREW is archived at the measured size and the archive stays aligned', async () => {
       const grower = join(dir, 'grower.log');
       const after = join(dir, 'after.txt');

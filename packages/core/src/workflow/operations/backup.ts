@@ -27,7 +27,7 @@
 // ---------------------------------------------------------------------------
 
 import { constants as fsConstants } from 'node:fs';
-import type { Dirent } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -772,6 +772,20 @@ async function collectReadableInputs(
   const sizes = new Map<string, number>();
   // S6: one marker read per candidate staging directory, not per file.
   const stagingVerdicts = new Map<string, boolean>();
+  // Review 2026-11-12 #35: one `realpath` per FOLDER, not per file. The
+  // canonical form must stay `fsp.realpath`'s (UNC for a mapped drive), the
+  // form `canonicalDestDir` has — the executor's drive-form paths would
+  // silently stop the exclusion below on a NAS. Only a leaf that is itself a
+  // link (the `lstat` says so) is dereferenced on its own.
+  const canonicalDirs = new Map<string, Promise<string>>();
+  const canonicalDir = (dir: string): Promise<string> => {
+    let known = canonicalDirs.get(dir);
+    if (known === undefined) {
+      known = canonicalOrResolved(dir);
+      canonicalDirs.set(dir, known);
+    }
+    return known;
+  };
   for (const file of inputPaths) {
     throwIfAborted(ctx.signal);
     // L9: never back up our own leftovers. A killed run leaves a
@@ -799,7 +813,22 @@ async function collectReadableInputs(
     // ~/Documents, that source is user data, not our output — excluding it
     // made a single-source Sicherung "succeed" with nothing (regression
     // review 2026-10-03).
-    const canonicalFile = await canonicalOrResolved(file);
+    const absolute = path.resolve(file);
+    // The ONE metadata call per input: `lstat`, so a leaf link is recognised;
+    // `stat` (which follows it) only for such a link. A failure is reported
+    // below — after the destination check, which must still exclude a
+    // vanished file of our own.
+    let leaf: Stats | null = null;
+    let leafError: unknown = null;
+    try {
+      leaf = await fsp.lstat(file);
+    } catch (err) {
+      leafError = err;
+    }
+    const canonicalFile =
+      leaf?.isSymbolicLink() === true
+        ? await canonicalOrResolved(file)
+        : path.join(await canonicalDir(path.dirname(absolute)), path.basename(absolute));
     if (
       isUnder(canonicalFile, canonicalDestDir) &&
       !sourcesInsideDest.some((root) => isUnder(canonicalFile, root))
@@ -809,7 +838,8 @@ async function collectReadableInputs(
     }
     let size = 0;
     try {
-      const stat = await fsp.stat(file);
+      if (leaf === null) throw leafError;
+      const stat = leaf.isSymbolicLink() ? await fsp.stat(file) : leaf;
       if (!stat.isFile()) throw new BackupSourceNotAFileError(file);
       size = stat.size;
       // CORE-6: OPEN it, do not just ask. `access(R_OK)` checks permission
@@ -830,9 +860,8 @@ async function collectReadableInputs(
     // this is belt-and-braces rather than the single line holding containment
     // up — but it keeps that assumption stated in one obvious place instead
     // of depending on `path.relative` silently resolving both its arguments.
-    const resolved = path.resolve(file);
-    usable.push(resolved);
-    sizes.set(resolved, size);
+    usable.push(absolute);
+    sizes.set(absolute, size);
   }
   return { files: usable, sizes };
 }
@@ -931,7 +960,16 @@ export async function createBackup(
   };
 
   const written = options.packed
-    ? await writePackedArtifact(target, groups, plans, options, writerCtx, files.length, verified)
+    ? await writePackedArtifact(
+        target,
+        groups,
+        plans,
+        options,
+        writerCtx,
+        files.length,
+        verified,
+        sizes,
+      )
     : await writeRunFolder(target, groups, plans, writerCtx, files.length);
 
   let sourceBytes = 0;
@@ -1007,6 +1045,8 @@ async function writePackedArtifact(
   ctx: BackupIoContext,
   total: number,
   verified: PackedVerification = {},
+  /** The pre-flight sizes (#35): the zip writer need not stat each input again. */
+  knownSizes?: ReadonlyMap<string, number>,
 ): Promise<number> {
   // §C.2 steps 2 and 9: prepare SyncVault's own locked folder in the work
   // folder (S-1/S-2: verified BEFORE anything in it is swept), collect our
@@ -1167,6 +1207,7 @@ async function writePackedArtifact(
           format: options.format,
           outputName: path.basename(target).slice(0, -extension.length),
           destDir: buildDir,
+          ...(knownSizes === undefined ? {} : { knownSizes }),
           onSkip: (file, err) => {
             packed -= 1;
             if (!ctx.onFileError(file, err)) refusals.push(err);

@@ -158,6 +158,15 @@ export interface PackOptions {
    * A ZIP entry dropped already by the stat pass is not announced.
    */
   onEntry?: (absolutePath: string, index: number, total: number) => void;
+  /**
+   * Review 2026-11-12 #35: sizes the caller already measured, by absolute
+   * path, for inputs it already proved to be regular files (a Sicherung's
+   * pre-flight). The ZIP writer's limit pass uses them instead of stat-ing
+   * each input again — on a network share one round trip per file. A path
+   * missing from the map is stat-ed as before. Only a projection: the bytes
+   * really read stay the authority for every header and the 4 GiB check.
+   */
+  knownSizes?: ReadonlyMap<string, number>;
 }
 
 /** A file plus the name it should carry inside the archive. */
@@ -596,34 +605,38 @@ async function createZipFromEntries(
     // Review 2026-11-12 #63: tens of thousands of stats on a network share
     // are not instant — a Stop is honoured here too.
     if (options.signal?.aborted) throw new WorkflowAbortedError(0, packEntryList.length);
-    let stat;
-    try {
-      stat = await fsp.stat(filePath);
-    } catch (err) {
-      // Skip unreadable / missing files — but never in silence when the
-      // caller asked to hear about it (see `PackOptions.onSkip`).
-      onSkip?.(filePath, err);
-      continue;
-    }
-    if (!stat.isFile()) {
-      onSkip?.(filePath, new PackEntrySkippedError(filePath, 'not a regular file'));
-      continue;
+    let size = options.knownSizes?.get(filePath);
+    if (size === undefined) {
+      let stat;
+      try {
+        stat = await fsp.stat(filePath);
+      } catch (err) {
+        // Skip unreadable / missing files — but never in silence when the
+        // caller asked to hear about it (see `PackOptions.onSkip`).
+        onSkip?.(filePath, err);
+        continue;
+      }
+      if (!stat.isFile()) {
+        onSkip?.(filePath, new PackEntrySkippedError(filePath, 'not a regular file'));
+        continue;
+      }
+      size = stat.size;
     }
 
     // FUNC-M-07c: this minimal ZIP writer has no Zip64 support — sizes and
     // offsets are 32-bit. A single entry at or beyond 4 GiB cannot be encoded.
     // Fail loudly rather than silently truncate the size to 32 bits.
-    if (stat.size > ZIP_UINT32_MAX) {
+    if (size > ZIP_UINT32_MAX) {
       throw new PackTooLargeError(
-        `Cannot pack "${filePath}" into a ZIP archive: size ${stat.size} bytes ` +
+        `Cannot pack "${filePath}" into a ZIP archive: size ${size} bytes ` +
           `exceeds the 4 GiB limit of the classic (non-Zip64) ZIP format.`,
-        { filePath, size: stat.size, limit: ZIP_UINT32_MAX },
+        { filePath, size, limit: ZIP_UINT32_MAX },
       );
     }
 
     const nameBytes = Buffer.from(entryName, 'utf8');
     projectedBytes +=
-      ZIP_LOCAL_HEADER_BYTES + ZIP_CENTRAL_HEADER_BYTES + 2 * nameBytes.length + stat.size;
+      ZIP_LOCAL_HEADER_BYTES + ZIP_CENTRAL_HEADER_BYTES + 2 * nameBytes.length + size;
     usable.push({ filePath, entryName, nameBytes, index });
   }
 
