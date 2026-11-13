@@ -135,6 +135,7 @@
       "pathRejected": "Ein Quell- oder Zielordner kann nicht verwendet werden. Netzwerkordner bitte als Netzlaufwerk (z. B. M:) angeben; Systemordner sind gesperrt."
     },
     "formatZipLimitHint": "ZIP (klassisches Format) erlaubt höchstens 4 GB pro Datei und Archiv sowie 65.535 Dateien. Für größere Sicherungen 7z wählen — dort gibt es diese Grenzen nicht.",
+    "format7zUnavailable": "7-Zip wurde auf diesem Rechner nicht gefunden. Wählen Sie ZIP, oder installieren Sie 7-Zip (unter Linux das Paket p7zip-full).",
     "backupFilterHint": "Eine Sicherung enthält immer alle Dateien — auch versteckte — außer den hier ausgeschlossenen. Beim Überschreiben-Verhalten gibt es nichts einzustellen: jede Sicherung schreibt einen neuen, datierten Ordner bzw. ein neues Archiv.",
     "access": {
       "notAllowed": "Dieser Ordner ist für SyncVault noch nicht freigegeben.",

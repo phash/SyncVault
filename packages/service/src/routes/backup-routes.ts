@@ -10,6 +10,7 @@ import { z } from 'zod';
 import {
   ConfigBackupService,
   createConsoleLogger,
+  findSevenZip,
   resolveAllowedRootsForSync,
   resolveSafePath,
   sha256File,
@@ -171,6 +172,15 @@ export default function backupRoutes(app: FastifyInstance): void {
       return reply.status(200).send({ data: result });
     },
   );
+
+  // ── GET /backup/capabilities ──────────────────────────────────────────────
+  // Review 2026-11-12 (2) #164: whether a packed Sicherung can be written as
+  // 7z on this machine — the same lookup the run makes. The job builder uses
+  // it to choose ZIP as the default and to say why 7z is not offered. A
+  // yes/no only: the binary's path is never sent.
+  app.get('/backup/capabilities', async (_request: FastifyRequest, reply: FastifyReply) => {
+    return reply.status(200).send({ data: { sevenZip: findSevenZip() !== null } });
+  });
 
   // ── GET /backup ───────────────────────────────────────────────────────────
   // Lists backup entries under the default backups dir (next to the DB),

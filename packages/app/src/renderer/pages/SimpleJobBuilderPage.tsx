@@ -387,6 +387,36 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     };
   }, [jobId, workflowId, api]);
 
+  // -- Sicherung: can this machine write 7z? (review 2026-11-12 (2) #164) ---
+  // Asked once a Sicherung is on screen. null = not known (the question
+  // failed): nothing changes then, the run still decides.
+  const [sevenZip, setSevenZip] = useState<boolean | null>(null);
+  const formatTouchedRef = useRef(isEditing);
+  const showsBackup = form.mode === 'backup' && step === 'form';
+  useEffect(() => {
+    if (!showsBackup || sevenZip !== null) return;
+    let cancelled = false;
+    api
+      .fetchBackupCapabilities()
+      .then((caps) => {
+        if (!cancelled) setSevenZip(caps.sevenZip);
+      })
+      .catch(() => {
+        // Unknown — the form keeps what it has.
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [api, showsBackup, sevenZip]);
+  // A NEW Sicherung whose format nobody chose starts with ZIP instead — in
+  // plain sight, before Save (no silent fallback: the run still refuses 7z
+  // without 7-Zip). A stored format is never changed.
+  useEffect(() => {
+    if (sevenZip !== false || formatTouchedRef.current) return;
+    formatTouchedRef.current = true;
+    setForm((f) => (f.packed && f.packFormat === '7z' ? { ...f, packFormat: 'zip' } : f));
+  }, [sevenZip]);
+
   // -- Sicherung: pre-fill the name template from the job name -------------
   // Runs until the user edits the template themselves (`templateTouched`),
   // so a rename never clobbers a template they already customised.
@@ -1018,6 +1048,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   value={currentFormatValue}
                   aria-describedby={describedBy(
                     'backup-format-zip-hint',
+                    sevenZip === false && 'backup-format-7z-hint',
                     isLegacyFormat && 'backup-format-hint',
                     errors.packFormat && 'backup-format-error',
                   )}
@@ -1025,6 +1056,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   onChange={(e) => {
                     const choice = FORMAT_CHOICES.find((c) => c.value === e.target.value);
                     if (choice) {
+                      formatTouchedRef.current = true;
                       patch('packed', choice.packed);
                       patch('packFormat', choice.format);
                     }
@@ -1043,7 +1075,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                     </option>
                   )}
                   {FORMAT_CHOICES.map((c) => (
-                    <option key={c.value} value={c.value}>
+                    <option
+                      key={c.value}
+                      value={c.value}
+                      // #164: kept for a stored 7z Sicherung, not choosable.
+                      disabled={c.value === '7z' && sevenZip === false}
+                    >
                       {t(c.labelKey)}
                     </option>
                   ))}
@@ -1055,6 +1092,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                 <p id="backup-format-zip-hint" className="sv-simple-job__hint">
                   {t('simpleJob.formatZipLimitHint')}
                 </p>
+                {sevenZip === false && (
+                  <p id="backup-format-7z-hint" className="sv-simple-job__hint">
+                    <span aria-hidden="true">ⓘ</span> {t('simpleJob.format7zUnavailable')}
+                  </p>
+                )}
                 {isLegacyFormat && (
                   <p id="backup-format-hint" className="sv-simple-job__hint">
                     {t('simpleJob.formatLegacyHint')}

@@ -150,3 +150,57 @@ describe('Backup Routes — auth', () => {
     }
   });
 });
+
+// Review 2026-11-12 (2) #164: the builder preselected 7z where no 7-Zip binary
+// exists; the first run then failed. It asks first — a yes/no, never a path.
+describe('GET /api/backup/capabilities', () => {
+  let app: FastifyInstance;
+  let tempDir: string;
+  const savedEnv = { ...process.env };
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'svault-backup-caps-'));
+    app = await createServer({
+      dbPath: join(tempDir, 'syncvault.db'),
+      logger: false,
+      enableAuth: false,
+    });
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    process.env = { ...savedEnv };
+    await app.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === 'win32')('says false when no 7-Zip can be found', async () => {
+    delete process.env['SYNCVAULT_SEVENZIP_PATH'];
+    delete process.env['SYNCVAULT_RESOURCES_DIR'];
+    process.env['PATH'] = '';
+    const res = await app.inject({ method: 'GET', url: '/api/backup/capabilities' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ data: { sevenZip: false } });
+  });
+
+  it('says true for a binary the override points at, and never names its path', async () => {
+    const bin = join(tempDir, process.platform === 'win32' ? '7z.exe' : '7z');
+    await fsp.writeFile(bin, '#!/bin/sh\n');
+    await fsp.chmod(bin, 0o755);
+    process.env['SYNCVAULT_SEVENZIP_PATH'] = bin;
+    const res = await app.inject({ method: 'GET', url: '/api/backup/capabilities' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ data: { sevenZip: true } });
+    expect(res.body).not.toContain(tempDir);
+  });
+
+  it('requires a bearer token', async () => {
+    const authed = await createAuthTestServer();
+    try {
+      const res = await authed.inject({ method: 'GET', url: '/api/backup/capabilities' });
+      expect(res.statusCode).toBe(401);
+    } finally {
+      await authed.close();
+    }
+  });
+});

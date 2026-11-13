@@ -135,6 +135,7 @@
       "pathRejected": "Una cartella di origine o di destinazione non può essere usata. Indica una cartella di rete come unità di rete (ad es. M:); le cartelle di sistema sono bloccate."
     },
     "formatZipLimitHint": "ZIP (formato classico) consente al massimo 4 GB per file e per archivio e 65.535 file. Per backup più grandi scegli 7z, che non ha questi limiti.",
+    "format7zUnavailable": "7-Zip non è stato trovato su questo computer. Scegli ZIP oppure installa 7-Zip (su Linux il pacchetto p7zip-full).",
     "backupFilterHint": "Un backup contiene sempre tutti i file — anche quelli nascosti — tranne quelli esclusi qui. Non c’è alcun comportamento di sovrascrittura da impostare: ogni backup scrive una nuova cartella o un nuovo archivio con la data.",
     "access": {
       "notAllowed": "SyncVault non ha ancora accesso a questa cartella.",

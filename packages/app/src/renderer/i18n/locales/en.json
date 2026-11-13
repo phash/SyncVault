@@ -135,6 +135,7 @@
       "pathRejected": "A source or destination folder cannot be used. Give a network folder as a network drive (e.g. M:); system folders are locked."
     },
     "formatZipLimitHint": "ZIP (classic format) allows at most 4 GB per file and per archive, and 65,535 files. Choose 7z for larger backups — it has no such limits.",
+    "format7zUnavailable": "7-Zip was not found on this computer. Choose ZIP, or install 7-Zip (on Linux the p7zip-full package).",
     "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive.",
     "access": {
       "notAllowed": "SyncVault does not have access to this folder yet.",

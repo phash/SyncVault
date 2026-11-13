@@ -501,6 +501,11 @@ export interface ServiceApi {
    * every Sicherung run has a row since 0.10.4 (`fetchRuns`).
    */
   fetchWorkflowBackups: (workflowId: string) => Promise<WorkflowBackupEntry[]>;
+  /**
+   * Review 2026-11-12 (2) #164: whether this machine can write a 7z
+   * Sicherung (the service looks for 7-Zip as a run does).
+   */
+  fetchBackupCapabilities: () => Promise<{ sevenZip: boolean }>;
   /** Get AI bot feature status (license, model). */
   fetchAiStatus: () => Promise<{
     licensed: boolean;
@@ -951,6 +956,10 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
+  const fetchBackupCapabilities = useCallback((): Promise<{ sevenZip: boolean }> => {
+    return request<{ sevenZip: boolean }>('/api/backup/capabilities');
+  }, []);
+
   const fetchWorkflowBackups = useCallback((workflowId: string): Promise<WorkflowBackupEntry[]> => {
     return request<WorkflowBackupEntry[]>(
       `/api/workflows/${encodeURIComponent(workflowId)}/backups`,
@@ -1183,6 +1192,7 @@ export function useServiceApi(): ServiceApi {
       deleteWorkflow,
       runWorkflow,
       fetchWorkflowBackups,
+      fetchBackupCapabilities,
       fetchAiStatus,
       activateAiLicense,
       setAiModel,
@@ -1238,6 +1248,7 @@ export function useServiceApi(): ServiceApi {
       deleteWorkflow,
       runWorkflow,
       fetchWorkflowBackups,
+      fetchBackupCapabilities,
       fetchAiStatus,
       activateAiLicense,
       setAiModel,

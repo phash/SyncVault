@@ -135,6 +135,7 @@
       "pathRejected": "No se puede usar una carpeta de origen o de destino. Indica una carpeta de red como unidad de red (p. ej., M:); las carpetas del sistema están bloqueadas."
     },
     "formatZipLimitHint": "ZIP (formato clásico) permite como máximo 4 GB por archivo y por archivo comprimido, y 65.535 archivos. Para copias más grandes elige 7z, que no tiene estos límites.",
+    "format7zUnavailable": "No se encontró 7-Zip en este equipo. Elige ZIP o instala 7-Zip (en Linux el paquete p7zip-full).",
     "backupFilterHint": "Una copia de seguridad siempre contiene todos los archivos —también los ocultos— salvo los excluidos aquí. No hay ningún comportamiento de sobrescritura que configurar: cada copia escribe una carpeta o un archivo nuevo con la fecha.",
     "access": {
       "notAllowed": "SyncVault aún no tiene acceso a esta carpeta.",

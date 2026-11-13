@@ -2078,3 +2078,59 @@ describe('Which file changes start a job', () => {
     expect(screen.queryByText(/oder neu hinzukommen/)).not.toBeInTheDocument();
   });
 });
+
+// Review 2026-11-12 (2) #164: a new Sicherung preselected 7z on a machine
+// without 7-Zip, saved fine and failed on its first run.
+describe('A Sicherung where 7-Zip is missing', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const caps = (sevenZip: boolean): Record<string, unknown> => ({
+    'GET /api/backup/capabilities': { data: { sevenZip } },
+  });
+
+  it('a new one starts with ZIP, and 7z is offered disabled with the reason', async () => {
+    vi.stubGlobal('fetch', fetchRouter(caps(false)));
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+    const select = screen.getByTestId('simple-backup-format');
+    await waitFor(() => expect(select).toHaveValue('zip'));
+    expect(screen.getByRole('option', { name: i18n.t('simpleJob.format7z') })).toBeDisabled();
+    expect(select).toHaveAccessibleDescription(
+      expect.stringContaining(i18n.t('simpleJob.format7zUnavailable')),
+    );
+  });
+
+  it('keeps 7z where 7-Zip is there', async () => {
+    const fetchMock = fetchRouter(caps(true));
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/capabilities'))).toBe(true),
+    );
+    expect(screen.getByTestId('simple-backup-format')).toHaveValue('7z');
+    expect(screen.queryByText(i18n.t('simpleJob.format7zUnavailable'))).not.toBeInTheDocument();
+  });
+
+  it('never changes the format of a stored 7z Sicherung, but says why it will fail', async () => {
+    const stored = backupWorkflowFixture('wf-7');
+    const steps = (stored['steps'] as Array<{ type: string; config: Record<string, unknown> }>).map(
+      (st) => (st.type === 'backup' ? { ...st, config: { ...st.config, format: '7z' } } : st),
+    );
+    vi.stubGlobal(
+      'fetch',
+      fetchRouter({ ...caps(false), 'GET /api/workflows/wf-7': { ...stored, steps } }),
+    );
+    renderBuilderWithParams({ workflowId: 'wf-7' });
+    const select = await screen.findByTestId('simple-backup-format');
+    expect(await screen.findByText(i18n.t('simpleJob.format7zUnavailable'))).toBeInTheDocument();
+    expect(select).toHaveValue('7z');
+  });
+});
