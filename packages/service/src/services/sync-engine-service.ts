@@ -394,6 +394,12 @@ interface RunningEntry {
   runId: string;
   abortController: AbortController;
   pauseController: PauseController;
+  /**
+   * Review 2026-11-12 #18: settles (never rejects) once the run has let go —
+   * success, error or cancelled. `stop()` hands these to `drain()`, so the
+   * database is closed only after a file already in flight was recorded.
+   */
+  settled?: Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -424,6 +430,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private workflowWatchers: Map<string, FSWatcher[]>;
   private repos: Repositories;
   private stopped: boolean = false;
+  /** The runs `stop()` aborted, until `drain()` has seen them let go (#18). */
+  private draining: Promise<void>[] = [];
   private undoDir: string | undefined;
   /** 0.10.4 §C.1: the service-mode default work folder lives in the data dir. */
   private readonly serviceMode: boolean;
@@ -638,7 +646,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.emit('job:started', { jobId, runId: run.id });
 
     // Execute the sync asynchronously
-    void this.executeRun(job, run, entry, false);
+    entry.settled = this.executeRun(job, run, entry, false).catch(() => undefined);
 
     return run.id;
   }
@@ -955,7 +963,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       timestamp: Date.now(),
     });
 
-    void this.executeRun(job, pausedRun, entry, true);
+    entry.settled = this.executeRun(job, pausedRun, entry, true).catch(() => undefined);
 
     return pausedRun.id;
   }
@@ -1737,7 +1745,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     let partial = false;
     let executionError: string | undefined;
-    void executor
+    entry.settled = executor
       .execute(workflow, runId, abortController.signal)
       .then((result) => {
         partial = result.partial === true;
@@ -1926,6 +1934,28 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
+   * Review 2026-11-12 #18: wait — at most `deadlineMs` — until every run
+   * `stop()` aborted has let go. A file already in flight still lands (its
+   * move into the undo trash, an archive taking its name), and its undo or
+   * ledger row needs the open database. Call between `stop()` and closing
+   * the database. Resolves false when the deadline passed first.
+   */
+  async drain(deadlineMs: number): Promise<boolean> {
+    const pending = this.draining;
+    if (pending.length === 0) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = await Promise.race([
+      Promise.allSettled(pending).then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), deadlineMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (done) this.draining = this.draining.filter((p) => !pending.includes(p));
+    return done;
+  }
+
+  /**
    * Gracefully stop the scheduler and wait for running jobs to finish.
    */
   stop(): void {
@@ -1970,6 +2000,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // `runs` row (0.10.4), and both are closed here.
     for (const [jobId, entry] of this.runningJobs) {
       entry.abortController.abort();
+      if (entry.settled !== undefined) this.draining.push(entry.settled);
       try {
         this.repos.runs.markAsFinished(
           entry.runId,
@@ -2372,7 +2403,17 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         undoRows.set(event.backupPath, { id: row.id, action: event.action });
         undoRowsWritten += 1;
       } catch (err) {
-        if (this.stopped) return;
+        if (this.stopped) {
+          // #18: past the drain deadline the database may be closed. The
+          // file IS in the trash — say where, so it can be found.
+          getFileLogger().error('Could not record an undo row during shutdown', {
+            runId: run.id,
+            backupPath: event.backupPath,
+            originalPath: event.originalPath,
+            err,
+          });
+          return;
+        }
         this.app.log.warn({ err, runId: run.id }, 'Failed to persist an undo_items row');
         getFileLogger().warn('Could not persist an undo row', {
           runId: run.id,

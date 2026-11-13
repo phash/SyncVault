@@ -22,6 +22,10 @@ function fakeServer() {
         stop: vi.fn(() => {
           calls.push('stop');
         }),
+        drain: vi.fn(async (ms: number) => {
+          calls.push(`drain:${ms}`);
+          return true;
+        }),
       },
       close: vi.fn(async () => {
         calls.push('close');
@@ -36,7 +40,22 @@ describe('createShutdownDrain', () => {
     const teardown = vi.fn(() => calls.push('teardown'));
     const drain = createShutdownDrain({ teardown, getServer: () => server, deadlineMs: 15_000 });
     await drain();
-    expect(calls).toEqual(['teardown', 'shutdownJobs:13000', 'stop', 'close']);
+    // Review 2026-11-12 #18: the aborted runs let go BEFORE the database
+    // closes, inside the same overall deadline (15 s - 2 s close - 2 s drain).
+    expect(calls).toEqual(['teardown', 'shutdownJobs:11000', 'stop', 'drain:2000', 'close']);
+  });
+
+  it('still closes when the drain does not finish in time (#18)', async () => {
+    const { server, calls } = fakeServer();
+    server.syncEngine.drain.mockImplementation(() => new Promise<boolean>(() => undefined));
+    const drain = createShutdownDrain({
+      teardown: vi.fn(),
+      getServer: () => server,
+      deadlineMs: 15_000,
+      drainTimeoutMs: 20,
+    });
+    await drain();
+    expect(calls.at(-1)).toBe('close');
   });
 
   it('is idempotent — before-quit and session-end share ONE drain', async () => {
@@ -72,7 +91,8 @@ describe('createShutdownDrain', () => {
     });
     const drain = createShutdownDrain({ teardown: vi.fn(), getServer: () => server, beforeClose });
     await drain();
-    expect(calls.slice(-3)).toEqual(['stop', 'beforeClose', 'close']);
+    // #18: the aborted runs let go first; both need the open database.
+    expect(calls.slice(-4)).toEqual(['stop', 'drain:2000', 'beforeClose', 'close']);
   });
 
   it('closes anyway when beforeClose fails or takes too long', async () => {

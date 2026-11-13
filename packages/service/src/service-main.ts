@@ -817,8 +817,9 @@ export async function main(): Promise<void> {
   // The shutdown flow mirrors STABILITY-H2 in Electron:
   //   1. Run SystemShutdown jobs (13s deadline)
   //   2. Stop sync engine (aborts running jobs via H1 AbortSignal)
-  //   3. Await Fastify close (2s deadline)
-  //   4. process.exit(0)
+  //   3. Drain: wait for the aborted runs to let go (5s, 2s as an orphan; #18)
+  //   4. Await Fastify close (2s deadline) — closes the database
+  //   5. process.exit(0)
   let shuttingDown = false;
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
@@ -840,6 +841,12 @@ export async function main(): Promise<void> {
 
     try {
       app.syncEngine.stop();
+      // Review 2026-11-12 #18: a file already in flight still lands; its undo
+      // or ledger row needs the database, which close() shuts. Bounded: an
+      // orphan must free the port quickly, and 13 + 5 + 2 s stays inside the
+      // 30 s stop timeout the service is registered with.
+      const drained = await app.syncEngine.drain(signal === 'parent-lost' ? 2_000 : 5_000);
+      if (!drained) log.warn('Shutdown: a run had not finished at the drain deadline');
     } catch {
       /* best-effort */
     }

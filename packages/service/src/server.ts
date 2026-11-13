@@ -154,6 +154,12 @@ export interface ServerOptions {
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /**
+ * Review 2026-11-12 #18: how long `close()` waits for aborted runs to let go
+ * before it closes the database. Short: every caller bounds `close()` itself.
+ */
+export const SHUTDOWN_DRAIN_MS = 2_000;
+
+/**
  * Whether a `Host` header names this machine's loopback interface. The port
  * is irrelevant to rebinding (the attacker picks the name, not the port), and
  * a missing header — HTTP/1.0 — is refused.
@@ -512,9 +518,12 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   });
 
   // Graceful shutdown
-  app.addHook('onClose', () => {
+  app.addHook('onClose', async () => {
     getFileLogger().info('SyncVault service shutting down');
     syncEngine.stop();
+    // Review 2026-11-12 #18: a file already in flight still lands and needs
+    // the database for its undo / ledger row — wait (briefly) for the runs.
+    await syncEngine.drain(SHUTDOWN_DRAIN_MS);
     db.close();
   });
 

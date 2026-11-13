@@ -16,6 +16,12 @@ export interface DrainableServer {
   syncEngine: {
     runShutdownJobsWithDeadline: (deadlineMs: number) => Promise<void>;
     stop: () => void;
+    /**
+     * Review 2026-11-12 #18: resolves once the runs `stop()` aborted have let
+     * go (or at the deadline, false). Optional so a stale service copy still
+     * drains the old way.
+     */
+    drain?: (deadlineMs: number) => Promise<boolean>;
   };
   close: () => Promise<void>;
 }
@@ -36,12 +42,17 @@ export interface ShutdownDrainDeps {
    */
   beforeClose?: () => Promise<void>;
   beforeCloseTimeoutMs?: number;
+  /** Budget for the aborted runs to let go (#18), taken from `deadlineMs`. */
+  drainTimeoutMs?: number;
 }
 
 export const DEFAULT_DRAIN_DEADLINE_MS = 15_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
 // Small: the whole drain must stay inside the ~20 s Windows grants at log-off.
 const DEFAULT_BEFORE_CLOSE_TIMEOUT_MS = 3_000;
+// A file already in flight lands within a moment of the abort; its undo or
+// ledger row needs the database that close() shuts (#18).
+const DEFAULT_RUN_DRAIN_TIMEOUT_MS = 2_000;
 
 /** Resolves when `work` settles or after `ms`, whichever is first; never rejects. */
 async function bounded(work: () => Promise<void>, ms: number): Promise<void> {
@@ -64,12 +75,14 @@ async function bounded(work: () => Promise<void>, ms: number): Promise<void> {
  *   1. teardown (sync)
  *   2. runShutdownJobsWithDeadline — while scheduler + watchers still live
  *   3. syncEngine.stop() — aborts remaining runs at the next file boundary
- *   4. close() with a hard timeout
+ *   4. syncEngine.drain() — the aborted runs let go while the DB is open (#18)
+ *   5. close() with a hard timeout
  * Every step is best-effort: a failure never blocks the steps after it.
  */
 export function createShutdownDrain(deps: ShutdownDrainDeps): () => Promise<void> {
   const deadlineMs = deps.deadlineMs ?? DEFAULT_DRAIN_DEADLINE_MS;
   const closeTimeoutMs = deps.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
+  const drainTimeoutMs = deps.drainTimeoutMs ?? DEFAULT_RUN_DRAIN_TIMEOUT_MS;
   let running: Promise<void> | null = null;
 
   const run = async (): Promise<void> => {
@@ -83,7 +96,9 @@ export function createShutdownDrain(deps: ShutdownDrainDeps): () => Promise<void
     if (!server) return;
 
     try {
-      await server.syncEngine.runShutdownJobsWithDeadline(deadlineMs - closeTimeoutMs);
+      await server.syncEngine.runShutdownJobsWithDeadline(
+        deadlineMs - closeTimeoutMs - drainTimeoutMs,
+      );
     } catch {
       /* best-effort — continue closing even if shutdown jobs throw */
     }
@@ -92,6 +107,13 @@ export function createShutdownDrain(deps: ShutdownDrainDeps): () => Promise<void
       server.syncEngine.stop();
     } catch {
       /* best-effort */
+    }
+
+    const drainRuns = server.syncEngine.drain?.bind(server.syncEngine);
+    if (drainRuns !== undefined) {
+      await bounded(async () => {
+        await drainRuns(drainTimeoutMs);
+      }, drainTimeoutMs);
     }
 
     if (deps.beforeClose) {
