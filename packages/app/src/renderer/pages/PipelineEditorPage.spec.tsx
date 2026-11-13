@@ -647,3 +647,28 @@ describe('PipelineEditorPage — deleting a node (#68 / #171)', () => {
     expect(realNodeIds()).toContain(id);
   });
 });
+
+// Review 2026-11-12 (2) #69: a node's settings could only be opened by mouse.
+describe('PipelineEditorPage — a node from the keyboard (#69)', () => {
+  it('Enter on a node opens its settings with the focus inside; Escape closes them', async () => {
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    await screen.findByDisplayValue('Test Job');
+    const node = await waitFor(() => {
+      const n = document.querySelector<HTMLElement>('.react-flow__node[data-id="node-0"]');
+      if (!n) throw new Error('source node not rendered');
+      return n;
+    });
+    node.focus();
+    fireEvent.keyDown(node, { key: 'Enter' });
+    const input = await waitFor(() => {
+      const i = document.getElementById('cfg-node-0-path');
+      if (!i) throw new Error('form not open');
+      return i;
+    });
+    await waitFor(() => expect(input).toHaveFocus());
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await waitFor(() => expect(document.getElementById('cfg-node-0-path')).toBeNull());
+    expect(node).toHaveFocus();
+  });
+});

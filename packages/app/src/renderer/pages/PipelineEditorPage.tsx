@@ -327,28 +327,58 @@ function PipelineEditorInner(): React.JSX.Element {
     [setEdges],
   );
 
+  /** The "add a step" popup after the last real node, at a screen position. */
+  const openAddSuggestion = useCallback(
+    (position: { x: number; y: number }) => {
+      // Determine the category of the last real node
+      const realNodes = nodes.filter((n) => n.type !== 'addNode');
+      const lastReal = realNodes[realNodes.length - 1];
+      const fromCategory: NodeCategory | null = lastReal
+        ? (lastReal.data as PipelineNodeData).category
+        : null;
+      setShowSuggestion({
+        fromCategory,
+        fromNodeType: lastReal ? (lastReal.data as PipelineNodeData).nodeType : undefined,
+        position,
+        afterNodeId: lastReal?.id,
+      });
+    },
+    [nodes],
+  );
+
   const onNodeClick = useCallback(
     (event: React.MouseEvent, node: Node) => {
       if (node.type === 'addNode') {
-        // Determine the category of the last real node
-        const realNodes = nodes.filter((n) => n.type !== 'addNode');
-        const lastReal = realNodes[realNodes.length - 1];
-        const fromCategory: NodeCategory | null = lastReal
-          ? (lastReal.data as PipelineNodeData).category
-          : null;
-
         // Use screen coordinates so the popup appears at the cursor, not at canvas coords
-        setShowSuggestion({
-          fromCategory,
-          fromNodeType: lastReal ? (lastReal.data as PipelineNodeData).nodeType : undefined,
-          position: { x: event.clientX, y: event.clientY },
-          afterNodeId: lastReal?.id,
-        });
+        openAddSuggestion({ x: event.clientX, y: event.clientY });
       } else {
         setExpandedNodeId((prev) => (prev === node.id ? null : node.id));
       }
     },
-    [nodes],
+    [openAddSuggestion],
+  );
+
+  // Review 2026-11-12 (2) #69: Enter (or F2) on a focused node does what a
+  // click does — opens its settings, or the "add a step" popup. Only keys on
+  // the node wrapper itself: a key typed in a field of the form is the field's.
+  const handleCanvasKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== 'Enter' && event.key !== 'F2') return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.classList.contains('react-flow__node')) {
+        return;
+      }
+      const node = nodes.find((n) => n.id === target.getAttribute('data-id'));
+      if (!node) return;
+      event.preventDefault();
+      if (node.type === 'addNode') {
+        const rect = target.getBoundingClientRect();
+        openAddSuggestion({ x: rect.right, y: rect.top });
+      } else {
+        setExpandedNodeId((prev) => (prev === node.id ? null : node.id));
+      }
+    },
+    [nodes, openAddSuggestion],
   );
 
   // Re-fit the viewport shortly after nodes change so freshly added nodes stay
@@ -967,11 +997,14 @@ function PipelineEditorInner(): React.JSX.Element {
 
       <div className="sv-pipeline-editor__workspace">
         <NodeSidebar />
+        {/* Keys bubble here from the focusable node wrappers inside. */}
+        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div
           className="sv-canvas"
           data-testid="pipeline-canvas"
           onDragOver={onDragOver}
           onDrop={onDrop}
+          onKeyDown={handleCanvasKeyDown}
         >
           <PipelineEditorContext.Provider value={editorContextValue}>
             <ReactFlow
