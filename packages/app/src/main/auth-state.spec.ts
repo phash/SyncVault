@@ -72,4 +72,15 @@ describe('embedded auth token', () => {
       /\} catch \(err\) \{\n {4}stopStallWatch\(\);[\s\S]*?\n {2}\}\n\}/.exec(main)?.[0] ?? '';
     expect(failedStart).toMatch(/clearEmbeddedAuthToken\(\)/);
   });
+
+  // Review 2026-11-12 #113: the quit drain closes the port long before the
+  // process exits; the renderer must not get the token in that gap.
+  it('electron-main clears it first thing in the quit drain teardown', () => {
+    const main = readFileSync(path.join(__dirname, 'electron-main.ts'), 'utf8');
+    const teardown = /teardown: \(\) => \{[\s\S]*?\n {2}\},\n/.exec(main)?.[0] ?? '';
+    expect(teardown).not.toBe('');
+    const clearAt = teardown.indexOf('clearEmbeddedAuthToken()');
+    expect(clearAt).toBeGreaterThan(-1);
+    expect(clearAt).toBeLessThan(teardown.indexOf('linkSupervisor.stop()'));
+  });
 });

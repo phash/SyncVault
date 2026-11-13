@@ -213,6 +213,11 @@ async function snapshotBeforeUpdateInstall(): Promise<void> {
 const runShutdownDrain = createShutdownDrain({
   beforeClose: snapshotBeforeUpdateInstall,
   teardown: () => {
+    // Review 2026-11-12 #113 (like #41): from the moment the quit is decided
+    // no master token goes out. The drain below frees port 7432 while the
+    // renderer still lives; whatever binds the port next must not receive
+    // it. Nothing in the drain needs the token (in-process server + DB).
+    clearEmbeddedAuthToken();
     // Tray + preload connection are sync — kill them immediately so the
     // user sees the window disappear even while we drain below.
     linkSupervisor.stop();
