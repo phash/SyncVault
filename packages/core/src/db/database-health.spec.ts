@@ -9,12 +9,14 @@ import {
   openSync,
   writeSync,
   closeSync,
+  renameSync,
+  utimesSync,
 } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { createDatabase, LATEST_SCHEMA_VERSION } from './database.js';
+import { createDatabase, LATEST_SCHEMA_VERSION, markCleanShutdown } from './database.js';
 import { DatabaseCorruptError, DatabaseTooNewError } from '../models/errors.js';
 
 let dir: string | undefined;
@@ -138,5 +140,69 @@ describe('damaged or unreadable database (#99)', () => {
     const db = createDatabase(p);
     expect(db.prepare('SELECT COUNT(*) AS n FROM logs').get()).toEqual({ n: 100 });
     db.close();
+  });
+});
+
+// Follow-up of #99: quick_check reads every page, synchronously, in the
+// Electron main process. Measured cold (page cache dropped) on a 160 MB /
+// 1 M-row file: ~2.4 s — past the 1.5 s cold-start budget on its own. After
+// a clean shutdown of the SAME file (size, mtime, inode unchanged and no WAL
+// left) it is skipped; after a crash, a restore or any change it runs.
+describe('start check after a clean shutdown', () => {
+  it('is skipped for the file a clean shutdown left, and runs again on the next start', () => {
+    const p = dbFile();
+    seed(p, 10);
+    markCleanShutdown(p);
+    const seen: boolean[] = [];
+
+    createDatabase(p, { onHealthCheck: ({ ran }) => seen.push(ran) }).close();
+    // No marker this time: the last close was not marked (a crash).
+    createDatabase(p, { onHealthCheck: ({ ran }) => seen.push(ran) }).close();
+
+    expect(seen).toEqual([false, true]);
+  });
+
+  it('runs when the file changed after the clean shutdown (damage, a restore)', () => {
+    const p = dbFile();
+    seed(p, 3000);
+    markCleanShutdown(p);
+    const probe = new Database(p, { readonly: true });
+    const pageSize = probe.pragma('page_size', { simple: true }) as number;
+    const { rootpage } = probe
+      .prepare(`SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'logs'`)
+      .get() as { rootpage: number };
+    probe.close();
+    const fd = openSync(p, 'r+');
+    writeSync(fd, Buffer.alloc(16, 0xff), 0, 16, (rootpage - 1) * pageSize);
+    closeSync(fd);
+    // Same size; a coarse mtime could even match — the inode check and the
+    // mtime together decide, and a write through the file keeps the inode.
+    utimesSync(p, new Date(), new Date(Date.now() + 5000));
+
+    expect(() => createDatabase(p)).toThrow(DatabaseCorruptError);
+  });
+
+  it('runs when the file was swapped for another one (a restore renames into place)', () => {
+    const p = dbFile();
+    seed(p, 10);
+    markCleanShutdown(p);
+    const other = `${p}.other`;
+    seed(other, 10);
+    renameSync(other, p);
+    const seen: boolean[] = [];
+
+    createDatabase(p, { onHealthCheck: ({ ran }) => seen.push(ran) }).close();
+
+    expect(seen).toEqual([true]);
+  });
+
+  it('reports how long the check took', () => {
+    const p = dbFile();
+    seed(p, 10);
+    let ms = -1;
+
+    createDatabase(p, { onHealthCheck: (r) => (ms = r.ms) }).close();
+
+    expect(ms).toBeGreaterThanOrEqual(0);
   });
 });

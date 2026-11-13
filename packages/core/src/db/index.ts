@@ -1,4 +1,10 @@
-export { createDatabase, durableWrite, LATEST_SCHEMA_VERSION } from './database.js';
+export {
+  createDatabase,
+  durableWrite,
+  LATEST_SCHEMA_VERSION,
+  markCleanShutdown,
+} from './database.js';
+export type { CreateDatabaseOptions } from './database.js';
 export type { Database } from './database.js';
 export {
   JobRepository,

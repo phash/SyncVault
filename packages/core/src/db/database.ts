@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import Database from 'better-sqlite3';
 import { DatabaseCorruptError, DatabaseTooNewError } from '../models/errors.js';
 
@@ -585,6 +586,77 @@ function assertHealthy(db: Database.Database, dbPath: string): void {
   }
 }
 
+/** Beside the database: what a clean shutdown left (follow-up of #99). */
+function cleanMarkerPath(dbPath: string): string {
+  return `${dbPath}.clean-shutdown`;
+}
+
+interface FileIdentity {
+  size: number;
+  mtimeMs: number;
+  ino: number;
+}
+
+function identityOf(dbPath: string): FileIdentity | null {
+  try {
+    const st = fs.statSync(dbPath);
+    return { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Follow-up of #99: record that `dbPath` was closed cleanly. Call it right
+ * after the LAST handle was closed. Nothing is recorded while a WAL file is
+ * left (another handle, or a checkpoint that did not finish). Best effort: a
+ * failure only means the next start runs the full check.
+ */
+export function markCleanShutdown(dbPath: string): void {
+  if (!isFileDb(dbPath) || fs.existsSync(`${dbPath}-wal`)) return;
+  const identity = identityOf(dbPath);
+  if (identity === null) return;
+  try {
+    fs.writeFileSync(cleanMarkerPath(dbPath), JSON.stringify(identity));
+  } catch {
+    /* best effort: the next start just checks */
+  }
+}
+
+/**
+ * True when the marker describes THIS file exactly as it is now (size,
+ * mtime, inode) and no WAL is left. The marker is removed in any case, so a
+ * crash after this start makes the next one check again.
+ */
+function consumeCleanShutdown(dbPath: string): boolean {
+  const marker = cleanMarkerPath(dbPath);
+  let recorded: unknown;
+  try {
+    recorded = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.rmSync(marker, { force: true });
+    } catch {
+      /* a marker that cannot be removed must not stop the start */
+    }
+  }
+  if (fs.existsSync(`${dbPath}-wal`)) return false;
+  const now = identityOf(dbPath);
+  if (now === null || recorded === null || typeof recorded !== 'object') return false;
+  const r = recorded as Partial<FileIdentity>;
+  return r.size === now.size && r.mtimeMs === now.mtimeMs && r.ino === now.ino;
+}
+
+export interface CreateDatabaseOptions {
+  /**
+   * Told whether the start check (`quick_check`) ran and how long it took,
+   * so a slow start can be seen in the field log.
+   */
+  onHealthCheck?: (result: { ran: boolean; ms: number }) => void;
+}
+
 /**
  * Open (and migrate) the configuration database.
  *
@@ -592,13 +664,27 @@ function assertHealthy(db: Database.Database, dbPath: string): void {
  * opened (#99) and {@link DatabaseTooNewError} when a newer SyncVault wrote
  * it (#194). Either way the file is left as it was: the start check runs
  * before any migration, and the handle is closed again.
+ *
+ * The full check reads every page synchronously — measured cold on a
+ * 160 MB / 1 M-row file: ~2.4 s, past the cold-start budget on its own. It
+ * is skipped when the previous run closed this very file cleanly
+ * ({@link markCleanShutdown}); after a crash, a power loss, a restore or
+ * any change to the file since, it runs.
  */
-export function createDatabase(dbPath: string): Database.Database {
+export function createDatabase(
+  dbPath: string,
+  options: CreateDatabaseOptions = {},
+): Database.Database {
   let db: Database.Database | undefined;
   try {
+    const cleanStart = isFileDb(dbPath) && consumeCleanShutdown(dbPath);
     db = new Database(dbPath);
     configure(db);
-    if (isFileDb(dbPath)) assertHealthy(db, dbPath);
+    if (isFileDb(dbPath)) {
+      const started = performance.now();
+      if (!cleanStart) assertHealthy(db, dbPath);
+      options.onHealthCheck?.({ ran: !cleanStart, ms: performance.now() - started });
+    }
     runMigrations(db);
     return db;
   } catch (err) {

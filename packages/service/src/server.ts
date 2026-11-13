@@ -12,6 +12,7 @@ import { scrubTokenFromUrl, withRedactDefaults } from './logger-config.js';
 import { RATE_LIMIT_GLOBAL_MAX, RATE_LIMIT_WINDOW_MS, SERVICE_BASE_URL } from './constants.js';
 import {
   createDatabase,
+  markCleanShutdown,
   JobRepository,
   RunRepository,
   LogRepository,
@@ -306,7 +307,14 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   await app.register(websocket);
 
   // Initialize database
-  const db = createDatabase(options?.dbPath ?? ':memory:');
+  // Follow-up of #99: the start check's duration goes to the field log, so a
+  // slow start can be told apart; it is skipped after a clean shutdown.
+  const dbPath = options?.dbPath ?? ':memory:';
+  const db = createDatabase(dbPath, {
+    onHealthCheck: ({ ran, ms }) => {
+      getFileLogger().info('Database start check', { ran, ms: Math.round(ms) });
+    },
+  });
 
   // Review 2026-11-12 #195: a job or Sicherung whose JSON cannot be read is
   // left out of every list (the others still run) and named here, in the
@@ -498,6 +506,8 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // the database for its undo / ledger row — wait (briefly) for the runs.
     await syncEngine.drain(SHUTDOWN_DRAIN_MS);
     db.close();
+    // The next start of this unchanged file may skip the full page check.
+    markCleanShutdown(dbPath);
   });
 
   return app;
