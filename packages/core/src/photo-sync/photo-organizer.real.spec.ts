@@ -66,6 +66,63 @@ describe('PhotoOrganizer (real filesystem, CORE-23)', () => {
     expect(plan.moves[0]?.to).toBe(path.join(dest, '2024', 'IMG-1.jpg'));
   });
 
+  // Review 2026-11-12 #108: one unreadable subfolder (`System Volume
+  // Information` on a drive root) used to reject the whole scan.
+  const canDenyRead = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+  it.runIf(canDenyRead)(
+    'lists an unreadable subfolder as failed and still plans the photos beside it',
+    async () => {
+      fs.writeFileSync(path.join(src, 'a', 'IMG.jpg'), 'one');
+      const locked = path.join(src, 'locked');
+      fs.mkdirSync(locked);
+      fs.writeFileSync(path.join(locked, 'hidden.jpg'), 'hidden');
+      fs.chmodSync(locked, 0o000);
+      try {
+        const organizer = new PhotoOrganizer({ exifReader: DATED });
+
+        const plan = await organizer.organize(src, '{year}/{filename}', dest);
+
+        expect(plan.moves.map((m) => m.from)).toEqual([path.join(src, 'a', 'IMG.jpg')]);
+        expect(plan.failed).toEqual([{ file: locked, error: 'EACCES' }]);
+      } finally {
+        fs.chmodSync(locked, 0o755);
+      }
+    },
+  );
+
+  it.runIf(canDenyRead)('still rejects when the source folder itself cannot be read', async () => {
+    fs.chmodSync(src, 0o000);
+    try {
+      const organizer = new PhotoOrganizer({ exifReader: DATED });
+      await expect(organizer.organize(src, '{year}/{filename}', dest)).rejects.toMatchObject({
+        code: 'EACCES',
+      });
+    } finally {
+      fs.chmodSync(src, 0o755);
+    }
+  });
+
+  it('finds nested photos in name order and does not follow a linked folder', async () => {
+    fs.mkdirSync(path.join(src, 'DCIM', '101'), { recursive: true });
+    fs.mkdirSync(path.join(src, 'DCIM', '100'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'DCIM', '101', 'B.jpg'), 'b');
+    fs.writeFileSync(path.join(src, 'DCIM', '100', 'A.jpg'), 'a');
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'OUT.jpg'), 'out');
+    fs.symlinkSync(outside, path.join(src, 'link'), 'junction');
+    const organizer = new PhotoOrganizer({ exifReader: DATED });
+
+    const plan = await organizer.organize(src, '{year}/{filename}', dest);
+
+    expect(plan.moves.map((m) => m.from)).toEqual([
+      path.join(src, 'DCIM', '100', 'A.jpg'),
+      path.join(src, 'DCIM', '101', 'B.jpg'),
+    ]);
+    expect(plan.failed).toEqual([]);
+  });
+
   it('reports an unreadable photo as a per-file failure and still plans the rest', async () => {
     fs.writeFileSync(path.join(src, 'a', 'good.jpg'), 'good');
     fs.writeFileSync(path.join(src, 'b', 'bad.jpg'), 'bad');

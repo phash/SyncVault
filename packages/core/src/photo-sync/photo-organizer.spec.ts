@@ -151,8 +151,14 @@ describe('PhotoOrganizer', () => {
       expect(mockExifReadFn).toHaveBeenCalledTimes(7);
     });
 
-    it('should skip directories when scanning', async () => {
-      mockReaddir.mockResolvedValue([makeDirent('photo1.jpg'), makeDirent('subfolder', true)]);
+    it('should not treat a directory as a photo (it is walked instead)', async () => {
+      mockReaddir.mockImplementation((dir: string) =>
+        Promise.resolve(
+          dir === '/photos/source'
+            ? [makeDirent('photo1.jpg'), makeDirent('subfolder.jpg', true)]
+            : [],
+        ),
+      );
 
       mockExifReadFn.mockResolvedValue(makeExifData());
 
@@ -160,46 +166,40 @@ describe('PhotoOrganizer', () => {
 
       // Should only process the file, not the directory
       expect(mockExifReadFn).toHaveBeenCalledTimes(1);
-    });
-
-    // FS1 (audit v0.4.2): readdir must be called with { recursive: true }
-    // AND the handler must honour each Dirent's parentPath so a file under
-    // DCIM/100MSDCF/IMG.jpg resolves to its full path, not just the name.
-    it('should pass { recursive: true } to readdir (FS1 regression guard)', async () => {
-      mockReaddir.mockResolvedValue([]);
-      await organizer.organize('/photos/source', '{year}/{month}/{filename}');
-
       expect(mockReaddir).toHaveBeenCalledWith(
-        '/photos/source',
-        expect.objectContaining({ withFileTypes: true, recursive: true }),
+        join('/photos/source', 'subfolder.jpg'),
+        expect.objectContaining({ withFileTypes: true }),
       );
     });
 
-    it('should build full paths from Dirent.parentPath (nested files)', async () => {
-      // Simulate Node 20.12+ recursive readdir output: each Dirent carries
-      // `parentPath` pointing at its containing directory.
-      const makeNestedDirent = (name: string, parentPath: string) => ({
-        name,
-        parentPath,
-        isFile: () => true,
-        isDirectory: () => false,
-      });
-      mockReaddir.mockResolvedValue([
-        makeNestedDirent('IMG_001.jpg', '/photos/source/DCIM/100MSDCF'),
-        makeNestedDirent('IMG_002.jpg', '/photos/source/DCIM/101MSDCF'),
-      ]);
+    // FS1 (audit v0.4.2): nested files (DCIM/100MSDCF/IMG.jpg) are found
+    // with their full path. Review 2026-11-12 #108: the walk lists one folder
+    // at a time (no `recursive: true`), so one unreadable subfolder no longer
+    // rejects the whole scan.
+    it('finds nested files by walking each subfolder (FS1 regression guard)', async () => {
+      const tree: Record<string, ReturnType<typeof makeDirent>[]> = {
+        '/photos/source': [makeDirent('DCIM', true)],
+        [join('/photos/source', 'DCIM')]: [
+          makeDirent('100MSDCF', true),
+          makeDirent('101MSDCF', true),
+        ],
+        [join('/photos/source', 'DCIM', '100MSDCF')]: [makeDirent('IMG_001.jpg')],
+        [join('/photos/source', 'DCIM', '101MSDCF')]: [makeDirent('IMG_002.jpg')],
+      };
+      mockReaddir.mockImplementation((dir: string) => Promise.resolve(tree[dir] ?? []));
       mockExifReadFn.mockResolvedValue(makeExifData());
       // Distinct hashes per call → both files are unique, not dupes.
-      // Default setupCryptoMocks() makes digest() return a constant.
       let calls = 0;
       mockDigest.mockImplementation(() => `unique-hash-${calls++}`);
 
       const plan = await organizer.organize('/photos/source', '{year}/{filename}');
 
       expect(plan.moves).toHaveLength(2);
-      // Platform-aware: path.join uses \ on Windows, / on POSIX.
       expect(plan.moves[0]?.from).toBe(join('/photos/source/DCIM/100MSDCF', 'IMG_001.jpg'));
       expect(plan.moves[1]?.from).toBe(join('/photos/source/DCIM/101MSDCF', 'IMG_002.jpg'));
+      for (const call of mockReaddir.mock.calls) {
+        expect(call[1]).not.toHaveProperty('recursive', true);
+      }
     });
   });
 

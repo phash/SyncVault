@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { readdir, access } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, type Dirent } from 'node:fs';
 import { join, extname, posix } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ExifReader, type ExifData } from './exif-reader.js';
@@ -113,33 +113,10 @@ export class PhotoOrganizer {
     // regardless of OS separator.
     const assignedDests = new Set<string>();
 
-    // FS1 (audit v0.4.2): recurse into subdirectories. A typical camera
-    // import puts files under DCIM/100MSDCF/... ; the pre-fix flat scan
-    // silently skipped every nested file. `readdir({ recursive: true })`
-    // yields Dirents with a `parentPath` field (Node 20.12+). The existing
-    // `IMAGE_EXTENSIONS` filter still guards non-image files inside those
-    // subdirs (e.g. `.thm`, `.xmp`, DCIM's `MEDIA` metadata folder).
-    const entries = await readdir(sourceDir, {
-      withFileTypes: true,
-      recursive: true,
-    });
-
-    // Collect candidate image files in deterministic readdir order.
-    const candidates: Array<{ filePath: string; filename: string }> = [];
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-
-      const ext = extname(entry.name).toLowerCase();
-      if (!IMAGE_EXTENSIONS.has(ext)) continue;
-
-      // parentPath is the containing dir (absolute for absolute sourceDir).
-      // Older Node returns `path` instead; guard both for safety.
-      const parent =
-        (entry as { parentPath?: string; path?: string }).parentPath ??
-        (entry as { parentPath?: string; path?: string }).path ??
-        sourceDir;
-      candidates.push({ filePath: join(parent, entry.name), filename: entry.name });
-    }
+    // FS1 (audit v0.4.2): recurse into subdirectories — a camera import puts
+    // files under DCIM/100MSDCF/... The `IMAGE_EXTENSIONS` filter still
+    // guards non-image files inside them (`.thm`, `.xmp`, ...).
+    const candidates = await this.collectCandidates(sourceDir, failed);
 
     // PERF-07: read EXIF + hash through a bounded pool so a large library is
     // not processed strictly serially, while never opening an unbounded number
@@ -214,6 +191,55 @@ export class PhotoOrganizer {
   }
 
   // ── Private helpers ─────────────────────────────────────────────────────
+
+  /**
+   * Review 2026-11-12 #108: walk the source one folder at a time. A single
+   * `readdir({ recursive: true })` rejected the whole scan on the first
+   * subfolder it could not list (`System Volume Information` on a drive
+   * root) — and it followed linked folders out of the source. Now:
+   * - an unreadable SUBfolder is listed in `failed` and the walk goes on;
+   *   the source folder itself still rejects, loudly;
+   * - only real folders are entered (Dirents carry lstat semantics, so a
+   *   symlink or junction is neither `isDirectory()` nor `isFile()`);
+   * - order is deterministic: depth-first, each folder's entries sorted by
+   *   name (duplicate and collision resolution depend on input order).
+   */
+  private async collectCandidates(
+    sourceDir: string,
+    failed: FailedPhotoEntry[],
+  ): Promise<Array<{ filePath: string; filename: string }>> {
+    const candidates: Array<{ filePath: string; filename: string }> = [];
+    const stack: string[] = [sourceDir];
+    while (stack.length > 0) {
+      const dir = stack.pop()!;
+      let entries: Dirent[];
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch (err) {
+        if (dir === sourceDir) throw err;
+        const code = (err as NodeJS.ErrnoException).code;
+        failed.push({
+          file: dir,
+          error: code ?? (err instanceof Error ? err.message : String(err)),
+        });
+        continue;
+      }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      const subdirs: string[] = [];
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          subdirs.push(join(dir, entry.name));
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        if (!IMAGE_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
+        candidates.push({ filePath: join(dir, entry.name), filename: entry.name });
+      }
+      // Reverse so the first subfolder by name is popped (walked) first.
+      for (let i = subdirs.length - 1; i >= 0; i--) stack.push(subdirs[i]!);
+    }
+    return candidates;
+  }
 
   /**
    * PERF-07: SHA-256 the file via `createReadStream` + incremental
