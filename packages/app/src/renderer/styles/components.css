@@ -4570,8 +4570,12 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-job-card__actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--sv-space-1);
   flex-shrink: 0;
+  /* #64: the run actions carry words now; on a narrow card they wrap. */
+  max-width: 70%;
 }
 
 .sv-job-card__body {

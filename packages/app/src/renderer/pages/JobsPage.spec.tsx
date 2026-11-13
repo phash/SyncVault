@@ -1224,6 +1224,10 @@ describe('JobsPage — a paused job (#84)', () => {
     await screen.findByText('Daily Backup');
     const before = fetchMock.mock.calls.length;
     fireEvent.click(screen.getByLabelText('Pausierten Lauf verwerfen'));
+    // #64: the card asks before it throws the paused run away.
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/Fortschritt/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pausierten Lauf verwerfen' }));
     await waitFor(() => expect(posts).toContain('http://127.0.0.1:7432/api/jobs/job-1/cancel'));
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before + 1));
   });

@@ -299,7 +299,10 @@
     "cardRestart": "Neu starten",
     "cardDiscardPaused": "Pausierten Lauf verwerfen",
     "cardPausing": "Wird nach der aktuellen Datei pausiert …",
-    "confirmDeleteBackup": "Sicherung „{{name}}“ wirklich löschen? Ihr Verlauf wird ebenfalls gelöscht. Die vorhandenen Sicherungsdateien im Zielordner bleiben erhalten, werden von SyncVault aber nicht mehr angezeigt und nicht mehr automatisch aufgeräumt."
+    "confirmDeleteBackup": "Sicherung „{{name}}“ wirklich löschen? Ihr Verlauf wird ebenfalls gelöscht. Die vorhandenen Sicherungsdateien im Zielordner bleiben erhalten, werden von SyncVault aber nicht mehr angezeigt und nicht mehr automatisch aufgeräumt.",
+    "cardDiscard": "Verwerfen",
+    "confirmRestartPaused": "Der pausierte Lauf von „{{name}}“ wird verworfen, und der Job startet von vorn. Sein bisheriger Fortschritt geht verloren; bereits kopierte Dateien bleiben im Ziel.",
+    "confirmDiscardPaused": "Der pausierte Lauf von „{{name}}“ wird beendet und als abgebrochen gespeichert. Sein Fortschritt geht verloren; bereits kopierte Dateien bleiben im Ziel."
   },
   "liveCard": {
     "elapsed": "Laufzeit {{elapsed}}",

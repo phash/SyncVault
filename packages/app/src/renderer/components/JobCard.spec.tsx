@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { JobCard } from './JobCard.js';
 import type { DisplayJob } from './JobCard.js';
@@ -1244,9 +1244,18 @@ describe('JobCard — paused job controls (#84)', () => {
       />,
     );
     expect(screen.getByLabelText('jobs.cardResume')).toBeInTheDocument();
+    // #64: both ask first (see "run actions in words").
     await userEvent.click(screen.getByLabelText('jobs.cardDiscardPaused'));
+    await userEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'jobs.cardDiscardPaused',
+      }),
+    );
     expect(onStop).toHaveBeenCalledWith('j1', false);
     await userEvent.click(screen.getByLabelText('jobs.cardRestart'));
+    await userEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'jobs.cardRestart' }),
+    );
     expect(onStart).toHaveBeenCalledWith('j1', false);
   });
 
@@ -1338,5 +1347,76 @@ describe('JobCard — the full name on hover (#178)', () => {
       <JobCard job={{ ...baseJob, name }} onStart={noop} onEdit={noop} onDelete={noop} />,
     );
     expect(container.querySelector('.sv-job-card__name')).toHaveAttribute('title', name);
+  });
+});
+
+// Review 2026-11-12 #64: the run actions say what they do in words; on a
+// paused card "Fortsetzen" comes first, and restarting or discarding the
+// paused run asks first — both throw its progress away.
+describe('JobCard — run actions in words (#64)', () => {
+  const pausedRun: Run = { ...lastRun, status: RunStatus.Paused };
+
+  function actionTexts(container: HTMLElement): string[] {
+    return Array.from(container.querySelectorAll('.sv-job-card__actions button')).map(
+      (b) => b.textContent?.trim() ?? '',
+    );
+  }
+
+  it('an idle card says "Starten"', () => {
+    render(<JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />);
+    expect(screen.getByTestId('job-start-j1')).toHaveTextContent('jobs.cardStart');
+  });
+
+  it('a paused card puts "Fortsetzen" first, then "Neu starten" and "Verwerfen", all in words', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={pausedRun}
+        onResume={noop}
+        onStop={noop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const texts = actionTexts(container);
+    const resume = texts.findIndex((x) => x.includes('jobs.cardResume'));
+    const restart = texts.findIndex((x) => x.includes('jobs.cardRestart'));
+    const discard = texts.findIndex((x) => x.includes('jobs.cardDiscard'));
+    expect(resume).toBe(0);
+    expect(restart).toBeGreaterThan(resume);
+    expect(discard).toBeGreaterThan(restart);
+    const runActions = [texts[resume], texts[restart], texts[discard]];
+    expect(new Set(runActions).size).toBe(3);
+  });
+
+  it.each([
+    ['jobs.cardDiscardPaused', 'onStop'],
+    ['jobs.cardRestart', 'onStart'],
+  ])('%s asks before it throws the paused run away', async (label, which) => {
+    const onStop = vi.fn();
+    const onStart = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={pausedRun}
+        onResume={noop}
+        onStop={onStop}
+        onStart={onStart}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const spy = which === 'onStop' ? onStop : onStart;
+    await userEvent.click(screen.getByLabelText(label));
+    expect(spy).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('alertdialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'common.cancel' }));
+    expect(spy).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByLabelText(label));
+    await userEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: label }),
+    );
+    expect(spy).toHaveBeenCalledWith('j1', false);
   });
 });

@@ -28,6 +28,7 @@ import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgre
 import { formatBytes, formatDate } from '../utils/format.js';
 import { stepLogCodeKey } from './step-log-codes.js';
 import { describeJob } from '../utils/job-summary.js';
+import { ConfirmDialog } from './ConfirmDialog.js';
 
 export interface DisplayJob {
   id: string;
@@ -273,6 +274,12 @@ function JobCardImpl({
         lastRun?.id === runProgress.runId &&
         lastRun.status === RunStatus.Cancelled));
   const [expanded, setExpanded] = useState(false);
+  /**
+   * Review 2026-11-12 #64: restarting or discarding a paused run throws its
+   * progress away — the card asks first. Over RDP the glyph-only buttons sat
+   * side by side and ↻ read like "continue".
+   */
+  const [confirmPaused, setConfirmPaused] = useState<'restart' | 'discard' | null>(null);
 
   // Plain-language "what / when / details" lines. Memoized on the underlying
   // job/workflow objects (stable across WS progress events) and on `t`, whose
@@ -400,6 +407,8 @@ function JobCardImpl({
 
         {/* Quick actions */}
         <div className="sv-job-card__actions">
+          {/* #64: every run action carries its word; on a paused card
+              "Fortsetzen" comes first, then the two that drop the pause. */}
           {isRunning ? (
             <button
               type="button"
@@ -417,20 +426,62 @@ function JobCardImpl({
               {/* #56: the word, not only a square glyph. */}
               <span aria-hidden="true">&#x25A0;</span> {t('jobs.cardStop')}
             </button>
+          ) : isPaused ? (
+            <>
+              {onResume && (
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--primary sv-btn--sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void onResume(job.id);
+                  }}
+                  aria-label={t('jobs.cardResume')}
+                  title={t('jobs.cardResume')}
+                >
+                  <span aria-hidden="true">&#x23F5;</span> {t('jobs.cardResume')}
+                </button>
+              )}
+              {/* #84: a paused job can also be started fresh (the service
+                  supersedes the paused run). */}
+              <button
+                type="button"
+                className="sv-btn sv-btn--ghost sv-btn--sm"
+                onClick={() => setConfirmPaused('restart')}
+                disabled={starting}
+                aria-busy={starting || undefined}
+                aria-label={t('jobs.cardRestart')}
+                title={t('jobs.cardRestart')}
+                data-testid={`job-start-${job.id}`}
+              >
+                <span aria-hidden="true">&#x21BB;</span> {t('jobs.cardRestart')}
+              </button>
+              {/* #84: throw the paused run away (the service ends it as cancelled). */}
+              {onStop && (
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--ghost sv-btn--sm"
+                  onClick={() => setConfirmPaused('discard')}
+                  aria-label={t('jobs.cardDiscardPaused')}
+                  title={t('jobs.cardDiscardPaused')}
+                  data-testid={`job-discard-${job.id}`}
+                >
+                  <span aria-hidden="true">&#x2715;</span> {t('jobs.cardDiscard')}
+                </button>
+              )}
+            </>
           ) : (
-            // #84: a paused job can also be started fresh (the service
-            // supersedes the paused run) — before, Resume was the only way.
             <button
               type="button"
               className="sv-btn sv-btn--ghost sv-btn--sm"
               onClick={() => void onStart(job.id, isWorkflow)}
               disabled={starting}
               aria-busy={starting || undefined}
-              aria-label={isPaused ? t('jobs.cardRestart') : t('jobs.cardStart')}
-              title={isPaused ? t('jobs.cardRestart') : t('jobs.cardStart')}
+              aria-label={t('jobs.cardStart')}
+              title={t('jobs.cardStart')}
               data-testid={`job-start-${job.id}`}
             >
-              {isPaused ? <>&#x21BB;</> : <>&#x25B6;</>}
+              <span aria-hidden="true">&#x25B6;</span> {t('jobs.cardStart')}
             </button>
           )}
           {/* 0.10.4 §B.2: only where pausing exists — a Sicherung is NotPausable. */}
@@ -447,34 +498,7 @@ function JobCardImpl({
               aria-label={t('jobs.cardPause')}
               title={pausing ? t('jobs.cardPausing') : t('jobs.cardPause')}
             >
-              &#x23F8;
-            </button>
-          )}
-          {isPaused && onResume && (
-            <button
-              type="button"
-              className="sv-btn sv-btn--ghost sv-btn--sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                void onResume(job.id);
-              }}
-              aria-label={t('jobs.cardResume')}
-              title={t('jobs.cardResume')}
-            >
-              &#x25B6;
-            </button>
-          )}
-          {/* #84: throw the paused run away (the service ends it as cancelled). */}
-          {isPaused && !isRunning && onStop && (
-            <button
-              type="button"
-              className="sv-btn sv-btn--ghost sv-btn--sm"
-              onClick={() => void onStop(job.id, isWorkflow)}
-              aria-label={t('jobs.cardDiscardPaused')}
-              title={t('jobs.cardDiscardPaused')}
-              data-testid={`job-discard-${job.id}`}
-            >
-              &#x25A0;
+              <span aria-hidden="true">&#x23F8;</span> {t('jobs.cardPause')}
             </button>
           )}
           {lastRun && onShowLog && (
@@ -659,6 +683,29 @@ function JobCardImpl({
             <RunSummary summary={runProgress.summary} cancelled={runProgress.cancelled} />
           )}
         </div>
+      )}
+
+      {confirmPaused !== null && (
+        <ConfirmDialog
+          title={confirmPaused === 'restart' ? t('jobs.cardRestart') : t('jobs.cardDiscardPaused')}
+          message={
+            confirmPaused === 'restart'
+              ? t('jobs.confirmRestartPaused', { name: job.name })
+              : t('jobs.confirmDiscardPaused', { name: job.name })
+          }
+          confirmLabel={
+            confirmPaused === 'restart' ? t('jobs.cardRestart') : t('jobs.cardDiscardPaused')
+          }
+          cancelLabel={t('common.cancel')}
+          variant="danger"
+          onConfirm={() => {
+            const action = confirmPaused;
+            setConfirmPaused(null);
+            if (action === 'restart') void onStart(job.id, isWorkflow);
+            else if (onStop) void onStop(job.id, isWorkflow);
+          }}
+          onCancel={() => setConfirmPaused(null)}
+        />
       )}
     </div>
   );

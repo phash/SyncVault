@@ -299,7 +299,10 @@
     "cardRestart": "Start again",
     "cardDiscardPaused": "Discard paused run",
     "cardPausing": "Pausing after the current file …",
-    "confirmDeleteBackup": "Really delete backup \"{{name}}\"? Its history is deleted too. The backup files already in the destination folder stay there, but SyncVault no longer shows them and no longer cleans them up automatically."
+    "confirmDeleteBackup": "Really delete backup \"{{name}}\"? Its history is deleted too. The backup files already in the destination folder stay there, but SyncVault no longer shows them and no longer cleans them up automatically.",
+    "cardDiscard": "Discard",
+    "confirmRestartPaused": "The paused run of \"{{name}}\" is discarded and the job starts from the beginning. Its progress so far is lost; files already copied stay in the destination.",
+    "confirmDiscardPaused": "The paused run of \"{{name}}\" is ended and saved as cancelled. Its progress is lost; files already copied stay in the destination."
   },
   "liveCard": {
     "elapsed": "Elapsed {{elapsed}}",

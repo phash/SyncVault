@@ -299,7 +299,10 @@
     "cardRestart": "Relancer",
     "cardDiscardPaused": "Abandonner l'exécution en pause",
     "cardPausing": "Pause après le fichier en cours …",
-    "confirmDeleteBackup": "Voulez-vous vraiment supprimer la sauvegarde « {{name}} » ? Son historique est supprimé aussi. Les fichiers de sauvegarde déjà présents dans le dossier de destination y restent, mais SyncVault ne les affiche plus et ne les nettoie plus automatiquement."
+    "confirmDeleteBackup": "Voulez-vous vraiment supprimer la sauvegarde « {{name}} » ? Son historique est supprimé aussi. Les fichiers de sauvegarde déjà présents dans le dossier de destination y restent, mais SyncVault ne les affiche plus et ne les nettoie plus automatiquement.",
+    "cardDiscard": "Abandonner",
+    "confirmRestartPaused": "L’exécution en pause de « {{name}} » est abandonnée et la tâche repart du début. Sa progression est perdue ; les fichiers déjà copiés restent dans la destination.",
+    "confirmDiscardPaused": "L’exécution en pause de « {{name}} » est terminée et enregistrée comme annulée. Sa progression est perdue ; les fichiers déjà copiés restent dans la destination."
   },
   "liveCard": {
     "elapsed": "Durée {{elapsed}}",

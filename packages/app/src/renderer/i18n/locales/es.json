@@ -299,7 +299,10 @@
     "cardRestart": "Reiniciar",
     "cardDiscardPaused": "Descartar la ejecución en pausa",
     "cardPausing": "Se pausará tras el archivo actual …",
-    "confirmDeleteBackup": "¿Eliminar realmente la copia de seguridad «{{name}}»? También se elimina su historial. Los archivos de copia ya presentes en la carpeta de destino se quedan allí, pero SyncVault ya no los muestra ni los limpia automáticamente."
+    "confirmDeleteBackup": "¿Eliminar realmente la copia de seguridad «{{name}}»? También se elimina su historial. Los archivos de copia ya presentes en la carpeta de destino se quedan allí, pero SyncVault ya no los muestra ni los limpia automáticamente.",
+    "cardDiscard": "Descartar",
+    "confirmRestartPaused": "La ejecución en pausa de «{{name}}» se descarta y el trabajo empieza desde el principio. Su progreso hasta ahora se pierde; los archivos ya copiados se quedan en el destino.",
+    "confirmDiscardPaused": "La ejecución en pausa de «{{name}}» se termina y se guarda como cancelada. Su progreso se pierde; los archivos ya copiados se quedan en el destino."
   },
   "liveCard": {
     "elapsed": "Duración {{elapsed}}",
