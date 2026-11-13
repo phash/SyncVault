@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1346 keys per locale).
+i18n: German (default), English, Italian, French, Spanish (1348 keys per locale).
 
 ## Monorepo Structure
 
@@ -493,9 +493,11 @@ the user first. The re-enable commands are documented in
   removed only AFTER the deletion succeeded. Without a
   `BackupArtifactRepository` the step deletes nothing and warns —
   deleting without bookkeeping is the one failure mode a backup tool
-  must not have. Regression guards: `retention.spec.ts` (one test per
-  guard) and `17-backup-action.spec.ts` ("never touches a stranger
-  file").
+  must not have. "Newest" is the RECORDING order (ledger `rowid`, `seq`),
+  never wall-clock `created_at`: after a clock set back, every run deleted
+  the previous run's backup (review 2026-11-12 #65). Regression guards:
+  `retention.spec.ts` (one test per guard) and `17-backup-action.spec.ts`
+  ("never touches a stranger file").
 - **`retention` must never fail its step.** `WorkflowExecutor.execute`
   computes success as `results.every(r => r.success)`, so a blocked
   deletion would report a _successful backup_ as a failed run. Guard
