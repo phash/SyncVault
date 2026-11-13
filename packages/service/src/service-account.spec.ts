@@ -440,6 +440,9 @@ describe('classifyFolders', () => {
       needsUserGrant: ['C:\\Users\\m\\Docs'],
       network: ['\\\\nas\\share'],
       missing: [],
+      // #93: filled in by reconfigure's subfolder walk, not by this pass.
+      protectedChildren: [],
+      unchecked: [],
     });
   });
 
