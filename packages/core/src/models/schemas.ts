@@ -9,11 +9,11 @@ import { resolveSafePath } from './file-path-policy.js';
 
 // ── Enum Schemas ───────────────────────────────────────────────────────────
 
-export const JobTypeSchema = z.nativeEnum(JobType);
-export const TriggerTypeSchema = z.nativeEnum(TriggerType);
-export const RunStatusSchema = z.nativeEnum(RunStatus);
-export const LogLevelSchema = z.nativeEnum(LogLevel);
-export const ConflictStrategySchema = z.nativeEnum(ConflictStrategy);
+export const JobTypeSchema = z.enum(JobType);
+export const TriggerTypeSchema = z.enum(TriggerType);
+export const RunStatusSchema = z.enum(RunStatus);
+export const LogLevelSchema = z.enum(LogLevel);
+export const ConflictStrategySchema = z.enum(ConflictStrategy);
 
 // ── Location Schemas (discriminated union on `type`) ───────────────────────
 
@@ -33,7 +33,7 @@ export const LocalLocationSchema = z.object({
           return false;
         }
       },
-      { message: 'Path failed safety policy (traversal, UNC, or protected system path)' },
+      { error: 'Path failed safety policy (traversal, UNC, or protected system path)' },
     ),
 });
 
@@ -78,7 +78,7 @@ export const ScheduleTriggerSchema = z.object({
     .string()
     .min(1)
     .refine((expression) => cron.validate(expression), {
-      message: 'Invalid schedule: not a cron expression the scheduler can run',
+      error: 'Invalid schedule: not a cron expression the scheduler can run',
     }),
 });
 

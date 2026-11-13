@@ -53,10 +53,10 @@ const UpdateEmailConfigSchema = z
       .string()
       .min(1)
       .refine((v) => SMTP_FROM_BARE.test(v) || SMTP_FROM_NAMED.test(v), {
-        message: 'smtp_from must be a valid email address (optionally "Name <email>")',
+        error: 'smtp_from must be a valid email address (optionally "Name <email>")',
       })
       .optional(),
-    notification_email: z.string().email(),
+    notification_email: z.email(),
     smtp_secure: z.boolean().optional(),
     /** Send job/workflow completion + failure notifications. */
     enabled: z.boolean().optional(),

@@ -37,7 +37,7 @@ const OptionalSafePathSchema = z
         return false;
       }
     },
-    { message: 'Path contains an unsafe sequence (UNC, device path, null byte, or empty)' },
+    { error: 'Path contains an unsafe sequence (UNC, device path, null byte, or empty)' },
   );
 
 // ── Common fields shared by every step ────────────────────────────────────
@@ -147,7 +147,7 @@ const BackupConfigSchema = z
             return false;
           }
         },
-        { message: 'Name template would not produce a safe filename' },
+        { error: 'Name template would not produce a safe filename' },
       ),
     /** false = a dated run folder instead of an archive. */
     packed: z.boolean().default(true),

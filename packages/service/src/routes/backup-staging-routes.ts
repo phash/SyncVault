@@ -25,7 +25,7 @@ const PutStagingBodySchema = z
     path: z
       .string()
       .min(1)
-      .max(MAX_PATH_LEN, { message: `Path too long (max ${MAX_PATH_LEN} chars)` })
+      .max(MAX_PATH_LEN, { error: `Path too long (max ${MAX_PATH_LEN} chars)` })
       .nullable(),
   })
   .strict();
