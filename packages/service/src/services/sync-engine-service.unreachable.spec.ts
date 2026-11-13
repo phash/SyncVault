@@ -696,5 +696,37 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
         chmodSync(join(dst, 'locked'), 0o755);
       }
     });
+
+    // Review 2026-11-12 #23: the event went to every WebSocket client with the
+    // full per-file errors (and conflicts) — megabytes for a run in which a
+    // share turned read-only — although no client reads them.
+    it('job:finished carries error and conflict COUNTS, not the per-file arrays (#23)', async () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      mkdirSync(join(src, 'locked'));
+      for (let i = 0; i < 5; i++) writeFileSync(join(src, 'locked', `x${i}.txt`), 'x');
+      mkdirSync(join(dst, 'locked'));
+      chmodSync(join(dst, 'locked'), 0o555);
+      try {
+        const job = localJob(src, dst);
+        const payload = new Promise<Record<string, unknown> | undefined>((resolve) => {
+          syncEngine.on('job:finished', (e) => {
+            if (e.jobId === job.id) resolve(e.result ? { ...e.result } : undefined);
+          });
+        });
+
+        syncEngine.runJob(job.id);
+        const result = await payload;
+
+        expect(result).toBeDefined();
+        expect(result).not.toHaveProperty('errors');
+        expect(result).not.toHaveProperty('conflicts');
+        expect(result).not.toHaveProperty('remainingPlan');
+        expect(result?.['errorCount']).toBe(5);
+        expect(result?.['conflictCount']).toBe(0);
+        expect(result?.['filesCopied']).toBe(1);
+      } finally {
+        chmodSync(join(dst, 'locked'), 0o755);
+      }
+    });
   });
 });

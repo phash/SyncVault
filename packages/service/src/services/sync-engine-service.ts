@@ -66,7 +66,6 @@ import type {
   UndoItem,
   Workflow,
   SyncProgress,
-  SyncResult,
   JobTriggerEvent,
   JobMissedEvent,
   StepStartedEvent,
@@ -375,10 +374,30 @@ export interface OwnerChangedEvent {
   enabled?: boolean;
 }
 
+/**
+ * Review 2026-11-12 #23: what `job:finished` tells its listeners about a run.
+ * Display-only and bounded: the per-file errors and conflicts are counted,
+ * never listed — the run's log rows hold them. A spread of the executor's
+ * result is what once sent every per-file error to every WebSocket client.
+ */
+export interface JobFinishedResult {
+  runId: string;
+  filesScanned: number;
+  filesCopied: number;
+  filesDeleted: number;
+  filesSkipped: number;
+  bytesTotal: number;
+  throughputBytes: number;
+  startedAt: number;
+  finishedAt: number;
+  errorCount: number;
+  conflictCount: number;
+}
+
 export interface SyncEngineEvents {
   'job:started': [{ jobId: string; runId: string }];
   'job:progress': [SyncProgress];
-  'job:finished': [{ jobId: string; runId: string; status: RunStatus; result?: SyncResult }];
+  'job:finished': [{ jobId: string; runId: string; status: RunStatus; result?: JobFinishedResult }];
   'job:error': [{ jobId: string; runId: string; error: string }];
   'job:skipped': [{ jobId: string; reason: string }];
   'job:paused': [{ jobId: string; runId: string }];
@@ -3412,9 +3431,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       if (undoRowsWritten > 0) void this.sweepExpiredUndo();
 
       // CODE-H4: WS consumers see the cumulative statistics of the run, not
-      // only the resumed portion. Errors are not merged — the logs table
-      // holds the full history; the WS payload is display-only.
-      const cumulative: SyncResult = { ...result, ...totals };
+      // only the resumed portion. #23: errors and conflicts are only counted —
+      // the logs table holds the full history; the WS payload is display-only.
+      const cumulative: JobFinishedResult = {
+        runId: result.runId,
+        startedAt: result.startedAt,
+        finishedAt: result.finishedAt,
+        ...totals,
+        errorCount: result.errors.length,
+        conflictCount: conflicts.length,
+      };
       if (nothingDone) {
         this.emit('job:error', {
           jobId: job.id,

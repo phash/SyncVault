@@ -42,7 +42,7 @@ export type ServiceEvent =
         runId: string;
         jobId: string;
         status: string;
-        /** The engine's `SyncResult` — absent for a cancelled workflow. */
+        /** The engine's `JobFinishedResult` (counts only) — absent for a cancelled run. */
         result?: { filesCopied: number; startedAt: number; finishedAt: number };
       };
     }
