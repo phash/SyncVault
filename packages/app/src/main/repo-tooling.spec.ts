@@ -646,6 +646,14 @@ describe('.win-build/build.bat', () => {
     expect(buildBat).toMatch(/if not exist "%SHARE%\\out\\%%~A".*goto :fail/);
   });
 
+  // Review 2026-11-12 #116: without the blockmap on the feed, electron-updater
+  // falls back to downloading the whole ~120 MB installer on every update.
+  it('collects the installer blockmap for differential updates', () => {
+    expect(buildBat).toMatch(
+      /for %%A in \([^)]*"SyncVault Setup %VER%\.exe\.blockmap"[^)]*\) do \(/,
+    );
+  });
+
   it('fails the build when the installer is unsigned or signed by the wrong CN', () => {
     expect(buildBat).toMatch(/CN=SyncVault/);
     expect(buildBat).toMatch(/ERROR: installer is unsigned or the signer CN is not SyncVault/);

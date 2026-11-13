@@ -208,7 +208,9 @@ prose, the SHA-256 and the size in MB. A version-string `sed` leaves the
 hashes pointing at the previous release. Deploy order: back up
 `/opt/syncvault/site` → binaries + `SHA256SUMS.txt` → `sha256sum -c` on the
 server → pages (links, prose, hashes, sizes, version badges on all five) →
-`latest*.yml` LAST (they trigger auto-update).
+`latest*.yml` LAST (they trigger auto-update). The binaries include
+`SyncVault Setup <ver>.exe.blockmap`; keep every older `.blockmap` on the
+server (differential updates diff against the installed version's).
 
 Full runbook, verification commands, `gh release upload` gotchas:
 **see [`docs/release-build.md`](./docs/release-build.md)** and

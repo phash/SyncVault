@@ -19,6 +19,14 @@ cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 **Windows:**
 
 - `packages/app/dist/installer/SyncVault Setup <version>.exe` (~109 MB)
+- `packages/app/dist/installer/SyncVault Setup <version>.exe.blockmap` —
+  deploy it to the download folder together with the installer, BEFORE
+  `latest.yml`, and never delete an older release's `.blockmap` from the
+  server: electron-updater diffs the installed version's blockmap against the
+  new one and downloads only the changed blocks. Without both files every
+  update downloads the full installer (review 2026-11-12 #116). `.win-build`
+  collects it into `share/out/`. The Linux AppImage embeds its blockmap; the
+  portable exe does not auto-update.
 - `packages/app/dist/installer/SyncVault-Portable-<version>.exe`
 
 **Linux:**
@@ -44,8 +52,9 @@ find packages/app/dist/installer/win-unpacked/resources/app.asar.unpacked \
      -name '*.node' -exec file {} \;
 ```
 
-Every line must say `PE32+`, not `ELF`. Also expect
-`@reflink/reflink-win32-x64-msvc`, never `reflink-linux-*`. See the
+Every line must say `PE32+`, not `ELF`. Since review 2026-11-12 the only
+`.node` files are `better_sqlite3.node` and `keytar.node` — the afterPack hook
+refuses any other (e.g. `@reflink/*`). See the
 v0.2.3 → rebuilt-v0.2.3 incident (2026-04-11).
 
 **Both `taskkill`s are unconditional.** The installed tray app holds
