@@ -20,6 +20,7 @@ import type { ErrorInfo, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Titlebar } from '../layout/Titlebar.js';
 import { Button } from './ui/Button.js';
+import { retryFailedChunks } from '../lazy-retry.js';
 
 export interface AppErrorBoundaryProps {
   variant: 'app' | 'page';
@@ -150,7 +151,15 @@ export class AppErrorBoundary extends React.Component<AppErrorBoundaryProps, Sta
     console.error(`[AppErrorBoundary] ${this.props.variant} render failed:`, error, info);
   }
 
+  override componentDidUpdate(prev: AppErrorBoundaryProps): void {
+    // The page changed: a page whose chunk failed may load it when it is
+    // opened again.
+    if (prev.resetKey !== this.props.resetKey) retryFailedChunks();
+  }
+
   private readonly retry = (): void => {
+    // A chunk that failed to load is asked for again, not re-thrown.
+    retryFailedChunks();
     this.setState({ error: null });
   };
 

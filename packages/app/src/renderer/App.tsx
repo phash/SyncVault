@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useRef } from 'react';
+import React, { Suspense, useEffect, useRef } from 'react';
 import { AppShell } from './layout/AppShell.js';
 import { useNavigation } from './context/NavigationContext.js';
 import type { Page } from './context/NavigationContext.js';
@@ -6,10 +6,11 @@ import { DashboardPage } from './pages/DashboardPage.js';
 import { JobsPage } from './pages/JobsPage.js';
 import { PageSkeleton } from './components/PageSkeleton.js';
 import { AppErrorBoundary } from './components/AppErrorBoundary.js';
+import { retryableLazy } from './lazy-retry.js';
 
 // Lazy-loaded pages — heavy dependencies only fetched when the user navigates there.
 // PipelineEditorPage pulls in @xyflow/react + @dagrejs/dagre (~250 KB each).
-const PipelineEditorPage = lazy(() =>
+const PipelineEditorPage = retryableLazy(() =>
   import('./pages/PipelineEditorPage.js').then((m) => ({ default: m.PipelineEditorPage })),
 );
 
@@ -32,14 +33,18 @@ const loadHelp = (): Promise<typeof import('./pages/HelpPage.js')> => import('./
 const loadSimpleJobBuilder = (): Promise<typeof import('./pages/SimpleJobBuilderPage.js')> =>
   import('./pages/SimpleJobBuilderPage.js');
 
-const LogsPage = lazy(() => loadLogs().then((m) => ({ default: m.LogsPage })));
-const SettingsPage = lazy(() => loadSettings().then((m) => ({ default: m.SettingsPage })));
-const CompareViewPage = lazy(() => loadCompareView().then((m) => ({ default: m.CompareViewPage })));
-const UndoPage = lazy(() => loadUndo().then((m) => ({ default: m.UndoPage })));
-const PhotoSyncPage = lazy(() => loadPhotoSync().then((m) => ({ default: m.PhotoSyncPage })));
-const UpdatePage = lazy(() => loadUpdate().then((m) => ({ default: m.UpdatePage })));
-const HelpPage = lazy(() => loadHelp().then((m) => ({ default: m.HelpPage })));
-const SimpleJobBuilderPage = lazy(() =>
+const LogsPage = retryableLazy(() => loadLogs().then((m) => ({ default: m.LogsPage })));
+const SettingsPage = retryableLazy(() => loadSettings().then((m) => ({ default: m.SettingsPage })));
+const CompareViewPage = retryableLazy(() =>
+  loadCompareView().then((m) => ({ default: m.CompareViewPage })),
+);
+const UndoPage = retryableLazy(() => loadUndo().then((m) => ({ default: m.UndoPage })));
+const PhotoSyncPage = retryableLazy(() =>
+  loadPhotoSync().then((m) => ({ default: m.PhotoSyncPage })),
+);
+const UpdatePage = retryableLazy(() => loadUpdate().then((m) => ({ default: m.UpdatePage })));
+const HelpPage = retryableLazy(() => loadHelp().then((m) => ({ default: m.HelpPage })));
+const SimpleJobBuilderPage = retryableLazy(() =>
   loadSimpleJobBuilder().then((m) => ({ default: m.SimpleJobBuilderPage })),
 );
 
@@ -47,8 +52,9 @@ const PREFETCH_DELAY_MS = 1500;
 
 /**
  * Fetches the lazy page chunks once the first paint is done, so the first
- * visit to each page does not wait for a chunk. A failed prefetch is
- * harmless: the page loads (or shows its error boundary) when opened.
+ * visit to each page does not wait for a chunk. A failed prefetch shows up
+ * as the page's error when it is opened (the browser may keep a failed
+ * import); its Retry asks for the chunk again (`retryableLazy`).
  */
 function prefetchPages(): () => void {
   const run = (): void => {
