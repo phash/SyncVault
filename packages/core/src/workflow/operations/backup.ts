@@ -1056,10 +1056,16 @@ async function writePackedArtifact(
   let releaseSpace = (): void => undefined;
   let privateDir: PrivateStagingDir | null = null;
   const artifactName = path.basename(target);
+  // #133: decided before the reservation — the room 7-Zip's rewrite needs
+  // depends on how many invocations there are, not on how many groups.
+  const batches = sevenZipBatches(groups, plans);
   if (options.stagingRoot !== undefined) {
     const work = await prepareStagingWorkRoot(options.stagingRoot);
     await sweepOrphanPrivateStagingDirs(work);
-    releaseSpace = await reserveStagingSpace(work.dir, stagingBytesNeeded(groups, options.format));
+    releaseSpace = await reserveStagingSpace(
+      work.dir,
+      stagingBytesNeeded(groups, options.format, batches),
+    );
     try {
       privateDir = await createPrivateStagingDir(work, work.deps, { artifactName });
     } catch (err) {
@@ -1125,15 +1131,35 @@ async function writePackedArtifact(
       let lastPercent = -1;
       let lastCurrent: string | undefined;
       const onPercent = options.onPercent;
-      for (const [name, group] of groups) {
+      for (const batch of batches) {
         throwIfAborted(ctx.signal);
+        const members: Array<[string, BackupSourceGroup]> = [];
+        for (const name of batch) {
+          const group = groups.get(name);
+          if (group !== undefined) members.push([name, group]);
+        }
         // Files are still announced per group, BEFORE the spawn: an abort
         // raised from `onFile` must land before 7-Zip starts. What moves while
         // 7-Zip runs is the percent from its own frames, below.
-        for (const file of group.files) ctx.onFile?.(file, index++, total);
-        const plan = await planGroupForSevenZip(name, group, plans.get(name) ?? []);
+        for (const [, group] of members) {
+          for (const file of group.files) ctx.onFile?.(file, index++, total);
+        }
+        // #133: sibling fast-path groups share one cwd, so their relative
+        // paths go into ONE invocation; the entry names (`<group>/<rel>`)
+        // are the same as with one invocation each.
+        const groupPlans: SevenZipGroupPlan[] = [];
+        let plan: SevenZipGroupPlan;
+        try {
+          for (const [name, group] of members) {
+            groupPlans.push(await planGroupForSevenZip(name, group, plans.get(name) ?? []));
+          }
+          plan = mergeSevenZipPlans(groupPlans);
+        } catch (err) {
+          await removeSevenZipStaging(groupPlans);
+          throw err;
+        }
         packed += plan.relativePaths.length;
-        weightThroughGroup += weightOf(group);
+        for (const [, group] of members) weightThroughGroup += weightOf(group);
         const cumulative = weightThroughGroup;
         try {
           const outcome = await appendGroupToArchive(
@@ -1164,13 +1190,16 @@ async function writePackedArtifact(
                   }),
             },
           );
-          packed -= reportSevenZipSkips(outcome, plan, group, ctx);
+          packed -= reportSevenZipSkips(
+            outcome,
+            plan,
+            members.map(([, group]) => (group.root !== '' ? group.root : plan.cwd)),
+            ctx,
+          );
         } finally {
           // The staging tree holds hardlinks, but leaving it behind would
           // litter the user's source volume after every run.
-          if (plan.stagingDir) {
-            await fsp.rm(plan.stagingDir, { recursive: true, force: true });
-          }
+          await removeSevenZipStaging(groupPlans);
         }
       }
       // Every group is in the archive: the bar ends at its end even when
@@ -1285,18 +1314,70 @@ function artifactStagingNames(artifactName: string): string[] {
 
 /**
  * §C.2 step 2: what the work folder must hold — the pre-flight sizes (B.3).
- * A multi-group 7z needs more: every append makes 7-Zip rewrite the archive
- * into a temp file beside it, so at the last append the old archive and the
- * new one exist side by side.
+ * A 7z built by several invocations needs more: every append makes 7-Zip
+ * rewrite the archive into a temp file beside it, so at the last append the
+ * old archive and the new one exist side by side. `batches` are the
+ * invocations (`sevenZipBatches`); without them, one per group.
  */
 export function stagingBytesNeeded(
   groups: Map<string, BackupSourceGroup>,
   format: BackupOptions['format'],
+  batches: ReadonlyArray<readonly string[]> = [...groups.keys()].map((name) => [name]),
 ): number {
-  const sizes = [...groups.values()].map((g) => g.bytes ?? 0);
+  const sizes = batches.map((batch) =>
+    batch.reduce((sum, name) => sum + (groups.get(name)?.bytes ?? 0), 0),
+  );
   const total = sizes.reduce((sum, b) => sum + b, 0);
   if (format !== '7z' || sizes.length < 2) return total;
   return total + (total - (sizes.at(-1) ?? 0));
+}
+
+/** Whether `planGroupForSevenZip` takes its fast path (no staging tree). */
+function isSevenZipFastPath(
+  name: string,
+  group: BackupSourceGroup,
+  planned: readonly PlannedEntry[],
+): boolean {
+  return (
+    !planned.some((entry) => entry.reason !== null) &&
+    group.root !== '' &&
+    path.basename(group.root) === name
+  );
+}
+
+/**
+ * Review 2026-11-12 #133: the group names of each 7-Zip invocation, in run
+ * order. Groups on the fast path whose working directory (`dirname(root)`)
+ * is the same — sibling source folders — share ONE invocation; every other
+ * group (a staged one, a different parent) keeps its own. Each extra
+ * invocation makes 7-Zip rewrite the whole archive built so far, so this
+ * saves that I/O and the room it needed in the work folder. A pure function
+ * of the plan, so the space reservation can use it before anything is
+ * written.
+ */
+export function sevenZipBatches(
+  groups: Map<string, BackupSourceGroup>,
+  plans: Map<string, PlannedEntry[]>,
+): string[][] {
+  const batches: string[][] = [];
+  const byCwd = new Map<string, string[]>();
+  for (const [name, group] of groups) {
+    if (!isSevenZipFastPath(name, group, plans.get(name) ?? [])) {
+      batches.push([name]);
+      continue;
+    }
+    const cwd = path.dirname(group.root);
+    const key = process.platform === 'win32' ? cwd.toLowerCase() : cwd;
+    const batch = byCwd.get(key);
+    if (batch === undefined) {
+      const fresh = [name];
+      byCwd.set(key, fresh);
+      batches.push(fresh);
+    } else {
+      batch.push(name);
+    }
+  }
+  return batches;
 }
 
 /** Copies of one finished archive before the step gives up (§C.2 step 5). */
@@ -1488,9 +1569,7 @@ async function planGroupForSevenZip(
   //
   // That also closes the 7-Zip list file's own newline hazard: the list is
   // newline-delimited, and only the STAGED relative paths ever go into it.
-  const needsRewrite = planned.some((entry) => entry.reason !== null);
-
-  if (!needsRewrite && group.root !== '' && path.basename(group.root) === name) {
+  if (isSevenZipFastPath(name, group, planned)) {
     return {
       cwd: path.dirname(group.root),
       relativePaths: planned.map((entry) => path.join(name, entry.relative)),
@@ -1541,8 +1620,44 @@ async function planGroupForSevenZip(
 }
 
 /**
+ * One invocation's plan from the plans of its groups (#133). A batch of
+ * several groups holds only fast-path plans of one cwd; `files` stays
+ * aligned index for index with `relativePaths`, which is what maps a skip
+ * back to its source file.
+ */
+function mergeSevenZipPlans(plans: SevenZipGroupPlan[]): SevenZipGroupPlan {
+  const [first, ...rest] = plans;
+  if (first === undefined) return { cwd: '', relativePaths: [], files: [], stagingDir: null };
+  if (rest.length === 0) return first;
+  for (const plan of rest) {
+    if (plan.cwd !== first.cwd || plan.stagingDir !== null || first.stagingDir !== null) {
+      throw new SyncVaultError(
+        'Internal error: only sibling folders without a staging tree share a 7-Zip invocation.',
+        'BACKUP_SEVENZIP_BATCH',
+      );
+    }
+  }
+  return {
+    cwd: first.cwd,
+    relativePaths: plans.flatMap((plan) => plan.relativePaths),
+    files: plans.flatMap((plan) => plan.files),
+    stagingDir: null,
+  };
+}
+
+/** Remove the hardlink staging trees of `plans` (recursive: this run made them). */
+async function removeSevenZipStaging(plans: readonly SevenZipGroupPlan[]): Promise<void> {
+  for (const plan of plans) {
+    if (plan.stagingDir) await fsp.rm(plan.stagingDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Route what one 7-Zip invocation skipped (exit 1, CORE-6) to `onFileError`
  * and return how many files are NOT in the archive.
+ *
+ * `wheres` names the source folders of the invocation, reported as a whole
+ * when 7-Zip's output names no file we can match.
  *
  * A refusal from `onFileError` throws, which `writePackedArtifact`'s
  * `finally` turns into "no artifact" — the same contract as the pre-flight.
@@ -1550,7 +1665,7 @@ async function planGroupForSevenZip(
 function reportSevenZipSkips(
   outcome: SevenZipAppendResult,
   plan: SevenZipGroupPlan,
-  group: BackupSourceGroup,
+  wheres: readonly string[],
   ctx: BackupIoContext,
 ): number {
   if (outcome.warning === null) return 0;
@@ -1562,11 +1677,12 @@ function reportSevenZipSkips(
   const detail = outcome.warning;
   if (outcome.skipped.length === 0) {
     // Exit 1 and no listed path we can recognise in 7-Zip's text. Which files
-    // are missing is unknown, so the group is reported as a whole — the run
-    // is flagged, never recorded as clean.
-    const where = group.root !== '' ? group.root : plan.cwd;
-    const err = new BackupSourceSkippedError(where, detail);
-    if (!ctx.onFileError(where, err)) throw err;
+    // are missing is unknown, so each group of the invocation is reported as
+    // a whole — the run is flagged, never recorded as clean.
+    for (const where of wheres) {
+      const err = new BackupSourceSkippedError(where, detail);
+      if (!ctx.onFileError(where, err)) throw err;
+    }
     return 0;
   }
   for (const rel of outcome.skipped) {

@@ -29,10 +29,13 @@ import {
   isOwnStagingDir,
   isStagingWatchPath,
   relativeEntry,
+  sevenZipBatches,
+  stagingBytesNeeded,
   STAGING_MARKER_NAME,
   sweepOrphanStagingDirs,
   sweepOrphanTempArtifacts,
   type BackupIoContext,
+  type BackupSourceGroup,
 } from './backup.js';
 import { findNestedBackupPaths } from './backup-paths-pure.js';
 
@@ -98,6 +101,21 @@ function roots(): string[] {
 
 function inputs(): string[] {
   return [path.join(src, 'a', 'sub', 'one.txt'), path.join(src, 'b', 'two.txt')];
+}
+
+/**
+ * The two default groups under DIFFERENT parent folders (`src/a` and
+ * `elsewhere/b`), so a 7z Sicherung needs one 7-Zip invocation per group
+ * (review 2026-11-12 #133 merges sibling folders into one).
+ */
+async function separateParents(): Promise<{ roots: string[]; files: string[] }> {
+  const other = path.join(tmp, 'elsewhere', 'b');
+  await fsp.mkdir(other, { recursive: true });
+  await fsp.writeFile(path.join(other, 'two.txt'), 'two');
+  return {
+    roots: [path.join(src, 'a'), other],
+    files: [path.join(src, 'a', 'sub', 'one.txt'), path.join(other, 'two.txt')],
+  };
 }
 
 /** Options for the common case; spread + override per test. */
@@ -1286,15 +1304,20 @@ describe('createBackup — packed', () => {
     // archived fine, then the invocation for `b` fails hard — with a real,
     // listable archive already on disk holding `a`. Artifact lifetime is
     // owned here, so the whole `.tmp` goes and nothing partial survives.
-    hooks.beforeAppend = (_archivePath, group) => {
+    // Under different parents, so `a` and `b` are two invocations (#133).
+    const { roots: apart, files } = await separateParents();
+    let firstArchived = false;
+    hooks.beforeAppend = (archivePath, group) => {
       if (group.relativePaths.some((p) => p.includes('two.txt'))) {
+        firstArchived = fs.existsSync(archivePath);
         throw Object.assign(new Error('7-Zip failed: fatal'), { code: 'SEVENZIP_FAILED' });
       }
     };
 
     await expect(
-      createBackup(inputs(), options({ packed: true, format: '7z' }), ctx),
+      createBackup(files, options({ packed: true, format: '7z', sourceRoots: apart }), ctx),
     ).rejects.toThrow();
+    expect(firstArchived).toBe(true);
     expect(fs.readdirSync(dest)).toEqual([]);
   });
 
@@ -1389,6 +1412,8 @@ describe('createBackup — packed', () => {
     const { findSevenZip } = await import('./sevenzip.js');
     if (!findSevenZip()) return;
 
+    // Under different parents, so there IS a second invocation (#133).
+    const { roots: apart, files } = await separateParents();
     const controller = new AbortController();
     const spawned: string[][] = [];
     hooks.beforeAppend = (_archivePath, group) => {
@@ -1397,7 +1422,7 @@ describe('createBackup — packed', () => {
     };
 
     await expect(
-      createBackup(inputs(), options({ packed: true, format: '7z' }), {
+      createBackup(files, options({ packed: true, format: '7z', sourceRoots: apart }), {
         ...ctx,
         signal: controller.signal,
       }),
@@ -1612,6 +1637,107 @@ describe('createBackup — packed', () => {
     const second = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
     expect(path.basename(second.path)).toBe('meinesicherung_20260905_2.zip');
     expect(fs.existsSync(first.path)).toBe(true);
+  });
+});
+
+// Review 2026-11-12 #133: every source group was its own `7z a` on the same
+// archive, and from the second one on 7-Zip rewrote the whole archive built
+// so far — extra writes, and a space reservation that refused disks the
+// finished archive would fit. Sibling folders now share one invocation.
+describe('createBackup — 7z invocations per Sicherung (#133)', () => {
+  async function sevenZipHere(): Promise<boolean> {
+    const { findSevenZip } = await import('./sevenzip.js');
+    return findSevenZip() !== null && findSevenZip() !== '';
+  }
+
+  it('packs sibling source folders in ONE 7-Zip invocation, entries unchanged', async () => {
+    if (!(await sevenZipHere())) return;
+    const calls: SevenZipGroup[] = [];
+    hooks.beforeAppend = (_archive, group) => calls.push(group);
+
+    const result = await createBackup(inputs(), options({ packed: true, format: '7z' }), ctx);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.cwd).toBe(src);
+    expect((await sevenZipEntryNames(result.path)).sort()).toEqual([
+      path.join('a', 'sub', 'one.txt'),
+      path.join('b', 'two.txt'),
+    ]);
+    expect(result.files).toBe(2);
+  });
+
+  it('keeps one invocation per group for folders under different parents', async () => {
+    if (!(await sevenZipHere())) return;
+    const { roots: apart, files } = await separateParents();
+    const calls: SevenZipGroup[] = [];
+    hooks.beforeAppend = (_archive, group) => calls.push(group);
+
+    const result = await createBackup(
+      files,
+      options({ packed: true, format: '7z', sourceRoots: apart }),
+      ctx,
+    );
+
+    expect(calls.map((c) => c.cwd)).toEqual([src, path.join(tmp, 'elsewhere')]);
+    expect((await sevenZipEntryNames(result.path)).sort()).toEqual([
+      path.join('a', 'sub', 'one.txt'),
+      path.join('b', 'two.txt'),
+    ]);
+  });
+
+  it('a renamed duplicate keeps its own staged invocation', async () => {
+    if (!(await sevenZipHere())) return;
+    const first = path.join(tmp, 'x', 'data');
+    const second = path.join(tmp, 'y', 'data');
+    await fsp.mkdir(first, { recursive: true });
+    await fsp.mkdir(second, { recursive: true });
+    await fsp.writeFile(path.join(first, 'eins.txt'), '1');
+    await fsp.writeFile(path.join(second, 'zwei.txt'), '2');
+    const calls: SevenZipGroup[] = [];
+    hooks.beforeAppend = (_archive, group) => calls.push(group);
+
+    const result = await createBackup(
+      [path.join(first, 'eins.txt'), path.join(second, 'zwei.txt')],
+      options({ packed: true, format: '7z', sourceRoots: [first, second] }),
+      ctx,
+    );
+
+    expect(calls).toHaveLength(2);
+    expect((await sevenZipEntryNames(result.path)).sort()).toEqual([
+      path.join('data', 'eins.txt'),
+      path.join('data_2', 'zwei.txt'),
+    ]);
+  });
+
+  it('maps a skip inside a merged invocation back to the right source file', async () => {
+    if (!(await sevenZipHere())) return;
+    const two = path.join(src, 'b', 'two.txt');
+    hooks.beforeAppend = () => fs.rmSync(two);
+    const errors: string[] = [];
+
+    const result = await createBackup(
+      inputs(),
+      options({ packed: true, format: '7z' }),
+      collectingCtx(errors),
+    );
+
+    expect(errors).toEqual([two]);
+    expect(result.files).toBe(1);
+    expect(await sevenZipEntryNames(result.path)).toEqual([path.join('a', 'sub', 'one.txt')]);
+  });
+
+  it('reserves room for the rewrite only between separate invocations', () => {
+    const g = (root: string, bytes: number): BackupSourceGroup => ({ root, files: ['x'], bytes });
+    const siblings = new Map([
+      ['docs', g('/data/docs', 100)],
+      ['fotos', g('/data/fotos', 50)],
+    ]);
+    expect(stagingBytesNeeded(siblings, '7z', sevenZipBatches(siblings, new Map()))).toBe(150);
+    const apart = new Map([
+      ['docs', g('/a/docs', 100)],
+      ['fotos', g('/b/fotos', 50)],
+    ]);
+    expect(stagingBytesNeeded(apart, '7z', sevenZipBatches(apart, new Map()))).toBe(250);
   });
 });
 
@@ -1982,16 +2108,20 @@ describe('createBackup — 7z percent (B.3)', () => {
   it('reports a rising percent, weighted by bytes per source, ending at 100', async () => {
     const { findSevenZip } = await import('./sevenzip.js');
     if (!findSevenZip()) return;
-    // a: 12 MB, b: 36 MB; group `a` is a quarter of the bytes.
+    // a: 12 MB, b: 36 MB; group `a` is a quarter of the bytes. Under
+    // different parents, so they are two invocations and the weighting
+    // across them is what is tested (#133 merges sibling folders).
+    const { roots: apart, files } = await separateParents();
     const a = await randomFiles(path.join(src, 'a'), 'a', 6);
-    const b = await randomFiles(path.join(src, 'b'), 'b', 18);
+    const b = await randomFiles(path.join(tmp, 'elsewhere', 'b'), 'b', 18);
     const seen: Array<{ percent: number; current: string | undefined }> = [];
 
     const result = await createBackup(
-      [...inputs(), ...a, ...b],
+      [...files, ...a, ...b],
       options({
         packed: true,
         format: '7z',
+        sourceRoots: apart,
         onPercent: (percent, current) => seen.push({ percent, current }),
       }),
       ctx,

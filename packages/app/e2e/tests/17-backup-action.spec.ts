@@ -127,6 +127,8 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     expect(acceptableDatedNames('meinesicherung', '.7z', startedAt)).toContain(archive);
 
     // The point of the whole feature: both folders, at their folder level.
+    // `a` and `b` are sibling folders, so since review 2026-11-12 #133 they
+    // go into the archive in ONE 7-Zip invocation; the names must not change.
     const entries = listArchiveEntries(path.join(dirs.destDir, archive));
     expect(entries).toContain('a/sub/one.txt');
     expect(entries).toContain('b/two.txt');
