@@ -51,6 +51,9 @@ function snapInterval(frequency: Frequency, n: number): number {
 /** From this day of the month on, some months have no such day (#52). */
 const FIRST_DAY_NOT_IN_EVERY_MONTH = 29;
 
+/** The days a monthly schedule offers (#123: a list, not a number field). */
+const DAYS_OF_MONTH: readonly number[] = Array.from({ length: 31 }, (_, i) => i + 1);
+
 /** Day-of-week buttons: index = cron value (0=Sun) */
 const DOW_KEYS = [
   { value: 1, key: 'mon' },
@@ -77,6 +80,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
   const parsed = useMemo(() => parseCron(cron), [cron]);
   const [advancedMode, setAdvancedMode] = useState(parsed === null);
   const [rawCron, setRawCron] = useState(cron);
+  const [cannotSimplify, setCannotSimplify] = useState(false);
 
   // Local state for the visual picker — derived from parsed cron
   const [frequency, setFrequency] = useState<Frequency>(parsed?.frequency ?? 'daily');
@@ -133,9 +137,12 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
   };
 
   const handleDayOfMonthChange = (dom: number): void => {
-    const clamped = Math.max(1, Math.min(31, dom));
-    setDayOfMonth(clamped);
-    emitChange(frequency, time, daysOfWeek, clamped, interval);
+    // Review 2026-11-12 #123: no clamping. A cleared number field snapped to
+    // 1, and typing 5 after it gave the 15th. The field is a list now; any
+    // value outside 1..31 changes nothing.
+    if (!Number.isInteger(dom) || dom < 1 || dom > 31) return;
+    setDayOfMonth(dom);
+    emitChange(frequency, time, daysOfWeek, dom, interval);
   };
 
   const handleIntervalChange = (n: number): void => {
@@ -146,6 +153,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
 
   const handleRawChange = (value: string): void => {
     setRawCron(value);
+    setCannotSimplify(false);
     onChange(value);
   };
 
@@ -160,8 +168,18 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
         if (p.dayOfMonth !== undefined) setDayOfMonth(p.dayOfMonth);
         if (p.interval !== undefined) setInterval_(p.interval);
         setAdvancedMode(false);
+        return;
       }
-      // If parsing fails, stay in advanced mode
+      // Review 2026-11-12 #34: an expression that cannot run is dropped —
+      // the simple view takes over with its last schedule. A valid complex
+      // one is never rewritten silently: it stays, and the picker says why.
+      if (!isRunnableCron(rawCron)) {
+        setAdvancedMode(false);
+        setCannotSimplify(false);
+        emitChange(frequency, time, daysOfWeek, dayOfMonth, interval);
+        return;
+      }
+      setCannotSimplify(true);
       return;
     }
     setAdvancedMode(true);
@@ -190,7 +208,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
       {advancedMode ? (
         /* ── Advanced / Raw Cron ─────────────────────────── */
         <div className="sv-schedule-picker__advanced">
-          {parsed === null && (
+          {!rawInvalid && parseCron(rawCron) === null && (
             <p className="sv-help-text" data-testid="complex-cron-hint">
               {t('schedule.complexCron')}
             </p>
@@ -214,6 +232,11 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
               data-testid="schedule-raw-error"
             >
               <span aria-hidden="true">⚠</span> {t('schedule.invalidCron')}
+            </p>
+          )}
+          {cannotSimplify && (
+            <p className="sv-help-text" role="status" data-testid="schedule-cannot-simplify">
+              <span aria-hidden="true">ⓘ</span> {t('schedule.cannotSimplify')}
             </p>
           )}
         </div>
@@ -322,18 +345,21 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
               <label htmlFor="schedule-dom" className="sv-label sv-label--sm">
                 {t('schedule.dayOfMonth')}
               </label>
-              <input
+              <select
                 id="schedule-dom"
-                type="number"
-                className="sv-input"
-                min={1}
-                max={31}
-                value={dayOfMonth}
+                className="sv-select"
+                value={String(dayOfMonth)}
                 onChange={(e) => handleDayOfMonthChange(Number(e.target.value))}
                 style={{ width: 80 }}
                 aria-describedby={domSkipsMonths ? domHintId : undefined}
                 data-testid="schedule-dom"
-              />
+              >
+                {DAYS_OF_MONTH.map((d) => (
+                  <option key={d} value={String(d)}>
+                    {d}
+                  </option>
+                ))}
+              </select>
               {/* Review 2026-11-12 (2) #52: the scheduler skips a month
                   without this day — no run, no row, no warning. */}
               {domSkipsMonths && (

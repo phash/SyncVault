@@ -1081,6 +1081,7 @@
     "simpleMode": "Vista simple",
     "complexCron": "Expresión cron compleja — editar manualmente",
     "invalidCron": "No es una programación válida. Se esperan cinco campos, p. ej. «0 2 * * *» para todos los días a las 02:00.",
+    "cannotSimplify": "Esta programación no se puede mostrar en la vista sencilla. Se queda como está; cámbiala aquí en el campo.",
     "days": {
       "mon": "Lun",
       "tue": "Mar",

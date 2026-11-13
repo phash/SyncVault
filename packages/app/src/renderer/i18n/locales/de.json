@@ -1081,6 +1081,7 @@
     "simpleMode": "Einfache Ansicht",
     "complexCron": "Komplexer Cron-Ausdruck — manuell bearbeiten",
     "invalidCron": "Das ist kein gültiger Zeitplan. Erwartet werden fünf Felder, z. B. „0 2 * * *“ für täglich um 02:00 Uhr.",
+    "cannotSimplify": "Dieser Zeitplan lässt sich in der einfachen Ansicht nicht darstellen. Er bleibt so, wie er ist; ändern Sie ihn hier im Feld.",
     "days": {
       "mon": "Mo",
       "tue": "Di",

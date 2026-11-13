@@ -1081,6 +1081,7 @@
     "simpleMode": "Vista semplice",
     "complexCron": "Espressione cron complessa — modificare manualmente",
     "invalidCron": "Questa non è una pianificazione valida. Sono previsti cinque campi, ad es. «0 2 * * *» per ogni giorno alle 02:00.",
+    "cannotSimplify": "Questa pianificazione non può essere mostrata nella vista semplice. Resta così com’è; modificala qui nel campo.",
     "days": {
       "mon": "Lun",
       "tue": "Mar",

@@ -7,6 +7,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { axe } from 'jest-axe';
+import { useState } from 'react';
 import { SchedulePicker } from './SchedulePicker.js';
 
 // ---------------------------------------------------------------------------
@@ -223,6 +224,89 @@ describe('SchedulePicker', () => {
     it('has no axe violations with the hint shown', async () => {
       const { container } = renderPicker('0 2 31 * *');
       expect(await axe(container)).toHaveNoViolations();
+    });
+  });
+
+  // ── Review 2026-11-12 (3) #123 ───────────────────────────────────────────
+  describe('the day of the month (review 2026-11-12 #123)', () => {
+    it('is a list of 1 to 31, so no keystroke can snap it to another day', () => {
+      renderPicker('0 2 15 * *');
+      const dom = screen.getByTestId('schedule-dom');
+      expect(dom.tagName).toBe('SELECT');
+      const values = within(dom)
+        .getAllByRole('option')
+        .map((o) => o.getAttribute('value'));
+      expect(values).toEqual(Array.from({ length: 31 }, (_, i) => String(i + 1)));
+      expect(dom).toHaveAccessibleName(i18n.t('schedule.dayOfMonth'));
+    });
+
+    it('takes the 5th as the 5th', () => {
+      const { onChange } = renderPicker('0 2 15 * *');
+      fireEvent.change(screen.getByTestId('schedule-dom'), { target: { value: '5' } });
+      expect(onChange).toHaveBeenLastCalledWith('0 2 5 * *');
+      expect(screen.getByTestId('schedule-dom')).toHaveValue('5');
+    });
+
+    it('emits nothing for an empty or out-of-range value', () => {
+      const { onChange } = renderPicker('0 2 15 * *');
+      fireEvent.change(screen.getByTestId('schedule-dom'), { target: { value: '' } });
+      fireEvent.change(screen.getByTestId('schedule-dom'), { target: { value: '32' } });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── Review 2026-11-12 (3) #34 ────────────────────────────────────────────
+  describe('back to the simple view (review 2026-11-12 #34)', () => {
+    it('leaves an expression that cannot run and takes the last simple schedule again', () => {
+      const { onChange } = renderPicker('0 2 * * *');
+      fireEvent.click(screen.getByTestId('schedule-toggle-advanced'));
+      fireEvent.change(screen.getByTestId('schedule-raw-input'), { target: { value: '0 2 * *' } });
+
+      fireEvent.click(screen.getByTestId('schedule-toggle-advanced'));
+
+      expect(screen.getByTestId('schedule-frequency')).toBeInTheDocument();
+      expect(screen.queryByTestId('schedule-raw-input')).toBeNull();
+      expect(onChange).toHaveBeenLastCalledWith('0 2 * * *');
+    });
+
+    it('keeps a complex expression that runs, and says why it stays', () => {
+      const { onChange } = renderPicker('5,10,15 * * * *');
+
+      fireEvent.click(screen.getByTestId('schedule-toggle-advanced'));
+
+      expect(screen.getByTestId('schedule-raw-input')).toHaveValue('5,10,15 * * * *');
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.getByRole('status')).toHaveTextContent(i18n.t('schedule.cannotSimplify'));
+    });
+
+    it('does not call an expression that cannot run "complex"', () => {
+      // The builder feeds every change back as the `cron` prop.
+      function Controlled() {
+        const [cron, setCron] = useState('0 2 * * *');
+        return <SchedulePicker cron={cron} onChange={setCron} />;
+      }
+      render(
+        <I18nextProvider i18n={i18n}>
+          <Controlled />
+        </I18nextProvider>,
+      );
+      fireEvent.click(screen.getByTestId('schedule-toggle-advanced'));
+      fireEvent.change(screen.getByTestId('schedule-raw-input'), { target: { value: '0 2 * *' } });
+
+      expect(screen.getByTestId('schedule-raw-error')).toBeInTheDocument();
+      expect(screen.queryByTestId('complex-cron-hint')).toBeNull();
+    });
+
+    // #144 (refuted half) guard: the invalid raw input names its own error.
+    it('marks an invalid raw expression on the input itself', () => {
+      renderPicker('0 2 * * *');
+      fireEvent.click(screen.getByTestId('schedule-toggle-advanced'));
+      const input = screen.getByTestId('schedule-raw-input');
+      fireEvent.change(input, { target: { value: '61 * * * *' } });
+      expect(input).toHaveAttribute('aria-invalid', 'true');
+      expect(input).toHaveAccessibleDescription(
+        expect.stringContaining(i18n.t('schedule.invalidCron')),
+      );
     });
   });
 

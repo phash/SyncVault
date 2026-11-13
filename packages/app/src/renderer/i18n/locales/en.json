@@ -1081,6 +1081,7 @@
     "simpleMode": "Simple view",
     "complexCron": "Complex cron expression — edit manually",
     "invalidCron": "This is not a valid schedule. Five fields are expected, e.g. “0 2 * * *” for every day at 02:00.",
+    "cannotSimplify": "This schedule cannot be shown in the simple view. It stays as it is; change it here in the field.",
     "days": {
       "mon": "Mon",
       "tue": "Tue",
