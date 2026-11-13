@@ -12,7 +12,7 @@
 //      syncvault.db appears (or 30 s deadline expires).
 //   6. Assert the backup folder + DB file exist.
 //
-// "Backup jetzt erstellen" opens no folder dialog (review 2026-11-12 #82:
+// "Konfiguration jetzt sichern" opens no folder dialog (review 2026-11-12 #82:
 // a cancelled picker used to create a backup anyway); it always writes to
 // the default userData/backups/<reason>-<ver>-<ts> path. Exporting to a
 // folder is the separate "In Ordner exportieren …" button.
@@ -49,7 +49,7 @@ test.describe('Config backup — real round-trip', () => {
       // Open the Backup tab. The Settings page renders its Tabs only after
       // loadSettings() resolves (the initial `loading` branch has no tabs), so
       // wait for the tab to appear before clicking — mirrors the proven
-      // role-based tab click in 12-form-ui-interaction. German label = "Sicherung".
+      // role-based tab click in 12-form-ui-interaction. German label = "Konfigurationssicherung".
       const backupTab = page.getByRole('tab', { name: /Sicherung|Backup/i });
       await backupTab.waitFor({ state: 'visible', timeout: 15_000 });
       await backupTab.click();

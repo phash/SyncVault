@@ -245,6 +245,15 @@ function SyncLiveStrip({
 // JobsPage rebuilds the live-progress maps on each event, but the per-card
 // props (job, lastRun, runProgress, liveProgress) are stable for cards that
 // aren't the running one — React.memo's shallow compare skips them.
+/**
+ * Review 2026-11-12 #161: the job types with a hyphen have camel-case keys —
+ * `jobs.sync-two` is no key, so the card showed the raw type.
+ */
+const TYPE_LABEL_KEY: Readonly<Record<string, string>> = {
+  'sync-one': 'jobs.syncOne',
+  'sync-two': 'jobs.syncTwo',
+};
+
 function JobCardImpl({
   job,
   lastRun,
@@ -633,7 +642,9 @@ function JobCardImpl({
           only shown while no What line says what the job does. */}
       {(showTypeLabel || lastRun || !job.enabled) && (
         <div className="sv-job-card__meta">
-          {showTypeLabel && <span>{t(`jobs.${job.type}`, job.type)}</span>}
+          {showTypeLabel && (
+            <span>{t(TYPE_LABEL_KEY[job.type] ?? `jobs.${job.type}`, job.type)}</span>
+          )}
           {lastRun && (
             <span>
               {t('jobs.cardLastRun')}: {formatDate(lastRun.startedAt)}

@@ -789,7 +789,7 @@ describe('SettingsPage', () => {
       expect(screen.queryByTestId('backup-empty')).not.toBeInTheDocument();
     });
 
-    // Review 2026-11-12 #82: "Backup jetzt erstellen" writes to the listed
+    // Review 2026-11-12 #82: "Konfiguration jetzt sichern" writes to the listed
     // default folder and asks nothing — a cancelled picker used to create a
     // backup anyway.
     it('creates a backup in the default folder without a folder dialog', async () => {
@@ -810,7 +810,7 @@ describe('SettingsPage', () => {
       expect(openDirectoryMock).not.toHaveBeenCalled();
 
       const msg = await screen.findByTestId('backup-msg');
-      expect(msg).toHaveTextContent(/Backup erstellt/i);
+      expect(msg).toHaveTextContent(/Konfiguration gesichert/i);
     });
 
     describe('export to a folder and restore from one (#82)', () => {
@@ -883,7 +883,7 @@ describe('SettingsPage', () => {
 
       // The ConfirmDialog (role=alertdialog) appears with the confirm prompt.
       const dialog = await screen.findByRole('alertdialog');
-      expect(dialog).toHaveTextContent(/Aktuelle Konfiguration durch dieses Backup ersetzen/i);
+      expect(dialog).toHaveTextContent(/Aktuelle Konfiguration durch diese Sicherung ersetzen/i);
 
       // Confirm → restore is invoked with the selected backupDir. The dialog
       // confirm button shares its label with the per-item restore buttons, so

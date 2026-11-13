@@ -694,7 +694,7 @@ export function SettingsPage(): React.JSX.Element {
     if (activeSection === 'backup') void loadBackups();
   }, [activeSection, loadBackups]);
 
-  // Review 2026-11-12 #82: "Backup jetzt erstellen" writes to the default
+  // Review 2026-11-12 #82: "Konfiguration jetzt sichern" writes to the default
   // folder, the one the list below shows. A cancelled folder dialog used to
   // create a backup anyway.
   const handleCreateBackup = useCallback(async () => {

@@ -496,6 +496,18 @@ describe('JobCard — plain-language summary', () => {
     expect(container.querySelector('.sv-job-card__summary')).toBeNull();
   });
 
+  // Review 2026-11-12 #161: `jobs.sync-two` is no key — the card showed the
+  // raw type "sync-two" as its label.
+  it.each([
+    ['sync-one', 'jobs.syncOne'],
+    ['sync-two', 'jobs.syncTwo'],
+  ] as const)('labels a %s job with its translated type', (type, key) => {
+    render(
+      <JobCard job={{ ...baseJob, type: type }} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.getByText(key)).toBeInTheDocument();
+  });
+
   it('keeps the type label when only a When line exists (non-local job)', () => {
     const remote: Job = {
       ...mirrorJob,
@@ -517,7 +529,7 @@ describe('JobCard — plain-language summary', () => {
         onDelete={noop}
       />,
     );
-    expect(screen.getByText('jobs.sync-one')).toBeInTheDocument();
+    expect(screen.getByText('jobs.syncOne')).toBeInTheDocument();
     expect(screen.getByText('schedule.descDaily(03:00)')).toBeInTheDocument();
     expect(screen.queryByText(/jobs\.summary\.mirror/)).toBeNull();
   });

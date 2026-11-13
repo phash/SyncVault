@@ -68,3 +68,61 @@ describe('"Freigabe" means an SMB share only (#160)', () => {
     expect(value('simpleJob.access.serviceGranting')).not.toBe(value('simpleJob.access.granting'));
   });
 });
+
+// Review 2026-11-12 #161: the first-run path mixed Backup/Sicherung, a
+// "Workflow" never shown before, "(Rückgängig)" for a page called
+// "Wiederherstellen", and three names for two-way sync.
+describe('first-run terms (#161)', () => {
+  it('the convert confirmation names the restore page, not "Workflow" or "Rückgängig"', () => {
+    const text = value('jobs.convertConfirm');
+    expect(text).not.toMatch(/Workflow/i);
+    expect(text).not.toContain('(Rückgängig)');
+    expect(text).toContain(`„${value('nav.undo')}“`);
+  });
+
+  it('the legacy hint does not promise to open the pipeline editor', () => {
+    expect(value('simpleJob.legacyHint')).not.toContain('Pipeline-Editor');
+    expect(value('simpleJob.legacyHint')).toContain('erweiterten Editor');
+  });
+
+  it.each(['emptyStates.onboardingDescription', 'jobs.noJobsLegacy', 'simpleJob.namePlaceholder'])(
+    '%s does not say "Backup"',
+    (key) => {
+      expect(value(key)).not.toMatch(/Backup/);
+    },
+  );
+
+  it('the configuration backup is not called just "Sicherung"', () => {
+    expect(value('settings.backup.tab')).not.toBe(value('simpleJob.tpl.backup'));
+    for (const key of [
+      'settings.backup.createBtn',
+      'settings.backup.creating',
+      'settings.backup.created',
+    ]) {
+      expect(value(key), key).not.toMatch(/Backup/);
+    }
+  });
+
+  it('two-way sync has one name', () => {
+    for (const key of ['simpleJob.tpl.twoWay', 'jobs.syncTwo', 'simpleJob.modeTwoWay']) {
+      expect(value(key), key).toMatch(/bgleich/i);
+      expect(value(key), key).not.toMatch(/Bidirektional/i);
+    }
+  });
+
+  it('a copy job is not labelled "Backup"', () => {
+    expect(value('jobs.backup')).not.toMatch(/Backup/);
+  });
+
+  it.each([
+    ['en', /workflow/i],
+    ['it', /workflow/i],
+    ['fr', /workflow/i],
+    ['es', /flujo de trabajo/i],
+  ] as const)('%s: the convert confirmation does not say "workflow"', async (lng, word) => {
+    const table = ((await import(`./locales/${lng}.json`)) as { default: Tree }).default;
+    const text = new Map(leaves(table)).get('jobs.convertConfirm') ?? '';
+    expect(text).not.toBe('');
+    expect(text).not.toMatch(word);
+  });
+});
