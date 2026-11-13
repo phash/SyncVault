@@ -1255,10 +1255,12 @@ async function installWindowsService(force = false): Promise<void> {
   // SEC-6: never start it as LocalSystem — switch to the virtual account and
   // prepare what that account cannot prepare itself, first. An existing
   // virtual service stays virtual (F6).
+  // #89 follow-up: --force replaces a custom account here, nothing more —
+  // the readiness gate still keeps the service on LocalSystem (not-ready).
   const account = await reconfigureService({
     fromInstall: true,
     previousAccount,
-    ...(force ? { force: true } : {}),
+    ...(force ? { replaceAccount: true } : {}),
   });
   if (previousAccount.kind === 'other') {
     // #89: --force was given; say by name what was replaced.
@@ -1959,7 +1961,14 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
  * 2026-10-03); the app offers the switch ("Dienst härten").
  */
 interface ReconfigureOptions {
+  /** Switch even if job folders would stop working (the readiness gate). */
   force?: boolean;
+  /**
+   * Follow-up of #89: switch away from a custom service account. `reconfigure
+   * --force` sets both; `install --force` only this one, so the readiness
+   * gate still keeps an install on LocalSystem while folders are not ready.
+   */
+  replaceAccount?: boolean;
   fromInstall?: boolean;
   /**
    * What the service ran as BEFORE `service install` re-registered it
@@ -2003,7 +2012,7 @@ async function reconfigureService(
   // Before ANY change — no directory, no ACL, no stop (#187).
   if (previous.kind === 'unknown') refuseUnknownAccount();
   // #94: a custom account is kept unless --force (its password is lost).
-  if (previous.kind === 'other' && opts.force !== true) {
+  if (previous.kind === 'other' && opts.force !== true && opts.replaceAccount !== true) {
     refuseCustomAccount(previous.startName, 'reconfigure');
   }
   if (previous.kind === 'not-installed' && opts.fromInstall !== true) {
@@ -3434,7 +3443,8 @@ export function createProgram(): Command {
     .option(
       '--force',
       'reconfigure: switch even if job folders would stop working, or away from a custom ' +
-        'service account; install: re-register over a custom service account',
+        'service account; install: re-register over a custom service account (the job-folder ' +
+        'check still keeps it on LocalSystem until the folders are ready)',
     )
     .action(async (action: string, args: string[], opts: PairOptions) => {
       await manageService(action, args[0], opts, args);

@@ -1215,6 +1215,31 @@ describe('CLI', () => {
           expect(all).toMatch(new RegExp(`${ACCOUNT.replace(/\\/g, '\\\\')}.*replaced`));
         });
 
+        // Follow-up of #89: install's --force means "replace the custom
+        // account" — it must not also skip the folder-readiness gate, or the
+        // switch breaks jobs whose folders need their owner's grant.
+        it('install --force still stays on LocalSystem while job folders are not ready', async () => {
+          const dataDir = await emptyServiceDb();
+          const { default: Database } = await import('better-sqlite3');
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+            JSON.stringify({ type: 'local', path: 'C:\\Users\\m\\Docs' }),
+            JSON.stringify({ type: 'local', path: 'E:\\Backup' }),
+          );
+          db.close();
+          const svc = liveService({ account: ACCOUNT, healthy: () => true });
+          mockExecFileSync.mockClear();
+          nodeWindowsInstallEvents.length = 0;
+          nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+          try {
+            await runCommand(['service', 'install', '--force']);
+          } finally {
+            svc.restore();
+          }
+          expect(lastAccountCall() ?? []).not.toContain('NT SERVICE\\syncvault.exe');
+          expect(consoleErrors.join('\n')).toMatch(/as LocalSystem for now/);
+        });
+
         it('a rollback after install --force names the account, never "()"', async () => {
           await emptyServiceDb();
           const svc = liveService({ account: ACCOUNT, healthy: (onVirtual) => !onVirtual });
