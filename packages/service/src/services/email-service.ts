@@ -5,6 +5,8 @@
 import type { Transporter } from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
 import os from 'node:os';
+import tls from 'node:tls';
+import { getFileLogger } from '../logger.js';
 import { EmailError } from '@syncvault/core';
 import type { SettingsRepository } from '@syncvault/core';
 import {
@@ -39,10 +41,74 @@ export class SmtpSendError extends EmailError {
   readonly smtpCode: string | undefined;
   constructor(operation: string, err: unknown) {
     super(operation, err instanceof Error ? err.message : String(err));
-    const code: unknown =
-      typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
-    this.smtpCode = typeof code === 'string' ? code : undefined;
+    const code = stringField(err, 'code');
+    this.smtpCode = tlsFailureCode(err) ?? code;
     this.name = 'SmtpSendError';
+  }
+}
+
+function stringField(value: unknown, key: string): string | undefined {
+  if (typeof value !== 'object' || value === null || !(key in value)) return undefined;
+  const field: unknown = Reflect.get(value, key);
+  return typeof field === 'string' ? field : undefined;
+}
+
+/** Node's codes for a certificate the client does not trust. */
+const TLS_CERT_CODES: ReadonlySet<string> = new Set([
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'CERT_UNTRUSTED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+
+/**
+ * Review 2026-11-12 #51: `TLS_CERT` when the server's certificate is not
+ * trusted, `TLS_UNAVAILABLE` when the encrypted connection could not be set
+ * up — so the app can say what to do instead of showing nodemailer's
+ * English. nodemailer re-codes a socket error (`ESOCKET`) and keeps Node's
+ * own code as `originalCode`; a failed STARTTLS upgrade is `ETLS`.
+ */
+function tlsFailureCode(err: unknown): 'TLS_CERT' | 'TLS_UNAVAILABLE' | undefined {
+  const cause: unknown =
+    typeof err === 'object' && err !== null && 'cause' in err
+      ? Reflect.get(err, 'cause')
+      : undefined;
+  const codes = [
+    stringField(err, 'code'),
+    stringField(err, 'originalCode'),
+    stringField(cause, 'code'),
+  ];
+  if (codes.some((c) => c !== undefined && TLS_CERT_CODES.has(c))) return 'TLS_CERT';
+  const message = err instanceof Error ? err.message : '';
+  if (stringField(err, 'code') === 'ETLS') {
+    return /certificate|self[- ]signed|issuer/i.test(message) ? 'TLS_CERT' : 'TLS_UNAVAILABLE';
+  }
+  return undefined;
+}
+
+/**
+ * Review 2026-11-12 #51: the certificates a mail server's chain is checked
+ * against — Node's bundled list AND the operating system's store, where a
+ * domain's own CA (an AD Enterprise CA spread by group policy) lives. Read
+ * per transport: a CA rolled out while the service runs counts at the next
+ * mail. Verification itself stays on (SEC-12).
+ */
+function smtpTrustedCertificates(): string[] | undefined {
+  if (typeof tls.getCACertificates !== 'function') return undefined;
+  const bundled = tls.getCACertificates('default');
+  try {
+    return [...new Set([...bundled, ...tls.getCACertificates('system')])];
+  } catch (err) {
+    getFileLogger().warn(
+      'Could not read the system certificate store; SMTP trusts only the bundled certificates',
+      { err },
+    );
+    return bundled;
   }
 }
 
@@ -462,6 +528,7 @@ export class EmailService {
     config: EmailConfig,
   ): Promise<Transporter<SMTPTransport.SentMessageInfo>> {
     const secure = config.smtp_secure ?? config.smtp_port === 465;
+    const ca = smtpTrustedCertificates();
     // Review 2026-11-12 #16: loaded when a mail is sent, not at every start.
     const { default: nodemailer } = await loadNodemailer();
 
@@ -480,6 +547,7 @@ export class EmailService {
         : { auth: { user: config.smtp_user, pass: config.smtp_pass } }),
       tls: {
         rejectUnauthorized: true,
+        ...(ca === undefined ? {} : { ca }),
       },
     });
   }

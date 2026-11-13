@@ -580,6 +580,8 @@
     "restartWhileRunning": "Hay sincronizaciones en curso. Reiniciar las detiene (las tareas de apagado se ejecutan igualmente). ¿Reiniciar de todos modos?",
     "testEmailRateLimited": "Demasiados correos de prueba en poco tiempo. Espera un minuto y vuelve a intentarlo.",
     "testEmailUnreachable": "No se puede acceder al servidor SMTP. Comprueba el servidor y el puerto, y si el cortafuegos permite la conexión.",
+    "testEmailTlsCert": "El certificado del servidor de correo no es de confianza. Si lo emitió la autoridad de certificación de tu empresa, su certificado raíz debe ser de confianza en Windows. Pregunta al equipo de TI o introduce un servidor de correo con un certificado público.",
+    "testEmailTlsUnavailable": "El servidor de correo no ofrece una conexión cifrada. SyncVault solo envía correo cifrado. Introduce otro puerto (587 con STARTTLS o 465 con SSL/TLS) u otro servidor de correo.",
     "smtpAuth": "El servidor requiere inicio de sesión",
     "smtpAuthHint": "Desactívelo para un servidor de retransmisión interno que acepta correo sin usuario ni contraseña.",
     "smtpFrom": "Dirección del remitente",

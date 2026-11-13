@@ -657,10 +657,16 @@ export function SettingsPage(): React.JSX.Element {
               state: 'failed',
               // Review 2026-11-12 #72: a server that does not answer is named
               // with the next step, not with nodemailer's raw English text.
+              // #51: an untrusted certificate or a server without TLS is
+              // named with the next step too.
               error:
                 res.code && SMTP_UNREACHABLE_CODES.has(res.code)
                   ? t('settings.testEmailUnreachable')
-                  : (res.error ?? t('common.unknown')),
+                  : res.code === 'TLS_CERT'
+                    ? t('settings.testEmailTlsCert')
+                    : res.code === 'TLS_UNAVAILABLE'
+                      ? t('settings.testEmailTlsUnavailable')
+                      : (res.error ?? t('common.unknown')),
             },
       );
     } catch (err) {

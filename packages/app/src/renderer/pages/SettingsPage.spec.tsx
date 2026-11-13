@@ -570,6 +570,38 @@ describe('SettingsPage', () => {
     expect((emailRecipient as HTMLInputElement).value).toBe('you@example.com');
   });
 
+  // Review 2026-11-12 #51: an untrusted certificate showed nodemailer's raw
+  // English "self-signed certificate in certificate chain".
+  it.each([
+    ['TLS_CERT', /Zertifikat des Mailservers/],
+    ['TLS_UNAVAILABLE', /keine verschlüsselte Verbindung/],
+  ])('names a %s failure of the test mail in plain words', async (code, text) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve(
+              String(url).includes('test-email')
+                ? { data: { success: false, code, error: 'self-signed certificate in chain' } }
+                : { data: { enabled: true, smtp_host: 'mail.x' } },
+            ),
+        }),
+      ),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+    fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Test-E-Mail senden' }));
+
+    const result = await screen.findByTestId('email-test-result');
+    expect(result.textContent).toMatch(text);
+    expect(result.textContent).not.toContain('self-signed');
+  });
+
   it('should show service status running when service.getStatus returns running', async () => {
     Object.defineProperty(window, 'syncvault', {
       value: {

@@ -580,6 +580,8 @@
     "restartWhileRunning": "Ci sono sincronizzazioni in corso. Il riavvio le interrompe (i job di arresto vengono comunque eseguiti). Vuoi riavviare comunque?",
     "testEmailRateLimited": "Troppe e-mail di prova in poco tempo. Attendi un minuto e riprova.",
     "testEmailUnreachable": "Il server SMTP non è raggiungibile. Controlla server e porta e se il firewall consente la connessione.",
+    "testEmailTlsCert": "Il certificato del server di posta non è attendibile. Se l'ha rilasciato l'autorità di certificazione della tua azienda, il suo certificato radice deve essere attendibile in Windows. Chiedi al reparto IT o inserisci un server di posta con un certificato pubblico.",
+    "testEmailTlsUnavailable": "Il server di posta non offre una connessione cifrata. SyncVault invia solo posta cifrata. Inserisci un'altra porta (587 con STARTTLS o 465 con SSL/TLS) o un altro server di posta.",
     "smtpAuth": "Il server richiede l'accesso",
     "smtpAuthHint": "Disattivare per un server relay interno che accetta e-mail senza utente e password.",
     "smtpFrom": "Indirizzo mittente",

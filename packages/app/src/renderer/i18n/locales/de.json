@@ -580,6 +580,8 @@
     "restartWhileRunning": "Gerade laufen Synchronisierungen. Ein Neustart beendet sie (Herunterfahren-Jobs laufen noch). Trotzdem neu starten?",
     "testEmailRateLimited": "Zu viele Test-E-Mails in kurzer Zeit. Bitte eine Minute warten und erneut versuchen.",
     "testEmailUnreachable": "Der SMTP-Server ist nicht erreichbar. Bitte Server und Port prüfen und ob die Firewall die Verbindung zulässt.",
+    "testEmailTlsCert": "Das Zertifikat des Mailservers ist nicht vertrauenswürdig. Ist es von einer eigenen Zertifizierungsstelle der Firma ausgestellt, muss deren Stammzertifikat in Windows als vertrauenswürdig hinterlegt sein. Bitte die IT fragen oder einen Mailserver mit öffentlichem Zertifikat eintragen.",
+    "testEmailTlsUnavailable": "Der Mailserver bietet keine verschlüsselte Verbindung an. SyncVault sendet nur verschlüsselt. Bitte einen anderen Port (587 mit STARTTLS oder 465 mit SSL/TLS) oder einen anderen Mailserver eintragen.",
     "smtpAuth": "Server verlangt Anmeldung",
     "smtpAuthHint": "Ausschalten für einen internen Relay-Server, der E-Mails ohne Benutzer und Passwort annimmt.",
     "smtpFrom": "Absenderadresse",

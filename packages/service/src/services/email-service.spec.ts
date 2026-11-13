@@ -2,6 +2,7 @@
 // SyncVault — EmailService Tests
 // ---------------------------------------------------------------------------
 
+import tls from 'node:tls';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
@@ -177,6 +178,77 @@ describe('EmailService', () => {
     });
   });
 
+  // Review 2026-11-12 #51: an internal Exchange or relay with a certificate
+  // from the company CA failed — Windows trusts that CA, Node's own list
+  // does not. The system store is trusted too; verification stays on.
+  describe('certificates from the system store (#51)', () => {
+    async function lastTls(): Promise<{ rejectUnauthorized?: boolean; ca?: string[] }> {
+      const nodemailer = (await import('nodemailer')).default;
+      const calls = vi.mocked(nodemailer.createTransport).mock.calls;
+      const opts = calls[calls.length - 1]?.[0] as {
+        tls?: { rejectUnauthorized?: boolean; ca?: string[] };
+      };
+      return opts.tls ?? {};
+    }
+
+    it('trusts the bundled and the system certificates, still verifying', async () => {
+      const spy = vi
+        .spyOn(tls, 'getCACertificates')
+        .mockImplementation((kind) => (kind === 'system' ? ['COMPANY-CA'] : ['BUNDLED-CA']));
+      try {
+        emailService.updateConfig(testConfig);
+        await emailService.sendTestEmail();
+        const opts = await lastTls();
+        expect(opts.rejectUnauthorized).toBe(true);
+        expect(opts.ca).toEqual(expect.arrayContaining(['COMPANY-CA', 'BUNDLED-CA']));
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('falls back to the bundled certificates when the system store cannot be read', async () => {
+      const spy = vi.spyOn(tls, 'getCACertificates').mockImplementation((kind) => {
+        if (kind === 'system') throw new Error('store locked');
+        return ['BUNDLED-CA'];
+      });
+      try {
+        emailService.updateConfig(testConfig);
+        await emailService.sendTestEmail();
+        const opts = await lastTls();
+        expect(opts.rejectUnauthorized).toBe(true);
+        expect(opts.ca).toEqual(['BUNDLED-CA']);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('names a certificate the server presented that is not trusted', async () => {
+      emailService.updateConfig(testConfig);
+      mockSendMail.mockRejectedValueOnce(
+        Object.assign(new Error('self-signed certificate in certificate chain'), {
+          code: 'ESOCKET',
+          originalCode: 'SELF_SIGNED_CERT_IN_CHAIN',
+        }),
+      );
+      await expect(emailService.sendTestEmail()).rejects.toMatchObject({ smtpCode: 'TLS_CERT' });
+    });
+
+    it('names a server that does not offer the encrypted connection', async () => {
+      emailService.updateConfig(testConfig);
+      mockSendMail.mockRejectedValueOnce(
+        Object.assign(
+          new Error('Error upgrading connection with STARTTLS: 454 TLS not available'),
+          {
+            code: 'ETLS',
+          },
+        ),
+      );
+      await expect(emailService.sendTestEmail()).rejects.toMatchObject({
+        smtpCode: 'TLS_UNAVAILABLE',
+      });
+    });
+  });
+
   // Review 2026-11-12 #75: an internal relay that takes mail without login.
   describe('relay without login (#75)', () => {
     async function lastTransportOptions(): Promise<Record<string, unknown>> {
@@ -200,7 +272,8 @@ describe('EmailService', () => {
       const opts = await lastTransportOptions();
       expect(opts).not.toHaveProperty('auth');
       expect(opts['requireTLS']).toBe(true);
-      expect(opts['tls']).toEqual({ rejectUnauthorized: true });
+      // #51: `ca` (bundled + system store) sits beside it; verification stays on.
+      expect(opts['tls']).toMatchObject({ rejectUnauthorized: true });
     });
 
     it('needs a stored From address without login', () => {

@@ -580,6 +580,8 @@
     "restartWhileRunning": "Syncs are running right now. A restart ends them (shutdown jobs still run). Restart anyway?",
     "testEmailRateLimited": "Too many test e-mails in a short time. Please wait a minute and try again.",
     "testEmailUnreachable": "The SMTP server cannot be reached. Please check the server and port, and whether the firewall allows the connection.",
+    "testEmailTlsCert": "The mail server's certificate is not trusted. If your company's own certificate authority issued it, its root certificate must be trusted in Windows. Ask your IT team, or enter a mail server with a public certificate.",
+    "testEmailTlsUnavailable": "The mail server does not offer an encrypted connection. SyncVault only sends encrypted mail. Enter another port (587 with STARTTLS or 465 with SSL/TLS) or another mail server.",
     "smtpAuth": "Server requires login",
     "smtpAuthHint": "Turn off for an internal relay server that accepts mail without user and password.",
     "smtpFrom": "Sender address",
