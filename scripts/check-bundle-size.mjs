@@ -57,7 +57,11 @@ const BUDGETS = [
   // React error boundary, the slow-start notice, the start-failure screen
   // with its texts in all five languages, the remembered language/theme,
   // and German locale growth (1088 -> 1177 keys, same review). 118.86 KB.
-  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 120 },
+  // 120 -> 122 — the same review's later fixes: German texts for the
+  // portable build, mapped drives, failed pairings and the Photo-Sync
+  // progress (1177 -> 1202 keys), all in the entry with the German locale.
+  // 120.78 KB.
+  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 122 },
 
   // Lazy locale chunks — one per non-default language, loaded only when the
   // user actually selects that language. German is NOT here: it is bundled
