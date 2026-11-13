@@ -9,11 +9,21 @@
 import { Minimatch } from 'minimatch';
 
 /**
- * A pattern compiled the way the scanner applies it: `dot` always, and
- * `matchBase` (a slash-free pattern matches the basename) for file patterns.
+ * A pattern compiled the way the scanner applies it: `dot` and `nocase`
+ * always, and `matchBase` (a slash-free pattern matches the basename) for
+ * file patterns.
+ *
+ * Review 2026-11-12 #8: `nocase`, as in the Sicherung filter step. Scanners
+ * and cameras write `SCAN0001.PDF` / `IMG_1234.JPG`; include `*.pdf` used to
+ * drop them and the run ended green with nothing copied. Both trees of a job
+ * are scanned with the same reading, so a wider exclude hides a file on BOTH
+ * sides (a mirror does not delete it), and the watcher shares it too.
  */
 export function compileScanPattern(pattern: string, matchBase: boolean): Minimatch {
-  return new Minimatch(pattern, matchBase ? { dot: true, matchBase: true } : { dot: true });
+  return new Minimatch(
+    pattern,
+    matchBase ? { dot: true, nocase: true, matchBase: true } : { dot: true, nocase: true },
+  );
 }
 
 /**

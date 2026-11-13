@@ -157,6 +157,58 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
     }
   });
 
+  // Review 2026-11-12 #8: include `*.jpg` skipped a camera's `IMG_1.JPG`, and
+  // the run ended green with an empty destination. Patterns ignore case now,
+  // as they do in a Sicherung.
+  test('an include pattern copies files whose extension is in capitals', async () => {
+    const JOB_NAME = 'Builder Case Include';
+    writeFileRel(dirs.sourceDir, 'IMG_1.JPG', 'jpeg\n');
+    writeFileRel(dirs.sourceDir, 'fotos/img_2.jpg', 'jpeg2\n');
+    writeFileRel(dirs.sourceDir, 'notes.txt', 'n\n');
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      await setAllowedRootsViaApi(page, [dirs.sourceDir, dirs.destDir]);
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-copy-schedule').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+      await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
+      await page.getByTestId('simple-destination').fill(dirs.destDir);
+      await page.locator('details.sv-simple-job__advanced > summary').click();
+      await page.locator('#simple-include').fill('*.jpg');
+      await page.getByTestId('simple-when-manual').check();
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      await clickStartInUi(page, jobId);
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs[0]?.status).toBe('success');
+      expect(readRel(dirs.destDir, 'IMG_1.JPG')).toBe('jpeg\n');
+      expect(readRel(dirs.destDir, 'fotos/img_2.jpg')).toBe('jpeg2\n');
+      expect(existsRel(dirs.destDir, 'notes.txt')).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+
   test('the job card says in plain words what the saved job does and when', async () => {
     // The card used to show only the name and "Einweg-Sync"/"Workflow". It
     // now reads back the saved job — real paths, real schedule — as

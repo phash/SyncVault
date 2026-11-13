@@ -464,6 +464,9 @@ export class FileScanner {
    * it. The Sicherung path has no such coupling — it writes a new artifact
    * each run and never prunes by file — which is why it was safe to fix
    * there first.
+   *
+   * Letter case is NOT a divergence (review 2026-11-12 #8): both read a
+   * pattern with `nocase` ({@link compileScanPattern}).
    */
   private matchesPatterns(relativePath: string, options: ScanOptions): boolean {
     // Include patterns — file must match at least one.
@@ -504,7 +507,7 @@ export class FileScanner {
     });
   }
 
-  /** The compiled form of `pattern` (`dot`, plus `matchBase` when asked). */
+  /** The compiled form of `pattern` (`dot`, `nocase`, plus `matchBase` when asked). */
   private matcher(pattern: string, matchBase: boolean): Minimatch {
     const key = `${matchBase ? 'b' : 'd'}\0${pattern}`;
     let m = this.compiled.get(key);
