@@ -30,6 +30,7 @@ import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
 import { findRunById, lastRunOf } from '../utils/run-utils.js';
+import { reuseUnchanged } from '../utils/reuse-unchanged.js';
 import { jobTypeLabelKey } from '../utils/job-type-label.js';
 import { scrollBehavior } from '../utils/reduced-motion.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
@@ -77,26 +78,42 @@ function statusSortRank(run: Run | undefined): number {
 }
 type SortDir = 'asc' | 'desc';
 
+/**
+ * Review 2026-11-12 #99: one card object per job/workflow object — with the
+ * rows a reload left unchanged (reuseUnchanged), the memoised card skips.
+ */
+const displayCache = new WeakMap<Job | Workflow, DisplayJob>();
+
 function workflowToDisplay(w: Workflow): DisplayJob {
-  return {
-    id: w.id,
-    name: w.name,
-    description: w.description,
-    type: 'workflow',
-    enabled: w.enabled,
-    _workflow: w,
-  };
+  let display = displayCache.get(w);
+  if (display === undefined) {
+    display = {
+      id: w.id,
+      name: w.name,
+      description: w.description,
+      type: 'workflow',
+      enabled: w.enabled,
+      _workflow: w,
+    };
+    displayCache.set(w, display);
+  }
+  return display;
 }
 
 function jobToDisplay(j: Job): DisplayJob {
-  return {
-    id: j.id,
-    name: j.name,
-    description: j.description,
-    type: j.type,
-    enabled: j.enabled,
-    _job: j,
-  };
+  let display = displayCache.get(j);
+  if (display === undefined) {
+    display = {
+      id: j.id,
+      name: j.name,
+      description: j.description,
+      type: j.type,
+      enabled: j.enabled,
+      _job: j,
+    };
+    displayCache.set(j, display);
+  }
+  return display;
 }
 
 // ---------------------------------------------------------------------------
@@ -289,12 +306,13 @@ export function JobsPage(): React.JSX.Element {
           ]);
           // Superseded: the newer load's outcome is reported (useNewestLoad).
           if (!isCurrent()) return true;
-          setJobs(fetchedJobs);
-          setWorkflows(fetchedWorkflows);
-          setRuns(fetchedRuns);
+          // #99: an unchanged row keeps its object, so its card skips the render.
+          setJobs((prev) => reuseUnchanged(prev, fetchedJobs));
+          setWorkflows((prev) => reuseUnchanged(prev, fetchedWorkflows));
+          setRuns((prev) => reuseUnchanged(prev, fetchedRuns));
           // #118: forget the runs the list shows ended, keep the map bounded.
           setAnnouncedRuns((prev) => pruneAnnouncedRuns(prev, fetchedRuns));
-          setLatestRuns(fetchedLatest);
+          setLatestRuns((prev) => reuseUnchanged(prev, fetchedLatest));
           setError(null);
           loadedRef.current = true;
           return true;
