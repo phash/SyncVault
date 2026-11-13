@@ -26,6 +26,7 @@ export {
   getScanIssues,
   getFilteredPaths,
   DiffCalculator,
+  hashEqualSizePairs,
   sweepExecutorTempFiles,
   isExecutorTempName,
   EXECUTOR_TEMP_INFIX,

@@ -13,6 +13,7 @@ import {
   JobScheduler,
   FileScanner,
   DiffCalculator,
+  hashEqualSizePairs,
   SyncExecutor,
   PauseController,
   WorkflowExecutor,
@@ -2300,9 +2301,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         minSize: job.filters.minSize,
         maxSize: job.filters.maxSize,
         includeHidden: job.filters.includeHidden,
-        // FIND-2: with integrity verification on, hash during the scan so the
-        // diff treats the content hash as authoritative (FUNC-H-01).
-        computeHash: job.options.verifyIntegrity ?? false,
+        // FIND-2 / review 2026-11-12 #134: with integrity verification on,
+        // the content hash is authoritative in the diff (FUNC-H-01) — but it
+        // is computed after the scans, and only for pairs present on both
+        // sides with the same size (hashEqualSizePairs below). Hashing every
+        // file during the scan read new and resized files twice.
+        computeHash: false,
         // Review 2026-11-12 #47: Stop reaches the scan. Before, both trees
         // were walked to the end (and hashed) after the user had stopped the
         // run. An aborted scan rejects; the catch below leaves quietly.
@@ -2347,6 +2351,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
       const sourceTree = sourceScan.value;
       const destTree = destScan.value;
+      if (job.options.verifyIntegrity === true && destination.state === 'present') {
+        // A cancel rejects here and the catch below leaves quietly (#47).
+        await hashEqualSizePairs(sourceRoot, destRoot, sourceTree, destTree, { signal });
+        if (signal.aborted) {
+          abandon();
+          return;
+        }
+      }
 
       // CORE-1: the plan carries every scan error of either tree; paths the
       // scan could not see are never planned as deletions.

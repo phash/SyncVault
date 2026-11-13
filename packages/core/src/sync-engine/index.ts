@@ -8,6 +8,8 @@ export type {
   ScannerFsOps,
 } from './file-scanner.js';
 export { DiffCalculator } from './diff-calculator.js';
+export { hashEqualSizePairs } from './pair-hasher.js';
+export type { PairHashOptions } from './pair-hasher.js';
 export type { DiffPlan, DiffCalculatorOptions } from './diff-calculator.js';
 
 export { SyncExecutor } from './sync-executor.js';
