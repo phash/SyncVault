@@ -4,9 +4,10 @@
 
 import { EventEmitter } from 'node:events';
 import cron, { type ScheduledTask } from 'node-cron';
-import { watch, type FSWatcher } from 'chokidar';
+import type { FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
 import { createJobWatchIgnore } from './watch-ignore.js';
+import { watchSourceRoots } from './watch-roots.js';
 import { lateRunCronOptions } from './cron-options.js';
 import type {
   Job,
@@ -292,14 +293,19 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     // entries, excluded files, the executor's temp files. Each of those
     // started a full scan of both trees that copied nothing.
     // #23: links are not followed — the scanner does not follow them either,
-    // and chokidar walked and watched every file behind a junction.
-    const watcher = watch(watchPath, {
-      ignoreInitial: true,
-      persistent: true,
-      atomic: true,
-      followSymlinks: false,
-      ignored: createJobWatchIgnore(watchPath, job.filters),
-    });
+    // and chokidar walked and watched every file behind a junction. A source
+    // folder that is ITSELF a link is watched under its real path
+    // (`watchSourceRoots`) — the sync follows it, so the watcher must too.
+    const watcher = watchSourceRoots(
+      watchPath,
+      {
+        ignoreInitial: true,
+        persistent: true,
+        atomic: true,
+        followSymlinks: false,
+      },
+      (root) => createJobWatchIgnore(root, job.filters),
+    );
 
     const info: WatcherInfo = {
       watcher,

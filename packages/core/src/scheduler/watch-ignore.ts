@@ -64,6 +64,9 @@ export function createJobWatchIgnore(
     // The root itself, or something outside it (never handed over by
     // chokidar for this root): left to the scanner.
     if (rel === '' || rel === '..' || rel.startsWith('../') || pathApi.isAbsolute(rel)) {
+      // A root that is itself a link is watched under its real path instead
+      // (`watchSourceRoots`); the link entry would only report a new `add`.
+      if (rel === '' && stats?.isSymbolicLink?.() === true) return true;
       return isStagingWatchPath(forwardSlashes(path));
     }
     const segments = rel.split('/');

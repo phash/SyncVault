@@ -189,4 +189,28 @@ describe('JobScheduler file watcher ignores what the scan skips (#33, #23)', () 
       });
     },
   );
+
+  // A job whose source folder is ITSELF a link or junction: the sync follows
+  // it (resolveSafePath), so the watcher must watch what it points to.
+  // `followSymlinks: false` alone watched only the link entry.
+  it.skipIf(process.platform === 'win32')(
+    'a source folder that is itself a link is watched, without a run at start',
+    async () => {
+      dir = mkdtempSync(join(tmpdir(), 'sv-watch-linkroot-'));
+      outside = mkdtempSync(join(tmpdir(), 'sv-watch-linkroot-target-'));
+      const linkRoot = join(dir, 'praxisdaten');
+      symlinkSync(outside, linkRoot);
+      scheduler = new JobScheduler();
+      const triggerHandler = vi.fn();
+      scheduler.on('job:trigger', triggerHandler);
+      scheduler.start([makeJob(linkRoot)]);
+      await wait(SETTLE_MS);
+      expect(triggerHandler).not.toHaveBeenCalled();
+
+      writeFileSync(join(outside, 'befund.pdf'), 'neu');
+      await vi.waitFor(() => expect(triggerHandler).toHaveBeenCalledTimes(1), {
+        timeout: 5_000,
+      });
+    },
+  );
 });

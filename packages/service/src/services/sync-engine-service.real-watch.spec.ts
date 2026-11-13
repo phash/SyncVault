@@ -180,4 +180,34 @@ describe('SyncEngineService workflow file watcher vs. Sicherung staging (WATCHER
       }
     },
   );
+
+  // A source step whose folder is itself a link or junction: the source step
+  // follows it, so the watcher must watch what it points to.
+  it.skipIf(process.platform === 'win32')(
+    'starts a Sicherung for a change inside a source folder that is itself a link',
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'sv-wf-watch-linkroot-target-'));
+      try {
+        const linkRoot = join(dir, 'praxisdaten');
+        symlinkSync(outside, linkRoot);
+        const runWorkflowSpy = vi.spyOn(syncEngine, 'runWorkflow');
+        syncEngine.addWorkflowToScheduler({
+          id: 'link-root',
+          enabled: true,
+          triggers: [{ type: TriggerType.FileWatcher, debounceMs: DEBOUNCE_MS }],
+          steps: [{ type: 'source', config: { path: linkRoot } }],
+        });
+        await wait(SETTLE_MS);
+        expect(runWorkflowSpy).not.toHaveBeenCalled();
+
+        writeFileSync(join(outside, 'befund.pdf'), 'neu');
+        await vi.waitFor(() => expect(runWorkflowSpy).toHaveBeenCalledTimes(1), {
+          timeout: 5_000,
+        });
+        syncEngine.removeWorkflowFromScheduler('link-root');
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
 });

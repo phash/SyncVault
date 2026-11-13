@@ -60,11 +60,21 @@ describe('createJobWatchIgnore (#33)', () => {
     expect(ignore(at('src', 'x.js'), file)).toBe(false);
   });
 
-  it('ignores a link or junction inside the source (#23), never the root', () => {
+  it('ignores a link or junction inside the source (#23)', () => {
     const link = { ...file, isFile: (): boolean => false, isSymbolicLink: (): boolean => true };
     const ignore = createJobWatchIgnore(root, {});
     expect(ignore(at('linked'), link)).toBe(true);
-    expect(ignore(root, link)).toBe(false);
+  });
+
+  it('ignores a root that is itself a link — it is watched under its real path', () => {
+    // `watchSourceRoots` adds the resolved folder; the link entry would only
+    // report a needless `add` right after start.
+    const link = { ...file, isFile: (): boolean => false, isSymbolicLink: (): boolean => true };
+    const dir = { ...file, isFile: (): boolean => false, isDirectory: (): boolean => true };
+    const ignore = createJobWatchIgnore(root, {});
+    expect(ignore(root, link)).toBe(true);
+    expect(ignore(root, dir)).toBe(false);
+    expect(ignore(root)).toBe(false);
   });
 
   it('never ignores a path because an include pattern does not match it', () => {

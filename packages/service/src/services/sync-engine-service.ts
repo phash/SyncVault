@@ -8,7 +8,7 @@ import { lstat, stat, rm, rmdir } from 'node:fs/promises';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import cron, { type ScheduledTask } from 'node-cron';
-import { watch, type FSWatcher } from 'chokidar';
+import type { FSWatcher } from 'chokidar';
 import {
   JobScheduler,
   FileScanner,
@@ -25,6 +25,7 @@ import {
   resolveSafePath,
   isPathWithinRoot,
   createWorkflowWatchIgnore,
+  watchSourceRoots,
   sweepExecutorTempFiles,
   findSyncRootOverlap,
   describeOverlap,
@@ -2129,13 +2130,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // name-only by design; see its doc comment in `backup.ts`.
       // Review 2026-11-12 #33: the executor's temp files too; #23: links are
       // not walked or watched (the source step does not follow them).
-      const watcher = watch(watchPaths, {
-        ignoreInitial: true,
-        persistent: true,
-        atomic: true,
-        followSymlinks: false,
-        ignored: createWorkflowWatchIgnore(),
-      });
+      // A source folder that is ITSELF a link is watched under its real path
+      // (`watchSourceRoots`): the source step follows it, the watcher must too.
+      const watcher = watchSourceRoots(
+        watchPaths,
+        {
+          ignoreInitial: true,
+          persistent: true,
+          atomic: true,
+          followSymlinks: false,
+        },
+        () => createWorkflowWatchIgnore(),
+      );
       const debouncedRun = (): void => {
         this.triggerWorkflowDebounced(workflow.id, debounceMs);
       };

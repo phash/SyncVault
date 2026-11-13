@@ -74,6 +74,7 @@ export {
   MISSED_RUN_TOLERANCE_MS,
   lateRunCronOptions,
   createWorkflowWatchIgnore,
+  watchSourceRoots,
 } from './scheduler/index.js';
 export type {
   SchedulerEvents,
