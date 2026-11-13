@@ -1664,29 +1664,6 @@ describe('CLI', () => {
 
   // ── export ─────────────────────────────────────────────────────
 
-  describe('export', () => {
-    it('should output jobs as JSON to stdout', async () => {
-      const jobs = [
-        {
-          id: 'job-1',
-          name: 'My Backup',
-          type: 'backup',
-          enabled: true,
-          source: { type: 'local', path: '/src' },
-          destination: { type: 'local', path: '/dst' },
-        },
-      ];
-      mockFetch.mockResolvedValueOnce(jsonResponse(200, { data: jobs }));
-
-      await runCommand(['export']);
-
-      const output = consoleLogs.join('\n');
-      const parsed: unknown = JSON.parse(output);
-      expect(Array.isArray(parsed)).toBe(true);
-      expect((parsed as Record<string, unknown>[])[0]).toHaveProperty('name', 'My Backup');
-    });
-  });
-
   // ── import ─────────────────────────────────────────────────────
 
   describe('import', () => {
@@ -1824,11 +1801,67 @@ describe('CLI', () => {
 
   // ── export (--output) ──────────────────────────────────────────
 
-  describe('export --output', () => {
+  // Review 2026-11-12 #101: export left out every workflow (every Sicherung)
+  // and said "Exported 2 job(s)"; a second import created every job again.
+  describe('export / import of jobs and workflows (#101)', () => {
     let tmpFile: string;
+    const posts: Array<{ url: string; body: unknown }> = [];
+
+    const job = {
+      id: 'j1',
+      name: 'My Job',
+      type: 'mirror',
+      enabled: true,
+      source: { type: 'local', path: '/src' },
+      destination: { type: 'local', path: '/dst' },
+    };
+    const workflow = {
+      id: 'w1',
+      name: 'Nightly Sicherung',
+      description: '',
+      steps: [{ id: 's1', type: 'source', config: { paths: ['/src'] } }],
+      edges: [],
+      triggers: [],
+      enabled: true,
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-02',
+      legacyStepTypes: [],
+    };
+
+    /** Answers GET /api/jobs and /api/workflows; records every POST. */
+    function api(opts: {
+      jobs?: unknown[];
+      workflows?: unknown[] | 'fail';
+      postFails?: (url: string) => boolean;
+    }): void {
+      mockFetch.mockImplementation((input: string, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === 'POST') {
+          const body: unknown = JSON.parse(typeof init.body === 'string' ? init.body : 'null');
+          posts.push({ url, body });
+          return Promise.resolve(
+            opts.postFails?.(url) === true
+              ? jsonResponse(400, { error: 'Validation failed' })
+              : jsonResponse(201, { data: { id: 'new' } }),
+          );
+        }
+        if (url.endsWith('/api/jobs')) {
+          return Promise.resolve(jsonResponse(200, { data: opts.jobs ?? [] }));
+        }
+        if (url.endsWith('/api/workflows')) {
+          return Promise.resolve(
+            opts.workflows === 'fail'
+              ? jsonResponse(500, { error: 'boom' })
+              : jsonResponse(200, { data: opts.workflows ?? [] }),
+          );
+        }
+        return Promise.reject(new TypeError('fetch failed'));
+      });
+    }
 
     beforeEach(() => {
-      tmpFile = join(tmpdir(), `syncvault-test-${Date.now()}.json`);
+      tmpFile = join(tmpdir(), `syncvault-export-${Date.now()}-${Math.random()}.json`);
+      posts.length = 0;
     });
 
     afterEach(() => {
@@ -1839,82 +1872,125 @@ describe('CLI', () => {
       }
     });
 
-    it('should write jobs to file and log success', async () => {
-      mockFetch.mockResolvedValueOnce(
-        jsonResponse(200, {
-          data: [{ id: 'j1', name: 'My Job', type: 'backup', enabled: true }],
-        }),
-      );
+    it('writes jobs AND workflows in a versioned file and counts both', async () => {
+      api({ jobs: [job], workflows: [workflow] });
 
       await runCommand(['export', '--output', tmpFile]);
 
-      const output = consoleLogs.join('\n');
-      expect(output).toContain('Exported 1 job(s) to');
-      expect(output).toContain(tmpFile);
-    });
-  });
-
-  // ── import (valid / invalid JSON) ─────────────────────────────
-
-  describe('import (valid JSON)', () => {
-    let tmpFile: string;
-
-    beforeEach(() => {
-      tmpFile = join(tmpdir(), `syncvault-import-${Date.now()}.json`);
+      const parsed = JSON.parse(readFileSync(tmpFile, 'utf8')) as {
+        formatVersion: number;
+        jobs: unknown[];
+        workflows: unknown[];
+      };
+      expect(parsed.formatVersion).toBe(1);
+      expect(parsed.jobs).toHaveLength(1);
+      expect(parsed.workflows).toHaveLength(1);
+      const out = consoleLogs.join('\n');
+      expect(out).toContain('Exported 1 job(s) and 1 workflow(s) to');
+      expect(out).toContain(tmpFile);
     });
 
-    afterEach(() => {
-      try {
-        unlinkSync(tmpFile);
-      } catch {
-        /* may already be gone */
-      }
+    it('prints the same file to stdout without --output', async () => {
+      api({ jobs: [job], workflows: [workflow] });
+
+      await runCommand(['export']);
+
+      const parsed = JSON.parse(consoleLogs.join('\n')) as { jobs: Array<{ name: string }> };
+      expect(parsed.jobs[0]?.name).toBe('My Job');
     });
 
-    it('should import all jobs successfully', async () => {
-      writeFileSync(tmpFile, JSON.stringify([{ name: 'Job A' }, { name: 'Job B' }]), 'utf-8');
+    it('never reports a partial export as success', async () => {
+      api({ jobs: [job], workflows: 'fail' });
 
-      mockFetch
-        .mockResolvedValueOnce(jsonResponse(201, { data: { id: 'j1' } }))
-        .mockResolvedValueOnce(jsonResponse(201, { data: { id: 'j2' } }));
+      await expect(runCommand(['export', '--output', tmpFile])).rejects.toThrow('process.exit');
+
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(consoleLogs.join('\n')).not.toContain('Exported');
+      expect(existsSync(tmpFile)).toBe(false);
+    });
+
+    it('imports workflows with only the fields the server creates them from', async () => {
+      writeFileSync(
+        tmpFile,
+        JSON.stringify({ formatVersion: 1, jobs: [job], workflows: [workflow] }),
+        'utf-8',
+      );
+      api({});
 
       await runCommand(['import', tmpFile]);
 
-      const output = consoleLogs.join('\n');
-      expect(output).toContain('Imported 2 job(s)');
+      const wf = posts.find((p) => p.url.endsWith('/api/workflows'));
+      expect(wf?.body).toEqual({
+        name: 'Nightly Sicherung',
+        description: '',
+        steps: workflow.steps,
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+      expect(posts.some((p) => p.url.endsWith('/api/jobs'))).toBe(true);
+      expect(consoleLogs.join('\n')).toContain('Imported 1 job(s) and 1 workflow(s)');
     });
 
-    it('should report partial failures and exit with code 1', async () => {
+    it('skips what already exists by name, so a second import creates no duplicates', async () => {
+      writeFileSync(
+        tmpFile,
+        JSON.stringify({ formatVersion: 1, jobs: [job], workflows: [workflow] }),
+        'utf-8',
+      );
+      api({ jobs: [job], workflows: [workflow] });
+
+      await runCommand(['import', tmpFile]);
+
+      expect(posts).toHaveLength(0);
+      expect(mockExit).not.toHaveBeenCalled();
+      expect(consoleLogs.join('\n')).toContain('skipped (exists): My Job');
+      expect(consoleLogs.join('\n')).toContain('skipped (exists): Nightly Sicherung');
+    });
+
+    it('--allow-duplicates imports them anyway', async () => {
+      writeFileSync(tmpFile, JSON.stringify([job]), 'utf-8');
+      api({ jobs: [job] });
+
+      await runCommand(['import', tmpFile, '--allow-duplicates']);
+
+      expect(posts).toHaveLength(1);
+    });
+
+    it('still reads a file from an older version (a bare array of jobs)', async () => {
       writeFileSync(tmpFile, JSON.stringify([{ name: 'Job A' }, { name: 'Job B' }]), 'utf-8');
+      api({});
 
-      mockFetch
-        .mockResolvedValueOnce(jsonResponse(201, { data: { id: 'j1' } }))
-        .mockResolvedValueOnce(jsonResponse(400, { error: 'Validation failed' }));
+      await runCommand(['import', tmpFile]);
+
+      expect(posts.filter((p) => p.url.endsWith('/api/jobs'))).toHaveLength(2);
+      expect(consoleLogs.join('\n')).toContain('Imported 2 job(s) and 0 workflow(s)');
+    });
+
+    it('reports failures and exits with code 1', async () => {
+      writeFileSync(tmpFile, JSON.stringify([{ name: 'Job A' }, { name: 'Job B' }]), 'utf-8');
+      api({ postFails: () => true });
 
       await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
 
-      const errOutput = consoleErrors.join('\n');
-      expect(errOutput).toContain('Validation failed');
-      const output = consoleLogs.join('\n');
-      expect(output).toContain('1 failed');
+      expect(consoleErrors.join('\n')).toContain('Validation failed');
+      expect(consoleLogs.join('\n')).toContain('2 failed');
     });
 
-    it('should reject non-array JSON with exit code 1', async () => {
-      writeFileSync(tmpFile, JSON.stringify({ not: 'an array' }), 'utf-8');
+    it('rejects a file that is neither an export nor a job list', async () => {
+      writeFileSync(tmpFile, JSON.stringify({ not: 'an export' }), 'utf-8');
 
       await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
 
-      const output = consoleErrors.join('\n');
-      expect(output).toContain('JSON array');
+      expect(consoleErrors.join('\n')).toContain('not a SyncVault export');
     });
 
-    it('should reject invalid JSON with exit code 1', async () => {
+    it('rejects invalid JSON with exit code 1', async () => {
       writeFileSync(tmpFile, 'this is not json at all!!!', 'utf-8');
 
       await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
 
-      const output = consoleErrors.join('\n');
-      expect(output).toContain('invalid JSON');
+      expect(consoleErrors.join('\n')).toContain('invalid JSON');
     });
   });
 

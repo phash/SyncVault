@@ -2569,26 +2569,57 @@ async function manageService(
   }
 }
 
+/**
+ * Review 2026-11-12 #101: jobs AND workflows (every Sicherung is a workflow)
+ * in one versioned file. Format 0 — a bare array of jobs — is still read.
+ */
+const EXPORT_FORMAT_VERSION = 1;
+
+/** The fields `POST /api/workflows` creates a workflow from. */
+const WORKFLOW_CREATE_FIELDS = [
+  'name',
+  'description',
+  'steps',
+  'edges',
+  'triggers',
+  'enabled',
+] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nameOf(entry: unknown): string | null {
+  return isRecord(entry) && typeof entry['name'] === 'string' ? entry['name'] : null;
+}
+
 async function exportJobs(opts: { output?: string }): Promise<void> {
-  const res = await apiFetch<JobData[]>('/api/jobs');
-  if (res.error) {
-    console.error(chalk.red(`Error: ${res.error}`));
+  const jobsRes = await apiFetch<unknown[]>('/api/jobs');
+  const workflowsRes = await apiFetch<unknown[]>('/api/workflows');
+  // A partial export must never read as a complete one.
+  const error = jobsRes.error ?? workflowsRes.error;
+  if (error !== undefined) {
+    console.error(chalk.red(`Error: ${error}`));
     process.exit(EXIT_ERROR);
   }
-
-  const jobs = res.data ?? [];
-  const json = JSON.stringify(jobs, null, 2);
+  const jobs = jobsRes.data ?? [];
+  const workflows = workflowsRes.data ?? [];
+  const json = JSON.stringify({ formatVersion: EXPORT_FORMAT_VERSION, jobs, workflows }, null, 2);
 
   if (opts.output) {
     const { writeFileSync } = await import('node:fs');
     writeFileSync(opts.output, json, 'utf-8');
-    console.log(chalk.green(`Exported ${jobs.length} job(s) to ${opts.output}`));
+    console.log(
+      chalk.green(
+        `Exported ${jobs.length} job(s) and ${workflows.length} workflow(s) to ${opts.output}`,
+      ),
+    );
   } else {
     console.log(json);
   }
 }
 
-async function importJobs(file: string): Promise<void> {
+async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}): Promise<void> {
   const { readFileSync } = await import('node:fs');
 
   let rawData: string;
@@ -2599,38 +2630,103 @@ async function importJobs(file: string): Promise<void> {
     process.exit(EXIT_ERROR);
   }
 
-  let jobs: unknown[];
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(rawData);
-    if (!Array.isArray(parsed)) {
-      console.error(chalk.red('Error: File must contain a JSON array of jobs.'));
-      process.exit(EXIT_ERROR);
-    }
-    jobs = parsed;
+    parsed = JSON.parse(rawData);
   } catch {
     console.error(chalk.red('Error: File contains invalid JSON.'));
     process.exit(EXIT_ERROR);
   }
+  let jobs: unknown[];
+  let workflows: unknown[];
+  if (Array.isArray(parsed)) {
+    // A file from an older version: jobs only.
+    jobs = parsed;
+    workflows = [];
+  } else if (
+    isRecord(parsed) &&
+    parsed['formatVersion'] === EXPORT_FORMAT_VERSION &&
+    Array.isArray(parsed['jobs']) &&
+    Array.isArray(parsed['workflows'])
+  ) {
+    jobs = parsed['jobs'];
+    workflows = parsed['workflows'];
+  } else {
+    console.error(
+      chalk.red(
+        'Error: File is not a SyncVault export (a "syncvault export" file or a JSON array of jobs).',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
 
-  let imported = 0;
-  let failed = 0;
-
-  for (const job of jobs) {
-    const res = await apiFetch('/api/jobs', {
-      method: 'POST',
-      body: JSON.stringify(job),
-    });
-
-    if (res.error) {
-      failed++;
-      console.error(chalk.red(`  Failed to import job: ${res.error}`));
-    } else {
-      imported++;
+  // What exists already, by name — a second import must not schedule every
+  // job twice into the same destination.
+  const existing = { jobs: new Set<string>(), workflows: new Set<string>() };
+  if (opts.allowDuplicates !== true) {
+    for (const [kind, url] of [
+      ['jobs', '/api/jobs'],
+      ['workflows', '/api/workflows'],
+    ] as const) {
+      const res = await apiFetch<unknown[]>(url);
+      if (res.error !== undefined) {
+        console.error(chalk.red(`Error: could not list the existing ${kind}: ${res.error}`));
+        process.exit(EXIT_ERROR);
+      }
+      for (const entry of res.data ?? []) {
+        const name = nameOf(entry);
+        if (name !== null) existing[kind].add(name);
+      }
     }
   }
 
+  const counts = {
+    jobs: { imported: 0, skipped: 0, failed: 0 },
+    workflows: { imported: 0, skipped: 0, failed: 0 },
+  };
+  const importAll = async (
+    kind: 'jobs' | 'workflows',
+    entries: unknown[],
+    body: (entry: unknown) => unknown,
+  ): Promise<void> => {
+    for (const entry of entries) {
+      const name = nameOf(entry);
+      if (name !== null && existing[kind].has(name)) {
+        counts[kind].skipped++;
+        console.log(chalk.gray(`  skipped (exists): ${name}`));
+        continue;
+      }
+      const res = await apiFetch(`/api/${kind}`, {
+        method: 'POST',
+        body: JSON.stringify(body(entry)),
+      });
+      if (res.error) {
+        counts[kind].failed++;
+        console.error(chalk.red(`  Failed to import ${name ?? 'an entry'}: ${res.error}`));
+      } else {
+        counts[kind].imported++;
+        if (name !== null) existing[kind].add(name);
+      }
+    }
+  };
+  await importAll('jobs', jobs, (entry) => entry);
+  // Steps and edges exactly as exported (step configs are `.strict()`); id,
+  // timestamps and annotations are left to the server.
+  await importAll('workflows', workflows, (entry) =>
+    isRecord(entry)
+      ? Object.fromEntries(
+          WORKFLOW_CREATE_FIELDS.filter((k) => k in entry).map((k) => [k, entry[k]]),
+        )
+      : entry,
+  );
+
+  const failed = counts.jobs.failed + counts.workflows.failed;
+  const skipped = counts.jobs.skipped + counts.workflows.skipped;
   console.log(
-    chalk.green(`Imported ${imported} job(s).`) +
+    chalk.green(
+      `Imported ${counts.jobs.imported} job(s) and ${counts.workflows.imported} workflow(s).`,
+    ) +
+      (skipped > 0 ? chalk.gray(` ${skipped} skipped (already there).`) : '') +
       (failed > 0 ? chalk.red(` ${failed} failed.`) : ''),
   );
 
@@ -2896,7 +2992,7 @@ export function createProgram(): Command {
 
   program
     .command('export')
-    .description('Export jobs as JSON')
+    .description('Export jobs and workflows as JSON')
     .option('--output <file>', 'Output file path (stdout if omitted)')
     .action(async (opts: { output?: string }) => {
       await exportJobs(opts);
@@ -2904,10 +3000,11 @@ export function createProgram(): Command {
 
   program
     .command('import')
-    .description('Import jobs from a JSON file')
-    .argument('<file>', 'Path to JSON file containing jobs')
-    .action(async (file: string) => {
-      await importJobs(file);
+    .description('Import jobs and workflows from a "syncvault export" file')
+    .argument('<file>', 'Path to the JSON file')
+    .option('--allow-duplicates', 'Also import entries whose name already exists')
+    .action(async (file: string, opts: { allowDuplicates?: boolean }) => {
+      await importJobs(file, opts);
     });
 
   program
