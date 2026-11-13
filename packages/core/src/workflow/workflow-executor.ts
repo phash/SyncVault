@@ -124,7 +124,7 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'COPY_DEST_INSIDE_SOURCE',
   // The archive format is not one this build can write.
   'PACK_FORMAT_UNSUPPORTED',
-  // ZIP / tar.gz numeric limits (4 GiB, 65 535 entries, 8 GiB per tar entry)
+  // ZIP numeric limits (4 GiB, 65 535 entries; TAR has none since #107)
   // against the selected files. The same files hit the same limit on the next
   // attempt; the remedy is another format (7z) or less data per Sicherung.
   'PACK_TOO_LARGE',

@@ -7,10 +7,10 @@
 //
 // FUNC-M-07: the `tar.bz2` format selector actually runs the Brotli codec,
 // so the written file is named `.tar.br` (a bzip2 decompressor would choke on
-// a `.tar.bz2` that is really Brotli). The classic TAR (11-digit octal size)
-// and ZIP (32-bit size/offset, no Zip64) formats cannot represent files at or
-// beyond their numeric limits; rather than silently emit a corrupt archive a
-// loud error is thrown.
+// a `.tar.bz2` that is really Brotli). TAR sizes of 8 GiB and more are
+// written in GNU base-256 form (#107). The ZIP writer has no Zip64 (32-bit
+// sizes/offsets, 65 535 entries); rather than silently emit a corrupt archive
+// a loud error is thrown at those limits.
 //
 // Both writers STREAM (CORE-14): every input is opened, read in bounded chunks
 // and written straight to the archive, so memory stays flat whatever the
@@ -35,11 +35,21 @@ export type PackFormat = 'zip' | '7z' | 'tar.gz' | 'tar.bz2';
 
 /**
  * FUNC-M-07b: the classic ustar header stores the size as an 11-digit octal
- * string + NUL. The largest representable value is 0o77777777777 = 8 GiB − 1.
- * A file of 8 GiB or more produces a 12-digit octal that overflows the size
- * field into the following mtime field, corrupting the header.
+ * string + NUL. The largest value that form holds is 0o77777777777 =
+ * 8 GiB − 1; written as octal, a larger size would overflow into the mtime
+ * field and corrupt the header.
+ *
+ * Review 2026-11-12 #107: a larger size is written in GNU base-256 form
+ * instead (see `writeTarSize`), so a tar.gz Sicherung of a folder holding a
+ * 10 GB Outlook file or VM disk no longer fails every night.
  */
-const TAR_MAX_FILE_SIZE = 8 * 1024 * 1024 * 1024 - 1; // 0o77777777777
+const TAR_OCTAL_SIZE_MAX = 8 * 1024 * 1024 * 1024 - 1; // 0o77777777777
+
+/**
+ * The size this writer still accepts for one TAR entry: every byte count up
+ * to it is an exact JavaScript number. A sanity bound, far beyond any disk.
+ */
+const TAR_MAX_FILE_SIZE = Number.MAX_SAFE_INTEGER;
 
 /**
  * FUNC-M-07c: the classic ZIP local/central headers store sizes and offsets
@@ -351,13 +361,13 @@ async function writeTarEntries(
         continue;
       }
 
-      // FUNC-M-07b: a file at or beyond 8 GiB cannot be represented in the
-      // 11-digit octal ustar size field. Fail loudly rather than write a
-      // header whose size overflows into the mtime field (corrupt archive).
+      // FUNC-M-07b / #107: 8 GiB and more go into the header as base-256.
+      // Only a size no number can count exactly is refused — loudly, never
+      // written as a header that lies about its body.
       if (stat.size > TAR_MAX_FILE_SIZE) {
         throw new PackTooLargeError(
           `Cannot pack "${filePath}" into a TAR archive: size ${stat.size} bytes ` +
-            `exceeds the classic ustar limit of 8 GiB. Use a format with large-file support.`,
+            `is too large to record exactly.`,
           { filePath, size: stat.size, limit: TAR_MAX_FILE_SIZE },
         );
       }
@@ -510,7 +520,7 @@ function buildTarHeader(
   header.write('0000644\0', 100, 'ascii'); // mode
   header.write('0000000\0', 108, 'ascii'); // uid
   header.write('0000000\0', 116, 'ascii'); // gid
-  header.write(padOctal(size, 11), 124, 'ascii'); // size
+  writeTarSize(header, size); // size
   header.write(padOctal(Math.floor(mtime.getTime() / 1000), 11), 136, 'ascii'); // mtime
   header.write('        ', 148, 'ascii'); // checksum placeholder
   header[156] = typeflag;
@@ -522,6 +532,25 @@ function buildTarHeader(
   header.write(padOctal(checksum, 6) + '\0 ', 148, 'ascii');
 
   return header;
+}
+
+/**
+ * The 12-byte size field at offset 124: 11 octal digits + NUL while they
+ * suffice, else GNU base-256 — byte 124 = 0x80 marks it, bytes 125–135 hold
+ * the size big-endian (review 2026-11-12 #107). GNU tar, bsdtar/libarchive
+ * (Windows' tar.exe) and 7-Zip read this form in a ustar/GNU header.
+ */
+function writeTarSize(header: Buffer, size: number): void {
+  if (size <= TAR_OCTAL_SIZE_MAX) {
+    header.write(padOctal(size, 11), 124, 'ascii');
+    return;
+  }
+  header[124] = 0x80;
+  let rest = BigInt(size);
+  for (let i = 135; i >= 125; i--) {
+    header[i] = Number(rest & 0xffn);
+    rest >>= 8n;
+  }
 }
 
 function padOctal(value: number, length: number): string {

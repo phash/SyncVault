@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { packFiles, packEntries } from './pack.js';
+import { packFiles, packEntries, buildTarHeaderBlocks } from './pack.js';
 import { isExecutorTempName } from '../../sync-engine/temp-files.js';
 
 /**
@@ -278,28 +278,73 @@ describe('packFiles', () => {
     });
   });
 
-  // ── FUNC-M-07 (b): TAR size field overflow must fail loudly ───────────────
-  describe('large-file TAR guard (FUNC-M-07b)', () => {
-    it('rejects a tar entry whose size overflows the 11-digit octal field (>= 8 GiB)', async () => {
-      // We do NOT want to write an 8 GiB file. Instead, drive the guard with a
-      // sparse file whose reported size is >= 8 GiB. `fs.truncate` makes a
-      // sparse file cheaply on NTFS/ext4/APFS.
+  // ── FUNC-M-07 (b) / review 2026-11-12 #107: TAR files of 8 GiB and more ──
+  // The 11-digit octal size field ends at 8 GiB − 1. A tar.gz Sicherung of a
+  // folder holding a 10 GB Outlook file or VM disk used to fail every night
+  // (PACK_TOO_LARGE). Such sizes are now written in the GNU base-256 form,
+  // which GNU tar, bsdtar/libarchive (Windows tar.exe) and 7-Zip all read.
+  describe('large-file TAR (FUNC-M-07b, #107)', () => {
+    const NINE_GIB = 9 * 1024 * 1024 * 1024;
+
+    it('writes a size of 8 GiB or more as GNU base-256 with a valid checksum', () => {
+      const [header] = buildTarHeaderBlocks('big.bin', NINE_GIB, new Date(0));
+      expect(header).toBeDefined();
+      if (header === undefined) return;
+      expect(header[124]).toBe(0x80);
+      let size = 0n;
+      for (let i = 125; i < 136; i++) size = (size << 8n) | BigInt(header[i] ?? 0);
+      expect(size).toBe(BigInt(NINE_GIB));
+      // The checksum is over the header with the checksum field as spaces.
+      const copy = Buffer.from(header);
+      copy.fill(0x20, 148, 156);
+      let sum = 0;
+      for (const byte of copy) sum += byte;
+      expect(parseInt(header.toString('ascii', 148, 154), 8)).toBe(sum);
+    });
+
+    it('keeps the octal form below the limit', () => {
+      const [header] = buildTarHeaderBlocks('small.bin', 1234, new Date(0));
+      expect(header?.toString('ascii', 124, 135)).toBe((1234).toString(8).padStart(11, '0'));
+    });
+
+    it('packs a sparse 9 GiB file into tar.gz that tar lists at its real size', async () => {
       const big = join(dir, 'big.bin');
-      const EIGHT_GIB = 8 * 1024 * 1024 * 1024; // 0o100000000000 → 12 octal digits
-      const handle = await import('node:fs/promises').then((m) => m.open(big, 'w'));
+      const handle = await fspNs.open(big, 'w');
       try {
-        await handle.truncate(EIGHT_GIB);
+        await handle.truncate(NINE_GIB);
       } finally {
         await handle.close();
       }
-      const s = await stat(big);
       // Skip on filesystems that refused the sparse allocation.
-      if (s.size < EIGHT_GIB) return;
+      if ((await stat(big)).size < NINE_GIB) return;
+      const after = join(dir, 'after.txt');
+      await writeFile(after, 'still aligned');
 
-      await expect(
-        packFiles([big], { format: 'tar.gz', outputName: 'huge', destDir: dest }),
-      ).rejects.toThrow(/8 ?GiB|too large|exceed/i);
-    });
+      const out = await packEntries(
+        [
+          { absolutePath: big, entryName: 'g/big.bin' },
+          { absolutePath: after, entryName: 'g/after.txt' },
+        ],
+        { format: 'tar.gz', outputName: 'huge', destDir: dest },
+      );
+
+      let listing: string;
+      try {
+        listing = execFileSync('tar', ['-tvzf', out], { encoding: 'utf8' });
+      } catch (err) {
+        if (err instanceof Error && 'code' in err && err.code === 'ENOENT') return;
+        throw err;
+      }
+      const sizeOf = (name: string): string | undefined =>
+        listing
+          .split('\n')
+          .find((line) => line.endsWith(name))
+          ?.split(/\s+/)[2];
+      expect(sizeOf('g/big.bin')).toBe(String(NINE_GIB));
+      // The entry after it is intact: the body was exactly 9 GiB long.
+      expect(sizeOf('g/after.txt')).toBe('13');
+      await rm(big, { force: true });
+    }, 180_000);
   });
 
   // ── FUNC-M-07 (c): ZIP 32-bit overflow must fail loudly (no Zip64) ────────
