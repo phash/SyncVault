@@ -1419,7 +1419,10 @@
     "verifyMatch": "Inchangé – la somme de contrôle correspond",
     "verifyMismatch": "Écart – archive endommagée",
     "verifyMismatchHint": "Le contenu du fichier ne correspond plus à ce que la sauvegarde a écrit. Relancez la sauvegarde pour en avoir une intacte.",
-    "verifyFailed": "Vérification impossible – l’emplacement est-il accessible et autorisé ?"
+    "verifyFailed": "Vérification impossible – l’emplacement est-il accessible et autorisé ?",
+    "verifyChanged": "Vérification impossible – le fichier a été remplacé ou renommé depuis la sauvegarde.",
+    "verifyUnreachable": "Vérification impossible – l'emplacement ne répond pas. Le lecteur ou le partage réseau est-il connecté ?",
+    "verifyNotPossible": "Vérification impossible."
   },
   "servicePairing": {
     "title": "SyncVault s'exécute en tant que service Windows",

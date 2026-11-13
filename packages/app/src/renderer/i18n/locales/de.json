@@ -1419,7 +1419,10 @@
     "verifyMatch": "Unverändert – Prüfsumme stimmt",
     "verifyMismatch": "Abweichung – Archiv beschädigt",
     "verifyMismatchHint": "Der Inhalt der Datei stimmt nicht mehr mit dem überein, was die Sicherung geschrieben hat. Starten Sie die Sicherung neu, damit wieder eine intakte vorhanden ist.",
-    "verifyFailed": "Prüfung nicht möglich – ist der Speicherort erreichbar und freigegeben?"
+    "verifyFailed": "Prüfung nicht möglich – ist der Speicherort erreichbar und freigegeben?",
+    "verifyChanged": "Prüfung nicht möglich – die Datei wurde seit der Sicherung ersetzt oder umbenannt.",
+    "verifyUnreachable": "Prüfung nicht möglich – der Speicherort antwortet nicht. Ist das Laufwerk bzw. die Netzwerkfreigabe verbunden?",
+    "verifyNotPossible": "Prüfung nicht möglich."
   },
   "servicePairing": {
     "title": "SyncVault läuft als Windows-Dienst",

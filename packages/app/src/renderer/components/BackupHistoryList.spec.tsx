@@ -14,6 +14,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BackupHistoryList } from './BackupHistoryList.js';
+import { ServiceApiError } from '../hooks/useServiceApi.js';
 import de from '../i18n/locales/de.json';
 import en from '../i18n/locales/en.json';
 import es from '../i18n/locales/es.json';
@@ -423,6 +424,31 @@ describe('BackupHistoryList — where each Sicherung is', () => {
       const result = await screen.findByTestId('verify-result-x');
       await waitFor(() => expect(result).toHaveTextContent(de.backupHistory.verifyFailed));
       expect(result).not.toHaveTextContent(de.backupHistory.verifyMatch);
+    });
+
+    // Follow-up of #98: every failure showed the share hint — for the
+    // route's own rate limit and for an archive that was replaced too.
+    it.each([
+      [429, 'rate-limited', de.jobs.errors.rateLimited],
+      [409, 'artifact-changed', de.backupHistory.verifyChanged],
+      [409, 'not-our-artifact', de.backupHistory.verifyChanged],
+      [503, 'unreachable', de.backupHistory.verifyUnreachable],
+      [403, 'PATH_POLICY', de.backupHistory.verifyFailed],
+      [500, 'EIO', de.backupHistory.verifyFailed],
+      [404, 'not-found', de.backupHistory.verifyNotPossible],
+    ])('a %i %s says what happened', async (status, code, text) => {
+      const err = new ServiceApiError(JSON.stringify({ error: 'x', code }), status);
+      renderWith([hashed('x')], vi.fn().mockRejectedValue(err));
+      fireEvent.click(await screen.findByRole('button', { name: /Prüfen/ }));
+      const result = await screen.findByTestId('verify-result-x');
+      await waitFor(() => expect(result).toHaveTextContent(text));
+    });
+
+    // Follow-up of #98: `exists === null` is a share that did not answer —
+    // the check would hang on it.
+    it('cannot check an archive whose share did not answer', async () => {
+      renderWith([hashed('x', { exists: null })]);
+      expect(await screen.findByRole('button', { name: /Prüfen/ })).toBeDisabled();
     });
 
     it('is busy while the check runs', async () => {

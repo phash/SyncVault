@@ -1419,7 +1419,10 @@
     "verifyMatch": "Invariato – il checksum corrisponde",
     "verifyMismatch": "Differenza – archivio danneggiato",
     "verifyMismatchHint": "Il contenuto del file non corrisponde più a quanto scritto dal backup. Esegui di nuovo il backup, così ne avrai uno integro.",
-    "verifyFailed": "Verifica non possibile – la posizione è raggiungibile e autorizzata?"
+    "verifyFailed": "Verifica non possibile – la posizione è raggiungibile e autorizzata?",
+    "verifyChanged": "Verifica non possibile – il file è stato sostituito o rinominato dopo il backup.",
+    "verifyUnreachable": "Verifica non possibile – la posizione di archiviazione non risponde. L'unità o la condivisione di rete è collegata?",
+    "verifyNotPossible": "Verifica non possibile."
   },
   "servicePairing": {
     "title": "SyncVault è in esecuzione come servizio Windows",

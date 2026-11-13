@@ -1419,7 +1419,10 @@
     "verifyMatch": "Unchanged – checksum matches",
     "verifyMismatch": "Mismatch – archive damaged",
     "verifyMismatchHint": "The file's content no longer matches what the backup wrote. Run the backup again so an intact one exists.",
-    "verifyFailed": "Could not check – is the location reachable and allowed?"
+    "verifyFailed": "Could not check – is the location reachable and allowed?",
+    "verifyChanged": "Check not possible – the file was replaced or renamed since the backup.",
+    "verifyUnreachable": "Check not possible – the storage location does not answer. Is the drive or network share connected?",
+    "verifyNotPossible": "Check not possible."
   },
   "servicePairing": {
     "title": "SyncVault runs as a Windows service",

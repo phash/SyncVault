@@ -1419,7 +1419,10 @@
     "verifyMatch": "Sin cambios – la suma de comprobación coincide",
     "verifyMismatch": "Diferencia – archivo dañado",
     "verifyMismatchHint": "El contenido del archivo ya no coincide con lo que escribió la copia. Vuelve a ejecutar la copia para tener una intacta.",
-    "verifyFailed": "No se pudo comprobar – ¿la ubicación está accesible y permitida?"
+    "verifyFailed": "No se pudo comprobar – ¿la ubicación está accesible y permitida?",
+    "verifyChanged": "Comprobación no posible: el archivo se sustituyó o se renombró después de la copia.",
+    "verifyUnreachable": "Comprobación no posible: la ubicación no responde. ¿Está conectada la unidad o el recurso de red?",
+    "verifyNotPossible": "Comprobación no posible."
   },
   "servicePairing": {
     "title": "SyncVault se ejecuta como servicio de Windows",

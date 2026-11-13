@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next';
 // ...) never disagree about the same byte count.
 import { formatBytes, formatDate } from '../utils/format.js';
 import { ErrorState } from './ui/ErrorState.js';
+import { ServiceApiError } from '../hooks/useServiceApi.js';
 import type { BackupVerifyResult } from '../hooks/useServiceApi.js';
 
 export interface BackupHistoryEntry {
@@ -60,7 +61,30 @@ export interface BackupHistoryApi {
   verifyBackup?: (workflowId: string, artifactId: string) => Promise<BackupVerifyResult>;
 }
 
-type VerifyState = BackupVerifyResult | 'running' | 'failed';
+/**
+ * A check that did not produce a result, by cause (follow-up of #98): the
+ * share hint is right only for a policy refusal or an I/O error.
+ */
+type VerifyFailure =
+  | 'failed'
+  | 'failed-rate-limited'
+  | 'failed-changed'
+  | 'failed-unreachable'
+  | 'failed-other';
+
+type VerifyState = BackupVerifyResult | 'running' | VerifyFailure;
+
+/** What a rejected verify call means for the user. */
+function verifyFailureOf(err: unknown): VerifyFailure {
+  if (!(err instanceof ServiceApiError)) return 'failed';
+  if (err.status === 429) return 'failed-rate-limited';
+  if (err.status === 503 && err.code === 'unreachable') return 'failed-unreachable';
+  if (err.status === 409 && (err.code === 'artifact-changed' || err.code === 'not-our-artifact')) {
+    return 'failed-changed';
+  }
+  if (err.status === 0 || err.status === 403 || err.status >= 500) return 'failed';
+  return 'failed-other';
+}
 
 /** Icon, text and hint of one check result — status is never colour alone. */
 function verifyView(
@@ -88,6 +112,14 @@ function verifyView(
       return { icon: '⚠', text: t('backupHistory.missing') };
     case 'failed':
       return { icon: '⚠', text: t('backupHistory.verifyFailed') };
+    case 'failed-rate-limited':
+      return { icon: '⏳', text: t('jobs.errors.rateLimited') };
+    case 'failed-changed':
+      return { icon: '⚠', text: t('backupHistory.verifyChanged') };
+    case 'failed-unreachable':
+      return { icon: '⚠', text: t('backupHistory.verifyUnreachable') };
+    case 'failed-other':
+      return { icon: '⚠', text: t('backupHistory.verifyNotPossible') };
   }
 }
 
@@ -149,8 +181,8 @@ function retentionPreview(
 
 /**
  * #98: the "Prüfen" cell. Only an archive can be re-hashed; one without a
- * recorded hash (written before 0.10.4) or no longer on disk shows the
- * button disabled with the reason, a folder backup shows nothing.
+ * recorded hash (written before 0.10.4), no longer on disk or on a share
+ * that did not answer shows the button disabled, a folder backup nothing.
  */
 function renderVerifyCell(
   entry: BackupHistoryEntry,
@@ -168,7 +200,9 @@ function renderVerifyCell(
         className="sv-btn sv-btn--secondary sv-btn--sm"
         data-testid={`verify-${entry.id}`}
         aria-label={`${t('backupHistory.verify')}: ${basename(entry.path)}`}
-        disabled={!hasHash || entry.exists === false || state === 'running'}
+        // `exists === null`: the share did not answer the listing — a check
+        // would only wait on it (follow-up of #98).
+        disabled={!hasHash || entry.exists !== true || state === 'running'}
         title={hasHash ? undefined : t('backupHistory.verifyNoHash')}
         onClick={() => onVerify(entry.id)}
       >
@@ -215,7 +249,7 @@ export function BackupHistoryList({
       .then(() => verifyBackup(workflowId, artifactId))
       .then(
         (result) => setVerify((prev) => ({ ...prev, [artifactId]: result })),
-        () => setVerify((prev) => ({ ...prev, [artifactId]: 'failed' })),
+        (err: unknown) => setVerify((prev) => ({ ...prev, [artifactId]: verifyFailureOf(err) })),
       );
   };
 
