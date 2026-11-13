@@ -28,7 +28,7 @@ export const SERVICE_WS_URL = `ws://${SERVICE_HOST}:${SERVICE_PORT}`;
 
 // ── Rate limiting (security controls) ───────────────────────────────────────
 // The window applies to every limit below. The per-route caps are deliberately
-// strict on endpoints that open real outbound connections (SMTP / FTP) or that
+// strict on endpoints that open real outbound connections (SMTP) or that
 // can exhaust disk/CPU (job + workflow runs); see CLAUDE.md "Rate limiting".
 // Keep every numeric value identical when refactoring — these are audited.
 export const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -37,7 +37,7 @@ export const RATE_LIMIT_WINDOW_MS = 60_000;
 export const RATE_LIMIT_GLOBAL_MAX = 100;
 /** AI provider/chat/pull endpoints: bounded outbound-LLM calls. */
 export const RATE_LIMIT_AI_MAX = 10;
-/** test-ftp / test-email: each call opens a real network connection. */
+/** test-email: each call opens a real network connection. */
 export const RATE_LIMIT_TEST_CONNECTION_MAX = 5;
 /** job run / workflow run: each call can exhaust disk + CPU. */
 export const RATE_LIMIT_RUN_MAX = 20;

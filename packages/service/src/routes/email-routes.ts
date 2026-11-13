@@ -169,7 +169,7 @@ export default function emailRoutes(app: FastifyInstance): void {
   );
 
   // ── POST /settings/test-email ───────────────────────────────────────
-  // Strict rate limit (matches POST /settings/test-ftp): each call opens a
+  // Strict rate limit (RATE_LIMIT_TEST_CONNECTION_MAX): each call opens a
   // real SMTP connection, so an unthrottled endpoint lets a token-holder
   // flood the configured relay and get the user's SMTP account throttled.
   app.post(

@@ -4,7 +4,6 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 import {
   UNDO_AGE_LIMIT_KEY,
   UNDO_SIZE_LIMIT_KEY,
@@ -22,21 +21,7 @@ import { isForbiddenForGenericPut, redactSettings } from '../settings-keys.js';
 
 const UpdateSettingsBodySchema = z.record(z.string(), z.string());
 
-// Review 2026-11-12 #40: a CR/LF would end the FTP command and start a new
-// one, and basic-ftp before 6.2.4 threw an uncaught exception on it.
-const noLineBreak = (s: string): boolean => !/[\r\n]/.test(s);
-const LINE_BREAK = { error: 'Line breaks are not allowed' };
-
-const TestFtpBodySchema = z.object({
-  host: z.string().min(1).refine(noLineBreak, LINE_BREAK),
-  port: z.number().int().positive(),
-  username: z.string().min(1).refine(noLineBreak, LINE_BREAK),
-  password: z.string().refine(noLineBreak, LINE_BREAK),
-  secure: z.boolean().default(false),
-});
-
 type UpdateSettingsBody = z.infer<typeof UpdateSettingsBodySchema>;
-type TestFtpBody = z.infer<typeof TestFtpBodySchema>;
 
 // ---------------------------------------------------------------------------
 // Plugin
@@ -96,50 +81,6 @@ export default function settingsRoutes(app: FastifyInstance): void {
       }
 
       return reply.send({ data: redactSettings(repos.settings.getAll()) });
-    },
-  );
-
-  // ── POST /settings/test-ftp ───────────────────────────────────────────
-  app.post<{ Body: TestFtpBody }>(
-    '/settings/test-ftp',
-    {
-      config: {
-        rateLimit: { max: RATE_LIMIT_TEST_CONNECTION_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
-      },
-    },
-    async (request: FastifyRequest<{ Body: TestFtpBody }>, reply: FastifyReply) => {
-      const parsed = TestFtpBodySchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({
-          error: 'Validation failed',
-          details: parsed.error.issues,
-        });
-      }
-
-      // Attempt to connect using the FTP adapter
-      try {
-        const { createAdapter } = await import('@syncvault/core');
-        const adapter = await createAdapter('ftp', {
-          host: parsed.data.host,
-          port: parsed.data.port,
-          user: parsed.data.username,
-          password: parsed.data.password,
-          secure: parsed.data.secure,
-        });
-
-        await adapter.connect?.();
-        await adapter.disconnect?.();
-
-        return reply.send({ data: { success: true } });
-      } catch (err: unknown) {
-        // SVC-24: the adapter's message names host:port and can echo the
-        // server's banner. Log it, return a fixed message and the errno code.
-        app.log.warn({ err }, 'FTP connection test failed');
-        const code = (err as NodeJS.ErrnoException).code ?? 'CONNECTION_FAILED';
-        return reply
-          .status(422)
-          .send({ data: { success: false, error: 'Connection failed', code } });
-      }
     },
   );
 }

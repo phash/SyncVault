@@ -246,93 +246,16 @@ describe('Settings Routes', () => {
     });
   });
 
-  // ── POST /api/settings/test-ftp ────────────────────────────────────
-
-  describe('POST /api/settings/test-ftp', () => {
-    it('should return validation error for invalid payload', async () => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/settings/test-ftp',
-        payload: {
-          host: '',
-        },
-      });
-
-      expect(res.statusCode).toBe(400);
+  // ── POST /api/settings/test-ftp (removed) ──────────────────────────
+  // Review 2026-11-12 #145: no UI, preload or CLI ever called the FTP
+  // connection test, and its basic-ftp dependency kept `npm audit` noisy.
+  // The route is gone, together with the FTP adapter.
+  it('POST /api/settings/test-ftp no longer exists (#145)', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/test-ftp',
+      payload: { host: '127.0.0.1', port: 21, username: 'u', password: 'p', secure: false },
     });
-
-    // Review 2026-11-12 #40: basic-ftp below 6.2.4 throws an UNCAUGHT
-    // exception for a CR/LF in the password, which ends the whole process.
-    // Refused before any connection is opened, and the server stays up.
-    it.each([
-      ['password', { password: 'a\r\nb' }],
-      ['username', { username: 'u\nUSER root' }],
-      ['host', { host: 'h\r.example' }],
-    ])('refuses a CR/LF in the %s with 400 and stays alive', async (_field, override) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/settings/test-ftp',
-        payload: {
-          host: '127.0.0.1',
-          port: 19999,
-          username: 'test',
-          password: 'test',
-          secure: false,
-          ...override,
-        },
-      });
-      expect(res.statusCode).toBe(400);
-      const health = await app.inject({ method: 'GET', url: '/health' });
-      expect(health.statusCode).toBe(200);
-    });
-
-    it('should report connection failure for unreachable host', async () => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/settings/test-ftp',
-        payload: {
-          host: '127.0.0.1',
-          port: 19999, // Port that is very unlikely to be listening
-          username: 'test',
-          password: 'test',
-          secure: false,
-        },
-      });
-
-      expect(res.statusCode).toBe(422);
-      const body = res.json<{ data: { success: boolean; error?: string; code?: string } }>();
-      expect(body.data.success).toBe(false);
-      // SVC-24: a fixed message plus the errno code — the adapter's own
-      // message names host:port and, for some servers, echoes their banner.
-      expect(body.data.error).toBe('Connection failed');
-      expect(body.data.code).toBeTruthy();
-      expect(JSON.stringify(body)).not.toContain('127.0.0.1');
-      expect(JSON.stringify(body)).not.toContain('19999');
-    }, 30000); // Allow time for FTP connection attempt
-
-    it('should return 429 after exceeding the per-route limit of 5 requests/min', async () => {
-      const testApp = await createTestServer();
-      const payload = {
-        host: '127.0.0.1',
-        port: 19999,
-        username: 'test',
-        password: 'test',
-        secure: false,
-      };
-
-      let lastStatus = 0;
-      for (let i = 0; i < 6; i++) {
-        const res = await testApp.inject({
-          method: 'POST',
-          url: '/api/settings/test-ftp',
-          payload,
-        });
-        lastStatus = res.statusCode;
-      }
-
-      await testApp.close();
-
-      expect(lastStatus).toBe(429);
-    }, 60000);
+    expect(res.statusCode).toBe(404);
   });
 });

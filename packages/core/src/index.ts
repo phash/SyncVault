@@ -68,15 +68,6 @@ export type {
   SyncExecutorFsOps,
 } from './sync-engine/index.js';
 
-export { createAdapter } from './adapters/index.js';
-export type {
-  AdapterType,
-  FileSystemAdapter,
-  FileEntry,
-  FileStat,
-  FtpConfig,
-} from './adapters/index.js';
-
 export {
   JobScheduler,
   MISSED_RUN_TOLERANCE_MS,

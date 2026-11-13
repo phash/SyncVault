@@ -18,9 +18,6 @@
 | Service      | node-windows                                           |
 | Scheduler    | node-cron                                              |
 | File Watcher | chokidar                                               |
-| FTP          | basic-ftp                                              |
-| SFTP         | ssh2 (+ TOFU host key verification)                    |
-| S3           | @aws-sdk/client-s3 (lazy-loaded)                       |
 | Encryption   | Node.js crypto (AES-256-GCM)                           |
 | AI key store | keytar (OS keyring, DPAPI on Windows)                  |
 | Regex safety | safe-regex2 (ReDoS prevention)                         |

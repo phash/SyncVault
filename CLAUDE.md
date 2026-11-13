@@ -44,8 +44,8 @@ i18n: German (default), English, Italian, French, Spanish (1341 keys per locale)
 
 ```
 packages/
-  core/      — Sync engine, database, models, FTP adapter (test-ftp only),
-               photo-sync, backup verification, structured-logger
+  core/      — Sync engine, database, models, photo-sync, backup
+               verification, structured-logger
   service/   — Fastify REST/WS API, CLI, email service, mobile routes,
                Windows Service host + pairing, shared Pino redact config
                (`logger-config.ts`)
@@ -685,7 +685,10 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `sync-executor-root-form.spec.ts`.
 
 - **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
-  (2026-10-03)** — no sync path used them. `KnownHostsRepository` and its
+  (2026-10-03)** — no sync path used them. The FTP adapter, `basic-ftp` and
+  `POST /settings/test-ftp` followed (review 2026-11-12 #145); a declared
+  core/service dependency nothing imports fails `dependency-hygiene.spec.ts`.
+  `KnownHostsRepository` and its
   routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
   remote adapter means a real-sync e2e test first, per the stability rules.
 - **AI API keys live in the OS keyring** via `keytar`, NOT in the settings DB.
@@ -730,7 +733,7 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   in `packages/core/src/models/workflow-schemas.ts`. `nameRegex` max 100
   chars + `safe-regex2` runtime check (ReDoS prevention).
 - **Rate limiting** is global at 100/min via `@fastify/rate-limit`. Sensitive
-  routes override with stricter limits (AI chat 10/min, test-ftp 5/min,
+  routes override with stricter limits (AI chat 10/min, test-email 5/min,
   job run 20/min). Pagination handlers clamp `limit` to `MAX_PAGE_LIMIT = 200`.
 - **`autoDownload` is intentionally `false`** even with code signing — the
   renderer gates downloads behind a user button as defense-in-depth.
