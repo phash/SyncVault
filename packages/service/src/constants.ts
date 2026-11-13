@@ -162,3 +162,10 @@ export const MAX_PAGE_LIMIT = 200;
 export const MAX_PATH_LEN = 1024;
 /** Max number of moves accepted in one photo-sync /execute batch (runaway guard). */
 export const MAX_BATCH_MOVES = 10_000;
+
+// ── Quit ────────────────────────────────────────────────────────────────────
+// Review 2026-11-12 #185: the longest a SystemShutdown job waits for its
+// drives to answer. The quit deadline (13–15 s, bounded by Windows' kill
+// window) is meant for the sync; a NAS that needs longer to wake ends the
+// run as "drive not reachable" instead of as a cancelled half-sync.
+export const SHUTDOWN_ROOT_PROBE_TIMEOUT_MS = 5_000;

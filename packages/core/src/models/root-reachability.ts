@@ -72,6 +72,12 @@ export interface RootProbeResult {
  */
 export interface RootProbeRequest {
   optional?: readonly string[];
+  /**
+   * Review 2026-11-12 #185: an upper bound for this request's wait, below the
+   * prober's own timeout (never above it). A SystemShutdown job asks with a
+   * few seconds, so the quit deadline is left for the sync itself.
+   */
+  timeoutMs?: number;
 }
 
 export type RootProber = (
@@ -181,9 +187,12 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
       });
     });
 
-  const askVolume = async (root: string, required: boolean): Promise<boolean> => {
+  const askVolume = async (root: string, required: boolean, cap: number): Promise<boolean> => {
     if (!required && (silentUntil.get(root) ?? 0) > Date.now()) return false;
-    const answered = await askWithTimeout(root, required ? timeoutMs : optionalTimeoutMs);
+    const answered = await askWithTimeout(
+      root,
+      Math.min(required ? timeoutMs : optionalTimeoutMs, cap),
+    );
     if (answered) silentUntil.delete(root);
     else if (!required) silentUntil.set(root, Date.now() + negativeCacheMs);
     return answered;
@@ -196,7 +205,10 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
   return async (paths, request) => {
     const required = new Set(rootsOf(paths));
     const roots = [...new Set([...required, ...rootsOf(request?.optional ?? [])])];
-    const answers = await Promise.all(roots.map((root) => askVolume(root, required.has(root))));
+    const cap = request?.timeoutMs ?? Number.POSITIVE_INFINITY;
+    const answers = await Promise.all(
+      roots.map((root) => askVolume(root, required.has(root), cap)),
+    );
     const unreachable = roots.filter((_, i) => answers[i] !== true);
     const dead = new Set(unreachable);
     return {

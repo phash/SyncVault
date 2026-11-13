@@ -28,6 +28,7 @@ import type { FastifyInstance } from 'fastify';
 import { LogLevel, RunStatus, TriggerType } from '@syncvault/core';
 import type { RootProber, Trigger } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
+import { SHUTDOWN_ROOT_PROBE_TIMEOUT_MS } from '../constants.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import type { Repositories } from '../server.js';
 
@@ -373,6 +374,29 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
       expect(Date.now() - startedAt).toBeLessThan(2000);
       const runs = repos.runs.findByJobId(job.id, { limit: 10, offset: 0 });
       expect(runs.map((r) => r.status)).toEqual([RunStatus.Cancelled]);
+    });
+
+    // Review 2026-11-12 #185: the drive probe of a shutdown job is capped at
+    // 5 s, so a slow NAS does not eat the whole quit deadline; other runs
+    // keep the prober's full wait.
+    it('a SystemShutdown job asks the drives with a 5 s cap, other runs without one', async () => {
+      const caps: Array<number | undefined> = [];
+      syncEngine.useRootProber(async (paths, request) => {
+        if (paths.includes(src)) caps.push(request?.timeoutMs);
+        return { unreachable: [], isReachable: () => true };
+      });
+      const job = localJob(src, dst, [{ type: TriggerType.SystemShutdown } as never]);
+
+      await syncEngine.runShutdownJobsWithDeadline(5000);
+      expect(caps).toEqual([SHUTDOWN_ROOT_PROBE_TIMEOUT_MS]);
+      expect(SHUTDOWN_ROOT_PROBE_TIMEOUT_MS).toBe(5000);
+      expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+
+      rmSync(join(dst, 'a.txt'));
+      const done = settle(job.id);
+      syncEngine.runJob(job.id);
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(caps).toEqual([SHUTDOWN_ROOT_PROBE_TIMEOUT_MS, undefined]);
     });
 
     it('the start-up sweep leaves an allowed folder on a silent drive alone', async () => {

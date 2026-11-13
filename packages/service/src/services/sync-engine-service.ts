@@ -81,7 +81,7 @@ import { WorkflowRunLog } from './workflow-run-log.js';
 import { LiveLogLimiter } from './live-log-limiter.js';
 import { classifyDestinationRoot } from './destination-root.js';
 import { RUN_ID_PATTERN, isStrictlyInside, locateUndoBackup } from './undo-trash-path.js';
-import { COMPARE_PREVIEW_MAX_ITEMS } from '../constants.js';
+import { COMPARE_PREVIEW_MAX_ITEMS, SHUTDOWN_ROOT_PROBE_TIMEOUT_MS } from '../constants.js';
 
 // Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
 // most one emit per this interval before it fans out to WebSocket clients.
@@ -516,6 +516,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * `realpathSync` against a sleeping network drive freezes the whole app.
    */
   private rootProber: RootProber = defaultProbeRoots;
+  /**
+   * Review 2026-11-12 #185: the jobs `runShutdownJobsWithDeadline` started.
+   * Their drive probe is capped at {@link SHUTDOWN_ROOT_PROBE_TIMEOUT_MS}.
+   */
+  private shutdownJobIds = new Set<string>();
   /**
    * Review 2026-11-12 #8: planned runs that were given up, per job or
    * workflow id, waiting to be written as ONE skipped run.
@@ -1987,15 +1992,30 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const runIds: string[] = [];
     for (const job of shutdownJobs) {
       try {
+        this.shutdownJobIds.add(job.id);
         // An automatic start: the quit asked for it, not the user — a
         // paused job stays paused (review 2026-11-12 #83).
         const runId = this.runJob(job.id, 'schedule');
         if (runId !== '') runIds.push(runId);
+        else this.shutdownJobIds.delete(job.id);
       } catch (err) {
+        this.shutdownJobIds.delete(job.id);
         logRouteWarn(this.app.log, 'Failed to start SystemShutdown job', { jobId: job.id, err });
       }
     }
+    try {
+      await this.awaitShutdownJobs(shutdownJobs, runIds, deadlineMs);
+    } finally {
+      // A run that never reached its probe must not cap a later one.
+      this.shutdownJobIds.clear();
+    }
+  }
 
+  private async awaitShutdownJobs(
+    shutdownJobs: readonly Job[],
+    runIds: readonly string[],
+    deadlineMs: number,
+  ): Promise<void> {
     // Wait for all of them to drain out of `runningJobs`, with the deadline.
     // When a job finishes (success, error, or cancelled), `executeSync`
     // calls `this.runningJobs.delete(job.id)`. Poll every 100 ms — cheap
@@ -2438,8 +2458,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // timeout on a silent drive with the job still registered.
     // #87: the allowed folders are optional — one on a dead NAS that this
     // job does not use is given a short wait, not the full 30 s.
+    // #185: a shutdown job's wait is capped, so the quit deadline is spent
+    // on the sync. Read once: the drain clears the set when it ends.
+    const shutdownRun = this.shutdownJobIds.delete(job.id);
     const drives = await probeUnlessAborted(this.rootProber, [sourceRoot, destRoot], signal, {
       optional: configuredRoots,
+      ...(shutdownRun ? { timeoutMs: SHUTDOWN_ROOT_PROBE_TIMEOUT_MS } : {}),
     });
     if (drives === undefined || signal.aborted || this.stopped) {
       return { kind: 'aborted' };

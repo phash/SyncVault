@@ -95,6 +95,33 @@ describe('root reachability (review 2026-11-12 #0)', () => {
     expect((await pending).unreachable).toEqual(['M:\\']);
   });
 
+  // Review 2026-11-12 #185: a SystemShutdown job asks with a short budget, so
+  // the quit deadline is spent on the sync, not on waking a NAS.
+  it('a request may shorten the wait, never lengthen it', async () => {
+    vi.useFakeTimers();
+    const stat = vi.fn(() => new Promise<void>(() => undefined));
+    const probe = createRootProber({ stat, pathApi: win, timeoutMs: 30_000 });
+
+    let settled = false;
+    const pending = probe(['M:\\backup'], { timeoutMs: 5000 }).then((r) => {
+      settled = true;
+      return r;
+    });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    expect((await pending).unreachable).toEqual(['M:\\']);
+
+    let longSettled = false;
+    const long = probe(['N:\\x'], { timeoutMs: 60_000 }).then((r) => {
+      longSettled = true;
+      return r;
+    });
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(longSettled).toBe(true);
+    expect((await long).unreachable).toEqual(['N:\\']);
+  });
+
   it('never starts a second request for a volume that has not answered yet', async () => {
     // A dead drive holds one thread-pool thread, not one per run.
     vi.useFakeTimers();
