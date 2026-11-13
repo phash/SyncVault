@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, existsSync, promises as fsp } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -100,6 +100,25 @@ describe('Backup Routes', () => {
       expect(readdirSync(tempDir).filter((n) => n.startsWith('.backup-staging'))).toEqual([]);
     } finally {
       rmSync(dest, { recursive: true, force: true });
+    }
+  });
+
+  // Review 2026-11-12 #193: the scrubbed copy was read whole into memory to
+  // hash it — a second full read on top of the one in createBackup.
+  it('POST /api/backup hashes the scrubbed copy without reading it whole', async () => {
+    const readSpy = vi.spyOn(fsp, 'readFile');
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/backup',
+        payload: { reason: 'manual' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(
+        readSpy.mock.calls.some(([p]) => typeof p === 'string' && p.endsWith('syncvault.db')),
+      ).toBe(false);
+    } finally {
+      readSpy.mockRestore();
     }
   });
 

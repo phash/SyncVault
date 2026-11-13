@@ -5,7 +5,39 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { createConsoleLogger } from '../logging/structured-logger.js';
-import { ConfigBackupService } from './config-backup-service.js';
+import { createHash } from 'node:crypto';
+import { ConfigBackupService, sha256File } from './config-backup-service.js';
+
+// Review 2026-11-12 #193: hashing read the whole database into memory (and
+// failed for good past 2 GiB with ERR_FS_FILE_TOO_LARGE).
+describe('sha256File', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'svault-sha-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('hashes an empty file to the known vector', async () => {
+    const p = join(dir, 'empty');
+    writeFileSync(p, '');
+    await expect(sha256File(p)).resolves.toEqual({
+      sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      sizeBytes: 0,
+    });
+  });
+
+  it('streams a file larger than one chunk to the same digest as a whole-buffer hash', async () => {
+    const p = join(dir, 'big');
+    const buf = Buffer.alloc(200 * 1024);
+    for (let i = 0; i < buf.length; i++) buf[i] = (i * 31) & 0xff;
+    writeFileSync(p, buf);
+    const res = await sha256File(p);
+    expect(res.sha256).toBe(createHash('sha256').update(buf).digest('hex'));
+    expect(res.sizeBytes).toBe(buf.length);
+  });
+});
 
 describe('ConfigBackupService.createBackup', () => {
   let dbPath: string;
@@ -45,6 +77,21 @@ describe('ConfigBackupService.createBackup', () => {
     expect(manifest.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(manifest.keyringNote).toContain('keyring');
     expect(typeof manifest.createdAt).toBe('string');
+  });
+
+  it('hashes the snapshot by streaming it, never reading it whole (#193)', async () => {
+    const readSpy = vi.spyOn(fsp, 'readFile');
+    try {
+      const destDir = join(tempDir, 'backups');
+      const res = await svc.createBackup({ destDir, reason: 'manual', appVersion: '0.6.0' });
+      const snap = join(res.backupDir, 'syncvault.db');
+      const bytes = readFileSync(snap);
+      expect(res.manifest.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+      expect(res.sizeBytes).toBe(bytes.length);
+      expect(readSpy.mock.calls.some(([p]) => p === snap)).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 
   it('snapshot is a readable SQLite DB containing the original rows', async () => {

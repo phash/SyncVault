@@ -4,7 +4,6 @@
 
 import path from 'node:path';
 import os from 'node:os';
-import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
@@ -13,6 +12,7 @@ import {
   createConsoleLogger,
   resolveAllowedRootsForSync,
   resolveSafePath,
+  sha256File,
 } from '@syncvault/core';
 import type { BackupManifest, BackupResult } from '@syncvault/core';
 import { RATE_LIMIT_BACKUP_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
@@ -131,10 +131,11 @@ export default function backupRoutes(app: FastifyInstance): void {
 
         const stagedDb = path.join(staged.backupDir, staged.manifest.dbFileName);
         await scrubSnapshot(stagedDb);
-        const bytes = await fs.readFile(stagedDb);
+        // #193: streamed — never the whole database in memory.
+        const scrubbed = await sha256File(stagedDb);
         const manifest: BackupManifest & { secretsNote: string } = {
           ...staged.manifest,
-          sha256: createHash('sha256').update(bytes).digest('hex'),
+          sha256: scrubbed.sha256,
           secretsNote: SECRETS_NOTE,
         };
         await fs.writeFile(
@@ -155,7 +156,7 @@ export default function backupRoutes(app: FastifyInstance): void {
         await moveDir(staged.backupDir, finalDir);
 
         svc.pruneBackups(targetDir, DEFAULT_KEEP);
-        result = { backupDir: finalDir, manifest, sizeBytes: bytes.length };
+        result = { backupDir: finalDir, manifest, sizeBytes: scrubbed.sizeBytes };
       } catch (err: unknown) {
         logRouteError(app.log, 'Backup creation failed', { err });
         const code = (err as { code?: string }).code ?? 'BACKUP_FAILED';

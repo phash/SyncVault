@@ -15,6 +15,7 @@ import fssync from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import Database from 'better-sqlite3';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ConfigBackupError } from '../models/errors.js';
@@ -78,6 +79,22 @@ function isOwnBackup(entry: BackupEntry): boolean {
   );
 }
 
+/**
+ * SHA-256 and size of a file, streamed (review 2026-11-12 #193). Reading the
+ * database whole cost its full size in memory on every backup, and past
+ * 2 GiB `readFile` throws ERR_FS_FILE_TOO_LARGE — every backup failed.
+ */
+export async function sha256File(p: string): Promise<{ sha256: string; sizeBytes: number }> {
+  const hash = createHash('sha256');
+  let sizeBytes = 0;
+  const input = fssync.createReadStream(p);
+  input.on('data', (chunk: Buffer | string) => {
+    sizeBytes += chunk.length;
+  });
+  await pipeline(input, hash);
+  return { sha256: hash.digest('hex'), sizeBytes };
+}
+
 /** Filesystem-safe timestamp `YYYYMMDD-HHMMSS`. */
 function stamp(d: Date = new Date()): string {
   const p = (n: number): string => String(n).padStart(2, '0');
@@ -122,8 +139,7 @@ export class ConfigBackupService {
       } catch {
         schemaVersion = 0; // table absent (non-SyncVault DB) — record 0 rather than throw
       }
-      const buf = await fsp.readFile(dbDest);
-      const sha256 = createHash('sha256').update(buf).digest('hex');
+      const { sha256, sizeBytes } = await sha256File(dbDest);
 
       const manifest: BackupManifest = {
         appVersion,
@@ -143,9 +159,9 @@ export class ConfigBackupService {
       this.logger.info('Config backup created', {
         backupDir,
         reason,
-        sizeBytes: buf.length,
+        sizeBytes,
       });
-      return { backupDir, manifest, sizeBytes: buf.length };
+      return { backupDir, manifest, sizeBytes };
     } catch (err) {
       throw new ConfigBackupError('create', err instanceof Error ? err.message : String(err));
     }
