@@ -702,7 +702,9 @@ export class SyncExecutor extends EventEmitter {
       await rm(tmpPath, { force: true }).catch(() => undefined);
       if (backup) {
         try {
-          await this.moveFile(backup.backupPath, writePath, signal);
+          // No signal: a cancel stops new work, never the restore of the
+          // original already moved aside — it gets the full retry schedule.
+          await this.moveFile(backup.backupPath, writePath);
           // ENG-6: the trash copy is back in place — its row is void.
           this.emit('undo-backup-restored', { backupPath: backup.backupPath });
         } catch (restoreErr) {

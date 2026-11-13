@@ -456,6 +456,28 @@ describe('#199 — a transient rename lock on Windows is retried', () => {
     expect(result.errors).toHaveLength(1);
     expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('old');
   });
+  // A cancel stops new work; it must not cut short the restore of the
+  // original that was already moved into the undo trash.
+  it('restores the original with the full retry schedule after a cancel', async () => {
+    const ctrl = new AbortController();
+    let restoreCalls = 0;
+    const rename = async (from: string, to: string): Promise<void> => {
+      if (from.includes('.svtmp-')) {
+        ctrl.abort();
+        throw eperm();
+      }
+      if (to.endsWith('a.txt') && from.includes(join(root, 'undo'))) {
+        restoreCalls++;
+        if (restoreCalls <= 2) throw eperm();
+      }
+      await fsRename(from, to);
+    };
+    const { result, events } = await runWith(rename, 'win32', ctrl.signal);
+    expect(result.errors).toHaveLength(1);
+    expect(restoreCalls).toBe(3);
+    expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('old');
+    expect(events).toEqual(['restored']);
+  });
 });
 
 // ── #28 ─────────────────────────────────────────────────────────────────────
