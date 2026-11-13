@@ -1755,12 +1755,27 @@ const ADMINISTRATORS_SID = 'S-1-5-32-544';
  * (`<work>\SyncVault`) was created by the service as LocalSystem with
  * inheritance removed: SYSTEM and Administrators only. The virtual account
  * cannot change that itself, so every packed Sicherung would fail after the
- * switch. Grant it here — explicitly, `/L`, never `/T` — if it is a plain
- * folder SYSTEM or Administrators own, and verify that only those two and
- * the service account are in its ACL afterwards. Anything else blocks the
- * switch. Returns the folder when it blocks, else null.
+ * switch. Grant it here — explicitly, `/L`, never `/T` — and only when an
+ * elevated grant cannot cross a privilege boundary (security follow-up):
+ * the stored work folder is absolute, the work folder AND the locked folder
+ * pass {@link vetFolderForGrant} (policy, no link on the path, an ancestor
+ * chain only SYSTEM / Administrators / TrustedInstaller can change), and the
+ * locked folder's ACL BEFORE the grant holds nobody but SYSTEM,
+ * Administrators and the service account. The same is verified afterwards;
+ * a failed check takes the grant back. Anything else blocks the switch.
+ * Returns the folder that blocks, else null.
  */
 async function regrantStagingLockFolder(workDir: string): Promise<string | null> {
+  // A relative value would resolve against the elevated prompt's folder
+  // (System32) — never something the user chose.
+  if (!path.isAbsolute(workDir)) {
+    console.error(
+      chalk.yellow(
+        `  ! the work folder for archives is not a full path: ${workDir} — choose it again in the app, or clear it`,
+      ),
+    );
+    return workDir;
+  }
   const lock = path.join(workDir, 'SyncVault');
   let isLink: boolean;
   let isDir: boolean;
@@ -1771,7 +1786,21 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
   } catch {
     return null; // Not there yet: the service creates it under its own account.
   }
-  const owner = isLink || !isDir ? null : readOwnerSid(lock);
+  const deps = grantVetDepsNow();
+  // The work folder first: whoever can change it (or an ancestor) can swap
+  // it for a junction between this check and icacls.
+  const workRefusal = vetFolderForGrant(workDir, deps);
+  if (workRefusal !== null) {
+    console.error(
+      chalk.yellow(
+        `  ! the work folder for archives cannot be prepared by an administrator (${workRefusal}): ` +
+          `${workDir} — choose a work folder only administrators can change, or clear it in the app`,
+      ),
+    );
+    return workDir;
+  }
+  const before = isLink || !isDir ? null : readSecurity(lock);
+  const owner = before?.owner ?? null;
   if (owner !== SYSTEM_SID && owner !== ADMINISTRATORS_SID) {
     console.error(
       chalk.yellow(
@@ -1781,17 +1810,28 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
     );
     return lock;
   }
-  // The owner check sees only the last component. A user who owns the work
-  // folder can swap it for a junction to an admin-owned folder (the install
-  // dir, say), whose `SyncVault` then passes it — and this elevated grant
-  // would hand the service account write access there. The whole chain is
+  // The owner check sees only the last component; the whole chain is
   // vetted like any other elevated grant.
-  const refusal = vetFolderForGrant(lock, grantVetDepsNow());
+  const refusal = vetFolderForGrant(lock, deps);
   if (refusal !== null) {
     console.error(
       chalk.yellow(
         `  ! the work folder for archives cannot be prepared by an administrator (${refusal}): ` +
           `${lock} — choose a work folder only administrators can change, or clear it in the app`,
+      ),
+    );
+    return lock;
+  }
+  const sid = serviceSid();
+  const privateTo = (acl: AclReport): boolean =>
+    acl.aces.every(
+      (ace) => ace.sid === sid || ace.sid === SYSTEM_SID || ace.sid === ADMINISTRATORS_SID,
+    );
+  if (before === null || !privateTo(before)) {
+    console.error(
+      chalk.yellow(
+        `  ! the work folder for archives holds a "SyncVault" folder that others can reach; ` +
+          `delete it, then run this again: ${lock}`,
       ),
     );
     return lock;
@@ -1806,15 +1846,12 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
     console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
     return lock;
   }
-  const sid = serviceSid();
   const after = readSecurity(lock);
   const verified =
     after !== null &&
     (after.owner === SYSTEM_SID || after.owner === ADMINISTRATORS_SID) &&
     after.aces.some((ace) => ace.sid === sid && grantsModify(ace)) &&
-    after.aces.every(
-      (ace) => ace.sid === sid || ace.sid === SYSTEM_SID || ace.sid === ADMINISTRATORS_SID,
-    );
+    privateTo(after);
   if (!verified) {
     console.error(
       chalk.yellow(`  ! the work folder for archives is not private to the service: ${lock}`),

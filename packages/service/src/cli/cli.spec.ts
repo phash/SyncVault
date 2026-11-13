@@ -1722,11 +1722,16 @@ describe('CLI', () => {
               if (/icacls\.exe$/i.test(file) && list[0] === lock && list[1] === '/grant')
                 granted = true;
               return fakeWindowsTools('Running', {
+                // Clean before the grant; a foreign ACE shows up with it
+                // (an inherited one, say) — the check afterwards fails.
                 acl: (target) =>
                   target === lock
                     ? 'OWNER S-1-5-18\r\nPROTECTED True\r\nACE S-1-5-18 Allow 2032127 0 3\r\n' +
-                      'ACE S-1-5-32-545 Allow 1179817 0 3\r\n' +
-                      (granted ? 'ACE ' + sid + ' Allow 1245631 0 3\r\n' : '')
+                      (granted
+                        ? 'ACE S-1-5-32-545 Allow 1179817 0 3\r\nACE ' +
+                          sid +
+                          ' Allow 1245631 0 3\r\n'
+                        : '')
                     : undefined,
               })(file, args, o);
             },
@@ -1743,11 +1748,89 @@ describe('CLI', () => {
           expect(revoke?.args).toContain('/L');
         });
 
+        // Security follow-up to #92: the work folder itself is vetted too,
+        // a relative stored value is refused, and the ACL is read BEFORE the
+        // grant — nothing is granted unless only SYSTEM, Administrators and
+        // the service account are in it.
+        const cleanLockAcl =
+          'OWNER S-1-5-18\r\nPROTECTED True\r\nACE S-1-5-18 Allow 2032127 0 3\r\n' +
+          'ACE S-1-5-32-544 Allow 2032127 0 3\r\n';
+        function icaclsOn(target: string): boolean {
+          return execCalls().some((c) => /icacls\.exe$/i.test(c.file) && c.args[0] === target);
+        }
+
+        it.each([
+          ['user-owned', 'a work folder owned by a standard user'],
+          ['link', 'a work folder that is a link'],
+          ['link-in-path', 'a link on the path to the work folder'],
+        ] as const)('refuses %s (%s) with no icacls call', async (verdict) => {
+          const work = join(tmp, 'work');
+          const lock = join(work, 'SyncVault');
+          mkdirSync(lock, { recursive: true });
+          await dbWithStaging(work);
+          vetHook.verdict = (folder) => (folder === work ? verdict : null);
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              acl: (target) => (target === lock ? cleanLockAcl : undefined),
+            }),
+          );
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toContain(work);
+          expect(icaclsOn(lock)).toBe(false);
+          expect(icaclsOn(work)).toBe(false);
+        });
+
+        it('refuses a relative stored work folder with no icacls call', async () => {
+          await dbWithStaging('archive-temp');
+          vetHook.verdict = () => null;
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Running'));
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toContain('archive-temp');
+          expect(
+            execCalls().some(
+              (c) => /icacls\.exe$/i.test(c.file) && String(c.args[0]).includes('archive-temp'),
+            ),
+          ).toBe(false);
+        });
+
+        it('never grants a locked folder whose ACL already lets someone else in', async () => {
+          const work = join(tmp, 'work');
+          const lock = join(work, 'SyncVault');
+          mkdirSync(lock, { recursive: true });
+          await dbWithStaging(work);
+          vetHook.verdict = () => null;
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              acl: (target) =>
+                target === lock
+                  ? cleanLockAcl + 'ACE S-1-5-21-1-2-3-1001 Allow 1245631 0 3\r\n'
+                  : undefined,
+            }),
+          );
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toContain(lock);
+          expect(icaclsOn(lock)).toBe(false);
+        });
+
         it("blocks the switch when the locked folder is not SyncVault's own", async () => {
           const work = join(tmp, 'work');
           const lock = join(work, 'SyncVault');
           mkdirSync(lock, { recursive: true });
           await dbWithStaging(work);
+          // The work folder passes its vet; the lock folder's owner blocks.
+          vetHook.verdict = () => null;
           mockExecFileSync.mockImplementation(
             fakeWindowsTools('Running', {
               acl: (target) =>
