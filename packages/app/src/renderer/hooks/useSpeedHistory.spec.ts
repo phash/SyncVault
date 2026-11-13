@@ -92,8 +92,9 @@ describe('useSpeedHistory — hidden window (#96)', () => {
 
   it('takes no samples while hidden and resumes when shown', () => {
     vi.useFakeTimers();
+    const initialProps: { v: number | null } = { v: 1000 };
     const { result, rerender } = renderHook(({ v }) => useSpeedHistory('k-hidden', v), {
-      initialProps: { v: 1000 },
+      initialProps,
     });
     tick(3);
     expect(result.current).toHaveLength(3);
