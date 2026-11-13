@@ -144,6 +144,23 @@ describe('SyncEngineService — scoped temp-file sweep (#13)', () => {
     await vi.waitFor(() => expect(pending()).toEqual([]));
   });
 
+  it('keeps a job queued while a staging file was too young to remove', async () => {
+    const a = folders('a');
+    const idA = job('A', 'sync-one', a);
+    repos.settings.set('temp_sweep_full_done', '1');
+    interrupted(idA);
+    // A crash in the middle of a copy: the temp still has a fresh mtime.
+    const young = join(a.dst, `big.iso.svtmp-${DEAD_RUN}`);
+    writeFileSync(young, 'cut off');
+    syncEngine.start();
+    await vi.waitFor(() =>
+      expect(repos.runs.findByJobId(idA, { limit: 5, offset: 0 })[0]?.status).toBe(RunStatus.Error),
+    );
+    await settle();
+    expect(existsSync(young)).toBe(true);
+    expect(pending()).toEqual([idA]);
+  });
+
   it('queues every job once on the first start after the update', async () => {
     const a = folders('a');
     job('A', 'sync-one', a);

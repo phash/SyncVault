@@ -1115,9 +1115,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * source and destination of every job at every start, NAS included: the
    * destination of every job type, and the source only for a two-way job,
    * whose reverse copies stage there. A job leaves the list once all its
-   * folders were walked to the end (or are gone / no longer allowed); a
-   * folder on a silent drive or a walk cut short by the entry limit keeps
-   * it queued for the next start.
+   * folders were walked to the end with nothing left behind (or are gone /
+   * no longer allowed); a folder on a silent drive, a walk cut short by the
+   * entry limit, a staging file too young to remove or an entry that failed
+   * keeps it queued for the next start.
    *
    * This runs while the scheduler is ALREADY live (a file-watcher or a
    * catch-up trigger can start a run mid-sweep), so three things keep it off
@@ -1217,9 +1218,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       if (this.stopped) return;
       try {
         const result = await sweepExecutorTempFiles(root, { isRunActive });
-        if (result.truncated) {
-          // The walk stops at the same place every time; the job stays
-          // queued so at least the debris before that point keeps going.
+        // The walk stops at the same place every time when truncated; a
+        // staging file too young to remove (a crash mid-copy, restarted within
+        // the hour) or an entry that failed (locked file, unreadable folder)
+        // is still there. Either way the job stays queued for the next start.
+        if (result.truncated || result.skipped > 0 || result.errors.length > 0) {
           for (const id of rootJobs.get(root) ?? []) deferred.add(id);
         }
         if (result.removed.length > 0) {

@@ -114,6 +114,12 @@ export interface SweepTempFilesResult {
   errors: Array<{ path: string; error: string }>;
   /** True when {@link SweepTempFilesOptions.maxEntries} cut the walk short. */
   truncated: boolean;
+  /**
+   * Staging files the walk saw but left: younger than `minAgeMs` (a copy cut
+   * off mid-write keeps a fresh mtime) or belonging to an active run. A caller
+   * that sweeps only once must come back for these (review 2026-11-12 #13).
+   */
+  skipped: number;
 }
 
 /**
@@ -137,7 +143,7 @@ export async function sweepExecutorTempFiles(
   const minAgeMs = options.minAgeMs ?? DEFAULT_TEMP_SWEEP_MIN_AGE_MS;
   const maxEntries = options.maxEntries ?? DEFAULT_TEMP_SWEEP_MAX_ENTRIES;
   const now = options.now ?? Date.now;
-  const result: SweepTempFilesResult = { removed: [], errors: [], truncated: false };
+  const result: SweepTempFilesResult = { removed: [], errors: [], truncated: false, skipped: 0 };
   let visited = 0;
 
   const walk = async (dir: string): Promise<void> => {
@@ -165,11 +171,17 @@ export async function sweepExecutorTempFiles(
         if (!st.isFile()) continue;
         // `> 0` guard: a fresh mtime can sit a hair ahead of `Date.now()`
         // (filesystem timestamp rounding), and 0 means "no age requirement".
-        if (minAgeMs > 0 && now() - st.mtimeMs < minAgeMs) continue;
+        if (minAgeMs > 0 && now() - st.mtimeMs < minAgeMs) {
+          result.skipped++;
+          continue;
+        }
         // Asked last, right before the unlink: the narrowest window for a
         // run that started while the walk was busy elsewhere.
         const runId = runIdOf(entry.name);
-        if (runId !== undefined && isActive(runId)) continue;
+        if (runId !== undefined && isActive(runId)) {
+          result.skipped++;
+          continue;
+        }
         await rm(full);
         result.removed.push(full);
       } catch (err) {

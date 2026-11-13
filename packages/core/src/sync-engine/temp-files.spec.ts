@@ -4,8 +4,10 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { executorTempPath, isExecutorTempName } from './temp-files.js';
+import { executorTempPath, isExecutorTempName, sweepExecutorTempFiles } from './temp-files.js';
 
 const RUN = '0b9d6a3c-1f2e-4c5d-8e7f-1234567890ab';
 const fits = (name: string): boolean =>
@@ -45,5 +47,25 @@ describe('executorTempPath (#198)', () => {
     const a = executorTempPath(join('/d', `${'x'.repeat(240)}-one.txt`), RUN);
     const b = executorTempPath(join('/d', `${'x'.repeat(240)}-two.txt`), RUN);
     expect(a).not.toBe(b);
+  });
+});
+
+describe('sweepExecutorTempFiles reports what it left (review 2026-11-12 #13)', () => {
+  it('counts a staging file spared as too young and one of an active run', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sv-sweep-skip-'));
+    try {
+      const young = join(root, `big.iso.svtmp-${RUN}`);
+      await writeFile(young, 'cut off mid-copy');
+      const other = '1b9d6a3c-1f2e-4c5d-8e7f-1234567890ab';
+      const active = join(root, `a.txt.svtmp-${other}`);
+      await writeFile(active, 'being written');
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await utimes(active, old, old);
+      const result = await sweepExecutorTempFiles(root, { isRunActive: (id) => id === other });
+      expect(result.removed).toEqual([]);
+      expect(result.skipped).toBe(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
