@@ -1340,7 +1340,15 @@
     "urlDnsFailed": "Der Servername wurde nicht gefunden. Bitte die Adresse prüfen und die Internetverbindung.",
     "urlInvalid": "Das ist keine gültige Adresse. Beispiel: https://api.example.com/v1",
     "pullFailed": "Download fehlgeschlagen. Läuft Ollama?",
-    "recheckOllama": "Erneut prüfen"
+    "recheckOllama": "Erneut prüfen",
+    "pullPhase": {
+      "manifest": "Download wird vorbereitet",
+      "downloading": "Modell wird heruntergeladen",
+      "verifying": "Download wird geprüft",
+      "finishing": "Wird abgeschlossen"
+    },
+    "pullAlreadyRunning": "Dieses Modell wird bereits heruntergeladen. Warten Sie, bis der laufende Download fertig ist.",
+    "pullTooMany": "Es laufen bereits drei Downloads. Warten Sie, bis einer fertig ist, und versuchen Sie es dann erneut."
   },
   "liveLog": {
     "title": "Live-Log",

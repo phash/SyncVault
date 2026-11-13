@@ -5,6 +5,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { ANNOUNCE_INTERVAL_MS, useThrottledText } from '../components/WorkflowLiveStatus.js';
 import { grantFolder } from '../hooks/folder-access.js';
 import type {
   BackupListItem,
@@ -90,6 +91,17 @@ function aiUrlRefusalKey(err: unknown): string | undefined {
   return undefined;
 }
 type ServiceStatus = 'running' | 'stopped' | 'error' | 'unknown';
+
+/**
+ * Review 2026-11-12 #138: Ollama's own status ('pulling 8eeb52dfb3bb', …) as
+ * a translated phase.
+ */
+function pullPhaseKey(status: string): string {
+  if (status === 'pulling manifest') return 'ai.pullPhase.manifest';
+  if (status.startsWith('verifying')) return 'ai.pullPhase.verifying';
+  if (status === 'writing manifest' || status === 'success') return 'ai.pullPhase.finishing';
+  return 'ai.pullPhase.downloading';
+}
 
 /** APP-13: Ollama pull progress poll — the global API limit is 100/min. */
 const PULL_POLL_INTERVAL_MS = 2_000;
@@ -242,6 +254,12 @@ export function SettingsPage(): React.JSX.Element {
   const [pullPercent, setPullPercent] = useState(0);
   const [pullStatus, setPullStatus] = useState('');
   const [pullError, setPullError] = useState('');
+  // #138: what the screen reader hears — a phase and percent, at most every
+  // ANNOUNCE_INTERVAL_MS (the poll runs every 2 s).
+  const pullText = ollamaPulling
+    ? `${t('liveCard.percent', { percent: pullPercent })} — ${t(pullPhaseKey(pullStatus))}`
+    : '';
+  const pullAnnouncement = useThrottledText(pullText, ANNOUNCE_INTERVAL_MS);
   const [aiSaving, setAiSaving] = useState(false);
   // Anthropic settings
   const [anthropicKey, setAnthropicKey] = useState('');
@@ -1017,7 +1035,9 @@ export function SettingsPage(): React.JSX.Element {
         setPullPercent(prog.percent);
         setPullStatus(prog.status);
         if (prog.error) {
-          setPullError(prog.error);
+          // #138: never Ollama's raw English text; the same next step as the
+          // assistant's own download.
+          setPullError(`${t('ai.pullFailed')} ${t('ai.ollamaInstallHint')}`);
           setPullId(null);
           setOllamaPulling(false);
           return;
@@ -1034,7 +1054,14 @@ export function SettingsPage(): React.JSX.Element {
       };
       void poll();
     } catch (err) {
-      setPullError(err instanceof Error ? err.message : 'Pull failed');
+      // #138: the refusal's raw body (JSON) is never shown.
+      setPullError(
+        err instanceof ServiceApiError && err.status === 409
+          ? t('ai.pullAlreadyRunning')
+          : err instanceof ServiceApiError && err.status === 429
+            ? t('ai.pullTooMany')
+            : `${t('ai.pullFailed')} ${t('ai.ollamaInstallHint')}`,
+      );
       setOllamaPulling(false);
     }
   };
@@ -1626,13 +1653,21 @@ export function SettingsPage(): React.JSX.Element {
                         value={pullPercent}
                         max={100}
                         style={{ width: '100%', maxWidth: 300 }}
-                        aria-label={`${pullPercent}%`}
+                        aria-label={t('ai.ollamaDownloading')}
                       />
-                      <p className="sv-help-text" aria-live="polite">
-                        {pullPercent}% — {pullStatus}
+                      <p className="sv-help-text" data-testid="ollama-pull-progress">
+                        {pullText}
                       </p>
                     </div>
                   )}
+                  <p
+                    className="sv-sr-only"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="ollama-pull-live"
+                  >
+                    {pullAnnouncement}
+                  </p>
                   {pullError && (
                     <p
                       className="sv-help-text"

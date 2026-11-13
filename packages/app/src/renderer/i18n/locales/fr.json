@@ -1340,7 +1340,15 @@
     "urlDnsFailed": "Le nom du serveur est introuvable. Vérifiez l'adresse et la connexion Internet.",
     "urlInvalid": "Ce n'est pas une adresse valide. Exemple : https://api.example.com/v1",
     "pullFailed": "Le téléchargement a échoué. Ollama est-il lancé ?",
-    "recheckOllama": "Vérifier à nouveau"
+    "recheckOllama": "Vérifier à nouveau",
+    "pullPhase": {
+      "manifest": "Préparation du téléchargement",
+      "downloading": "Téléchargement du modèle",
+      "verifying": "Vérification du téléchargement",
+      "finishing": "Finalisation"
+    },
+    "pullAlreadyRunning": "Ce modèle est déjà en cours de téléchargement. Attendez la fin du téléchargement en cours.",
+    "pullTooMany": "Trois téléchargements sont déjà en cours. Attendez que l'un d'eux soit terminé, puis réessayez."
   },
   "liveLog": {
     "title": "Journal en direct",

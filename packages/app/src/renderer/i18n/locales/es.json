@@ -1340,7 +1340,15 @@
     "urlDnsFailed": "No se encontró el nombre del servidor. Comprueba la dirección y la conexión a Internet.",
     "urlInvalid": "No es una dirección válida. Ejemplo: https://api.example.com/v1",
     "pullFailed": "La descarga ha fallado. ¿Está Ollama en ejecución?",
-    "recheckOllama": "Comprobar de nuevo"
+    "recheckOllama": "Comprobar de nuevo",
+    "pullPhase": {
+      "manifest": "Preparando la descarga",
+      "downloading": "Descargando el modelo",
+      "verifying": "Comprobando la descarga",
+      "finishing": "Finalizando"
+    },
+    "pullAlreadyRunning": "Este modelo ya se está descargando. Espera a que termine la descarga en curso.",
+    "pullTooMany": "Ya hay tres descargas en curso. Espera a que termine una y vuelve a intentarlo."
   },
   "liveLog": {
     "title": "Registro en vivo",

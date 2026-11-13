@@ -2372,5 +2372,74 @@ describe('SettingsPage', () => {
         vi.useRealTimers();
       }
     });
+
+    // Review 2026-11-12 #138: raw English Ollama status every 2 s, a progress
+    // bar named "37%", and raw server text (even JSON) as errors.
+    async function startPull(
+      onStatus: (call: number) => unknown,
+      start: () => unknown = () => ({ pullId: 'p1' }),
+    ): Promise<void> {
+      let calls = 0;
+      stubRoutes((url, init) => {
+        if (url.includes('/api/ai/ollama/pull') && init?.method === 'POST') return start();
+        if (url.includes('/pull/p1')) return onStatus(calls++);
+        if (url.includes('/api/ai/ollama/status')) {
+          return { backend: 'ollama', running: true, models: [], ollamaModel: 'phi3:mini' };
+        }
+        return {};
+      });
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+      fireEvent.click(await screen.findByTestId('ollama-pull-btn'));
+    }
+
+    it('announces a translated phase, never the raw status, and names the bar', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        await startPull((call) =>
+          call === 0
+            ? { percent: 0, status: 'pulling manifest', done: false }
+            : { percent: call, status: 'pulling 8eeb52dfb3bb', done: false },
+        );
+        const bar = await screen.findByRole('progressbar');
+        expect(bar).toHaveAccessibleName(i18n.t('ai.ollamaDownloading'));
+        const live = screen.getByTestId('ollama-pull-live');
+        const seen: string[] = [];
+        for (let i = 0; i < 15; i++) {
+          await vi.advanceTimersByTimeAsync(2_000);
+          const text = live.textContent ?? '';
+          expect(text).not.toMatch(/pulling|[0-9a-f]{12}/);
+          if (seen.at(-1) !== text) seen.push(text);
+        }
+        // 30 s of polls: at most one new announcement per 10 s.
+        expect(seen.length).toBeLessThanOrEqual(4);
+        expect(screen.getByTestId('ollama-pull-progress')).not.toHaveTextContent(/pulling/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows a failed download translated, with the next step', async () => {
+      await startPull(() => ({ percent: 5, status: 'error', done: true, error: 'Pull failed' }));
+      const error = await screen.findByTestId('ollama-pull-error');
+      expect(error).toHaveTextContent(i18n.t('ai.pullFailed'));
+      expect(error).not.toHaveTextContent('Pull failed');
+    });
+
+    it.each([
+      [409, '{"error":"Model \\"x\\" is already being pulled."}', 'ai.pullAlreadyRunning'],
+      [429, '{"error":"Too many concurrent pulls. Maximum 3."}', 'ai.pullTooMany'],
+      [500, 'boom', 'ai.pullFailed'],
+    ])('explains a refused start (%i) without raw text', async (status, body, key) => {
+      await startPull(
+        () => ({}),
+        () => ({ ok: false, status, text: () => Promise.resolve(body) }),
+      );
+      const error = await screen.findByTestId('ollama-pull-error');
+      expect(error).toHaveTextContent(i18n.t(key));
+      expect(error.textContent).not.toContain('{');
+      expect(error.textContent).not.toContain('boom');
+    });
   });
 });
