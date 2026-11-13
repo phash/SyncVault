@@ -265,3 +265,83 @@ describe('a delete never receives what a step before it just wrote (review 2026-
     expect(treeOf(dest)).toEqual(['a.txt']);
   });
 });
+
+// ── #7: the legacy pack step keeps the folder structure ───────────────────
+describe('pack step entry names (review 2026-11-12 #7)', () => {
+  let dest: string;
+  beforeEach(() => {
+    dest = join(tempDir, 'dest');
+  });
+
+  /** Central-directory names of an uncompressed-name ZIP (see pack.spec.ts). */
+  async function zipNames(archivePath: string): Promise<string[]> {
+    const buf = await readFile(archivePath);
+    const names: string[] = [];
+    for (let i = 0; i + 46 <= buf.length; i++) {
+      if (buf.readUInt32LE(i) !== 0x02014b50) continue;
+      const nameLen = buf.readUInt16LE(i + 28);
+      if (i + 46 + nameLen > buf.length) continue;
+      names.push(buf.toString('utf8', i + 46, i + 46 + nameLen));
+    }
+    return names.sort();
+  }
+
+  /** Entry names of a gzip'd TAR (plain ustar names, no long-name records). */
+  async function tarGzNames(archivePath: string): Promise<string[]> {
+    const { gunzipSync } = await import('node:zlib');
+    const tar = gunzipSync(await readFile(archivePath));
+    const names: string[] = [];
+    for (let off = 0; off + 512 <= tar.length; ) {
+      const block = tar.subarray(off, off + 512);
+      if (block.every((b) => b === 0)) break;
+      const size = parseInt(block.toString('ascii', 124, 135).replace(/\0/g, '').trim(), 8) || 0;
+      const raw = block.subarray(0, 100);
+      const end = raw.indexOf(0);
+      names.push(raw.toString('utf8', 0, end === -1 ? raw.length : end));
+      off += 512 + Math.ceil(size / 512) * 512;
+    }
+    return names.sort();
+  }
+
+  function packWorkflow(format: string): Workflow {
+    return makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('p-1', 'pack', { format, outputName: 'projekte' }),
+        step('dest-1', 'destination', { path: dest }),
+      ],
+      edges: chain('source-1', 'p-1', 'dest-1'),
+    });
+  }
+
+  it.each([
+    ['zip', 'projekte.zip', zipNames],
+    ['tar.gz', 'projekte.tar.gz', tarGzNames],
+  ] as const)(
+    '%s keeps the relative paths and de-duplicates by case',
+    async (format, file, read) => {
+      await aged('2024/Angebot.docx', 1, 'A');
+      await aged('2025/Angebot.docx', 1, 'B');
+      await aged('sub/deep/file.txt', 1);
+      await aged('C/Report.pdf', 1);
+      await aged('c/report.pdf', 1);
+      const executor = new WorkflowExecutor();
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+      const result = await executor.execute(packWorkflow(format), 'run-1');
+
+      expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
+      const names = await read(join(dest, file));
+      expect(names).toContain('2024/Angebot.docx');
+      expect(names).toContain('2025/Angebot.docx');
+      expect(names).toContain('sub/deep/file.txt');
+      const reports = names.filter((n) => /report(_2)?\.pdf$/i.test(n));
+      expect(reports).toHaveLength(2);
+      expect(new Set(reports.map((n) => n.toLowerCase())).size).toBe(2);
+      expect(
+        logs.some((l) => l.stepId === 'p-1' && l.level === 'warn' && /Stored as/.test(l.message)),
+      ).toBe(true);
+    },
+  );
+});

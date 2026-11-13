@@ -34,7 +34,8 @@ import type { CopyOptions } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
 import { deleteFilesConditionally, DeleteFailedError } from './operations/delete-condition.js';
 import type { DeleteConditionError } from './operations/delete-condition.js';
-import { packFiles } from './operations/pack.js';
+import { packEntries } from './operations/pack.js';
+import { planEntryNames } from './operations/entry-name.js';
 import type { PackFormat } from './operations/pack.js';
 import { createBackup, sweepOrphanTempArtifacts, BackupEmptyError } from './operations/backup.js';
 import type { BackupArtifactResult } from './operations/backup.js';
@@ -2384,7 +2385,23 @@ export class WorkflowExecutor extends EventEmitter {
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
+        // Review 2026-11-12 #7: read like copy and move (no read through a link
+        // planted after the scan), and name every entry by its path below its
+        // source root — the step used to store bare basenames, so two
+        // `Angebot.docx` from different folders became two identical entries
+        // and one was lost on extraction, in a green run.
+        const roots = this.resolveRelativeRoots(step, workflow);
+        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx, roots);
+        const planned = planEntryNames(safeInputs, (f) => relativeToDeepestRoot(f, roots));
+        for (const entry of planned) {
+          if (entry.reason === null) continue;
+          this.emitStepLog(
+            runId,
+            step.id,
+            `Stored as ${entry.entryName}: ${entry.reason === 'duplicate' ? 'another file has the same name' : 'the name has characters an archive cannot hold'} (${entry.file})`,
+            'warn',
+          );
+        }
         this.emitStepLog(runId, step.id, `Packing ${safeInputs.length} file(s) as ${format}`);
         // CORE-6: the writer drops an input it cannot open (locked by
         // another process, permission denied) instead of failing the whole
@@ -2393,21 +2410,24 @@ export class WorkflowExecutor extends EventEmitter {
         // partial (CORE-19), so a downstream retention will not prune a
         // complete archive in its favour.
         const skipped: string[] = [];
-        const archivePath = await packFiles(safeInputs, {
-          format,
-          outputName,
-          destDir: safeDest,
-          onSkip: (file, err) => {
-            skipped.push(file);
-            this.emitStepLog(
-              runId,
-              step.id,
-              `Not in the archive: ${file} (${err instanceof Error ? err.message : String(err)})`,
-              'warn',
-            );
+        const archivePath = await packEntries(
+          planned.map((p) => ({ absolutePath: p.file, entryName: p.entryName })),
+          {
+            format,
+            outputName,
+            destDir: safeDest,
+            onSkip: (file, err) => {
+              skipped.push(file);
+              this.emitStepLog(
+                runId,
+                step.id,
+                `Not in the archive: ${file} (${err instanceof Error ? err.message : String(err)})`,
+                'warn',
+              );
+            },
+            ...(signal === undefined ? {} : { signal }),
           },
-          ...(signal === undefined ? {} : { signal }),
-        });
+        );
         if (skipped.length > 0) ctx.partial.add(step.id);
         this.emitStepLog(runId, step.id, `Created archive: ${archivePath}`);
         return [archivePath];
