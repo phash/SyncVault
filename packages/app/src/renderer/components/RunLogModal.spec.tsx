@@ -661,6 +661,36 @@ describe('RunLogModal — a running run (#87)', () => {
     expect(screen.getByRole('checkbox', { name: /runLog.onlyProblems/ })).toBeInTheDocument();
   });
 
+  // Review of fix run 4: the end event that arrives while the first page is
+  // still loading was dropped (run was null), and the page — read before the
+  // end — then showed "Läuft" for good.
+  it('an end event during the first load still refreshes once the page lands', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    mockFetchRunDetails
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValue({
+        id: 'run-1',
+        status: 'success',
+        total: 6,
+        logs: rows(0, 6),
+      });
+    renderModal();
+    await waitFor(() => expect(mockFetchRunDetails).toHaveBeenCalledTimes(1));
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'run-1', jobId: 'job-1', status: 'success' },
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    release({ id: 'run-1', status: 'running', total: 5, logs: rows(0, 5) });
+    expect(await screen.findByText('info-5')).toBeInTheDocument();
+    expect(document.querySelector('.sv-modal__subtitle')).not.toHaveTextContent('jobs.running');
+  });
+
   it('an event for another run does not reload', async () => {
     mockFetchRunDetails.mockResolvedValue({
       id: 'run-1',

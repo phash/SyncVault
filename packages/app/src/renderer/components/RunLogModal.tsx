@@ -86,6 +86,9 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
   const [loadMoreError, setLoadMoreError] = useState(false);
 
   const fetchIdRef = useRef(0);
+  /** An end event for this run arrived (also before the first page). */
+  const endSeenRef = useRef(false);
+  const refreshAfterEndRef = useRef<(() => Promise<boolean>) | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -140,6 +143,11 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
             );
             setLoading(false);
             setSwitching(false);
+            // The run ended while this page was in flight: it may have been
+            // read before the end.
+            if (data.status === RunStatus.Running && endSeenRef.current) {
+              void refreshAfterEndRef.current?.();
+            }
           })
           .catch(() => {
             if (fetchId === fetchIdRef.current) {
@@ -245,15 +253,20 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
       return false;
     }
   };
-  useEventRefresh(
-    refreshAfterEnd,
-    (event) =>
-      run?.status === RunStatus.Running &&
+  useEffect(() => {
+    refreshAfterEndRef.current = refreshAfterEnd;
+  });
+  useEventRefresh(refreshAfterEnd, (event) => {
+    const ended =
       RUN_END_EVENTS.has(event.type) &&
       'payload' in event &&
       'runId' in event.payload &&
-      event.payload.runId === runId,
-  );
+      event.payload.runId === runId;
+    // Remembered also before the first page is in: a page read before the
+    // end would otherwise keep "Läuft" for good (see loadFirstPage).
+    if (ended) endSeenRef.current = true;
+    return ended && run?.status === RunStatus.Running;
+  });
 
   const handleBackdropClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
