@@ -404,7 +404,7 @@ describe('RunLogModal — problems first (#59)', () => {
   });
 
   it('unticking the filter loads every row from the start; a late answer is dropped', async () => {
-    let resolveLate: ((v: unknown) => void) | null = null;
+    const late: Array<(v: unknown) => void> = [];
     mockFetchRunDetails.mockImplementation((_id: string, opts: { levels?: string[] }) => {
       if (opts.levels)
         return Promise.resolve({ ...warnedRun, total: 4, logs: entries(9000, 4, LogLevel.Error) });
@@ -417,7 +417,7 @@ describe('RunLogModal — problems first (#59)', () => {
     mockFetchRunDetails.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          resolveLate = resolve;
+          late.push(resolve);
         }),
     );
     await userEvent.click(box); // off → unfiltered (late, held)
@@ -427,7 +427,8 @@ describe('RunLogModal — problems first (#59)', () => {
     });
     await userEvent.click(box); // on → filtered (answers at once)
     await screen.findByText('error-9000');
-    resolveLate?.({ ...warnedRun, logs: entries(0, RUN_LOG_PAGE_SIZE) });
+    expect(late).toHaveLength(1);
+    late[0]?.({ ...warnedRun, logs: entries(0, RUN_LOG_PAGE_SIZE) });
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByText('info-0')).toBeNull();
     expect(box).toBeChecked();
