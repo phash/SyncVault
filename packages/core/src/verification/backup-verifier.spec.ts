@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BackupVerifier } from './backup-verifier.js';
@@ -286,5 +286,56 @@ describe('BackupVerifier', () => {
         await chmod(join(sourceDir, 'locked'), 0o755);
       }
     });
+  });
+});
+
+// Review 2026-11-12 #197: the verifier followed links on the destination
+// side, so a destination folder that was a link INTO the source verified as
+// "match" although no copy existed on the backup disk.
+describe('BackupVerifier — links on the destination side (#197)', () => {
+  const posixIt = process.platform === 'win32' ? it.skip : it;
+  let tempDir: string;
+  let sourceDir: string;
+  let destDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'syncvault-verify-link-'));
+    sourceDir = join(tempDir, 'source');
+    destDir = join(tempDir, 'dest');
+    await mkdir(join(sourceDir, 'a'), { recursive: true });
+    await mkdir(destDir, { recursive: true });
+    await writeFile(join(sourceDir, 'a', 'f.txt'), 'data');
+    await writeFile(join(sourceDir, 'g.txt'), 'leaf');
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  posixIt('reports a file reached through a folder link as error, not match', async () => {
+    await symlink(join(sourceDir, 'a'), join(destDir, 'a'), 'junction');
+    await writeFile(join(destDir, 'g.txt'), 'leaf');
+    const report = await new BackupVerifier().verifyRun('r', sourceDir, destDir);
+    const f = report.files.find((x) => x.path === 'a/f.txt');
+    expect(f?.status).toBe('error');
+    expect(report.verified).toBe(1);
+    expect(report.errors).toBe(1);
+  });
+
+  posixIt('reports a destination file that is a link as error', async () => {
+    await mkdir(join(destDir, 'a'));
+    await writeFile(join(destDir, 'a', 'f.txt'), 'data');
+    await symlink(join(sourceDir, 'g.txt'), join(destDir, 'g.txt'));
+    const report = await new BackupVerifier().verifyRun('r', sourceDir, destDir);
+    expect(report.files.find((x) => x.path === 'g.txt')?.status).toBe('error');
+    expect(report.verified).toBe(1);
+  });
+
+  it('still reports a real copy as match and a missing one as missing', async () => {
+    await mkdir(join(destDir, 'a'));
+    await writeFile(join(destDir, 'a', 'f.txt'), 'data');
+    const report = await new BackupVerifier().verifyRun('r', sourceDir, destDir);
+    expect(report.files.find((x) => x.path === 'a/f.txt')?.status).toBe('match');
+    expect(report.files.find((x) => x.path === 'g.txt')?.status).toBe('missing');
   });
 });

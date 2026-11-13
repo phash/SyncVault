@@ -16,6 +16,7 @@ import {
   type ScannedFileTree,
 } from '../sync-engine/file-scanner.js';
 import { JobType } from '../models/types.js';
+import { createRunPathPolicy } from '../models/file-path-policy.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -131,6 +132,8 @@ export class BackupVerifier extends EventEmitter<BackupVerifierEvents> {
     }
 
     const total = report.totalFiles;
+    // #197: one path policy for this verification (roots resolved once).
+    const policy = createRunPathPolicy();
     for (let i = 0; i < relativePaths.length; i++) {
       if (options.signal?.aborted) {
         report.cancelled = true;
@@ -138,9 +141,20 @@ export class BackupVerifier extends EventEmitter<BackupVerifierEvents> {
       }
       const relPath = relativePaths[i]!;
       const sourcePath = join(sourceRoot, relPath);
-      const destPath = join(destRoot, relPath);
-
-      const result = await this.verifyFile(sourcePath, destPath);
+      // #197: the destination copy is read the way the executor writes it —
+      // parent resolved, a link at the leaf refused, the result inside the
+      // canonical destination root. Following a destination folder that is a
+      // link INTO the source hashed the source twice and reported "match"
+      // for a backup that had no copy at all.
+      let result: FileVerificationResult;
+      try {
+        const destPath = policy.resolveSafeReadPath(join(destRoot, relPath), { root: destRoot });
+        result = await this.verifyFile(sourcePath, destPath);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.emitError(join(destRoot, relPath), message);
+        result = { path: sourcePath, status: 'error' };
+      }
       // Store the relative path for the report
       const fileResult: FileVerificationResult = { ...result, path: relPath };
       report.files.push(fileResult);
