@@ -40,13 +40,17 @@ import {
   grantServiceAccessArgs,
   grantsModify,
   parseAclReport,
+  parseSubfolderReport,
   protectedDirectoryAclScript,
+  protectedSubfolderScript,
   revokeServiceAccessArgs,
   SERVICE_ACCOUNT,
   serviceSid,
   type AclReport,
+  type SubfolderReport,
 } from '../windows-acl.js';
 import {
+  assessSubfolders,
   classifyFolders,
   classifyServiceAccount,
   collectConfiguredFolders,
@@ -1626,6 +1630,30 @@ function readSecurity(p: string): AclReport | null {
   }
 }
 
+/**
+ * Review 2026-11-12 #93: the protected subfolders below `folder`, read with
+ * this prompt's rights by one PowerShell walk (the path goes in as an
+ * environment variable). A walk that fails is reported as incomplete.
+ */
+function readSubfolderReport(folder: string): SubfolderReport {
+  try {
+    const out = execFileSync(
+      windowsPowerShell(),
+      ['-NoProfile', '-NonInteractive', '-Command', protectedSubfolderScript()],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 120_000,
+        maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, [ACL_TARGET_ENV]: folder },
+      },
+    );
+    return parseSubfolderReport(String(out ?? ''));
+  } catch {
+    return { protectedDirs: [], unchecked: [], incomplete: true };
+  }
+}
+
 /** Real filesystem + path policy for `vetFolderForGrant`. */
 function grantVetDeps(): Promise<GrantVetDeps> {
   return Promise.resolve(grantVetDepsNow());
@@ -2033,6 +2061,19 @@ async function reconfigureService(
         console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
       }
     }
+    // Review 2026-11-12 #93: the grant above reaches every subfolder that
+    // inherits — not one with inheritance turned off. Walk each reachable
+    // folder (read-only, links never entered, bounded) and name what the
+    // account still could not read. Nothing is granted here: opening a
+    // deliberately restricted folder (Lohn, Buchhaltung) is the owner's call.
+    const granted = new Set(result.needsUserGrant);
+    for (const folder of [...result.granted, ...result.grantable]) {
+      if (granted.has(folder)) continue;
+      const found = assessSubfolders(readSubfolderReport(folder));
+      result.protectedChildren.push(...found.unreachable);
+      result.unchecked.push(...found.unchecked);
+      if (found.incomplete) result.unchecked.push(folder);
+    }
     // #92: SyncVault's own locked folder below a custom work folder.
     const staging = await storedStagingDir();
     const stagingBlocked =
@@ -2063,8 +2104,30 @@ async function reconfigureService(
   const blocked =
     readiness.needsUserGrant.length > 0 ||
     readiness.network.length > 0 ||
-    readiness.missing.length > 0;
+    readiness.missing.length > 0 ||
+    readiness.protectedChildren.length > 0 ||
+    readiness.unchecked.length > 0;
   if (blocked) {
+    for (const folder of readiness.protectedChildren) {
+      console.error(
+        chalk.yellow(
+          `  ! subfolder with its own permissions, unreachable for ${SERVICE_ACCOUNT}: ${folder}`,
+        ),
+      );
+    }
+    for (const folder of readiness.unchecked) {
+      console.error(
+        chalk.yellow(`  ! subfolders could not all be checked (no access, or too many): ${folder}`),
+      );
+    }
+    if (readiness.protectedChildren.length > 0) {
+      console.error(
+        chalk.gray(
+          '    Give the service account read access there if it should be backed up ' +
+            `(icacls "<folder>" /grant "*${serviceSid()}:(OI)(CI)M" /L), or exclude it from the job.`,
+        ),
+      );
+    }
     for (const folder of readiness.needsUserGrant) {
       console.error(chalk.yellow(`  ! needs a grant by its owner (SyncVault app): ${folder}`));
     }

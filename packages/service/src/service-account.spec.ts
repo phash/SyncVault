@@ -15,8 +15,14 @@ import {
   vetFolderForGrant,
   winswLogDir,
   withWinswLogpath,
+  assessSubfolders,
 } from './service-account.js';
-import { serviceSid, type AclReport } from './windows-acl.js';
+import {
+  parseSubfolderReport,
+  protectedSubfolderScript,
+  serviceSid,
+  type AclReport,
+} from './windows-acl.js';
 
 const TOOLS = {
   sc: 'C:\\Windows\\System32\\sc.exe',
@@ -523,5 +529,86 @@ describe('classifyServiceAccount', () => {
 describe('planDemandStart', () => {
   it('sets the service to manual start, through the SCM key', () => {
     expect(planDemandStart(TOOLS.sc).args).toEqual(['config', 'syncvault.exe', 'start=', 'demand']);
+  });
+});
+
+// Review 2026-11-12 #93: the readiness check looked at the job folder only.
+// A subfolder with inheritance turned off (Lohn: SYSTEM, Administrators and
+// an HR group) stays unreachable for NT SERVICE\syncvault.exe after the
+// switch, and every run then ends as a Warning without that subtree.
+describe('unreachable protected subfolders (#93)', () => {
+  const b64 = (p: string): string => Buffer.from(p, 'utf8').toString('base64');
+  const READ_EXECUTE = 0x1200a9;
+  const MODIFY = 0x301bf;
+
+  it('reports a protected subfolder that grants none of the account’s SIDs', () => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\Lohn')}`,
+      'ACE S-1-5-18 Allow 2032127 0 3',
+      'ACE S-1-5-32-544 Allow 2032127 0 3',
+      'ACE S-1-5-21-1-2-3-1201 Allow 1245631 0 3',
+      `PROTECTED ${b64('C:\\data\\Lohn\\2026')}`,
+      'ACE S-1-5-18 Allow 2032127 0 3',
+      'DONE',
+    ].join('\r\n');
+    const found = assessSubfolders(parseSubfolderReport(out), serviceSid());
+    // The nested one is below a folder already reported: listed once.
+    expect(found).toEqual({ unreachable: ['C:\\data\\Lohn'], unchecked: [], incomplete: false });
+  });
+
+  it.each([
+    ['the service SID', serviceSid(), MODIFY],
+    ['Users', 'S-1-5-32-545', READ_EXECUTE],
+    ['Authenticated Users', 'S-1-5-11', READ_EXECUTE],
+    ['Everyone', 'S-1-1-0', READ_EXECUTE],
+    ['SERVICE', 'S-1-5-6', READ_EXECUTE],
+  ])('a protected subfolder that grants %s read access is reachable', (_n, sid, rights) => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\Teams')}`,
+      `ACE ${sid} Allow ${rights} 0 3`,
+      'DONE',
+    ].join('\n');
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([]);
+  });
+
+  it('an inherit-only or a deny entry does not count as access', () => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\A')}`,
+      `ACE S-1-5-32-545 Allow ${READ_EXECUTE} 1 3`,
+      `PROTECTED ${b64('C:\\data\\B')}`,
+      `ACE S-1-5-32-545 Allow ${READ_EXECUTE} 0 3`,
+      `ACE S-1-1-0 Deny 1 0 3`,
+      'DONE',
+    ].join('\n');
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([
+      'C:\\data\\A',
+      'C:\\data\\B',
+    ]);
+  });
+
+  it('a walk that hit its limit, or did not finish, is incomplete — never safe', () => {
+    expect(assessSubfolders(parseSubfolderReport('INCOMPLETE'), serviceSid()).incomplete).toBe(
+      true,
+    );
+    expect(assessSubfolders(parseSubfolderReport(''), serviceSid()).incomplete).toBe(true);
+  });
+
+  it('a folder whose ACL or listing could not be read is unchecked', () => {
+    const out = [`UNREADABLE ${b64('C:\\data\\X')}`, `UNLISTED ${b64('C:\\data\\Y')}`, 'DONE'].join(
+      '\n',
+    );
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid())).toEqual({
+      unreachable: [],
+      unchecked: ['C:\\data\\X', 'C:\\data\\Y'],
+      incomplete: false,
+    });
+  });
+
+  it('the walk script never enters a reparse point, reads its path from the environment and stops at the limit', () => {
+    const script = protectedSubfolderScript(7);
+    expect(script).toContain('ReparsePoint');
+    expect(script).toContain('$env:SV_ACL_TARGET');
+    expect(script).toContain('$n -gt 7');
+    expect(script).not.toMatch(/icacls|Set-Acl/);
   });
 });

@@ -24,6 +24,7 @@ import {
   serviceSid,
   SID_ADMINISTRATORS,
   type AclReport,
+  type SubfolderReport,
 } from './windows-acl.js';
 
 /** One process to spawn: absolute executable + arguments (+ extra env). */
@@ -161,6 +162,14 @@ export interface FolderReadiness {
    * too rather than failing at the next run.
    */
   missing: string[];
+  /**
+   * Review 2026-11-12 #93: subfolders with inheritance turned off that the
+   * account could not read after the switch (filled in by the caller's
+   * walk, {@link assessSubfolders}).
+   */
+  protectedChildren: string[];
+  /** Folders whose subfolders could not be fully checked (#93). */
+  unchecked: string[];
 }
 
 export function classifyFolders(
@@ -174,6 +183,8 @@ export function classifyFolders(
     needsUserGrant: [],
     network: [],
     missing: [],
+    protectedChildren: [],
+    unchecked: [],
   };
   for (const folder of uniqueFolders(folders.filter(isAbsoluteWindowsPath))) {
     const security = deps.securityOf(folder);
@@ -193,6 +204,79 @@ export function classifyFolders(
     if (/^(\\\\|\/\/)/.test(folder)) out.network.push(folder);
   }
   return out;
+}
+
+/**
+ * Groups in the token of `NT SERVICE\syncvault.exe` besides its own SID:
+ * Everyone, Authenticated Users, Users, SERVICE (review 2026-11-12 #93).
+ */
+const VIRTUAL_ACCOUNT_GROUP_SIDS: readonly string[] = [
+  'S-1-1-0',
+  'S-1-5-11',
+  'S-1-5-32-545',
+  'S-1-5-6',
+];
+
+/** ReadData/ListDirectory — the least a scan of the folder needs. */
+const LIST_DIRECTORY = 0x1;
+/**
+ * The data bits of FileSystemRights.ReadAndExecute (list, read extended
+ * attributes, traverse, read attributes) — without SYNCHRONIZE / READ_CONTROL,
+ * which a reported mask may or may not carry.
+ */
+const READ_EXECUTE = 0xa9;
+const GENERIC_READ = 0x80000000;
+const GENERIC_ALL_RIGHTS = 0x10000000;
+
+function grantsRead(ace: AclReport['aces'][number]): boolean {
+  if (ace.type !== 'Allow' || ace.inheritOnly === true) return false;
+  const rights = ace.rights ?? 0;
+  return (
+    (rights & GENERIC_ALL_RIGHTS) !== 0 ||
+    (rights & GENERIC_READ) !== 0 ||
+    (rights & READ_EXECUTE) === READ_EXECUTE
+  );
+}
+
+/** Whether `prefix` is `p` or one of its parent folders (Windows, any case). */
+function isSameOrBelow(p: string, prefix: string): boolean {
+  const a = path.win32.resolve(p).toLowerCase();
+  const b = path.win32.resolve(prefix).toLowerCase();
+  return a === b || a.startsWith(b.endsWith('\\') ? b : `${b}\\`);
+}
+
+/**
+ * Review 2026-11-12 #93: the subfolders the virtual account could not read
+ * after the switch. A folder with inheritance turned off does not get the
+ * job folder's `(OI)(CI)` grant; it is reachable only when one of its own
+ * entries lets the service SID or a group in its token read it (a deny
+ * entry for them on listing wins). Each unreachable subtree is named once,
+ * at its top. Read access is checked, not Modify: a protected subfolder of a
+ * DESTINATION that grants Users read only still fails its writes per file.
+ */
+export function assessSubfolders(
+  report: SubfolderReport,
+  sid: string = serviceSid(),
+): { unreachable: string[]; unchecked: string[]; incomplete: boolean } {
+  const ours = new Set([sid, ...VIRTUAL_ACCOUNT_GROUP_SIDS]);
+  const unreachable: string[] = [];
+  const sorted = [...report.protectedDirs].sort((a, b) => a.path.length - b.path.length);
+  for (const dir of sorted) {
+    if (unreachable.some((top) => isSameOrBelow(dir.path, top))) continue;
+    const denied = dir.aces.some(
+      (ace) =>
+        ace.type === 'Deny' &&
+        ours.has(ace.sid) &&
+        ace.inheritOnly !== true &&
+        ((ace.rights ?? 0) & (LIST_DIRECTORY | GENERIC_READ | GENERIC_ALL_RIGHTS)) !== 0,
+    );
+    const allowed = dir.aces.some((ace) => ours.has(ace.sid) && grantsRead(ace));
+    if (denied || !allowed) unreachable.push(dir.path);
+  }
+  const unchecked = report.unchecked.filter(
+    (p) => !unreachable.some((top) => isSameOrBelow(p, top)),
+  );
+  return { unreachable, unchecked, incomplete: report.incomplete };
 }
 
 /** Case-insensitive de-duplication (Windows paths), first spelling kept. */

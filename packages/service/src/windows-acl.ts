@@ -115,6 +115,91 @@ export function aclReportScript(): string {
 }
 
 /**
+ * Review 2026-11-12 #93: how many folders below one job folder the readiness
+ * walk looks at. A folder tree larger than this is reported as not fully
+ * checked (a blocker), never as safe.
+ */
+export const SUBFOLDER_WALK_LIMIT = 20_000;
+
+/**
+ * PowerShell that walks the folders below `$env:SV_ACL_TARGET` (read-only)
+ * and reports every folder whose permissions are PROTECTED (inheritance
+ * turned off), with its ACEs in the {@link aclReportScript} form. An
+ * `(OI)(CI)` grant on the job folder does not reach such a folder. Reparse
+ * points (junctions, links) are never entered. Paths are output only, base64
+ * (UTF-8); the input path travels as an environment variable. Lines:
+ * `PROTECTED <b64>` + `ACE …`, `UNREADABLE <b64>` (its ACL could not be read),
+ * `UNLISTED <b64>` (its subfolders could not be listed), then `DONE`, or
+ * `INCOMPLETE` once {@link SUBFOLDER_WALK_LIMIT} folders were seen.
+ */
+export function protectedSubfolderScript(limit: number = SUBFOLDER_WALK_LIMIT): string {
+  const max = Math.max(1, Math.floor(limit));
+  const b64 = (v: string): string =>
+    `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(${v}))`;
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$stack = New-Object System.Collections.Stack`,
+    `$stack.Push((New-Object System.IO.DirectoryInfo $env:${ACL_TARGET_ENV}))`,
+    '$n = 0',
+    'while ($stack.Count -gt 0) { ' +
+      '$d = $stack.Pop(); ' +
+      `try { $subs = $d.GetDirectories() } catch { 'UNLISTED ' + ${b64('$d.FullName')}; continue }; ` +
+      'foreach ($s in $subs) { ' +
+      'if (($s.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }; ' +
+      '$n++; ' +
+      `if ($n -gt ${max}) { 'INCOMPLETE'; return }; ` +
+      `try { $a = $s.GetAccessControl() } catch { 'UNREADABLE ' + ${b64('$s.FullName')}; continue }; ` +
+      'if ($a.AreAccessRulesProtected) { ' +
+      `'PROTECTED ' + ${b64('$s.FullName')}; ` +
+      'foreach ($r in $a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { ' +
+      "'ACE ' + $r.IdentityReference.Value + ' ' + $r.AccessControlType + ' ' + [int]$r.FileSystemRights + ' ' + [int](($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) + ' ' + [int]$r.InheritanceFlags } }; " +
+      '$stack.Push($s) } }',
+    "'DONE'",
+  ].join('; ');
+}
+
+/** What {@link protectedSubfolderScript} found below one folder. */
+export interface SubfolderReport {
+  protectedDirs: Array<{ path: string; aces: AclReport['aces'] }>;
+  /** Folders whose ACL could not be read, or whose subfolders could not be listed. */
+  unchecked: string[];
+  /** The walk stopped at its limit, or did not finish. */
+  incomplete: boolean;
+}
+
+/** Parse {@link protectedSubfolderScript}'s output. */
+export function parseSubfolderReport(out: string): SubfolderReport {
+  const report: SubfolderReport = { protectedDirs: [], unchecked: [], incomplete: true };
+  const decode = (v: string): string => Buffer.from(v, 'base64').toString('utf8');
+  let current: { path: string; aces: AclReport['aces'] } | undefined;
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith('PROTECTED ')) {
+      current = { path: decode(line.slice(10)), aces: [] };
+      report.protectedDirs.push(current);
+    } else if (line.startsWith('ACE ') && current !== undefined) {
+      const [sid = '', type = '', rights, inheritOnly, inheritance] = line.slice(4).split(' ');
+      current.aces.push({
+        sid,
+        type,
+        ...(rights === undefined ? {} : { rights: Number(rights) }),
+        ...(inheritOnly === undefined ? {} : { inheritOnly: inheritOnly === '1' }),
+        ...(inheritance === undefined ? {} : { inheritance: Number(inheritance) }),
+      });
+    } else if (line.startsWith('UNREADABLE ') || line.startsWith('UNLISTED ')) {
+      current = undefined;
+      report.unchecked.push(decode(line.slice(line.indexOf(' ') + 1)));
+    } else if (line === 'DONE') {
+      report.incomplete = false;
+    } else if (line === 'INCOMPLETE') {
+      report.incomplete = true;
+      break;
+    }
+  }
+  return report;
+}
+
+/**
  * Owner and content of `$env:SV_ACL_TARGET`, read through ONE open handle
  * (security review 2026-10-04): checking the owner by path and then reading
  * by path again lets the file be swapped in between. Read-only, sharing

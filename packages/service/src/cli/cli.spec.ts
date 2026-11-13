@@ -497,6 +497,8 @@ describe('CLI', () => {
           onPowerShell?: (args: string[]) => void;
           /** Get-Acl report for one target; undefined = the default answer. */
           acl?: (target: string) => string | undefined;
+          /** #93: the subfolder walk's answer for one folder (default: nothing found). */
+          subfolders?: (target: string) => string;
         } = {},
       ) {
         let state = typeof scm === 'string' ? scm : '';
@@ -522,6 +524,10 @@ describe('CLI', () => {
           if (dir !== undefined && list.some((a) => a.includes('CreateDirectory'))) {
             mkdirSync(dir, { recursive: true });
             return '';
+          }
+          if (list.some((a) => a.includes('GetDirectories'))) {
+            const target = execOpts?.env?.['SV_ACL_TARGET'] ?? '';
+            return opts.subfolders?.(target) ?? 'DONE\r\n';
           }
           if (list.some((a) => a.includes('Get-Acl'))) {
             const target = execOpts?.env?.['SV_ACL_TARGET'];
@@ -681,6 +687,89 @@ describe('CLI', () => {
       // swap the winsw log folder while the elevated CLI creates it. A re-run
       // of reconfigure on a service already running as that account must
       // stop it first. Packaged layout, so the log folder really is created.
+      // Review 2026-11-12 #93: a granted job folder whose subfolder has its
+      // own permissions (inheritance off, no entry for the account or its
+      // groups) blocks the switch, named, unless --force.
+      describe('subfolders with their own permissions (#93)', () => {
+        const SID = serviceSid();
+        const b64 = (p: string): string => Buffer.from(p, 'utf8').toString('base64');
+
+        async function jobOn(folder: string): Promise<void> {
+          const { default: Database } = await import('better-sqlite3');
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.exec(
+            'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+              'CREATE TABLE workflows (steps_json TEXT); ' +
+              'CREATE TABLE settings (key TEXT, value TEXT);',
+          );
+          db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+            JSON.stringify({ type: 'local', path: folder }),
+            JSON.stringify({ type: 'local', path: folder }),
+          );
+          db.close();
+        }
+
+        function tools(walk: string): ReturnType<typeof fakeWindowsTools> {
+          return fakeWindowsTools('Running', {
+            acl: (target) =>
+              target === 'D:\\praxisdaten'
+                ? `OWNER S-1-5-32-544\r\nPROTECTED False\r\nACE ${SID} Allow 1245631 0 3\r\n`
+                : undefined,
+            subfolders: (target) => (target === 'D:\\praxisdaten' ? walk : 'DONE\r\n'),
+          });
+        }
+
+        it('refuses with exit 3, names the subfolder and switches nothing', async () => {
+          await jobOn('D:\\praxisdaten');
+          mockExecFileSync.mockImplementation(
+            tools(
+              [
+                `PROTECTED ${b64('D:\\praxisdaten\\Lohn')}`,
+                'ACE S-1-5-18 Allow 2032127 0 3',
+                'ACE S-1-5-32-544 Allow 2032127 0 3',
+                'ACE S-1-5-21-1-2-3-1201 Allow 1245631 0 3',
+                'DONE',
+              ].join('\r\n'),
+            ),
+          );
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toContain('D:\\praxisdaten\\Lohn');
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(false);
+        });
+
+        it('a walk that could not finish blocks too', async () => {
+          await jobOn('D:\\praxisdaten');
+          mockExecFileSync.mockImplementation(tools('INCOMPLETE\r\n'));
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toMatch(/could not all be checked.*praxisdaten/);
+        });
+
+        it('switches when every protected subfolder is readable for the account', async () => {
+          await jobOn('D:\\praxisdaten');
+          mockExecFileSync.mockImplementation(
+            tools(
+              [
+                `PROTECTED ${b64('D:\\praxisdaten\\Team')}`,
+                'ACE S-1-5-32-545 Allow 1179817 0 3',
+                'DONE',
+              ].join('\r\n'),
+            ),
+          );
+          await runCommand(['service', 'reconfigure']);
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(true);
+        });
+      });
+
       it('reconfigure stops a running service before it touches the log folder or the account', async () => {
         const dataDir = await emptyServiceDb();
         const { xmlPath } = packagedLayout(dataDir);
