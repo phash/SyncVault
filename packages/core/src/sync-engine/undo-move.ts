@@ -22,10 +22,12 @@ export async function copyFileNoFollow(from: string, to: string): Promise<void> 
   const noFollow = fsConstants.O_NOFOLLOW ?? 0;
   const src = await open(from, fsConstants.O_RDONLY | noFollow);
   try {
-    if (!(await src.stat()).isFile()) {
+    const srcStat = await src.stat();
+    if (!srcStat.isFile()) {
       throw new Error(`refusing to copy ${from}: not a regular file`);
     }
     const dst = await open(to, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
+    let complete = false;
     try {
       // Plain read/write loop on the two handles: bounded memory, and the
       // handles stay ours to close (no stream auto-close interplay).
@@ -39,8 +41,20 @@ export async function copyFileNoFollow(from: string, to: string): Promise<void> 
           off += bytesWritten;
         }
       }
+      // The copy keeps the original's modification time, as a same-volume
+      // rename does — a restored file is not "newer" than it was. Cosmetic,
+      // so a volume that refuses timestamps does not fail the move.
+      await dst.utimes(srcStat.atime, srcStat.mtime).catch(() => undefined);
+      // Review 2026-11-12 #70: the bytes reach the device before the caller
+      // unlinks the original. Without it a power cut after the unlink left
+      // an empty trash file — the only copy left — behind an undo row.
+      await dst.datasync();
+      complete = true;
     } finally {
       await dst.close();
+      // We created `to` (O_EXCL): a copy that did not complete is ours to
+      // remove, so nobody takes a partial file for the previous version.
+      if (!complete) await rm(to, { force: true }).catch(() => undefined);
     }
   } finally {
     await src.close();
