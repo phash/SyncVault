@@ -1096,7 +1096,9 @@
     "apply": "Appliquer",
     "serviceUnreachable": "Service injoignable",
     "sections": "Sections",
-    "appServiceUnavailable": "SyncVault démarre encore ou n’a pas pu démarrer. Patientez un instant et choisissez « Réessayer ». Si cela ne suffit pas, quittez SyncVault et relancez-le."
+    "appServiceUnavailable": "SyncVault démarre encore ou n’a pas pu démarrer. Patientez un instant et choisissez « Réessayer ». Si cela ne suffit pas, quittez SyncVault et relancez-le.",
+    "keyCtrl": "Ctrl",
+    "keyShift": "Maj"
   },
   "trigger": {
     "title": "Déclencheurs",

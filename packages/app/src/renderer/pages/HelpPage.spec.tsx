@@ -184,9 +184,30 @@ describe('HelpPage', () => {
   it('is translated and documents the real navigation shortcuts', () => {
     renderHelp();
     const table = screen.getByRole('table', { name: /Tastenkürzel/i });
-    expect(table.textContent).toMatch(/Ctrl\s*\+\s*1\s*…\s*8/);
+    expect(table.textContent).toMatch(/Strg\s*\+\s*1\s*…\s*8/);
     expect(table.textContent).toContain('4 Foto-Sync');
     expect(table.textContent).not.toMatch(/Alt|F1/);
     expect(screen.getByRole('article').textContent).not.toContain('SyncVault is a Windows');
+  });
+  // Review 2026-11-12 #143: the table hard-coded "Ctrl" / "Shift" while the
+  // same German page says "Strg+5" and the Delete key next to them is "Entf".
+  it('names the modifier keys the way a German keyboard labels them', () => {
+    renderHelp();
+    const table = screen.getByRole('table', { name: /Tastenkürzel/i });
+    expect(table.textContent).toContain('Strg');
+    expect(table.textContent).toContain('Umschalt');
+    expect(table.textContent).not.toMatch(/Ctrl|Shift/);
+  });
+
+  it('keeps "Ctrl" and "Shift" in English', async () => {
+    await i18n.changeLanguage('en');
+    try {
+      renderHelp();
+      const table = await screen.findByRole('table', { name: /Keyboard shortcuts/i });
+      expect(table.textContent).toMatch(/Ctrl\s*\+\s*Z/);
+      expect(table.textContent).toContain('Shift');
+    } finally {
+      await i18n.changeLanguage('de');
+    }
   });
 });

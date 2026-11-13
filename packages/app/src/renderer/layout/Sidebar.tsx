@@ -396,7 +396,9 @@ export function Sidebar({
               onClick={() => onNavigate?.(item.id)}
               aria-current={isActive ? 'page' : undefined}
               title={
-                isCollapsed ? `${label} (Ctrl+${item.shortcutKey})` : `Ctrl+${item.shortcutKey}`
+                isCollapsed
+                  ? `${label} (${t('common.keyCtrl')}+${item.shortcutKey})`
+                  : `${t('common.keyCtrl')}+${item.shortcutKey}`
               }
               data-testid={`nav-${item.id}`}
             >

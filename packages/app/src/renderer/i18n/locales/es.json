@@ -1096,7 +1096,9 @@
     "apply": "Aplicar",
     "serviceUnreachable": "Servicio no disponible",
     "sections": "Secciones",
-    "appServiceUnavailable": "SyncVault todavía se está iniciando o no pudo iniciarse. Espera un momento y elige «Reintentar». Si no ayuda, cierra SyncVault y vuelve a iniciarlo."
+    "appServiceUnavailable": "SyncVault todavía se está iniciando o no pudo iniciarse. Espera un momento y elige «Reintentar». Si no ayuda, cierra SyncVault y vuelve a iniciarlo.",
+    "keyCtrl": "Ctrl",
+    "keyShift": "Mayús"
   },
   "trigger": {
     "title": "Disparadores",

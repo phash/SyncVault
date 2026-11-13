@@ -266,7 +266,7 @@ export function HelpPage(): React.JSX.Element {
               <tbody>
                 <tr>
                   <td>
-                    <kbd>Ctrl</kbd> + <kbd>1</kbd> … <kbd>8</kbd>
+                    <kbd>{t('common.keyCtrl')}</kbd> + <kbd>1</kbd> … <kbd>8</kbd>
                   </td>
                   <td>{t('help.body.keyboard.navigate')}</td>
                 </tr>
@@ -278,14 +278,15 @@ export function HelpPage(): React.JSX.Element {
                 </tr>
                 <tr>
                   <td>
-                    <kbd>Ctrl</kbd> + <kbd>Z</kbd>
+                    <kbd>{t('common.keyCtrl')}</kbd> + <kbd>Z</kbd>
                   </td>
                   <td>{t('help.body.keyboard.undo')}</td>
                 </tr>
                 <tr>
                   <td>
-                    <kbd>Ctrl</kbd> + <kbd>Y</kbd> {t('help.body.keyboard.or')} <kbd>Ctrl</kbd> +{' '}
-                    <kbd>Shift</kbd> + <kbd>Z</kbd>
+                    <kbd>{t('common.keyCtrl')}</kbd> + <kbd>Y</kbd> {t('help.body.keyboard.or')}{' '}
+                    <kbd>{t('common.keyCtrl')}</kbd> + <kbd>{t('common.keyShift')}</kbd> +{' '}
+                    <kbd>Z</kbd>
                   </td>
                   <td>{t('help.body.keyboard.redo')}</td>
                 </tr>

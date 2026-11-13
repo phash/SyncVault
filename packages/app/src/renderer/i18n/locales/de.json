@@ -1080,7 +1080,9 @@
     "apply": "Übernehmen",
     "serviceUnreachable": "Dienst nicht erreichbar",
     "sections": "Bereiche",
-    "appServiceUnavailable": "SyncVault startet noch oder konnte nicht starten. Bitte einen Moment warten und „Erneut versuchen“ wählen. Hilft das nicht, SyncVault beenden und neu starten."
+    "appServiceUnavailable": "SyncVault startet noch oder konnte nicht starten. Bitte einen Moment warten und „Erneut versuchen“ wählen. Hilft das nicht, SyncVault beenden und neu starten.",
+    "keyCtrl": "Strg",
+    "keyShift": "Umschalt"
   },
   "trigger": {
     "title": "Trigger",

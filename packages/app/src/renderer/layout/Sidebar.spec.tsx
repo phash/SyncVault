@@ -257,6 +257,16 @@ describe('Sidebar', () => {
       await user.keyboard('1');
       expect(onNavigate).not.toHaveBeenCalled();
     });
+    // Review 2026-11-12 #143: the tooltip said "Ctrl+3" on a German keyboard.
+    it('names the shortcut with the German key label in the tooltip', () => {
+      render(<Sidebar collapsed={false} onToggle={vi.fn()} />);
+      expect(screen.getByTestId('nav-dashboard')).toHaveAttribute('title', 'Strg+1');
+    });
+
+    it('adds the shortcut to the label when collapsed', () => {
+      render(<Sidebar collapsed onToggle={vi.fn()} />);
+      expect(screen.getByTestId('nav-dashboard')).toHaveAttribute('title', 'Dashboard (Strg+1)');
+    });
   });
 
   // APP-8: the status used to be the hard-coded string "Service läuft",

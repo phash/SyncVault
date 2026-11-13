@@ -1096,7 +1096,9 @@
     "apply": "Applica",
     "serviceUnreachable": "Servizio non raggiungibile",
     "sections": "Sezioni",
-    "appServiceUnavailable": "SyncVault si sta ancora avviando o non è riuscito ad avviarsi. Attendi un momento e scegli “Riprova”. Se non basta, chiudi SyncVault e riavvialo."
+    "appServiceUnavailable": "SyncVault si sta ancora avviando o non è riuscito ad avviarsi. Attendi un momento e scegli “Riprova”. Se non basta, chiudi SyncVault e riavvialo.",
+    "keyCtrl": "Ctrl",
+    "keyShift": "Maiusc"
   },
   "trigger": {
     "title": "Trigger",
