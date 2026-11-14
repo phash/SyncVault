@@ -788,7 +788,13 @@ export function getDefaultAllowedRoots(): string[] {
 
   return candidates.filter((dir) => {
     try {
-      return fs.statSync(dir).isDirectory();
+      if (!fs.statSync(dir).isDirectory()) return false;
+      // A default must be grantable: under the service's virtual account the
+      // home is C:\Windows\ServiceProfiles\<svc>, inside the OS denylist. A
+      // default the policy refuses made PUT /settings/allowed-roots reject
+      // every full list the app sent (`root-not-usable`).
+      resolveSafePath(dir);
+      return true;
     } catch {
       return false;
     }

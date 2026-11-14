@@ -86,7 +86,7 @@ merged to `master` with the release).
 
 **Totals:**
 
-- **7261 vitest tests** — all green locally (`npm run ci:local`)
+- **7266 vitest tests** — all green locally (`npm run ci:local`)
 - **128 Playwright e2e tests** — all green locally
 - **1365 i18n keys** per locale (de, en, it, fr, es)
 - Path-policy tests are platform-aware via `itWin` helper + `ABS()` —

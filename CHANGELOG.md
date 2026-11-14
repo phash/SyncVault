@@ -48,6 +48,10 @@ changes on purpose: read **Changed** before updating.
   account, check subfolders with their own permissions and remove the folder
   grants on uninstall. An update no longer runs the shutdown jobs, and the
   shutdown drive probe takes at most 5 s.
+- **Granting a folder to a freshly installed, hardened service.** With nothing
+  stored yet the service offered its own profile folders under `C:\Windows`
+  as defaults; the app sent them back with every grant and the service
+  refused the whole list. Defaults the folder policy refuses are left out.
 - **Restoring an exported backup from a folder** works, and a config restore
   the service cannot start on is taken back.
 - **App start and recovery.** The app reconnects quickly, recovers a crashed

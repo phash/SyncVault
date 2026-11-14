@@ -471,3 +471,42 @@ describe('resolveSafeReadPath (review 2026-11-12 #2)', () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// The defaults must be grantable. Under the Windows service's virtual account
+// the home is `C:\Windows\ServiceProfiles\syncvault.exe`, whose Documents &
+// co. exist but sit inside the OS denylist. GET /settings/allowed-roots
+// returned them, the app sent them back with the folder it wanted to grant,
+// and PUT refused the whole list (`root-not-usable`): on a fresh hardened
+// install no folder could be granted from the UI (VM gate 0.11.0).
+// ---------------------------------------------------------------------------
+
+describe('getDefaultAllowedRoots — only roots the policy accepts', () => {
+  const itPosix = process.platform !== 'win32' ? it : it.skip;
+  let home: string;
+  let homeSpy: MockInstance<typeof os.homedir>;
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-default-roots-'));
+    homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
+  });
+
+  afterEach(() => {
+    homeSpy.mockRestore();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  itPosix('keeps an existing default folder the policy accepts', () => {
+    fs.mkdirSync(path.join(home, 'Documents'));
+    expect(getDefaultAllowedRoots()).toEqual([path.join(home, 'Documents')]);
+  });
+
+  itPosix('leaves out a default folder that resolves into a denied location', () => {
+    fs.mkdirSync(path.join(home, 'Pictures'));
+    fs.symlinkSync('/etc', path.join(home, 'Documents'));
+    const roots = getDefaultAllowedRoots();
+    expect(roots).toEqual([path.join(home, 'Pictures')]);
+    // Every default passes the same check PUT /settings/allowed-roots runs.
+    for (const root of roots) expect(() => resolveSafePath(root)).not.toThrow();
+  });
+});
