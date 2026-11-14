@@ -20,9 +20,10 @@ REM   cp .win-test/run-step.ps1 .win-test/upgrade-checks.ps1 .win-test/share/
 REM   docker compose -f .win-test/docker-compose.yml restart
 REM Put the real run-test.bat back afterwards.
 REM
-REM Both service phases (LocalSystem right after the update, the virtual
-REM account after 'service reconfigure') end with RunJob (a job's real sync)
-REM and RunSicherung (0.10.4: a packed 7z Sicherung created and started through
+REM LocalSystem right after the update proves pairing is refused (review
+REM 2026-11-12 #1); the virtual account after 'service reconfigure' pairs,
+REM grants the job folder and ends with RunJob (a job's real sync) and
+REM RunSicherung (0.10.4: a packed 7z Sicherung created and started through
 REM the REST API - runs row of kind workflow, private per-run work folder,
 REM SHA-256-verified copy in the ledger, an umlaut file name in the archive).
 REM
@@ -159,14 +160,10 @@ if errorlevel 1 ( >> "%RES%" echo   FAIL ServiceStatusCli: 'syncvault service st
 type "%TEMP%\sv-list.txt" >> "%RES%"
 findstr /C:"%JOBNAME%" "%TEMP%\sv-list.txt" >nul
 if errorlevel 1 ( >> "%RES%" echo   FAIL JobSurvivesUpdate: %JOBNAME% missing after the update ) else ( >> "%RES%" echo   PASS JobSurvivesUpdate: %JOBNAME% still listed after the update )
-REM In service mode the default allowlist resolves against the service
-REM profile, so the job folder must be granted, as the app does it.
-%CHECK% AllowFolder -Cli "%CLI%" -Folder "%JOBDIR%" >> "%RES%" 2>&1 <nul
-REM Real sync still LocalSystem, right after the update.
-%CHECK% RunJob -Cli "%CLI%" -JobName "%JOBNAME%" -JobSrc "%JOBDIR%\src" -JobDst "%JOBDIR%\dst" >> "%RES%" 2>&1 <nul
-REM Its folders exist when 'service reconfigure' runs below, so the hardening
-REM has to accept (and grant) a Sicherung's folders too, not only a job's.
-call :sicherung LocalSystem
+REM Review 2026-11-12 #1: no pairing while the service runs as LocalSystem
+REM (a paired user would hold SYSTEM rights). No client can grant the job
+REM folder in this phase, so the real-sync checks run after the hardening.
+%CHECK% AllowFolder -Cli "%CLI%" -Folder "%JOBDIR%" -Expect LocalSystem >> "%RES%" 2>&1 <nul
 
 >> "%RES%" echo [5b/6] Opt-in hardening: service reconfigure ^(virtual account^) ...
 REM The job's folders are admin-owned and admin-only, so reconfigure may grant
@@ -194,6 +191,10 @@ if "!HC!"=="200" ( >> "%RES%" echo   PASS VirtualHealth: /health 200 ) else ( >>
 %STEP% -Label "job list (virtual account)" -TimeoutSec 120 -File "%CLI%" -Arguments "list" > "%TEMP%\sv-list.txt" 2>&1 <nul
 findstr /C:"%JOBNAME%" "%TEMP%\sv-list.txt" >nul
 if errorlevel 1 ( >> "%RES%" echo   FAIL JobAfterHardening: %JOBNAME% missing ) else ( >> "%RES%" echo   PASS JobAfterHardening: %JOBNAME% listed )
+REM Hardened, the app pairs and grants the job folder. Nothing is stored yet,
+REM so this PUT also proves the service's default list is grantable (0.11.0:
+REM it held C:\Windows\ServiceProfiles\... and every grant got a 400).
+%CHECK% AllowFolder -Cli "%CLI%" -Folder "%JOBDIR%" >> "%RES%" 2>&1 <nul
 %CHECK% RunJob -Cli "%CLI%" -JobName "%JOBNAME%" -JobSrc "%JOBDIR%\src" -JobDst "%JOBDIR%\dst" >> "%RES%" 2>&1 <nul
 call :sicherung Virtual
 

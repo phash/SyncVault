@@ -466,11 +466,26 @@ switch ($Check) {
     # PUT the FULL allowlist plus the job folder. In service mode the
     # defaults resolve against the service profile, so a job folder outside
     # it is refused by FilePathPolicy until someone grants it.
+    #
+    # -Expect LocalSystem (review 2026-11-12 #1): a service still on
+    # LocalSystem refuses to pair (exit 7, no hand-over file) - a paired user
+    # would hold SYSTEM rights. That refusal is the check.
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $pairOut = & $Cli service pair --user-sid $sid 2>&1
-    $pairOut | ForEach-Object { "    | $_" }
     $pairFile = Join-Path $env:ProgramData "SyncVault-pairing\$sid.json"
-    if (-not (Test-Path -LiteralPath $pairFile)) { Fail "service pair wrote no $pairFile"; break }
+    if (Test-Path -LiteralPath $pairFile) { Remove-Item -LiteralPath $pairFile -Force }
+    # Native stderr under 2>&1 is a terminating error with 'Stop' in 5.1.
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $pairOut = & $Cli service pair --user-sid $sid 2>&1; $pairExit = $LASTEXITCODE }
+    finally { $ErrorActionPreference = $eap }
+    $pairOut | ForEach-Object { "    | $_" }
+    if ($Expect -eq 'LocalSystem') {
+      $refused = ($pairExit -eq 7) -and -not (Test-Path -LiteralPath $pairFile) -and (($pairOut | Out-String) -match 'pairing is refused')
+      if ($refused) { Pass 'service pair refused under LocalSystem (exit 7, no hand-over file)' }
+      else { Fail "service pair under LocalSystem: exit $pairExit, hand-over file present=$(Test-Path -LiteralPath $pairFile)" }
+      break
+    }
+    if (-not (Test-Path -LiteralPath $pairFile)) { Fail "service pair wrote no $pairFile (exit $pairExit)"; break }
     $token = (Get-Content -LiteralPath $pairFile -Raw | ConvertFrom-Json).token
     $headers = @{ Authorization = "Bearer $token" }
     $base = 'http://localhost:7432/api/settings/allowed-roots'
@@ -494,7 +509,10 @@ switch ($Check) {
     $export = Join-Path $env:TEMP 'sv-export.json'
     & $Cli export --output $export *> $null
     if (-not (Test-Path -LiteralPath $export)) { Fail 'syncvault export produced nothing'; break }
-    $job = (Get-Content -LiteralPath $export -Raw | ConvertFrom-Json) | Where-Object { $_.name -eq $JobName } | Select-Object -First 1
+    # Since 0.11.0 the export is { formatVersion, jobs, workflows }; before, a bare array of jobs.
+    $exported = Get-Content -LiteralPath $export -Raw | ConvertFrom-Json
+    $jobs = if ($null -ne $exported.PSObject.Properties['jobs']) { @($exported.jobs) } else { @($exported) }
+    $job = $jobs | Where-Object { $_.name -eq $JobName } | Select-Object -First 1
     if ($null -eq $job) { Fail "job '$JobName' not found in the export"; break }
     & $Cli run $job.id 2>&1 | ForEach-Object { "    | $_" }
     $target = Join-Path $JobDst $marker
