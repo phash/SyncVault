@@ -195,6 +195,13 @@ REM Hardened, the app pairs and grants the job folder. Nothing is stored yet,
 REM so this PUT also proves the service's default list is grantable (0.11.0:
 REM it held C:\Windows\ServiceProfiles\... and every grant got a 400).
 %CHECK% AllowFolder -Cli "%CLI%" -Folder "%JOBDIR%" >> "%RES%" 2>&1 <nul
+REM The allowlist is the policy; NTFS is the other half. %JOBDIR% is
+REM admin-owned and was not on the allowlist when reconfigure granted folders,
+REM so an administrator grants it - the Sicherung folders below it inherit.
+%STEP% -Label "service grant" -TimeoutSec 120 -File "%CLI%" -Arguments "service grant %JOBDIR%" > "%TEMP%\sv-grant.txt" 2>&1 <nul
+type "%TEMP%\sv-grant.txt" >> "%RES%"
+findstr /C:"STEP 'service grant' exit=0 " "%TEMP%\sv-grant.txt" >nul
+if errorlevel 1 ( >> "%RES%" echo   FAIL ServiceGrant: 'syncvault service grant %JOBDIR%' did not exit 0 ) else ( >> "%RES%" echo   PASS ServiceGrant: %JOBDIR% granted to the service account )
 %CHECK% RunJob -Cli "%CLI%" -JobName "%JOBNAME%" -JobSrc "%JOBDIR%\src" -JobDst "%JOBDIR%\dst" >> "%RES%" 2>&1 <nul
 call :sicherung Virtual
 
