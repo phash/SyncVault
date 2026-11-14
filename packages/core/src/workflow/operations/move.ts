@@ -4,11 +4,9 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { copyFiles } from './copy.js';
+import { copyFiles, readPathOf, sameContent } from './copy.js';
 import type { CopyOptions } from './copy.js';
-import { SyncVaultError } from '../../models/errors.js';
+import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 
 /**
  * Thrown when a move copied a source to the destination but could not remove
@@ -27,6 +25,15 @@ export class MoveUnlinkError extends SyncVaultError {
   }
 }
 
+async function exists(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Move all files from `sourcePaths` to `destDir`.
  * Copies first, then deletes originals on success.
@@ -37,34 +44,25 @@ export class MoveUnlinkError extends SyncVaultError {
  * `.catch(() => {})` silently hid the "copied but not removed" case, leaving a
  * duplicate while reporting success.
  */
-/** Byte-for-byte equality via streamed SHA-256 (bounded memory). */
-async function sameContent(a: string, b: string): Promise<boolean> {
-  const [sa, sb] = await Promise.all([fs.stat(a), fs.stat(b)]);
-  if (sa.size !== sb.size) return false;
-  const [ha, hb] = await Promise.all([sha256File(a), sha256File(b)]);
-  return ha === hb;
-}
-
-async function exists(p: string): Promise<boolean> {
-  try {
-    await fs.lstat(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function sha256File(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
-
 export async function moveFiles(
   sourcePaths: string[],
   destDir: string,
   sourceRoot?: string | readonly string[],
-  options: Pick<CopyOptions, 'skipIdentical' | 'signal' | 'onFileStart' | 'onFileCopied'> = {},
+  options: Pick<
+    CopyOptions,
+    | 'skipIdentical'
+    | 'overwrite'
+    | 'overwriteIfNewer'
+    | 'skipExisting'
+    | 'onFileKept'
+    | 'onFileReplaced'
+    | 'backupBeforeReplace'
+    | 'signal'
+    | 'onFileStart'
+    | 'onFileCopied'
+    | 'onFileSkipped'
+    | 'resolveSource'
+  > = {},
 ): Promise<string[]> {
   // A cancel during the copy phase throws before any original is removed, so
   // an aborted move leaves every source in place (plus some copies), never
@@ -73,23 +71,49 @@ export async function moveFiles(
 
   // Only delete originals after all copies succeed.
   const unlinkFailures: Array<{ path: string; message: string }> = [];
+  // #165: the folders a removed original sat in — canonical, as checked.
+  const emptiedDirs = new Set<string>();
   for (const [index, src] of sourcePaths.entries()) {
+    // Review 2026-11-12 #105: this loop reads every file twice (both hashes)
+    // before removing its original — for a large move, minutes after the
+    // step's bar is already full — and Stop was not looked at once. Checked
+    // at the file boundary, like the copy phase (CORE-9): the files handled
+    // so far are moved, the rest stay at both places. Nothing is removed
+    // after this point, so a cancel can never lose a file.
+    if (options.signal?.aborted === true) {
+      throw new WorkflowAbortedError(index, sourcePaths.length);
+    }
     // A file "moved" onto itself (its relative path maps back to where it
     // already is) was left alone by the copy — unlinking it now would delete
     // the only copy there is.
     const dest = destPaths[index];
     if (dest !== undefined && path.resolve(dest) === path.resolve(src)) continue;
+    // #2: the read side was confined to the source root; the unlink must be
+    // too. A subfolder swapped for a link after the copy would otherwise make
+    // the hash and the unlink below follow it — and delete an outside file
+    // that happens to hold the same bytes. Re-validate against the root the
+    // file was found under and act ONLY on the path that check returns.
+    let original: string;
+    try {
+      original = readPathOf(src, sourceRoot, options);
+    } catch (err) {
+      unlinkFailures.push({
+        path: src,
+        message: `the source changed after the copy (${err instanceof Error ? err.message : String(err)}); source kept`,
+      });
+      continue;
+    }
     // The copy may have SKIPPED this file as "identical" on size and mtime
     // alone — metadata anyone with write access can forge. The source is
     // about to become the only copy that ever existed, so delete it only
     // when the destination provably holds the same bytes.
     let verified: boolean;
     try {
-      verified = dest !== undefined && (await sameContent(src, dest));
+      verified = dest !== undefined && (await sameContent(original, dest));
     } catch (err) {
       // ENOENT on the SOURCE means it is already gone — that satisfies
       // "moved". Anything else (destination missing, unreadable) keeps it.
-      if (!(await exists(src))) continue;
+      if (!(await exists(original))) continue;
       verified = false;
       unlinkFailures.push({
         path: src,
@@ -105,7 +129,8 @@ export async function moveFiles(
       continue;
     }
     try {
-      await fs.unlink(src);
+      await fs.unlink(original);
+      emptiedDirs.add(path.dirname(original));
     } catch (err) {
       // ENOENT means the source is already gone — that satisfies "moved".
       const code = (err as NodeJS.ErrnoException).code;
@@ -115,14 +140,12 @@ export async function moveFiles(
     }
   }
 
-  // Clean up empty directories under sourceRoot (best-effort, non-fatal).
-  // Single-root legacy callers only: `removeEmptyDirs` also removes the root
-  // itself once it is empty, and the workflow executor passes the user's
-  // configured SOURCE FOLDERS as roots — deleting those is not part of
-  // "move these files".
-  if (typeof sourceRoot === 'string' && sourceRoot !== '') {
-    await removeEmptyDirs(sourceRoot).catch(() => undefined);
-  }
+  // Review 2026-11-12 #165: remove the folders the move left empty — for the
+  // root arrays the executor passes as well (the cleanup used to run only for
+  // a single-string root, so `2024/01..12` stayed behind after every move).
+  // Best-effort and non-fatal. Never a configured source root (CORE-7), never
+  // a folder that was empty before (it starts at parents of moved files).
+  await pruneEmptiedDirs(emptiedDirs, rootsOf(sourceRoot));
 
   if (unlinkFailures.length > 0) {
     throw new MoveUnlinkError(unlinkFailures);
@@ -131,15 +154,40 @@ export async function moveFiles(
   return destPaths;
 }
 
-async function removeEmptyDirs(dir: string): Promise<void> {
-  const entries = await fs.readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      await removeEmptyDirs(path.join(dir, entry.name));
+function rootsOf(sourceRoot: string | readonly string[] | undefined): string[] {
+  if (typeof sourceRoot === 'string') return sourceRoot === '' ? [] : [sourceRoot];
+  return [...(sourceRoot ?? [])];
+}
+
+/** True when `dir` lies strictly below `root`. */
+function strictlyInside(dir: string, root: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(dir));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * Walk up from each emptied folder, deepest first, removing it while it is
+ * empty and strictly inside the deepest root that contains it. `rmdir` never
+ * recurses and fails on a non-empty folder; a link or junction ends the walk
+ * (its target is never touched); the first error ends that walk.
+ */
+async function pruneEmptiedDirs(dirs: ReadonlySet<string>, roots: string[]): Promise<void> {
+  const ordered = [...dirs].sort((a, b) => b.length - a.length);
+  for (const start of ordered) {
+    const root = roots
+      .filter((r) => strictlyInside(start, r))
+      .sort((a, b) => b.length - a.length)[0];
+    if (root === undefined) continue;
+    let dir = start;
+    while (strictlyInside(dir, root)) {
+      try {
+        const st = await fs.lstat(dir);
+        if (!st.isDirectory() || st.isSymbolicLink()) break;
+        await fs.rmdir(dir);
+      } catch {
+        break;
+      }
+      dir = path.dirname(dir);
     }
-  }
-  const remaining = await fs.readdir(dir);
-  if (remaining.length === 0) {
-    await fs.rmdir(dir).catch(() => undefined);
   }
 }

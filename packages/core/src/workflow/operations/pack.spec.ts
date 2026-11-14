@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
-import { packFiles, packEntries } from './pack.js';
+import { createHash } from 'node:crypto';
+import { packFiles, packEntries, buildTarHeaderBlocks } from './pack.js';
+import { isExecutorTempName } from '../../sync-engine/temp-files.js';
 
 /**
  * Read the entry names out of a ZIP central directory.
@@ -31,6 +33,25 @@ async function readZipEntryNames(archivePath: string): Promise<string[]> {
     names.push(buf.toString('utf8', i + 46, i + 46 + nameLen));
   }
   return names;
+}
+
+/** Entries (name + body) of a gzip'd TAR with short ustar names. */
+function readTarGz(gz: Buffer): Array<{ name: string; body: Buffer }> {
+  const tar = zlib.gunzipSync(gz);
+  const out: Array<{ name: string; body: Buffer }> = [];
+  for (let off = 0; off + 512 <= tar.length; ) {
+    const block = tar.subarray(off, off + 512);
+    if (block.every((b) => b === 0)) break;
+    const size = parseInt(block.toString('ascii', 124, 135).replace(/\0/g, '').trim(), 8) || 0;
+    const raw = block.subarray(0, 100);
+    const end = raw.indexOf(0);
+    out.push({
+      name: raw.toString('utf8', 0, end === -1 ? raw.length : end),
+      body: Buffer.from(tar.subarray(off + 512, off + 512 + size)),
+    });
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
 }
 
 describe('packFiles', () => {
@@ -88,6 +109,155 @@ describe('packFiles', () => {
     );
   });
 
+  // Review 2026-11-12 #63: a Sicherung reports each entry as it is packed,
+  // and Stop reaches the zip stat pass and every entry.
+  describe('onEntry and cancellation inside the pack (review 2026-11-12 #63)', () => {
+    async function threeEntries(): Promise<Array<{ absolutePath: string; entryName: string }>> {
+      const out: Array<{ absolutePath: string; entryName: string }> = [];
+      for (let i = 0; i < 3; i++) {
+        const f = join(dir, `e${i}.txt`);
+        await writeFile(f, `entry ${i}`);
+        out.push({ absolutePath: f, entryName: `e${i}.txt` });
+      }
+      return out;
+    }
+
+    it.each(['zip', 'tar.gz'] as const)('%s: onEntry once per entry, in order', async (format) => {
+      const entries = await threeEntries();
+      const seen: Array<[string, number, number]> = [];
+      await packEntries(entries, {
+        format,
+        outputName: 'out',
+        destDir: dest,
+        onEntry: (p, index, total) => seen.push([p, index, total]),
+      });
+      expect(seen).toEqual(entries.map((e, i) => [e.absolutePath, i, 3]));
+    });
+
+    it.each(['zip', 'tar.gz'] as const)(
+      '%s: a Stop from the first entry ends the pack there',
+      async (format) => {
+        const entries = await threeEntries();
+        const controller = new AbortController();
+        let calls = 0;
+        await expect(
+          packEntries(entries, {
+            format,
+            outputName: 'out',
+            destDir: dest,
+            signal: controller.signal,
+            onEntry: () => {
+              calls++;
+              controller.abort();
+            },
+          }),
+        ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+        expect(calls).toBe(1);
+        expect(fs.readdirSync(dest)).toEqual([]);
+      },
+    );
+
+    it('zip: an aborted signal stops the stat pass before it looks at any file', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const skipped: string[] = [];
+      await expect(
+        packEntries([{ absolutePath: join(dir, 'missing.txt'), entryName: 'missing.txt' }], {
+          format: 'zip',
+          outputName: 'out',
+          destDir: dest,
+          signal: controller.signal,
+          onSkip: (p) => skipped.push(p),
+        }),
+      ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+      expect(skipped).toEqual([]);
+    });
+  });
+
+  // Review 2026-11-12 #12: the archive name is the same every run, and the
+  // writer used to truncate the previous archive in place before writing —
+  // then delete it on any failure. A cancelled or failed second run left the
+  // user with no archive at all.
+  describe('a failed pack keeps the previous archive (review 2026-11-12 #12)', () => {
+    async function twoFiles(content: string): Promise<string[]> {
+      const files = [join(dir, 'a.txt'), join(dir, 'b.txt')];
+      await writeFile(files[0] ?? '', `alpha ${content}`);
+      await writeFile(files[1] ?? '', `beta ${content}`);
+      return files;
+    }
+
+    function digest(p: string): string {
+      return createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    }
+
+    it.each(['zip', 'tar.gz'] as const)(
+      'a cancelled run leaves the previous %s archive byte-identical',
+      async (format) => {
+        const files = await twoFiles('one');
+        const archive = await packFiles(files, { format, outputName: 'out', destDir: dest });
+        const before = digest(archive);
+
+        const controller = new AbortController();
+        controller.abort();
+        await expect(
+          packFiles(files, { format, outputName: 'out', destDir: dest, signal: controller.signal }),
+        ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+
+        expect(existsSync(archive)).toBe(true);
+        expect(digest(archive)).toBe(before);
+        expect(fs.readdirSync(dest)).toEqual([archive.slice(dest.length + 1)]);
+      },
+    );
+
+    it('a read error mid-archive leaves the previous tar.gz archive byte-identical', async () => {
+      const files = await twoFiles('one');
+      const archive = await packFiles(files, {
+        format: 'tar.gz',
+        outputName: 'out',
+        destDir: dest,
+      });
+      const before = digest(archive);
+
+      // Large enough to span several read chunks, so the read fails mid-body.
+      const big = join(dir, 'big.bin');
+      await writeFile(big, Buffer.alloc(512 * 1024, 7));
+      failReadMidBody(big);
+      await expect(
+        packFiles([...files, big], { format: 'tar.gz', outputName: 'out', destDir: dest }),
+      ).rejects.toThrow('simulated mid-read failure');
+
+      expect(digest(archive)).toBe(before);
+      expect(fs.readdirSync(dest)).toEqual(['out.tar.gz']);
+    });
+
+    it.each(['zip', 'tar.gz'] as const)(
+      'a successful run replaces the %s archive and leaves no temp file',
+      async (format) => {
+        const archive = await packFiles(await twoFiles('one'), {
+          format,
+          outputName: 'out',
+          destDir: dest,
+        });
+        const first = digest(archive);
+        const second = await packFiles(await twoFiles('two, longer'), {
+          format,
+          outputName: 'out',
+          destDir: dest,
+        });
+
+        expect(second).toBe(archive);
+        expect(digest(archive)).not.toBe(first);
+        expect(fs.readdirSync(dest)).toEqual([archive.slice(dest.length + 1)]);
+        if (format === 'zip') {
+          expect((await readZipEntryNames(archive)).sort()).toEqual(['a.txt', 'b.txt']);
+        } else {
+          const tar = zlib.gunzipSync(await readFile(archive)).toString('latin1');
+          expect(tar).toContain('alpha two, longer');
+        }
+      },
+    );
+  });
+
   describe('format/extension labelling (FUNC-M-07a)', () => {
     it('names the brotli-compressed archive ".tar.br", not ".tar.bz2"', async () => {
       const f = join(dir, 'a.txt');
@@ -127,28 +297,73 @@ describe('packFiles', () => {
     });
   });
 
-  // ── FUNC-M-07 (b): TAR size field overflow must fail loudly ───────────────
-  describe('large-file TAR guard (FUNC-M-07b)', () => {
-    it('rejects a tar entry whose size overflows the 11-digit octal field (>= 8 GiB)', async () => {
-      // We do NOT want to write an 8 GiB file. Instead, drive the guard with a
-      // sparse file whose reported size is >= 8 GiB. `fs.truncate` makes a
-      // sparse file cheaply on NTFS/ext4/APFS.
+  // ── FUNC-M-07 (b) / review 2026-11-12 #107: TAR files of 8 GiB and more ──
+  // The 11-digit octal size field ends at 8 GiB − 1. A tar.gz Sicherung of a
+  // folder holding a 10 GB Outlook file or VM disk used to fail every night
+  // (PACK_TOO_LARGE). Such sizes are now written in the GNU base-256 form,
+  // which GNU tar, bsdtar/libarchive (Windows tar.exe) and 7-Zip all read.
+  describe('large-file TAR (FUNC-M-07b, #107)', () => {
+    const NINE_GIB = 9 * 1024 * 1024 * 1024;
+
+    it('writes a size of 8 GiB or more as GNU base-256 with a valid checksum', () => {
+      const [header] = buildTarHeaderBlocks('big.bin', NINE_GIB, new Date(0));
+      expect(header).toBeDefined();
+      if (header === undefined) return;
+      expect(header[124]).toBe(0x80);
+      let size = 0n;
+      for (let i = 125; i < 136; i++) size = (size << 8n) | BigInt(header[i] ?? 0);
+      expect(size).toBe(BigInt(NINE_GIB));
+      // The checksum is over the header with the checksum field as spaces.
+      const copy = Buffer.from(header);
+      copy.fill(0x20, 148, 156);
+      let sum = 0;
+      for (const byte of copy) sum += byte;
+      expect(parseInt(header.toString('ascii', 148, 154), 8)).toBe(sum);
+    });
+
+    it('keeps the octal form below the limit', () => {
+      const [header] = buildTarHeaderBlocks('small.bin', 1234, new Date(0));
+      expect(header?.toString('ascii', 124, 135)).toBe((1234).toString(8).padStart(11, '0'));
+    });
+
+    it('packs a sparse 9 GiB file into tar.gz that tar lists at its real size', async () => {
       const big = join(dir, 'big.bin');
-      const EIGHT_GIB = 8 * 1024 * 1024 * 1024; // 0o100000000000 → 12 octal digits
-      const handle = await import('node:fs/promises').then((m) => m.open(big, 'w'));
+      const handle = await fspNs.open(big, 'w');
       try {
-        await handle.truncate(EIGHT_GIB);
+        await handle.truncate(NINE_GIB);
       } finally {
         await handle.close();
       }
-      const s = await stat(big);
       // Skip on filesystems that refused the sparse allocation.
-      if (s.size < EIGHT_GIB) return;
+      if ((await stat(big)).size < NINE_GIB) return;
+      const after = join(dir, 'after.txt');
+      await writeFile(after, 'still aligned');
 
-      await expect(
-        packFiles([big], { format: 'tar.gz', outputName: 'huge', destDir: dest }),
-      ).rejects.toThrow(/8 ?GiB|too large|exceed/i);
-    });
+      const out = await packEntries(
+        [
+          { absolutePath: big, entryName: 'g/big.bin' },
+          { absolutePath: after, entryName: 'g/after.txt' },
+        ],
+        { format: 'tar.gz', outputName: 'huge', destDir: dest },
+      );
+
+      let listing: string;
+      try {
+        listing = execFileSync('tar', ['-tvzf', out], { encoding: 'utf8' });
+      } catch (err) {
+        if (err instanceof Error && 'code' in err && err.code === 'ENOENT') return;
+        throw err;
+      }
+      const sizeOf = (name: string): string | undefined =>
+        listing
+          .split('\n')
+          .find((line) => line.endsWith(name))
+          ?.split(/\s+/)[2];
+      expect(sizeOf('g/big.bin')).toBe(String(NINE_GIB));
+      // The entry after it is intact: the body was exactly 9 GiB long.
+      expect(sizeOf('g/after.txt')).toBe('13');
+      await rm(big, { force: true });
+    }, 180_000);
   });
 
   // ── FUNC-M-07 (c): ZIP 32-bit overflow must fail loudly (no Zip64) ────────
@@ -405,6 +620,27 @@ describe('packFiles', () => {
     });
   });
 
+  // ── Security review 2026-11-13 #5: the name never leaves destDir ──────────
+  // A workflow stored before the schema refused such names still reaches
+  // the writer: it must refuse, and write nothing anywhere.
+  describe('archive name escaping the destination', () => {
+    for (const format of ['zip', 'tar.gz', 'tar.bz2'] as const) {
+      it(`refuses ${format} names with a path in them and writes nothing`, async () => {
+        const f = join(dir, 'f.txt');
+        await writeFile(f, 'payload');
+        for (const outputName of ['../escaped', '..\\escaped', 'sub/x', '..', '', ' ']) {
+          await expect(
+            packFiles([f], { format, outputName, destDir: dest }),
+            JSON.stringify(outputName),
+          ).rejects.toMatchObject({ code: 'PACK_NAME_INVALID' });
+        }
+        const above = (await import('node:fs/promises')).readdir(join(dest, '..'));
+        expect((await above).filter((n) => n.startsWith('escaped'))).toEqual([]);
+        expect(existsSync(join(dest, 'sub'))).toBe(false);
+      });
+    }
+  });
+
   // ── No silent format substitution ────────────────────────────────────────
   describe('7z requests (no silent fallback)', () => {
     it('refuses a 7z request instead of silently writing a zip', async () => {
@@ -458,22 +694,132 @@ describe('packFiles', () => {
       expect(existsSync(join(dest, 'misaligned.tar.gz'))).toBe(false);
     });
 
-    it('does not report the failure through onSkip — a corrupt archive is not a skipped file', async () => {
-      const failing = join(dir, 'failing2.bin');
-      await writeFile(failing, Buffer.alloc(256 * 1024, 0x42));
-      failReadMidBody(failing);
-      const skipped: string[] = [];
+    // Review 2026-11-12 #67: with a listener, a read error mid-body no longer
+    // costs the whole archive (a byte-range-locked .accdb failed every
+    // nightly tar.gz Sicherung while ZIP skipped just that file). The body is
+    // zero-padded to the size the header promised, so every later entry stays
+    // aligned, and the entry is REPORTED as incomplete with the read error as
+    // its cause. Without a listener it still throws, as above.
+    it('with onSkip, pads the failed entry, reports it, and keeps the archive readable', async () => {
+      const one = join(dir, 'one.txt');
+      const two = join(dir, 'two.txt');
+      const big = join(dir, 'big.bin');
+      const three = join(dir, 'three.txt');
+      await writeFile(one, 'eins');
+      await writeFile(two, 'zwei');
+      await writeFile(big, Buffer.alloc(256 * 1024, 0x42));
+      await writeFile(three, 'drei, das letzte');
+      failReadMidBody(big);
+      const skipped: Array<{ path: string; err: unknown }> = [];
 
-      await expect(
-        packEntries([{ absolutePath: failing, entryName: 'a/failing2.bin' }], {
+      const archive = await packEntries(
+        [
+          { absolutePath: one, entryName: 'one.txt' },
+          { absolutePath: two, entryName: 'two.txt' },
+          { absolutePath: big, entryName: 'big.bin' },
+          { absolutePath: three, entryName: 'three.txt' },
+        ],
+        {
           format: 'tar.gz',
-          outputName: 'notaskip',
+          outputName: 'locked',
           destDir: dest,
-          onSkip: (p) => skipped.push(p),
-        }),
-      ).rejects.toThrow();
+          onSkip: (p, err) => skipped.push({ path: p, err }),
+        },
+      );
 
-      expect(skipped).toEqual([]);
+      expect(skipped).toHaveLength(1);
+      expect(skipped[0]?.path).toBe(big);
+      expect(skipped[0]?.err).toMatchObject({ code: 'PACK_ENTRY_INCOMPLETE' });
+      expect(String((skipped[0]?.err as Error).message)).toMatch(/simulated mid-read failure/);
+      const entries = readTarGz(await readFile(archive));
+      expect(entries.map((e) => e.name)).toEqual(['one.txt', 'two.txt', 'big.bin', 'three.txt']);
+      expect(entries[0]?.body.toString()).toBe('eins');
+      expect(entries[1]?.body.toString()).toBe('zwei');
+      expect(entries[2]?.body.length).toBe(256 * 1024);
+      expect(entries[3]?.body.toString()).toBe('drei, das letzte');
+    });
+
+    // Review of fix run 4: a byte-range-locked multi-GB .pst fails at byte
+    // 0; the padding then was ONE Buffer.alloc of the whole file size — an
+    // OOM kill (or RangeError) in the middle of a Sicherung. It is written
+    // in bounded chunks with backpressure now.
+    it('pads a read that fails at offset 0 in bounded chunks', async () => {
+      const big = join(dir, 'locked.pst');
+      await writeFile(big, Buffer.alloc(1024 * 1024, 0x46));
+      const original = fs.createReadStream;
+      vi.spyOn(fs, 'createReadStream').mockImplementation((p, opts) => {
+        const stream = original(p, opts);
+        if (String(p) === big) {
+          stream.pause();
+          process.nextTick(() => stream.destroy(new Error('byte-range lock')));
+        }
+        return stream;
+      });
+      const allocSizes: number[] = [];
+      const alloc = Buffer.alloc.bind(Buffer);
+      vi.spyOn(Buffer, 'alloc').mockImplementation(((size: number, ...rest: unknown[]) => {
+        allocSizes.push(size);
+        return (alloc as (...a: unknown[]) => Buffer)(size, ...rest);
+      }) as typeof Buffer.alloc);
+      const skipped: string[] = [];
+      const archive = await packEntries([{ absolutePath: big, entryName: 'locked.pst' }], {
+        format: 'tar.gz',
+        outputName: 'padded',
+        destDir: dest,
+        onSkip: (p) => skipped.push(p),
+      });
+      vi.mocked(Buffer.alloc).mockRestore();
+      expect(skipped).toEqual([big]);
+      expect(Math.max(...allocSizes)).toBeLessThanOrEqual(64 * 1024);
+      const entries = readTarGz(await readFile(archive));
+      expect(entries[0]?.body.length).toBe(1024 * 1024);
+      expect(entries[0]?.body.every((b) => b === 0)).toBe(true);
+    });
+
+    it('a read error in the LAST entry still ends the archive properly', async () => {
+      const one = join(dir, 'one.txt');
+      const big = join(dir, 'big-last.bin');
+      await writeFile(one, 'eins');
+      await writeFile(big, Buffer.alloc(256 * 1024, 0x44));
+      failReadMidBody(big);
+      const skipped: string[] = [];
+      const archive = await packEntries(
+        [
+          { absolutePath: one, entryName: 'one.txt' },
+          { absolutePath: big, entryName: 'big-last.bin' },
+        ],
+        { format: 'tar.gz', outputName: 'last', destDir: dest, onSkip: (p) => skipped.push(p) },
+      );
+      expect(skipped).toEqual([big]);
+      const raw = zlib.gunzipSync(await readFile(archive));
+      expect(raw.length % 512).toBe(0);
+      expect(raw.subarray(raw.length - 1024).every((b) => b === 0)).toBe(true);
+      expect(readTarGz(await readFile(archive)).map((e) => e.name)).toEqual([
+        'one.txt',
+        'big-last.bin',
+      ]);
+    });
+
+    it('an abort during a body read still stops the pack and leaves no temp file', async () => {
+      const big = join(dir, 'big-abort.bin');
+      await writeFile(big, Buffer.alloc(512 * 1024, 0x45));
+      const controller = new AbortController();
+      const original = fs.createReadStream;
+      vi.spyOn(fs, 'createReadStream').mockImplementation((p, opts) => {
+        const stream = original(p, opts);
+        if (String(p) === big) stream.once('data', () => controller.abort());
+        return stream;
+      });
+      await expect(
+        packEntries([{ absolutePath: big, entryName: 'big.bin' }], {
+          format: 'tar.gz',
+          outputName: 'aborted',
+          destDir: dest,
+          onSkip: () => undefined,
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+      expect(fs.readdirSync(dest)).toEqual([]);
     });
 
     it('propagates through packFiles too (legacy pack step: throw, never corrupt output)', async () => {
@@ -836,13 +1182,39 @@ describe('streaming archive writers (CORE-5/6/13/14/26)', () => {
       if (py) expect(py.bad).toBeNull();
     });
 
+    // A crash mid-pack leaves the temp in the user's destination. It must
+    // have the executor temp shape, so the scanner hides it and the sweep
+    // collects it — `.tmp-<uuid>` was neither.
+    it('builds the archive in a temp file of the executor temp shape', async () => {
+      const f = join(dir, 'a.txt');
+      await writeFile(f, 'x');
+      const opened: string[] = [];
+      const realOpen = fspNs.open.bind(fspNs);
+      vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
+        opened.push(String(p));
+        return realOpen(p, flags, mode);
+      });
+
+      await packEntries([{ absolutePath: f, entryName: 'a.txt' }], {
+        format: 'zip',
+        outputName: 'shape',
+        destDir: dest,
+      });
+
+      const final = join(dest, 'shape.zip');
+      const temps = opened.filter((p) => p.startsWith(final) && p !== final);
+      expect(temps.length).toBeGreaterThan(0);
+      for (const t of temps) expect(isExecutorTempName(t)).toBe(true);
+    });
+
     it('removes the half-written archive when the writer fails', async () => {
       const f = join(dir, 'a.txt');
       await writeFile(f, 'x');
       const realOpen = fspNs.open.bind(fspNs);
       vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
         const handle = await realOpen(p, flags, mode);
-        if (String(p).endsWith('broken.zip')) {
+        // The archive is built in `broken.zip.svtmp-<uuid>` (review 2026-11-12 #12).
+        if (String(p).includes('broken.zip')) {
           Object.defineProperty(handle, 'write', {
             value: async () => {
               throw Object.assign(new Error('ENOSPC: no space left on device'), {
@@ -862,6 +1234,8 @@ describe('streaming archive writers (CORE-5/6/13/14/26)', () => {
         }),
       ).rejects.toThrow(/ENOSPC/);
       expect(existsSync(join(dest, 'broken.zip'))).toBe(false);
+      // Neither the archive nor its temp file.
+      expect(fs.readdirSync(dest)).toEqual([]);
     });
   });
 
@@ -896,6 +1270,53 @@ describe('streaming archive writers (CORE-5/6/13/14/26)', () => {
       expect(entries[1]?.data.toString()).toBe('next entry');
       const py = pythonZipCheck(out);
       if (py) expect(py.bad).toBeNull();
+    });
+
+    // Review 2026-11-12 #35: the caller (a Sicherung) already measured every
+    // input. With `knownSizes` the zip writer does not stat them again; the
+    // bytes really read stay the authority for the headers and the limits.
+    it('ZIP with knownSizes: no second stat, sizes from the real bytes', async () => {
+      const grower = join(dir, 'known.log');
+      const after = join(dir, 'known-after.txt');
+      const content = 'measured as zero, really longer\n';
+      await writeFile(grower, content);
+      await writeFile(after, 'next entry');
+      const statSpy = vi.spyOn(fspNs, 'stat');
+
+      const out = await packEntries(
+        [
+          { absolutePath: grower, entryName: 'a/known.log' },
+          { absolutePath: after, entryName: 'a/known-after.txt' },
+        ],
+        {
+          format: 'zip',
+          outputName: 'known',
+          destDir: dest,
+          knownSizes: new Map([
+            [grower, 0],
+            [after, 10],
+          ]),
+        },
+      );
+
+      expect(statSpy.mock.calls.filter(([p]) => p === grower || p === after)).toEqual([]);
+      const entries = await parseZip(out);
+      expect(entries.map((e) => e.name)).toEqual(['a/known.log', 'a/known-after.txt']);
+      expect(entries[0]?.data.toString()).toBe(content);
+      expect(entries[1]?.data.toString()).toBe('next entry');
+    });
+
+    it('ZIP with knownSizes: a size beyond the limit is still refused before writing', async () => {
+      const f = join(dir, 'huge.bin');
+      await writeFile(f, 'small on disk');
+      await expect(
+        packEntries([{ absolutePath: f, entryName: 'huge.bin' }], {
+          format: 'zip',
+          outputName: 'huge',
+          destDir: dest,
+          knownSizes: new Map([[f, 5 * 1024 * 1024 * 1024]]),
+        }),
+      ).rejects.toMatchObject({ code: 'PACK_TOO_LARGE' });
     });
 
     it('TAR: a file that GREW is archived at the measured size and the archive stays aligned', async () => {

@@ -2,7 +2,7 @@
 // SyncVault — Run Routes Tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -28,6 +28,35 @@ describe('Run Routes', () => {
 
   afterEach(async () => {
     await app.close();
+  });
+
+  // ── Review 2026-11-12 #85 ───────────────────────────────────────────
+  //
+  // The paused state of a run is the engine's own bookkeeping. Every run
+  // list shipped it to the window, which never reads it.
+  describe('paused state stays inside the service (#85)', () => {
+    it('no run response carries remainingPlan', async () => {
+      const job = app.repos.jobs.create(makeJobPayload() as never);
+      const run = app.repos.runs.create({ jobId: job.id });
+      app.repos.runs.markAsPaused(run.id, 'x'.repeat(100_000));
+
+      const urls = [
+        '/api/runs',
+        '/api/runs/latest',
+        `/api/jobs/${job.id}/runs`,
+        `/api/runs/${run.id}`,
+      ];
+      for (const url of urls) {
+        const res = await app.inject({ method: 'GET', url });
+        expect(res.statusCode, url).toBe(200);
+        expect(res.body.length, url).toBeLessThan(5_000);
+        const { data } = res.json<{ data: unknown }>();
+        const found = (Array.isArray(data) ? data : [data]) as Array<Record<string, unknown>>;
+        const paused = found.find((r) => r['id'] === run.id);
+        expect(paused, url).toMatchObject({ status: RunStatus.Paused });
+        expect(paused, url).not.toHaveProperty('remainingPlan');
+      }
+    });
   });
 
   // ── GET /api/runs ───────────────────────────────────────────────────
@@ -204,6 +233,59 @@ describe('Run Routes', () => {
       expect(body.pagination.limit).toBe(200);
       expect(body.data.logs).toHaveLength(3); // only 3 exist
       expect(body.pagination.total).toBe(3);
+    });
+
+    // Review 2026-11-12 #59: the run log can ask for its problems only.
+    describe('level filter (#59)', () => {
+      async function seedMixed(): Promise<string> {
+        const runId = await seedRunWithLogs(300);
+        const base = Date.now() + 10_000;
+        app.repos.logs.createMany([
+          { runId, level: LogLevel.Warn, message: 'w1', filePath: null, timestamp: base },
+          { runId, level: LogLevel.Error, message: 'e1', filePath: null, timestamp: base + 1 },
+          { runId, level: LogLevel.Error, message: 'e2', filePath: null, timestamp: base + 2 },
+        ]);
+        return runId;
+      }
+
+      it('returns only the given levels, with their total and the problem count', async () => {
+        const runId = await seedMixed();
+        const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}?level=warn,error` });
+        expect(res.statusCode).toBe(200);
+        const body = res.json<{
+          data: { logs: Array<{ message: string }> };
+          pagination: { total: number };
+          problemCount: number;
+        }>();
+        expect(body.data.logs.map((l) => l.message)).toEqual(['w1', 'e1', 'e2']);
+        expect(body.pagination.total).toBe(3);
+        expect(body.problemCount).toBe(3);
+      });
+
+      it('without a level, pages everything and still reports the problem count', async () => {
+        const runId = await seedMixed();
+        const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}` });
+        const body = res.json<{
+          data: { logs: unknown[] };
+          pagination: { total: number };
+          problemCount: number;
+        }>();
+        expect(body.data.logs).toHaveLength(200);
+        expect(body.pagination.total).toBe(303);
+        expect(body.problemCount).toBe(3);
+      });
+
+      it.each(['bogus', 'warn,', 'warn,bogus', "error' OR 1=1 --"])(
+        'refuses level=%s with 400',
+        async (level) => {
+          const runId = await seedMixed();
+          const res = await app.inject({
+            method: 'GET',
+            url: `/api/runs/${runId}?level=${encodeURIComponent(level)}`,
+          });
+          expect(res.statusCode).toBe(400);
+        },
+      );
     });
 
     it('returns 400 for invalid pagination on the run-detail endpoint', async () => {
@@ -412,7 +494,90 @@ describe('Run Routes', () => {
       expect(body.data).toEqual([]);
       // SEC/Perf (v0.4.2 audit): the endpoint is now paginated + clamped so a
       // large undo table can't ship an unbounded payload.
-      expect(body.pagination).toEqual({ limit: 200, offset: 0, total: 0 });
+      expect(body.pagination).toEqual({ limit: 200, offset: 0, total: 0, totalSize: 0 });
+    });
+
+    // Review 2026-11-12 #57: search, change time and job on the Undo page.
+    it('filters by path, counts the matches and names the job and the change time', async () => {
+      const jobRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const job = jobRes.json<{ data: { id: string; name: string } }>().data;
+      const run = app.repos.runs.create({ jobId: job.id });
+      for (const name of ['Angebot.docx', 'Rechnung.pdf', 'angebot-alt.docx']) {
+        app.repos.undo.create({
+          runId: run.id,
+          originalPath: `/orig/${name}`,
+          backupPath: `/backup/${name}`,
+          action: 'overwrite',
+          size: 5,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      const res = await app.inject({ method: 'GET', url: '/api/undo?q=angebot&limit=20' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: Array<{ originalPath: string; ownerName: string; changedAt: number }>;
+        pagination: { total: number; totalSize: number };
+      }>();
+      expect(body.data).toHaveLength(2);
+      expect(body.pagination).toMatchObject({ total: 2, totalSize: 10 });
+      expect(body.data[0]).toMatchObject({ ownerName: job.name, changedAt: expect.any(Number) });
+    });
+
+    // Review 2026-11-12 #57 (rest): the owner filter and its choices.
+    it("keeps one job's entries and lists the owners to choose from", async () => {
+      const ids: string[] = [];
+      for (const name of ['Job A', 'Job B']) {
+        const jobRes = await app.inject({
+          method: 'POST',
+          url: '/api/jobs',
+          payload: { ...makeJobPayload(), name },
+        });
+        const job = jobRes.json<{ data: { id: string } }>().data;
+        ids.push(job.id);
+        const run = app.repos.runs.create({ jobId: job.id });
+        for (const file of ['Angebot.docx', 'Rechnung.pdf']) {
+          app.repos.undo.create({
+            runId: run.id,
+            originalPath: `/${name}/${file}`,
+            backupPath: `/backup/${name}-${file}`,
+            action: 'overwrite',
+            size: 5,
+            expiresAt: Date.now() + 60_000,
+          });
+        }
+      }
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/undo?jobId=${ids[1] ?? ''}&q=angebot&limit=20`,
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: Array<{ originalPath: string }>;
+        pagination: { total: number; totalSize: number };
+      }>();
+      expect(body.data.map((i) => i.originalPath)).toEqual(['/Job B/Angebot.docx']);
+      expect(body.pagination).toMatchObject({ total: 1, totalSize: 5 });
+
+      const owners = await app.inject({ method: 'GET', url: '/api/undo/owners' });
+      expect(owners.statusCode).toBe(200);
+      expect(owners.json<{ data: unknown[] }>().data).toEqual([
+        { id: ids[0], name: 'Job A', count: 2 },
+        { id: ids[1], name: 'Job B', count: 2 },
+      ]);
+    });
+
+    it('refuses an owner id longer than 100 characters', async () => {
+      const res = await app.inject({ method: 'GET', url: `/api/undo?jobId=${'a'.repeat(101)}` });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('refuses a search longer than 200 characters', async () => {
+      const res = await app.inject({ method: 'GET', url: `/api/undo?q=${'a'.repeat(201)}` });
+      expect(res.statusCode).toBe(400);
     });
 
     it('should report total and clamp limit to MAX_PAGE_LIMIT', async () => {
@@ -443,6 +608,42 @@ describe('Run Routes', () => {
       expect(body.pagination.limit).toBe(200); // clamped
       expect(body.pagination.total).toBe(3);
       expect(body.data).toHaveLength(3);
+    });
+
+    // Review 2026-11-12 #14: newest first, and the size of ALL entries.
+    it('pages newest first and reports the size of every entry', async () => {
+      const jobRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const job = jobRes.json<{ data: { id: string } }>().data;
+      const run = app.repos.runs.create({ jobId: job.id });
+      const now = Date.now();
+      app.repos.undo.createMany(
+        Array.from({ length: 250 }, (_, i) => ({
+          runId: run.id,
+          originalPath: `/orig/file-${i}.txt`,
+          backupPath: `/backup/file-${i}.txt`,
+          action: 'overwrite' as const,
+          size: i + 1,
+          expiresAt: now + 60_000 + i,
+        })),
+      );
+
+      const first = await app.inject({ method: 'GET', url: '/api/undo?limit=20&offset=0' });
+      const body = first.json<{
+        data: Array<{ originalPath: string }>;
+        pagination: { total: number; totalSize: number };
+      }>();
+      expect(body.data[0]?.originalPath).toBe('/orig/file-249.txt');
+      expect(body.pagination.total).toBe(250);
+      expect(body.pagination.totalSize).toBe((250 * 251) / 2);
+
+      const last = await app.inject({ method: 'GET', url: '/api/undo?limit=20&offset=240' });
+      const tail = last.json<{ data: Array<{ originalPath: string }> }>().data;
+      expect(tail).toHaveLength(10);
+      expect(tail.at(-1)?.originalPath).toBe('/orig/file-0.txt');
     });
   });
 
@@ -487,6 +688,9 @@ describe('Run Routes', () => {
       expect(res.statusCode).toBe(410);
       const body = res.json<{ error: string }>();
       expect(body.error).toContain('expired');
+      // The page says "removed from the list" for this answer — and after its
+      // reload the entry must indeed be gone, not offered again.
+      expect(app.repos.undo.findById(item.id)).toBeNull();
     });
 
     // B1 (v0.4.2): restore must actually restore the file, not just delete
@@ -575,6 +779,98 @@ describe('Run Routes', () => {
         await fs.rm(work, { recursive: true, force: true });
       });
 
+      // The sync now commits read-only files with their source's mode. Windows
+      // refuses to rename over a read-only file, so the restore of an
+      // overwrite failed with EPERM for every such file.
+      it('restores an "overwrite" undo over a read-only current version', async () => {
+        const work = await mkTmpDir('overwrite-ro');
+        const originalPath = path.join(work, 'orig', 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(originalPath), { recursive: true });
+        await fs.writeFile(originalPath, 'NEW');
+        await fs.chmod(originalPath, 0o444);
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'OLD');
+        const item = await createUndoItem('overwrite', originalPath, backupPath);
+        const realRename = fs.rename.bind(fs);
+        const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          const st = await fs.lstat(to).catch(() => null);
+          if (st !== null && st.isFile() && (st.mode & 0o200) === 0) {
+            throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+          }
+          return realRename(from, to);
+        });
+        try {
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+          expect(res.statusCode).toBe(200);
+          expect(await fs.readFile(originalPath, 'utf8')).toBe('OLD');
+        } finally {
+          spy.mockRestore();
+          await fs.chmod(originalPath, 0o644).catch(() => undefined);
+          await fs.rm(work, { recursive: true, force: true });
+        }
+      });
+
+      // Security follow-up to 93bb481: the flag was cleared with chmod BY PATH
+      // after an lstat. A link swapped in between made the (elevated) service
+      // make an outside file writable — and the 0o7777 mask kept set-id bits.
+      it('never changes the mode of an outside file swapped in for a read-only current version', async () => {
+        const work = await mkTmpDir('overwrite-ro-swap');
+        const outsideDir = await mkTmpDir('outside');
+        const outside = path.join(outsideDir, 'secret.txt');
+        await fs.writeFile(outside, 'SECRET');
+        await fs.chmod(outside, 0o444);
+        const originalPath = path.join(work, 'orig', 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(originalPath), { recursive: true });
+        await fs.writeFile(originalPath, 'NEW');
+        await fs.chmod(originalPath, 0o444);
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'OLD');
+        const item = await createUndoItem('overwrite', originalPath, backupPath);
+        const realRename = fs.rename.bind(fs);
+        const realLstat = fs.lstat.bind(fs);
+        let armed = false;
+        const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          const st = await realLstat(to).catch(() => null);
+          if (st !== null && st.isFile() && (st.mode & 0o200) === 0) {
+            armed = true;
+            throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+          }
+          return realRename(from, to);
+        });
+        // The seam: after the refused rename, the first look at the current
+        // version sees the read-only file; right after it, the name becomes a
+        // link to the outside file.
+        let swapped = false;
+        const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation((async (
+          p: string,
+          opts?: { bigint?: boolean },
+        ) => {
+          const st = await realLstat(p, opts as never);
+          if (armed && !swapped && p === originalPath) {
+            swapped = true;
+            await fs.unlink(originalPath);
+            await fs.symlink(outside, originalPath);
+          }
+          return st;
+        }) as never);
+        try {
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+          expect(swapped).toBe(true);
+          expect((await realLstat(outside)).mode & 0o7777).toBe(0o444);
+          expect(res.statusCode).toBeGreaterThanOrEqual(400);
+          expect(await fs.readFile(outside, 'utf8')).toBe('SECRET');
+          expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD');
+        } finally {
+          renameSpy.mockRestore();
+          lstatSpy.mockRestore();
+          await fs.chmod(outside, 0o644).catch(() => undefined);
+          await fs.rm(work, { recursive: true, force: true });
+          await fs.rm(outsideDir, { recursive: true, force: true });
+        }
+      });
+
       // A-2/N1 (audit v0.4.2 re-review): protect against silent overwrite
       // when the user recreated a file at originalPath after deletion. Only
       // applies to action='delete' — 'overwrite' undos are expected to
@@ -606,6 +902,44 @@ describe('Run Routes', () => {
         expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD content (from trash)');
         expect(app.repos.undo.findById(item.id)).not.toBeNull();
 
+        await fs.rm(work, { recursive: true, force: true });
+      });
+
+      // Review 2026-11-12 #154: a file written at the original path after the
+      // 409 pre-check (watcher job, another program) was replaced by the old
+      // backup, and the route answered 200.
+      it('refuses with 409 when a file appears after the pre-check (same volume)', async () => {
+        const work = await mkTmpDir('race');
+        const originalPath = path.join(work, 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'OLD');
+        const item = await createUndoItem('delete', originalPath, backupPath);
+        const { vi } = await import('vitest');
+        const realMkdir = fs.mkdir.bind(fs);
+        const mkdirSpy = vi.spyOn(fs, 'mkdir').mockImplementation(async (p, o) => {
+          const r = await realMkdir(p, o);
+          await fs.writeFile(originalPath, 'NEW');
+          return r;
+        });
+
+        const single = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+        await fs.rm(originalPath);
+        const batch = await app.inject({
+          method: 'POST',
+          url: '/api/undo/restore',
+          payload: { ids: [item.id] },
+        });
+        mkdirSpy.mockRestore();
+
+        expect(single.statusCode).toBe(409);
+        expect(single.json<{ code: string }>().code).toBe('target-exists');
+        expect(
+          batch.json<{ data: { results: Array<{ ok: boolean; code?: string }> } }>().data.results,
+        ).toEqual([{ id: item.id, ok: false, code: 'target-exists' }]);
+        expect(await fs.readFile(originalPath, 'utf8')).toBe('NEW');
+        expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD');
+        expect(app.repos.undo.findById(item.id)).not.toBeNull();
         await fs.rm(work, { recursive: true, force: true });
       });
 
@@ -728,6 +1062,124 @@ describe('Run Routes', () => {
       });
 
       // ── TST-13: the cross-volume (EXDEV) fallback ─────────────────────
+      // Review 2026-11-12 #81: one request for a whole selection — one per
+      // item ran into the 100/min limit — with a reason per entry.
+      describe('POST /api/undo/restore (batch)', () => {
+        it('restores what it can and names why the rest was not restored', async () => {
+          const work = await mkTmpDir('batch');
+          // 1: a deleted file the user has since recreated.
+          const recreated = path.join(work, 'recreated.txt');
+          await fs.writeFile(recreated, 'user made this new');
+          const backup1 = path.join(undoRoot, 'run-1', 'recreated.txt');
+          await fs.mkdir(path.dirname(backup1), { recursive: true });
+          await fs.writeFile(backup1, 'old deleted content');
+          const exists = await createUndoItem('delete', recreated, backup1);
+          // 2: an overwrite to roll back.
+          const overwritten = path.join(work, 'doc.txt');
+          await fs.writeFile(overwritten, 'NEW');
+          const backup2 = path.join(undoRoot, 'run-1', 'doc.txt');
+          await fs.writeFile(backup2, 'OLD');
+          const ok = await createUndoItem('overwrite', overwritten, backup2);
+          // 3: its backup file is gone.
+          const gone = await createUndoItem(
+            'overwrite',
+            path.join(work, 'gone.txt'),
+            path.join(undoRoot, 'run-1', 'gone.txt'),
+          );
+
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/undo/restore',
+            payload: { ids: [exists.id, ok.id, gone.id] },
+          });
+
+          expect(res.statusCode).toBe(200);
+          const results = res.json<{
+            data: { results: Array<{ id: string; ok: boolean; code?: string }> };
+          }>().data.results;
+          const byId = new Map(results.map((r) => [r.id, r]));
+          expect(byId.get(exists.id)).toEqual({ id: exists.id, ok: false, code: 'target-exists' });
+          expect(byId.get(ok.id)).toEqual({ id: ok.id, ok: true });
+          expect(byId.get(gone.id)).toEqual({ id: gone.id, ok: false, code: 'backup-gone' });
+          expect(await fs.readFile(recreated, 'utf8')).toBe('user made this new');
+          expect(await fs.readFile(overwritten, 'utf8')).toBe('OLD');
+          expect(app.repos.undo.findById(exists.id)).not.toBeNull();
+          expect(app.repos.undo.findById(ok.id)).toBeNull();
+          expect(app.repos.undo.findById(gone.id)).toBeNull();
+          expect(res.body).not.toContain(work);
+          expect(res.body).not.toContain(undoRoot);
+
+          await fs.rm(work, { recursive: true, force: true });
+        });
+
+        it('restores newest first, whatever order the ids come in (APP-28)', async () => {
+          const work = await mkTmpDir('order');
+          const target = path.join(work, 'doc.txt');
+          await fs.writeFile(target, 'NOW');
+          await fs.mkdir(path.join(undoRoot, 'older'), { recursive: true });
+          await fs.mkdir(path.join(undoRoot, 'newer'), { recursive: true });
+          await fs.writeFile(path.join(undoRoot, 'older', 'doc.txt'), 'BEFORE FIRST SYNC');
+          await fs.writeFile(path.join(undoRoot, 'newer', 'doc.txt'), 'BEFORE SECOND SYNC');
+          const older = await createUndoItem(
+            'overwrite',
+            target,
+            path.join(undoRoot, 'older', 'doc.txt'),
+          );
+          const newer = await createUndoItem(
+            'overwrite',
+            target,
+            path.join(undoRoot, 'newer', 'doc.txt'),
+          );
+          const runOf = (id: string): string => app.repos.undo.findById(id)!.runId;
+          app.db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(1_000, runOf(older.id));
+          app.db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(2_000, runOf(newer.id));
+
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/undo/restore',
+            payload: { ids: [older.id, newer.id] },
+          });
+
+          expect(res.statusCode).toBe(200);
+          expect(await fs.readFile(target, 'utf8')).toBe('BEFORE FIRST SYNC');
+          await fs.rm(work, { recursive: true, force: true });
+        });
+
+        it('takes a large selection in one request and refuses a malformed one', async () => {
+          const first = await createUndoItem(
+            'overwrite',
+            path.join(undoRoot, 'x-0'),
+            path.join(undoRoot, 'none', 'x-0'),
+          );
+          const runId = app.repos.undo.findById(first.id)!.runId;
+          const ids = [first.id];
+          for (let i = 1; i < 150; i++) {
+            ids.push(
+              app.repos.undo.create({
+                runId,
+                originalPath: path.join(undoRoot, `x-${i}`),
+                backupPath: path.join(undoRoot, 'none', `x-${i}`),
+                action: 'overwrite',
+                size: 1,
+                expiresAt: Date.now() + 60_000,
+              }).id,
+            );
+          }
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/undo/restore',
+            payload: { ids },
+          });
+          expect(res.statusCode).toBe(200);
+          expect(res.json<{ data: { results: unknown[] } }>().data.results).toHaveLength(150);
+
+          for (const payload of [{ ids: [] }, { ids: Array(201).fill('x') }, { ids: [42] }, {}]) {
+            const bad = await app.inject({ method: 'POST', url: '/api/undo/restore', payload });
+            expect(bad.statusCode).toBe(400);
+          }
+        });
+      });
+
       describe('EXDEV fallback (TST-13)', () => {
         async function setup(label: string): Promise<{
           work: string;
@@ -751,7 +1203,9 @@ describe('Run Routes', () => {
         it('copies across volumes, removes the backup and drops the row', async () => {
           const { work, originalPath, backupPath, id } = await setup('exdev-ok');
           const { vi } = await import('vitest');
-          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+          // #154: a 'delete' undo is put back with a hard link (exclusive), and
+          // a cross-volume one falls back to an exclusive copy.
+          const renameSpy = vi.spyOn(fs, 'link').mockRejectedValueOnce(exdev());
 
           const res = await app.inject({ method: 'POST', url: `/api/undo/${id}/restore` });
 
@@ -766,7 +1220,9 @@ describe('Run Routes', () => {
         it('treats a failed unlink of the backup as a successful restore', async () => {
           const { work, originalPath, backupPath, id } = await setup('exdev-unlink');
           const { vi } = await import('vitest');
-          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+          // #154: a 'delete' undo is put back with a hard link (exclusive), and
+          // a cross-volume one falls back to an exclusive copy.
+          const renameSpy = vi.spyOn(fs, 'link').mockRejectedValueOnce(exdev());
           const unlinkSpy = vi
             .spyOn(fs, 'unlink')
             .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
@@ -782,10 +1238,37 @@ describe('Run Routes', () => {
           await fs.rm(work, { recursive: true, force: true });
         });
 
+        // Review 2026-11-12 #154: the 409 used to rest on a check made before
+        // mkdir; a file written in between was replaced by the old backup.
+        it('refuses with 409 when a file appears between the check and an exclusive copy', async () => {
+          const { work, originalPath, backupPath, id } = await setup('exdev-race');
+          const { vi } = await import('vitest');
+          const linkSpy = vi.spyOn(fs, 'link').mockRejectedValueOnce(exdev());
+          const realMkdir = fs.mkdir.bind(fs);
+          const mkdirSpy = vi.spyOn(fs, 'mkdir').mockImplementation(async (p, o) => {
+            const r = await realMkdir(p, o);
+            await fs.writeFile(originalPath, 'NEW');
+            return r;
+          });
+
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${id}/restore` });
+
+          mkdirSpy.mockRestore();
+          linkSpy.mockRestore();
+          expect(res.statusCode).toBe(409);
+          expect(res.json<{ code: string }>().code).toBe('target-exists');
+          expect(await fs.readFile(originalPath, 'utf8')).toBe('NEW');
+          expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD bytes');
+          expect(app.repos.undo.findById(id)).not.toBeNull();
+          await fs.rm(work, { recursive: true, force: true });
+        });
+
         it('answers 500 and keeps the row when the cross-volume copy fails', async () => {
           const { work, backupPath, id } = await setup('exdev-copyfail');
           const { vi } = await import('vitest');
-          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+          // #154: a 'delete' undo is put back with a hard link (exclusive), and
+          // a cross-volume one falls back to an exclusive copy.
+          const renameSpy = vi.spyOn(fs, 'link').mockRejectedValueOnce(exdev());
           const copySpy = vi
             .spyOn(fs, 'copyFile')
             .mockRejectedValueOnce(Object.assign(new Error('no space'), { code: 'ENOSPC' }));

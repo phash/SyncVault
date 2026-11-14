@@ -21,7 +21,7 @@
 
 import { promises as dns, type LookupAddress } from 'node:dns';
 import { isIPv4, isIPv6 } from 'node:net';
-import { Agent } from 'undici';
+import type { Agent } from 'undici';
 import { SyncVaultError } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
@@ -102,10 +102,12 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<SafeExterna
  * passed. The original hostname is preserved for TLS SNI + certificate
  * validation (we override resolution, not the host).
  */
-export function createPinnedDispatcher(safe: SafeExternalUrl): Agent {
+export async function createPinnedDispatcher(safe: SafeExternalUrl): Promise<Agent> {
   const validated = safe.addresses.map((a) => ({ address: a.address, family: a.family }));
+  // Review 2026-11-12 #16: undici is loaded for a custom-provider call only.
+  const { Agent: PinnedAgent } = await import('undici');
 
-  return new Agent({
+  return new PinnedAgent({
     connect: {
       lookup: (
         _hostname: string,

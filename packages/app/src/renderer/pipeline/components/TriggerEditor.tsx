@@ -9,6 +9,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { TriggerType } from '@syncvault/core';
 import type { PipelineMetadata } from '../types.js';
+import { DEFAULT_SCHEDULE_CRON } from '../types.js';
 import { SchedulePicker } from '../../components/SchedulePicker.js';
 import { usePipelineSettings } from '../../hooks/usePipelineSettings.js';
 import { getValidTriggerEvents } from '../node-registry.js';
@@ -25,6 +26,18 @@ const TRIGGER_TYPES: TriggerType[] = [
   // (owner decision — dead features are removed from the UI).
   TriggerType.SystemStart,
 ];
+
+/**
+ * Review 2026-11-12 (3) #78: a trigger the editor does not offer (the
+ * shutdown trigger, set over the API, the CLI or an import) still shows as
+ * itself in its own row — never as the first option, which a save then
+ * stored instead.
+ */
+function optionsForRow(visible: TriggerType[], current: string): TriggerType[] {
+  if (visible.some((tt) => String(tt) === current)) return visible;
+  const stored = Object.values(TriggerType).find((tt) => String(tt) === current);
+  return stored === undefined ? visible : [...visible, stored];
+}
 
 const ADVANCED_TRIGGERS = new Set<TriggerType>([
   TriggerType.FileAdded,
@@ -111,10 +124,17 @@ export function TriggerEditor({
                   id={`trigger-type-${idx}`}
                   className="sv-select sv-trigger-editor__type-select"
                   value={trigger.type}
-                  onChange={(e) => updateTrigger(idx, { type: e.target.value })}
+                  onChange={(e) =>
+                    updateTrigger(
+                      idx,
+                      e.target.value === 'schedule'
+                        ? { type: 'schedule', cron: trigger.cron ?? DEFAULT_SCHEDULE_CRON }
+                        : { type: e.target.value },
+                    )
+                  }
                   data-testid={`trigger-type-${idx}`}
                 >
-                  {visibleTriggers.map((type) => (
+                  {optionsForRow(visibleTriggers, trigger.type).map((type) => (
                     <option key={type} value={type}>
                       {t(`trigger.${type}`)}
                     </option>
@@ -135,7 +155,7 @@ export function TriggerEditor({
               {isSchedule && (
                 <div className="sv-trigger-editor__cron-row">
                   <SchedulePicker
-                    cron={trigger.cron ?? '0 2 * * *'}
+                    cron={trigger.cron ?? DEFAULT_SCHEDULE_CRON}
                     onChange={(cron) => updateTrigger(idx, { ...trigger, cron })}
                   />
                 </div>

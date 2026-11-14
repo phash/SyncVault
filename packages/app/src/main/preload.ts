@@ -18,6 +18,10 @@ const VALID_CHANNELS = [
   'service:link-changed',
   // F8: a background scan for unreachable job folders finished.
   'service:unreachable-folders-changed',
+  // The service start (first, or after a config restore) finished.
+  'service:ready',
+  // Review 2026-11-12 #180: the window was maximized or restored.
+  'window:maximized-changed',
 ] as const;
 
 type ValidChannel = (typeof VALID_CHANNELS)[number];
@@ -55,6 +59,9 @@ contextBridge.exposeInMainWorld('syncvault', {
     maximize: (): Promise<void> => ipcRenderer.invoke('window:maximize'),
     close: (): Promise<void> => ipcRenderer.invoke('window:close'),
     isMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
+    /** The window was maximized (true) or restored (false). Returns the unsubscribe. */
+    onMaximizedChange: (callback: (maximized: boolean) => void): (() => void) =>
+      subscribe('window:maximized-changed', callback, false),
   },
 
   // Service connection
@@ -65,26 +72,49 @@ contextBridge.exposeInMainWorld('syncvault', {
     getLink: (): Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'> =>
       ipcRenderer.invoke('service:link'),
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
-    pair: (): Promise<{ state: string; error?: 'cancelled' | 'failed' }> =>
-      ipcRenderer.invoke('service:pair'),
+    pair: (): Promise<{
+      state: string;
+      error?: 'cancelled' | 'refused' | 'failed';
+    }> => ipcRenderer.invoke('service:pair'),
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (
       folders: string[],
-    ): Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }> =>
-      ipcRenderer.invoke('service:grant', folders),
+    ): Promise<{
+      ok: boolean;
+      error?: 'invalid' | 'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive';
+    }> => ipcRenderer.invoke('service:grant', folders),
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: (): Promise<string[]> =>
       ipcRenderer.invoke('service:unreachableFolders'),
     /** "Dienst härten": status of every job folder for the virtual account. */
     getHardening: (): Promise<{
       offer: boolean;
-      folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
+      folders: Array<{
+        path: string;
+        state: 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
+      }>;
     }> => ipcRenderer.invoke('service:hardening'),
+    /** Review 2026-11-12 #15: only whether "Dienst härten" is offered. */
+    getHardeningOffer: (): Promise<boolean> => ipcRenderer.invoke('service:hardeningOffer'),
     /** Switch the service to its virtual account (UAC). */
-    harden: (): Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }> =>
-      ipcRenderer.invoke('service:harden'),
+    harden: (): Promise<{
+      result:
+        | 'done'
+        | 'not-ready'
+        | 'subfolders-not-ready'
+        | 'cancelled'
+        | 'failed'
+        | 'left-stopped'
+        | 'account-unknown'
+        | 'busy';
+    }> => ipcRenderer.invoke('service:harden'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
+    /**
+     * The start phase running right now (null: none). Answers at once, also
+     * while `waitReady` is still pending — for a "start takes long" notice.
+     */
+    getStartupPhase: (): Promise<string | null> => ipcRenderer.invoke('service:startupPhase'),
     /**
      * K2 (audit v0.4.2): relaunches the whole app, which re-runs the embedded
      * service startup path. The Settings page exposes this as "Restart service".
@@ -99,6 +129,23 @@ contextBridge.exposeInMainWorld('syncvault', {
     /** F8: a background unreachable-folder scan finished. Returns the unsubscribe. */
     onUnreachableFoldersChanged: (callback: (folders: string[]) => void): (() => void) =>
       subscribe('service:unreachable-folders-changed', callback, []),
+    /**
+     * Pushed when a service start finished — the first one and every later
+     * one (config restore). A listener attached afterwards misses it: ask
+     * `waitReady()` as well. Returns the unsubscribe.
+     */
+    onReady: (callback: (result: { success: boolean; error?: string }) => void): (() => void) =>
+      subscribe('service:ready', callback, { success: false }),
+  },
+
+  // Deep links (syncvault://…)
+  deepLink: {
+    /** The link that arrived before anyone listened, or null. Exactly once. */
+    consumePending: (): Promise<{ action: string; params: Record<string, string> } | null> =>
+      ipcRenderer.invoke('deep-link:consumePending'),
+    /** A link arrived — fetch it with `consumePending`. Returns the unsubscribe. */
+    onNavigate: (callback: () => void): (() => void) =>
+      subscribe<unknown>('deep-link:navigate', () => callback()),
   },
 
   // Update management
@@ -106,6 +153,10 @@ contextBridge.exposeInMainWorld('syncvault', {
     getStatus: () => ipcRenderer.invoke('update:getStatus'),
     checkForUpdates: (): Promise<void> => ipcRenderer.invoke('update:check'),
     downloadUpdate: (): Promise<void> => ipcRenderer.invoke('update:download'),
+    /** Review 2026-11-12 #153: whether the app looks for updates by itself. */
+    getAutoCheck: (): Promise<boolean> => ipcRenderer.invoke('update:getAutoCheck'),
+    setAutoCheck: (enabled: boolean): Promise<void> =>
+      ipcRenderer.invoke('update:setAutoCheck', enabled),
     /**
      * APP-30: resolves `{ installed: false }` when the user declined the
      * "syncs are running" confirmation shown by the main process.
@@ -138,6 +189,9 @@ contextBridge.exposeInMainWorld('syncvault', {
     getStartInTray: (): Promise<boolean> => ipcRenderer.invoke('app:getStartInTray'),
     setStartInTray: (enabled: boolean): Promise<void> =>
       ipcRenderer.invoke('app:setStartInTray', enabled),
+    /** Review 2026-11-12 #54: the UI language this user applied (per user). */
+    setUiLanguage: (language: string): Promise<void> =>
+      ipcRenderer.invoke('app:setUiLanguage', language),
   },
 
   // Shell integration
@@ -148,6 +202,12 @@ contextBridge.exposeInMainWorld('syncvault', {
   // Native dialogs
   dialog: {
     openDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:openDirectory'),
+  },
+
+  // Review 2026-11-12 #78: does the USER see this folder (a mapped drive the
+  // service account cannot)? A boolean only.
+  fs: {
+    existsForUser: (path: string): Promise<boolean> => ipcRenderer.invoke('fs:existsForUser', path),
   },
 
   // Backup & restore
@@ -164,6 +224,8 @@ contextBridge.exposeInMainWorld('syncvault', {
       error?: string;
       code?: 'jobs-running' | 'service-mode';
       count?: number;
+      trackingLost?: boolean;
+      notice?: string;
     }> => ipcRenderer.invoke('backup:restore', source),
   },
 

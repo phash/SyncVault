@@ -14,7 +14,7 @@
 // and the artifact lifetime.
 //
 // `hashFile` is new rather than reused: the two SHA-256 helpers that exist
-// (`sha256File` in `move.ts`, `BackupVerifier.hashFile`) are module-private.
+// (`sha256File` in `move.ts`, `computeFileHash` in the scanner) are private.
 // ---------------------------------------------------------------------------
 
 import { execFile } from 'node:child_process';
@@ -38,7 +38,12 @@ const CHUNK_BYTES = 1024 * 1024;
  * does not run, older backups stay as they were.
  */
 export class BackupVerifyMismatchError extends SyncVaultError {
-  constructor(destPath: string, expected: string, actual: string) {
+  constructor(
+    destPath: string,
+    /** The digest of the bytes that were SENT (or of the reference copy). */
+    readonly expected: string,
+    readonly actual: string,
+  ) {
     super(
       `The backup copied to "${destPath}" does not match the archive that was built ` +
         `(SHA-256 ${expected} expected, ${actual} found). Nothing was recorded and older ` +

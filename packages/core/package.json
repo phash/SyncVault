@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/core",
-  "version": "0.10.8",
+  "version": "0.11.0",
   "private": true,
   "description": "SyncVault core engine — sync logic, database, models",
   "type": "module",
@@ -15,23 +15,20 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "clean": "node -e \"for (const p of ['dist','tsconfig.build.tsbuildinfo']) require('fs').rmSync(p,{recursive:true,force:true})\"",
     "dev": "tsc -p tsconfig.build.json --watch"
   },
   "dependencies": {
-    "basic-ftp": "^6.2.1",
     "better-sqlite3": "^12.6.2",
     "chokidar": "^5.0.0",
     "exifreader": "^4.46.0",
-    "minimatch": "^10.2.4",
+    "minimatch": "^11.0.8",
     "node-cron": "^4.5.0",
     "safe-regex2": "^5.1.0",
-    "ws": "^8.19.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
-    "@types/node-cron": "^3.0.11",
-    "@types/ws": "^8.18.1",
     "memfs": "^4.57.8"
   }
 }

@@ -4,6 +4,9 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PROJECT_DOWNLOAD_URL, projectReleaseUrl } from '../../shared/project-links.js';
+import { formatBytes } from '../utils/format.js';
+import { ANNOUNCE_INTERVAL_MS, useThrottledText } from '../components/WorkflowLiveStatus.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -15,7 +18,8 @@ type UpdateStatus =
   | { kind: 'idle' }
   | { kind: 'checking' }
   | { kind: 'not-available' }
-  | { kind: 'available'; version: string; releaseDate: string }
+  // #27: `manual` — Linux; the update comes from the download page.
+  | { kind: 'available'; version: string; releaseDate: string; manual?: boolean }
   | {
       kind: 'downloading';
       percent: number;
@@ -29,7 +33,7 @@ type UpdateStatus =
 // Where users can grab the installer by hand when the auto-updater can't finish
 // (e.g. the downloaded build fails code-signature verification). This is the
 // website's download page, not the raw feed directory.
-const WEBSITE_DOWNLOAD_URL = 'https://syncvault.mr-development.de/download.html';
+const WEBSITE_DOWNLOAD_URL = PROJECT_DOWNLOAD_URL;
 
 // Maps an error category to its actionable i18n key. 'unknown' (and a missing
 // category) fall through to showing the raw electron-updater message.
@@ -61,12 +65,6 @@ function describeError(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function statusCardClass(status: UpdateStatus): string {
   switch (status.kind) {
@@ -190,12 +188,70 @@ function IconPackage(): React.JSX.Element {
 // Component
 // ---------------------------------------------------------------------------
 
+/** #47: the one-line announcement of a state (not of download progress). */
+function statusAnnouncement(
+  status: UpdateStatus,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string {
+  switch (status.kind) {
+    case 'checking':
+      return t('update.checking');
+    case 'not-available':
+      return t('update.upToDate');
+    case 'available':
+      return t('update.available.version', { version: status.version });
+    case 'ready':
+      return t('update.ready', { version: status.version });
+    case 'error':
+      return t('update.errorTitle');
+    default:
+      return '';
+  }
+}
+
 export function UpdatePage(): React.JSX.Element {
   const { t } = useTranslation();
 
   const [status, setStatus] = useState<UpdateStatus>({ kind: 'idle' });
+  // Review 2026-11-12 #47: the card was a live region, so every progress
+  // event (about once a second) re-read it — percent, bytes and speed. Only
+  // this short text is announced: a state change at once, the download in
+  // 10 % steps at most every ANNOUNCE_INTERVAL_MS.
+  const progressBucket =
+    status.kind === 'downloading' ? Math.floor(Math.min(100, status.percent) / 10) * 10 : null;
+  const progressAnnouncement = useThrottledText(
+    progressBucket === null
+      ? ''
+      : progressBucket === 0
+        ? t('update.downloading')
+        : t('update.downloadProgress', { percent: progressBucket }),
+    ANNOUNCE_INTERVAL_MS,
+  );
+  const announcement =
+    status.kind === 'downloading' ? progressAnnouncement : statusAnnouncement(status, t);
   const [currentVersion, setCurrentVersion] = useState<string>('');
-  const [dismissed, setDismissed] = useState<boolean>(false);
+  /** #153: null until the main process answered (or without the bridge). */
+  const [autoCheck, setAutoCheck] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void window.syncvault?.update
+      ?.getAutoCheck?.()
+      .then((value) => {
+        if (alive) setAutoCheck(value);
+      })
+      .catch(() => undefined);
+    return (): void => {
+      alive = false;
+    };
+  }, []);
+
+  const handleAutoCheck = useCallback((enabled: boolean): void => {
+    setAutoCheck(enabled);
+    void window.syncvault?.update?.setAutoCheck?.(enabled).catch(() => {
+      setAutoCheck(!enabled);
+    });
+  }, []);
 
   // -- Initialise & event wiring ------------------------------------------
 
@@ -213,9 +269,17 @@ export function UpdatePage(): React.JSX.Element {
       setStatus({ kind: 'not-available' });
     };
 
-    const onAvailable = (info: { version: string; releaseDate?: string }): void => {
-      setStatus({ kind: 'available', version: info.version, releaseDate: info.releaseDate ?? '' });
-      setDismissed(false);
+    const onAvailable = (info: {
+      version: string;
+      releaseDate?: string;
+      manual?: boolean;
+    }): void => {
+      setStatus({
+        kind: 'available',
+        version: info.version,
+        releaseDate: info.releaseDate ?? '',
+        ...(info.manual === true ? { manual: true } : {}),
+      });
     };
 
     const onProgress = (...args: unknown[]): void => {
@@ -297,7 +361,6 @@ export function UpdatePage(): React.JSX.Element {
   }, []);
 
   const handleDownload = useCallback(async (): Promise<void> => {
-    setDismissed(false);
     try {
       await window.syncvault?.update?.downloadUpdate();
     } catch {
@@ -359,8 +422,7 @@ export function UpdatePage(): React.JSX.Element {
       {/* Dynamic status card */}
       <div
         className={`sv-section-card sv-update-status-card ${statusCardClass(status)}`}
-        role="status"
-        aria-live="polite"
+        role="region"
         aria-label={t('update.statusLabel')}
         data-testid="update-status-card"
       >
@@ -421,7 +483,7 @@ export function UpdatePage(): React.JSX.Element {
           </div>
         )}
 
-        {status.kind === 'available' && !dismissed && (
+        {status.kind === 'available' && (
           <div className="sv-update-status-content">
             <div className="sv-update-status-icon sv-update-status-icon--info">
               <IconDownload />
@@ -438,33 +500,37 @@ export function UpdatePage(): React.JSX.Element {
                   })}
                 </p>
               )}
+              {status.manual === true && (
+                <p className="sv-update-status-meta">{t('update.available.manualHint')}</p>
+              )}
             </div>
             <div className="sv-btn-group">
               <button
                 type="button"
                 className="sv-btn sv-btn--ghost"
                 onClick={() =>
-                  void window.syncvault?.shell?.openExternal(
-                    `https://github.com/phash/SyncVault/releases/tag/v${status.version}`,
-                  )
+                  void window.syncvault?.shell?.openExternal(projectReleaseUrl(status.version))
                 }
               >
                 {t('update.available.releaseNotes')}
               </button>
-              <button
-                type="button"
-                className="sv-btn sv-btn--primary"
-                onClick={() => void handleDownload()}
-              >
-                {t('update.available.downloadButton')}
-              </button>
-              <button
-                type="button"
-                className="sv-btn sv-btn--secondary"
-                onClick={() => setDismissed(true)}
-              >
-                {t('update.available.later')}
-              </button>
+              {status.manual === true ? (
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--primary"
+                  onClick={handleManualDownload}
+                >
+                  {t('update.available.manualButton')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--primary"
+                  onClick={() => void handleDownload()}
+                >
+                  {t('update.available.downloadButton')}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -495,8 +561,9 @@ export function UpdatePage(): React.JSX.Element {
               />
             </div>
             <p className="sv-update-status-meta">
-              {Math.round(status.percent)}% — {formatBytes(status.transferred)} /{' '}
-              {formatBytes(status.total)} ({formatBytes(status.bytesPerSecond)}/s)
+              {t('liveCard.percent', { percent: Math.round(status.percent) })} —{' '}
+              {formatBytes(status.transferred)} / {formatBytes(status.total)} (
+              {formatBytes(status.bytesPerSecond)}/s)
             </p>
           </div>
         )}
@@ -562,6 +629,29 @@ export function UpdatePage(): React.JSX.Element {
             );
           })()}
       </div>
+
+      <p className="sv-sr-only" role="status" aria-live="polite" data-testid="update-announcement">
+        {announcement}
+      </p>
+
+      {/* #153: an offline machine (air-gapped DC, blocking proxy) can stop
+          looking by itself; the manual check above stays. */}
+      {autoCheck !== null && (
+        <div className="sv-form-group">
+          <label className="sv-checkbox-label">
+            <input
+              type="checkbox"
+              checked={autoCheck}
+              aria-describedby="update-auto-check-hint"
+              onChange={(e) => handleAutoCheck(e.target.checked)}
+            />
+            <span>{t('update.autoCheck')}</span>
+          </label>
+          <p id="update-auto-check-hint" className="sv-help-text">
+            {t('update.autoCheckHint')}
+          </p>
+        </div>
+      )}
 
       {/* Persistent manual-download escape hatch — always reachable, e.g. when
           the auto-updater can't finish (signature rejection, server down). */}

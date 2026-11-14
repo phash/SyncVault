@@ -36,9 +36,16 @@ export interface DiffCalculatorOptions {
   platform?: NodeJS.Platform;
 }
 
-/** True when `rel` is `prefix` itself or lies below it (`''` = everything). */
-function isAtOrBelow(rel: string, prefix: string): boolean {
-  return prefix === '' || rel === prefix || rel.startsWith(`${prefix}/`);
+/** #9: the scan issue reported for each name of a case-twin set. */
+function caseCollision(rel: string, names: string[]): ScanError {
+  return {
+    path: rel,
+    relativePath: rel,
+    kind: 'case-collision',
+    message:
+      `names differ only in upper/lower case (${names.join(', ')}) — ` +
+      'Windows cannot keep both in one folder; not synced. Rename one of them.',
+  };
 }
 
 function basenameOf(rel: string): string {
@@ -60,13 +67,15 @@ export class DiffCalculator {
    * kept on every action for the actual I/O.
    */
   private readonly fold: (rel: string) => string;
+  /** Review 2026-11-12 #101: off win32 `fold` is the identity — no twins. */
+  private readonly folds: boolean;
 
   constructor(options: DiffCalculatorOptions = {}) {
     const platform = options.platform ?? process.platform;
-    this.fold =
-      platform === 'win32'
-        ? (rel: string): string => rel.toLowerCase()
-        : (rel: string): string => rel;
+    this.folds = platform === 'win32';
+    this.fold = this.folds
+      ? (rel: string): string => rel.toLowerCase()
+      : (rel: string): string => rel;
   }
 
   /**
@@ -111,35 +120,75 @@ export class DiffCalculator {
     // CORE-1: folders/files a scan could not see. Nothing at or below them may
     // be treated as "absent on that side": that is how an unreadable source
     // folder used to turn into a delete of every destination file under it.
-    const sourceBlind = sourceIssues.unscannedPaths.map(this.fold);
-    const destBlind = destIssues.unscannedPaths.map(this.fold);
-    const inBlind = (rel: string, blind: string[]): boolean => {
-      const key = this.fold(rel);
-      return blind.some((prefix) => isAtOrBelow(key, prefix));
+    // #135: a set of folded prefixes, looked up per ancestor of the path —
+    // O(depth) per file instead of O(blind paths). With 20 000 junctions in a
+    // pnpm tree and as many destination-only files, the old `some()` scan
+    // froze the main process for seconds on every run.
+    const sourceBlind = new Set(sourceIssues.unscannedPaths.map(this.fold));
+    const destBlind = new Set(destIssues.unscannedPaths.map(this.fold));
+    const inBlind = (rel: string, blind: Set<string>): boolean => {
+      if (blind.size === 0) return false;
+      if (blind.has('')) return true; // the whole root was unreadable
+      let key = this.fold(rel);
+      for (;;) {
+        if (blind.has(key)) return true;
+        const cut = key.lastIndexOf('/');
+        if (cut === -1) return false;
+        key = key.slice(0, cut);
+      }
     };
 
     // CORE-3: index the destination by folded key (identity off win32). A
     // case-sensitive share mounted on Windows can hold two names that fold to
     // one key, hence the list.
-    const destByKey = new Map<string, FileInfo[]>();
+    // Review 2026-11-12 #101: one entry per file, and a list only for a key
+    // that really has twins — not a one-element array per destination file.
+    const destByKey = new Map<string, FileInfo>();
+    const destTwins = new Map<string, FileInfo[]>();
     for (const info of dest.values()) {
       const key = this.fold(info.relativePath);
-      const bucket = destByKey.get(key);
-      if (bucket) bucket.push(info);
-      else destByKey.set(key, [info]);
+      const first = destByKey.get(key);
+      if (first === undefined) {
+        destByKey.set(key, info);
+        continue;
+      }
+      const twins = destTwins.get(key);
+      if (twins) twins.push(info);
+      else destTwins.set(key, [first, info]);
     }
+    // Folded source keys; off win32 the source tree itself answers (#101).
     const sourceKeys = new Set<string>();
+    const inSource = this.folds
+      ? (key: string): boolean => sourceKeys.has(key)
+      : (key: string): boolean => source.has(key);
+
+    // #9: on win32 two SOURCE names can fold to one key too (`Rechnung.pdf` +
+    // `rechnung.pdf` on a case-sensitive share). Both would be written onto
+    // ONE destination file — each run replacing the other, the run green.
+    // Neither is synced and both are reported; nothing at that key is copied
+    // or deleted on either side.
+    const sourceTwins = this.twinKeys(source.keys());
+    for (const [key, names] of sourceTwins) {
+      sourceKeys.add(key);
+      for (const rel of names) {
+        plan.toSkip.push(this.makeSkipAction(source.get(rel)!));
+        plan.scanErrors.push(caseCollision(rel, names));
+      }
+    }
 
     // Process all files present in the source tree.
     for (const [relativePath, sourceInfo] of source) {
       const key = this.fold(relativePath);
-      sourceKeys.add(key);
+      if (sourceTwins.has(key)) continue;
+      if (this.folds) sourceKeys.add(key);
       if (filtered.has(key)) {
         plan.toSkip.push(this.makeSkipAction(sourceInfo));
         continue;
       }
-      const bucket = destByKey.get(key);
-      const destInfo = bucket?.find((d) => d.relativePath === relativePath) ?? bucket?.[0];
+      const twins = destTwins.get(key);
+      const destInfo = twins
+        ? (twins.find((d) => d.relativePath === relativePath) ?? twins[0])
+        : destByKey.get(key);
 
       if (!destInfo) {
         // File only in source → copy to destination — unless, in a two-way
@@ -172,25 +221,50 @@ export class DiffCalculator {
     }
 
     // Process files only in the destination tree.
-    for (const [key, bucket] of destByKey) {
-      if (sourceKeys.has(key)) {
-        continue; // Already handled above (other same-key names are left alone).
+    const destOnly = (destInfo: FileInfo, key: string): void => {
+      if (filtered.has(key)) {
+        // ENG-2: present on the source side but outside the size window.
+        plan.toSkip.push(this.makeSkipAction(destInfo));
+        return;
       }
-      for (const destInfo of bucket) {
-        if (filtered.has(key)) {
-          // ENG-2: present on the source side but outside the size window.
-          plan.toSkip.push(this.makeSkipAction(destInfo));
-          continue;
-        }
-        if (inBlind(destInfo.relativePath, sourceBlind)) {
-          // CORE-1: the source side of this path was never seen. Neither a
-          // delete (mirror) nor a reverse copy (two-way, which would overwrite
-          // a source file we could not compare) is safe — keep it untouched.
-          plan.toSkip.push(this.makeSkipAction(destInfo));
-          continue;
-        }
-        this.handleDestOnly(destInfo, jobType, deleteOrphans, plan);
+      if (inBlind(destInfo.relativePath, sourceBlind)) {
+        // CORE-1: the source side of this path was never seen. Neither a
+        // delete (mirror) nor a reverse copy (two-way, which would overwrite
+        // a source file we could not compare) is safe — keep it untouched.
+        plan.toSkip.push(this.makeSkipAction(destInfo));
+        return;
       }
+      this.handleDestOnly(destInfo, jobType, deleteOrphans, plan);
+    };
+    for (const [key, first] of destByKey) {
+      const bucket = destTwins.get(key);
+      if (inSource(key)) {
+        // Already handled above. #9: other same-key names on the destination
+        // are left alone — and said so, not silently.
+        if (bucket && !sourceTwins.has(key)) {
+          const names = bucket.map((d) => d.relativePath);
+          const handled = bucket.find((d) => source.has(d.relativePath)) ?? bucket[0];
+          for (const d of bucket) {
+            if (d !== handled) plan.scanErrors.push(caseCollision(d.relativePath, names));
+          }
+        }
+        continue;
+      }
+      if (!bucket) {
+        destOnly(first, key);
+        continue;
+      }
+      if (jobType === JobType.SyncTwo) {
+        // #9: two destination-only twins would be copied back onto ONE source
+        // file. Left alone on both sides and reported.
+        const names = bucket.map((d) => d.relativePath);
+        for (const d of bucket) {
+          plan.toSkip.push(this.makeSkipAction(d));
+          plan.scanErrors.push(caseCollision(d.relativePath, names));
+        }
+        continue;
+      }
+      for (const destInfo of bucket) destOnly(destInfo, key);
     }
 
     // ENG-4: an empty source never empties the destination. Only deletions
@@ -207,6 +281,27 @@ export class DiffCalculator {
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
+
+  /** #9: folded keys shared by two or more names (only ever on win32). */
+  private twinKeys(names: Iterable<string>): Map<string, string[]> {
+    const twins = new Map<string, string[]>();
+    // #101: off win32 two names never fold to one key.
+    if (!this.folds) return twins;
+    // The first name per key, and a list only once a second one turns up.
+    const firstByKey = new Map<string, string>();
+    for (const rel of names) {
+      const key = this.fold(rel);
+      const first = firstByKey.get(key);
+      if (first === undefined) {
+        firstByKey.set(key, rel);
+        continue;
+      }
+      const list = twins.get(key);
+      if (list) list.push(rel);
+      else twins.set(key, [first, rel]);
+    }
+    return twins;
+  }
 
   /**
    * Decide whether two files are identical.
@@ -239,6 +334,12 @@ export class DiffCalculator {
    * a real edit almost always changes the size too, caught by
    * `a.size === b.size`, and users who need certainty enable `computeHash`,
    * which takes the authoritative path above.
+   *
+   * Review 2026-11-12 #104: equal-size pairs exactly one hour apart (the DST
+   * shift of a FAT32 destination) are hashed before the diff even without
+   * integrity checking (`isDstShiftedPair`), so their content decides here.
+   * A pair whose hash could not be read falls back to size + mtime — it is
+   * copied, never skipped on the hour alone.
    */
   private isSameFile(a: FileInfo, b: FileInfo): boolean {
     if (a.hash !== undefined && b.hash !== undefined) {

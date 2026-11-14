@@ -9,6 +9,8 @@
    ========================================================================== */
 
 .sv-titlebar {
+  /* Stays dark in both themes: its own focus colour (review 2026-11-12 #70). */
+  --sv-border-focus: var(--sv-border-focus-on-dark);
   display: flex;
   align-items: center;
   height: var(--sv-titlebar-height);
@@ -103,6 +105,8 @@
    ========================================================================== */
 
 .sv-sidebar {
+  /* Stays dark in both themes: its own focus colour (review 2026-11-12 #70). */
+  --sv-border-focus: var(--sv-border-focus-on-dark);
   display: flex;
   flex-direction: column;
   width: var(--sv-sidebar-width);
@@ -316,7 +320,6 @@
 .sv-sidebar__version-text {
   font-size: 0.7rem;
   color: var(--sv-text-sidebar-muted);
-  opacity: 0.6;
   white-space: nowrap;
 }
 
@@ -471,7 +474,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sv-space-2);
-  padding: var(--sv-space-2) var(--sv-space-4);
+  /* 12 px per side: the German Settings tabs fit the 1200 px window. */
+  padding: var(--sv-space-2) var(--sv-space-3);
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -496,7 +500,7 @@
 
 .sv-tabs__tab--active,
 .sv-tabs__tab[aria-selected='true'] {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   border-bottom-color: var(--sv-accent);
   font-weight: 600;
 }
@@ -518,7 +522,7 @@
 .sv-tabs__tab--active .sv-tabs__tab-badge,
 .sv-tabs__tab[aria-selected='true'] .sv-tabs__tab-badge {
   background: var(--sv-accent-subtle);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 
 .sv-tabs__panel {
@@ -559,6 +563,13 @@
   table-layout: auto;
 }
 
+/* Nine columns fit the default 1200x800 window only with 12 px per side;
+   at 16 px the Verlauf scrolled sideways and cut off the log buttons. */
+.sv-table--runs .sv-table__th,
+.sv-table--runs .sv-table__td {
+  padding-inline: var(--sv-space-3);
+}
+
 .sv-table__th {
   text-align: left;
   padding: var(--sv-space-3) var(--sv-space-4);
@@ -587,7 +598,7 @@
 
 .sv-table__sort-icon {
   font-size: 10px;
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   margin-left: var(--sv-space-1);
 }
 
@@ -632,8 +643,22 @@
   background: var(--sv-accent-subtle) !important;
 }
 
+/* Review 2026-11-12 #145: the run name in the Verlauf table is the button
+   that opens its details; it reads as the row's text (focus ring global). */
+.sv-table__open-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-weight: 500;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .sv-table__row--focused {
-  outline: 2px solid var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: -2px;
   background: var(--sv-accent-subtle);
 }
@@ -758,7 +783,7 @@
 
 .sv-input-with-browse__btn:hover {
   background: var(--sv-surface-sunken);
-  border-color: var(--sv-border-interactive);
+  border-color: var(--sv-border-strong);
 }
 
 .sv-select {
@@ -1074,7 +1099,7 @@
   cursor: pointer;
 }
 .sv-stats-card__button:focus-visible {
-  outline: 2px solid var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 6px;
   border-radius: var(--sv-radius-sm);
 }
@@ -1093,7 +1118,7 @@
 
 .sv-stats-card__icon-wrap--blue {
   background: rgba(59, 130, 246, 0.12);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 
 .sv-stats-card__icon-wrap--green {
@@ -1133,6 +1158,32 @@
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 500;
+}
+
+/* Review 2026-11-12 #62: the last run's result and job under the label. */
+.sv-stats-card__detail {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-1);
+  margin-top: var(--sv-space-1);
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Review 2026-11-12 #147: in the flex line the ellipsis belongs to the name;
+   the status in front of it keeps its width. */
+.sv-stats-card__detail > :not(.sv-stats-card__detail-text) {
+  flex-shrink: 0;
+}
+
+.sv-stats-card__detail-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -1204,13 +1255,26 @@
   background: var(--sv-surface-sunken);
 }
 
-.sv-activity-feed__item--clickable {
+/* Review 2026-11-12 #67: the row's content is a real button; the log icon
+   is its sibling, not its child. */
+.sv-activity-feed__open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sv-space-3);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
-.sv-activity-feed__item--clickable:focus-visible {
-  outline: 2px solid var(--sv-accent, #4a9eff);
-  outline-offset: -2px;
+.sv-activity-feed__open:focus-visible {
+  outline: 2px solid var(--sv-border-focus);
+  outline-offset: 2px;
   border-radius: var(--sv-radius-sm, 4px);
 }
 
@@ -1295,7 +1359,7 @@
 }
 
 .sv-about-list__item dd a {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   text-decoration: none;
   font-weight: 500;
 }
@@ -1371,7 +1435,7 @@
 }
 
 .sv-bmc-btn:focus-visible {
-  outline: 2px solid var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 3px;
 }
 
@@ -1402,6 +1466,18 @@
   color: var(--sv-status-error);
 }
 
+/* Review 2026-11-12 #53: a coded reason in the user's language, with the
+   stored English diagnostic text below it in secondary text. */
+.sv-run-detail__reason {
+  display: block;
+}
+.sv-run-detail__diagnostic {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.75rem;
+  color: var(--sv-text-secondary);
+}
+
 /* ==========================================================================
    STATUS INDICATORS
    ========================================================================== */
@@ -1424,7 +1500,7 @@
 
 /* Status color variants */
 .sv-status--running {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 .sv-status--success {
   color: var(--sv-status-success);
@@ -1444,7 +1520,7 @@
 
 /* Activity feed status colors */
 .sv-activity-feed__status--running {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
 }
 .sv-activity-feed__status--success {
   color: var(--sv-status-success);
@@ -1582,6 +1658,34 @@
 .sv-status-dot--idle .sv-status-dot__indicator {
   background: var(--sv-text-muted);
 }
+.sv-status-dot--cancelled .sv-status-dot__indicator {
+  background: transparent;
+  border: 1.5px solid var(--sv-text-muted);
+}
+
+/* The Dashboard puts the modifier on the indicator itself; the rules above
+   only reach an indicator inside a modified wrapper (review 2026-11-12 #61). */
+.sv-status-dot__indicator.sv-status-dot--running {
+  background: var(--sv-accent);
+}
+.sv-status-dot__indicator.sv-status-dot--success {
+  background: var(--sv-status-success);
+}
+.sv-status-dot__indicator.sv-status-dot--warning,
+.sv-status-dot__indicator.sv-status-dot--paused {
+  background: var(--sv-status-warning);
+}
+.sv-status-dot__indicator.sv-status-dot--error {
+  background: var(--sv-status-error);
+}
+.sv-status-dot__indicator.sv-status-dot--skipped,
+.sv-status-dot__indicator.sv-status-dot--idle {
+  background: var(--sv-text-muted);
+}
+.sv-status-dot__indicator.sv-status-dot--cancelled {
+  background: transparent;
+  border: 1.5px solid var(--sv-text-muted);
+}
 
 /* Service badge */
 .sv-service-badge {
@@ -1660,7 +1764,7 @@
 
 .sv-toolbar__filters .sv-btn--filter-active {
   background: var(--sv-surface-card);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   border: none;
   box-shadow: var(--sv-shadow-xs);
 }
@@ -2014,7 +2118,7 @@
 }
 
 .sv-step-indicator__step--active {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   font-weight: 600;
 }
 
@@ -2346,153 +2450,76 @@
    COMPARE VIEW PAGE
    ========================================================================== */
 
-/* Legend bar */
-.sv-compare-legend {
-  display: flex;
-  gap: var(--sv-space-4);
-  flex-wrap: wrap;
-  margin-bottom: var(--sv-space-4);
-  padding: var(--sv-space-3) var(--sv-space-4);
-  background: var(--sv-surface-card);
-  border: 1px solid var(--sv-border-subtle);
-  border-radius: var(--sv-radius-md);
+/* Review 2026-11-12 #0 / #65: read-only preview table. One row per file,
+   the action stands in the column of the side that changes. */
+.sv-compare-summary {
+  margin: 0 0 var(--sv-space-3);
   font-size: var(--sv-font-size-sm);
   color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
-.sv-compare-legend__item {
-  display: flex;
-  align-items: center;
-  gap: var(--sv-space-2);
+.sv-compare-note {
+  margin: 0 0 var(--sv-space-3);
+  padding: var(--sv-space-2) var(--sv-space-3);
+  border-left: 3px solid var(--sv-status-warning);
+  background: var(--sv-status-warning-bg);
+  border-radius: var(--sv-radius-sm);
+  font-size: var(--sv-font-size-sm);
 }
 
-.sv-compare-legend__badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--sv-radius-xs);
-  font-size: var(--sv-font-size-xs);
-  font-weight: 700;
-  font-family: var(--sv-font-mono);
-  background: var(--sv-surface-sunken);
-  flex-shrink: 0;
+.sv-compare-empty {
+  padding: var(--sv-space-6) var(--sv-space-4);
+  color: var(--sv-text-muted);
+  text-align: center;
 }
 
-/* Split panels layout */
-.sv-compare-panels {
-  display: flex;
-  gap: var(--sv-space-4);
+.sv-compare-table-wrapper {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
-}
-
-/* Individual file tree panel */
-.sv-file-panel {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--sv-border-subtle);
-  border-radius: var(--sv-radius-lg);
-  overflow: hidden;
-  background: var(--sv-surface-card);
-  box-shadow: var(--sv-shadow-card);
-  min-width: 0;
-}
-
-.sv-file-panel__header {
-  padding: var(--sv-space-3) var(--sv-space-4);
-  font-weight: 600;
-  font-size: var(--sv-font-size-sm);
-  color: var(--sv-text-secondary);
-  border-bottom: 1px solid var(--sv-border-subtle);
-  background: var(--sv-surface-sunken);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  flex-shrink: 0;
-}
-
-.sv-file-panel__body {
-  flex: 1;
   overflow: auto;
 }
 
-.sv-file-panel__item {
-  display: flex;
-  align-items: center;
-  gap: var(--sv-space-2);
-  padding: var(--sv-space-1) var(--sv-space-3);
-  cursor: pointer;
-  font-size: var(--sv-font-size-sm);
-  line-height: 1.5;
-  min-height: 30px;
-  transition: background var(--sv-duration-fast);
-  border-radius: 0;
-  user-select: none;
+.sv-compare-table__path {
+  font-family: var(--sv-font-mono);
+  font-size: var(--sv-font-size-xs);
+  font-weight: 400;
+  text-align: left;
+  word-break: break-all;
 }
 
-.sv-file-panel__item:hover {
-  background: var(--sv-surface-sunken);
-}
-
-.sv-file-panel__item--focused {
-  background: var(--sv-accent-subtle);
-  outline: 2px solid var(--sv-accent);
-  outline-offset: -2px;
-}
-
-.sv-file-panel__expand-icon {
-  width: 14px;
-  text-align: center;
-  flex-shrink: 0;
-  color: var(--sv-text-muted);
-}
-
-.sv-file-panel__status-badge {
+.sv-compare-table__action {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
+  gap: var(--sv-space-2);
+  padding: 0 var(--sv-space-2);
   border-radius: var(--sv-radius-xs);
-  font-size: var(--sv-font-size-xs);
-  font-weight: 700;
-  font-family: var(--sv-font-mono);
-  flex-shrink: 0;
-}
-
-.sv-file-panel__name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: var(--sv-font-size-sm);
   white-space: nowrap;
+}
+
+.sv-compare-table__icon {
   font-family: var(--sv-font-mono);
-  font-size: var(--sv-font-size-xs);
+  font-weight: 700;
 }
 
-.sv-file-panel__name--excluded {
-  text-decoration: line-through;
-  opacity: 0.45;
-}
-
-.sv-file-panel__size {
-  font-size: var(--sv-font-size-xs);
+.sv-compare-table__cell--none {
   color: var(--sv-text-muted);
+}
+
+.sv-compare-table__size {
+  text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
 }
 
-.sv-file-panel__empty {
-  padding: var(--sv-space-6) var(--sv-space-4);
-  color: var(--sv-text-muted);
+.sv-compare-start-error {
+  margin: 0;
+  color: var(--sv-status-error);
   font-size: var(--sv-font-size-sm);
-  text-align: center;
 }
 
-/* File status color classes (WCAG: icon character + color for status) */
+/* File status color classes (WCAG: icon character + text + color) */
 .sv-file-status--new {
   color: var(--sv-status-success);
   background: var(--sv-status-success-bg);
@@ -2514,22 +2541,8 @@
 }
 
 .sv-file-status--conflict {
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   background: var(--sv-accent-subtle);
-}
-
-/* sv-file-panel__name color (no background on name span) */
-.sv-file-panel__name.sv-file-status--new {
-  background: transparent;
-}
-.sv-file-panel__name.sv-file-status--modified {
-  background: transparent;
-}
-.sv-file-panel__name.sv-file-status--deleted {
-  background: transparent;
-}
-.sv-file-panel__name.sv-file-status--conflict {
-  background: transparent;
 }
 
 /* Action bar at bottom */
@@ -2632,7 +2645,7 @@
 .sv-pipeline-editor__fab:hover:not(:disabled) {
   background: var(--sv-surface-sunken);
   box-shadow: var(--sv-shadow-sm);
-  border-color: var(--sv-border-interactive);
+  border-color: var(--sv-border-strong);
 }
 
 /* ── Workspace (sidebar + canvas) ── */
@@ -2687,7 +2700,7 @@
 
 .sv-pipeline-node--selected {
   border-color: var(--sv-accent);
-  outline: 2px solid var(--sv-border-focus, var(--sv-accent));
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 2px;
   box-shadow:
     var(--sv-node-shadow, 0 4px 20px rgba(0, 0, 0, 0.4)),
@@ -2744,7 +2757,7 @@
   height: 28px;
   border-radius: var(--sv-radius-sm);
   background: var(--sv-accent-subtle);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   flex-shrink: 0;
 }
 
@@ -2889,7 +2902,7 @@
 }
 .sv-pipeline-node__inline-config {
   padding: var(--sv-space-3) var(--sv-space-4);
-  border-top: 1px solid var(--sv-border);
+  border-top: 1px solid var(--sv-border-default);
 }
 .sv-node-config-fields--compact .sv-node-config-panel__field {
   margin-bottom: var(--sv-space-2);
@@ -2998,7 +3011,7 @@
   background: none;
   border: none;
   padding: 0;
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   font-size: var(--sv-font-size-sm);
   text-decoration: underline;
   cursor: pointer;
@@ -3006,7 +3019,7 @@
 }
 
 .sv-validation-error-panel__link:hover {
-  color: var(--sv-accent-hover, var(--sv-accent));
+  color: var(--sv-accent-text);
 }
 
 .sv-validation-error-panel__link:focus-visible {
@@ -3052,83 +3065,6 @@
   opacity: 1;
 }
 
-/* ── Edge Trigger Icon ── */
-
-.sv-pipeline-edge__trigger-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  font-size: 14px;
-  background: var(--sv-surface-card, #1a1a2e);
-  border: 1px solid var(--sv-accent, #6d28d9);
-  border-radius: 50%;
-  cursor: pointer;
-  user-select: none;
-}
-
-/* ── Delete / generic confirm dialog ── */
-
-.sv-confirm-dialog {
-  position: fixed;
-  inset: 0;
-  z-index: 300;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sv-confirm-dialog__backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-}
-
-.sv-confirm-dialog__box {
-  position: relative;
-  z-index: 1;
-  background: var(--sv-surface-elevated);
-  border: 1px solid var(--sv-border-default);
-  border-radius: var(--sv-radius-lg);
-  padding: var(--sv-space-6);
-  max-width: 360px;
-  width: 90%;
-  box-shadow: var(--sv-shadow-lg);
-}
-
-.sv-confirm-dialog__title {
-  margin: 0 0 var(--sv-space-2);
-  font-size: var(--sv-font-size-base);
-  font-weight: 600;
-  color: var(--sv-text-primary);
-}
-
-.sv-confirm-dialog__desc {
-  margin: 0 0 var(--sv-space-5);
-  font-size: var(--sv-font-size-sm);
-  color: var(--sv-text-secondary);
-  line-height: 1.5;
-}
-
-.sv-confirm-dialog__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sv-space-2);
-}
-
-/* ── Danger button variant ── */
-
-.sv-btn--danger {
-  background: var(--sv-danger, #ef4444);
-  color: #fff;
-  border: none;
-}
-
-.sv-btn--danger:hover {
-  background: color-mix(in srgb, var(--sv-danger, #ef4444) 85%, black);
-}
-
 /* ── Add Node Button ── */
 
 .sv-add-node-btn {
@@ -3150,7 +3086,7 @@
 
 .sv-add-node-btn:hover {
   border-color: var(--sv-accent);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   background: var(--sv-accent-subtle);
 }
 
@@ -3194,8 +3130,7 @@
 }
 
 .sv-pipeline-toolbar__name-input:focus {
-  border-color: var(--sv-accent);
-  outline: none;
+  border-color: var(--sv-border-focus);
 }
 
 .sv-pipeline-toolbar__name-input--error {
@@ -3234,6 +3169,12 @@
   font-size: var(--sv-font-size-xs);
   color: var(--sv-danger, #ef4444);
   white-space: nowrap;
+}
+
+.sv-pipeline-toolbar__hint {
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-text-secondary);
+  max-width: 18rem;
 }
 
 /* ── Node Config Panel ── */
@@ -3345,8 +3286,7 @@
 }
 
 .sv-node-config-panel__input:focus {
-  border-color: var(--sv-accent);
-  outline: none;
+  border-color: var(--sv-border-focus);
 }
 
 .sv-node-config-panel__input--error {
@@ -3409,7 +3349,7 @@
 
 .sv-node-config-panel__browse:hover {
   background: var(--sv-surface-sunken);
-  border-color: var(--sv-border-interactive);
+  border-color: var(--sv-border-strong);
 }
 
 /* ── Advanced (collapsible) section ── */
@@ -3632,7 +3572,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 /* Suggestion popup — smart sections */
 .sv-suggestion-popup__section {
-  border-bottom: 1px solid var(--sv-border);
+  border-bottom: 1px solid var(--sv-border-default);
 }
 .sv-suggestion-popup__section:last-child {
   border-bottom: none;
@@ -3881,7 +3821,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-help-toc {
   position: sticky;
   top: var(--sv-space-4);
-  background: var(--sv-surface-sidebar);
+  background: var(--sv-surface-sunken);
   border-radius: var(--sv-radius-md);
   padding: var(--sv-space-4);
 }
@@ -3926,7 +3866,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-help-figure figcaption {
   padding: var(--sv-space-2) var(--sv-space-4);
-  background: var(--sv-surface-sidebar);
+  background: var(--sv-surface-sunken);
   font-size: var(--sv-font-size-sm);
   color: var(--sv-text-muted);
 }
@@ -3992,13 +3932,13 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: var(--sv-font-size-sm);
   color: var(--sv-text-muted);
   padding: var(--sv-space-2);
-  background: var(--sv-surface-sidebar);
+  background: var(--sv-surface-sunken);
   border-radius: var(--sv-radius-sm);
 }
 
 .sv-schedule-picker__advanced-toggle {
   font-size: var(--sv-font-size-xs);
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   background: none;
   border: none;
   cursor: pointer;
@@ -4026,7 +3966,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   gap: var(--sv-space-3);
   align-items: center;
   padding: var(--sv-space-3) var(--sv-space-4);
-  border-bottom: 1px solid var(--sv-border);
+  border-bottom: 1px solid var(--sv-border-default);
 }
 
 .sv-dashboard-job:last-child {
@@ -4047,6 +3987,26 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: var(--sv-font-size-sm);
 }
 
+/* Review 2026-11-12 #61: the last result as glyph + word. */
+.sv-dashboard-job__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: var(--sv-space-2);
+  font-weight: 500;
+  color: var(--sv-text-secondary);
+}
+.sv-dashboard-job__status--error {
+  color: var(--sv-status-error);
+}
+.sv-dashboard-job__status--warning,
+.sv-dashboard-job__status--paused {
+  color: var(--sv-status-warning);
+}
+.sv-dashboard-job__status--success {
+  color: var(--sv-status-success);
+}
+
 .sv-dashboard-job__badge {
   display: inline-block;
   margin-left: var(--sv-space-2, 8px);
@@ -4054,7 +4014,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.03em;
-  color: var(--sv-accent, #4a9eff);
+  color: var(--sv-accent-text);
   background: rgba(74, 158, 255, 0.12);
   border: 1px solid rgba(74, 158, 255, 0.25);
   border-radius: var(--sv-radius-sm, 4px);
@@ -4156,6 +4116,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 /* Translated explanation under a coded failure. Its own block so it reads as
    guidance rather than as more log output, and never colour-only: it is
    separate TEXT, on its own line, in the body font. */
+/* #53: the same explanation in the run log modal (themed surface, not the
+   console's dark one). */
+.sv-run-log__explain {
+  display: block;
+  margin-top: 2px;
+  color: var(--sv-text-secondary);
+}
+
 .sv-live-log__explain {
   display: block;
   margin-top: 2px;
@@ -4206,7 +4174,8 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-weight: 600;
 }
 
-.sv-run-summary__grid .sv-run-summary--warning {
+.sv-run-summary__grid .sv-run-summary--warning,
+.sv-run-summary__grid .sv-run-summary--cancelled {
   color: var(--sv-console-warn);
 }
 
@@ -4223,8 +4192,17 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   gap: var(--sv-space-2);
+  margin: 0;
   padding: var(--sv-space-2) 0;
+  list-style: none;
   overflow-x: auto;
+}
+
+/* Review 2026-11-12 #95: one list item per step — the node and its arrow. */
+.sv-live-pipeline__item {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
 }
 
 .sv-live-pipeline__node {
@@ -4260,6 +4238,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-live-pipeline__node--error {
   border-color: var(--sv-color-error, #ef4444);
   background: rgba(239, 68, 68, 0.1);
+}
+
+/* Review 2026-11-12 #126: glyph and word carry the status; the frame only
+   sets these apart from a failure and from a step still to come. */
+.sv-live-pipeline__node--cancelled {
+  border-color: var(--sv-color-warning, #f59e0b);
+  border-style: dashed;
+}
+
+.sv-live-pipeline__node--skipped {
+  opacity: 0.5;
+  border-style: dashed;
 }
 
 .sv-live-pipeline__icon {
@@ -4312,6 +4302,9 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-job-card__header {
   display: flex;
+  /* Review 2026-11-12 #9: when name and actions do not fit on one line, the
+     actions move below the name instead of squeezing it to one letter. */
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sv-space-2);
 }
@@ -4321,8 +4314,8 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   gap: var(--sv-space-2);
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 14rem;
+  min-width: 10rem;
   padding: 0;
   border: 0;
   background: none;
@@ -4385,8 +4378,40 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: 0.9375rem;
   color: var(--sv-text-primary);
   flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Review 2026-11-12 #57: a plain sync job has nothing to expand — the same
+   header, but not a button. */
+.sv-job-card__toggle--static {
+  cursor: default;
+}
+
+/* #57: the last result as a word next to its glyph (it was sr-only). */
+.sv-job-card__status-label {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--sv-text-secondary);
+}
+.sv-job-card__status-label--error {
+  color: var(--sv-color-error, #ef4444);
+}
+.sv-job-card__status-label--warning,
+.sv-job-card__status-label--paused {
+  color: var(--sv-status-warning);
+}
+
+/* #57: why the last run failed or warned — one line, full text in title. */
+.sv-job-card__reason {
+  margin: var(--sv-space-1) 0 0;
+  font-size: 0.75rem;
+  color: var(--sv-text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 
@@ -4397,6 +4422,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: 0.75rem;
   color: var(--sv-text-muted);
   flex-wrap: wrap;
+}
+
+/* Review 2026-11-12 #46: Stop accepted, the run is winding down. */
+.sv-job-card__cancelling {
+  margin: var(--sv-space-1) 0 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--sv-text-muted);
 }
 
 /* Plain-language summary under the header ("Spiegeln von … nach …",
@@ -4421,8 +4454,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-job-card__actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--sv-space-1);
-  flex-shrink: 0;
+  /* #64: the run actions carry words now; on a narrow card they wrap — and
+     (#9) the whole group moves to its own row before it eats the name. */
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
 }
 
 .sv-job-card__body {
@@ -4622,8 +4661,10 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-node-sidebar {
   width: 220px;
   min-width: 200px;
-  border-right: 1px solid var(--sv-border);
-  background: var(--sv-surface-sidebar);
+  border-right: 1px solid var(--sv-border-default);
+  /* Review 2026-11-12 (3) #75: the page surface, not the always-dark app
+     sidebar — the text below uses the theme's colours. */
+  background: var(--sv-surface-card);
   padding: var(--sv-space-3);
   overflow-y: auto;
   flex-shrink: 0;
@@ -4659,16 +4700,21 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   gap: var(--sv-space-2);
+  width: 100%;
   padding: var(--sv-space-1) var(--sv-space-2);
+  border: none;
   border-radius: var(--sv-radius);
+  background: transparent;
   cursor: grab;
+  font: inherit;
   font-size: 0.8125rem;
+  text-align: left;
   color: var(--sv-text-primary);
   transition: background 0.15s;
 }
 
 .sv-node-sidebar__item:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--sv-surface-card-hover);
 }
 
 .sv-node-sidebar__item:active {
@@ -4676,8 +4722,9 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-node-sidebar__icon {
+  display: flex;
   flex-shrink: 0;
-  font-size: 1rem;
+  color: var(--sv-text-muted);
 }
 
 .sv-node-sidebar__label {
@@ -4729,7 +4776,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: var(--sv-font-size-sm);
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: var(--sv-accent);
+  color: var(--sv-accent-text);
   padding-top: var(--sv-space-2);
 }
 
@@ -4749,6 +4796,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   margin: 0;
   font-size: var(--sv-font-size-sm);
   color: var(--sv-text-muted);
+}
+
+/* Review 2026-11-12 (2) #168: the folder under a Sicherung's file name. */
+.sv-backup-history__folder {
+  display: block;
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-muted);
+  overflow-wrap: anywhere;
 }
 
 .sv-simple-job__folders {
@@ -4901,7 +4956,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-simple-job__template:focus-visible {
-  outline: 2px solid var(--sv-border-focus, var(--sv-accent));
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 2px;
 }
 
@@ -5016,7 +5071,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   align-items: center;
   justify-content: space-between;
   padding: var(--sv-space-3) var(--sv-space-4);
-  border-bottom: 1px solid var(--sv-border);
+  border-bottom: 1px solid var(--sv-border-default);
 }
 
 .sv-wizard__title {
@@ -5092,7 +5147,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   justify-content: flex-end;
   gap: var(--sv-space-2);
   padding-top: var(--sv-space-3);
-  border-top: 1px solid var(--sv-border);
+  border-top: 1px solid var(--sv-border-default);
 }
 
 /* ---------------------------------------------------------------------------
@@ -5120,7 +5175,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-modal {
-  background: var(--sv-bg-primary);
+  background: var(--sv-surface-elevated);
   border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   box-shadow: var(--sv-shadow-lg);
@@ -5146,13 +5201,13 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--sv-space-md) var(--sv-space-lg);
-  border-bottom: 1px solid var(--sv-border);
+  padding: var(--sv-space-4) var(--sv-space-6);
+  border-bottom: 1px solid var(--sv-border-default);
   flex-shrink: 0;
 }
 
 .sv-modal__title {
-  font-size: var(--sv-font-lg);
+  font-size: var(--sv-font-size-lg);
   font-weight: 600;
   margin: 0;
 }
@@ -5169,7 +5224,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   border: none;
   cursor: pointer;
   color: var(--sv-text-secondary);
-  padding: var(--sv-space-xs);
+  padding: var(--sv-space-1);
   border-radius: var(--sv-radius-sm);
   display: flex;
   align-items: center;
@@ -5177,12 +5232,12 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-modal__close:hover {
-  background: var(--sv-bg-secondary);
+  background: var(--sv-surface-hover);
   color: var(--sv-text-primary);
 }
 
 .sv-modal__body {
-  padding: var(--sv-space-md) var(--sv-space-lg);
+  padding: var(--sv-space-4) var(--sv-space-6);
   overflow-y: auto;
   flex: 1;
 }
@@ -5198,8 +5253,8 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-run-log__entry {
   display: flex;
   align-items: flex-start;
-  gap: var(--sv-space-sm);
-  padding: var(--sv-space-xs) 0;
+  gap: var(--sv-space-2);
+  padding: var(--sv-space-1) 0;
   border-bottom: 1px solid var(--sv-border-light, rgba(255, 255, 255, 0.06));
   font-size: var(--sv-font-sm);
   font-family: var(--sv-font-mono, 'Cascadia Code', 'Fira Code', monospace);
@@ -5210,11 +5265,11 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-run-log__entry--warn {
-  color: var(--sv-warning);
+  color: var(--sv-status-warning);
 }
 
 .sv-run-log__entry--error {
-  color: var(--sv-error);
+  color: var(--sv-status-error);
 }
 
 .sv-run-log__time {
@@ -5232,7 +5287,23 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-run-log__empty {
   text-align: center;
   color: var(--sv-text-secondary);
-  padding: var(--sv-space-xl) 0;
+  padding: var(--sv-space-8) 0;
+}
+
+/* Review 2026-11-12 #59: the problems filter and the row count. */
+.sv-run-log__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sv-space-1);
+  margin-bottom: var(--sv-space-2);
+  font-size: var(--sv-font-size-sm);
+  cursor: pointer;
+}
+
+.sv-run-log__count {
+  margin: 0 0 var(--sv-space-2);
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-secondary);
 }
 
 /* Log icon button (used on job cards + activity list) */
@@ -5251,12 +5322,12 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-log-icon-btn:hover {
-  color: var(--sv-accent);
-  background: var(--sv-bg-secondary);
+  color: var(--sv-accent-text);
+  background: var(--sv-surface-hover);
 }
 
 .sv-log-icon-btn:focus-visible {
-  outline: 2px solid var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus);
   outline-offset: 1px;
 }
 
@@ -5265,7 +5336,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ========================================================================== */
 
 .sv-confirm-dialog {
-  background: var(--sv-bg-primary);
+  background: var(--sv-surface-elevated);
   border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   box-shadow: var(--sv-shadow-lg);
@@ -5297,7 +5368,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-confirm-dialog__message {
-  font-size: var(--sv-text-sm);
+  font-size: var(--sv-font-size-md);
   color: var(--sv-text-secondary);
   margin: 0;
   line-height: 1.5;
@@ -5337,18 +5408,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   align-items: center;
   gap: var(--sv-space-3);
   padding-bottom: var(--sv-space-2);
-  border-bottom: 1px solid var(--sv-border);
+  border-bottom: 1px solid var(--sv-border-default);
 }
 
 .sv-schedule-group__title {
-  font-size: var(--sv-text-base);
+  font-size: var(--sv-font-size-base);
   font-weight: 600;
   color: var(--sv-text-primary);
   margin: 0;
 }
 
 .sv-schedule-group__count {
-  font-size: var(--sv-text-sm);
+  font-size: var(--sv-font-size-md);
   color: var(--sv-text-secondary);
   font-weight: 400;
 }
@@ -5382,12 +5453,12 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-next-job-card:hover {
-  border-color: var(--sv-primary);
+  border-color: var(--sv-accent);
 }
 
 .sv-next-job-card__name {
   font-weight: 600;
-  font-size: var(--sv-text-base);
+  font-size: var(--sv-font-size-base);
   color: var(--sv-text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -5395,7 +5466,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-next-job-card__desc {
-  font-size: var(--sv-text-sm);
+  font-size: var(--sv-font-size-md);
   color: var(--sv-text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -5412,13 +5483,13 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-next-job-card__time {
-  font-size: var(--sv-text-sm);
+  font-size: var(--sv-font-size-md);
   font-weight: 500;
-  color: var(--sv-primary);
+  color: var(--sv-accent-text);
 }
 
 .sv-next-job-card__duration {
-  font-size: var(--sv-text-xs);
+  font-size: var(--sv-font-size-xs);
   color: var(--sv-text-secondary);
   font-style: italic;
 }
@@ -5460,6 +5531,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   overflow-wrap: anywhere;
 }
 
+/* Review 2026-11-12 #80: what the access check found, on its own line under
+   the path (icon + text, never colour alone). */
+.sv-allowed-roots__item {
+  flex-wrap: wrap;
+}
+
+.sv-allowed-roots__access {
+  order: 3;
+  flex-basis: 100%;
+  color: var(--sv-status-warning);
+}
+
 /* ── Folder access notice (job builder) ─────────────────────────────────── */
 
 .sv-folder-access {
@@ -5477,7 +5560,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   margin: 0;
 }
 
-/* Dashboard running-jobs table: Job · Phase · Jetzt · Ø gesamt · Fortschritt */
+/* Review 2026-11-12 #55: a failed "Start" is announced at the top of the
+   page; sticky, so it is in view wherever the user scrolled to the button.
+   A direct child of .sv-page, which spans the scroll height of
+   .sv-app-content. */
+.sv-page-toast {
+  position: sticky;
+  top: var(--sv-space-3);
+  z-index: 20;
+  margin-bottom: var(--sv-space-4);
+}
+
+/* Dashboard running-jobs table: Job · Phase · Jetzt · Ø gesamt · Fortschritt · Stop */
 .sv-running-table {
   width: 100%;
   border-collapse: collapse;

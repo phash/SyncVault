@@ -5,7 +5,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ServiceLinkState } from './auth-state.js';
 import type { ServiceLink } from './service-pairing.js';
-import { createLinkSupervisor, LINK_RETRY_DELAYS_MS } from './service-link-supervisor.js';
+import {
+  createLinkSupervisor,
+  LINK_CONNECT_CAP_MS,
+  LINK_RETRY_DELAYS_MS,
+} from './service-link-supervisor.js';
 
 function harness(results: ServiceLink[]) {
   let state: ServiceLinkState = 'unreachable';
@@ -98,5 +102,22 @@ describe('createLinkSupervisor', () => {
     h.supervisor.watch();
     await vi.advanceTimersByTimeAsync(LINK_RETRY_DELAYS_MS[0]!);
     expect(h.connect).toHaveBeenCalledTimes(1);
+  });
+
+  // Review 2026-11-12 #17: one connect that never settled pinned the
+  // supervisor for good — no further attempt until the app was restarted.
+  it('a connect that never settles is given up and retried', async () => {
+    const h = harness([]);
+    h.connect
+      .mockImplementationOnce(() => new Promise<ServiceLink>(() => undefined))
+      .mockResolvedValueOnce({ state: 'paired', clientId: 'c', token: 't' });
+    h.supervisor.watch();
+    await vi.advanceTimersByTimeAsync(LINK_RETRY_DELAYS_MS[0]!);
+    expect(h.connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LINK_CONNECT_CAP_MS);
+    expect(h.apply).toHaveBeenLastCalledWith({ state: 'unreachable' });
+    await vi.advanceTimersByTimeAsync(LINK_RETRY_DELAYS_MS[1]!);
+    expect(h.connect).toHaveBeenCalledTimes(2);
+    expect(h.state()).toBe('paired');
   });
 });

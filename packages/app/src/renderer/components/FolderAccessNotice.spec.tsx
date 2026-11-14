@@ -139,6 +139,53 @@ describe('FolderAccessNotice', () => {
     expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
   });
 
+  // Review 2026-11-12 #0: the folder's drive did not reply (a NAS asleep).
+  // Say so with the next step; a grant would not help and is not offered,
+  // not even for a folder picked in the dialog.
+  it('says the drive does not answer, without a grant button or an automatic grant', async () => {
+    const fetchMock = createMockFetch({ status: 'unreachable' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path="M:\\Sicherung" autoGrant />, { wrapper: Wrapper });
+
+    const notice = await screen.findByTestId('folder-access-notice');
+    expect(notice).toHaveTextContent(i18n.t('simpleJob.access.driveUnreachable'));
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  // Review of fix run 4: picking the same folder again changes no prop, so
+  // nothing re-checked it and the warning stayed after the NAS woke up.
+  it('checks the folder again on request once the drive answers', async () => {
+    let answer = 'unreachable';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve(
+              String(url).includes('/check') ? { data: { status: answer } } : { data: [DOCS] },
+            ),
+          text: () => Promise.resolve(''),
+        }),
+      ),
+    );
+
+    render(<FolderAccessNotice path="M:\\Sicherung" autoGrant />, { wrapper: Wrapper });
+
+    const recheck = await screen.findByRole('button', {
+      name: i18n.t('simpleJob.access.recheck'),
+    });
+    answer = 'allowed';
+    fireEvent.click(recheck);
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+  });
+
   // The check is a courtesy; the engine enforces the policy either way. A
   // service hiccup must not produce a scary warning on a perfectly good folder.
   it('says nothing when the check could not be made', async () => {
@@ -427,5 +474,298 @@ describe('FolderAccessNotice — what the service itself can reach', () => {
     render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
     fireEvent.click(await screen.findByTestId('folder-access-service-grant'));
     expect(await screen.findByTestId('folder-access-error')).toHaveTextContent(/abgebrochen/);
+  });
+
+  // Review 2026-11-12 #160: the service grant said "Wird freigegeben …" like
+  // the allowlist button — a different thing under the same word.
+  it('shows its own busy label while the service grant runs', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    let finish: (r: { ok: boolean }) => void = () => undefined;
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: async () => 't',
+        getLink: async () => 'paired',
+        grant: () =>
+          new Promise<{ ok: boolean }>((resolve) => {
+            finish = resolve;
+          }),
+      },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+    const button = await screen.findByTestId('folder-access-service-grant');
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveTextContent('Zugriff wird eingerichtet …'));
+    await act(async () => {
+      finish({ ok: false });
+      await Promise.resolve();
+    });
+  });
+
+  // Review 2026-11-12 #77: the elevated grant ran and refused this folder.
+  it('says a refused grant was refused, not cancelled', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: async () => 't',
+        getLink: async () => 'paired',
+        grant: async () => ({ ok: false, error: 'refused' }),
+      },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-service-grant'));
+    const error = await screen.findByTestId('folder-access-error');
+    expect(error).not.toHaveTextContent(/wurde abgebrochen/);
+    expect(error).toHaveTextContent(/verweigert/);
+    expect(error).toHaveTextContent(/syncvault service grant/);
+  });
+});
+
+// Review 2026-11-12 #100: the notice posted the check endpoint twice per
+// folder (once for the status, once for the access) although one answer
+// carries both — and each POST creates and deletes a probe file in the folder.
+describe('FolderAccessNotice — one check per folder', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const checkPosts = (fetchMock: ReturnType<typeof vi.fn>): number =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url).endsWith('/allowed-roots/check') &&
+        (init as RequestInit | undefined)?.method === 'POST',
+    ).length;
+
+  it('reads status and access from a single request', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve(
+            url.includes('/allowed-roots/check')
+              ? { data: { status: 'allowed', access: 'no-access' } }
+              : { data: [] },
+          ),
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: async () => 't', getLink: async () => 'paired', grant: vi.fn() },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+
+    expect(await screen.findByTestId('folder-access-service-grant')).toBeInTheDocument();
+    expect(checkPosts(fetchMock)).toBe(1);
+  });
+
+  it('an auto-granted pick is checked twice in all, before and after the grant', async () => {
+    const fetchMock = createMockFetch({ status: 'not-allowed', statusAfterGrant: 'allowed' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path={BACKUP} autoGrant />, { wrapper: Wrapper });
+
+    await waitFor(() => expect(lastPutRoots(fetchMock)).toEqual([DOCS, BACKUP]));
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+    expect(checkPosts(fetchMock)).toBe(2);
+  });
+});
+
+// Review 2026-11-12 #52: a share was called "protected by the system", which
+// names no way out. The service now says why a folder is denied.
+describe('FolderAccessNotice — a network folder', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function deniedFetch(reason?: string): ReturnType<typeof vi.fn> {
+    return vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ data: { status: 'denied', ...(reason ? { reason } : {}) } }),
+    });
+  }
+
+  it('tells the user to connect the share as a drive, with no grant button', async () => {
+    vi.stubGlobal('fetch', deniedFetch('network-path'));
+    render(<FolderAccessNotice path={'\\\\nas\\backup'} />, { wrapper: Wrapper });
+
+    const notice = await screen.findByTestId('folder-access-notice');
+    expect(notice).toHaveTextContent(/Netzlaufwerk/);
+    expect(notice).not.toHaveTextContent(/vom System geschützt/);
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+  });
+
+  it('keeps the system-folder text for a protected folder', async () => {
+    vi.stubGlobal('fetch', deniedFetch('protected'));
+    render(<FolderAccessNotice path="C:\\Windows" />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('folder-access-notice')).toHaveTextContent(
+      /vom System geschützt/,
+    );
+  });
+});
+
+// Review 2026-11-12 #107: a full allowlist was reported only as "could not be
+// granted", with a button that failed the same way every time.
+describe('FolderAccessNotice — a full allowlist', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function fullListFetch(): ReturnType<typeof vi.fn> {
+    return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/allowed-roots/check')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: { status: 'not-allowed' } }),
+        });
+      }
+      if (init?.method === 'PUT') {
+        const body = JSON.stringify({
+          error: 'Validation failed',
+          code: 'too-many-roots',
+          max: 32,
+        });
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: () => Promise.resolve(JSON.parse(body)),
+          text: () => Promise.resolve(body),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: [DOCS] }),
+      });
+    });
+  }
+
+  it('says the list is full when the grant button is clicked', async () => {
+    vi.stubGlobal('fetch', fullListFetch());
+    render(<FolderAccessNotice path={BACKUP} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-grant'));
+    const error = await screen.findByTestId('folder-access-error');
+    expect(error).toHaveTextContent(/voll/);
+    expect(error).toHaveTextContent(/32/);
+  });
+
+  it('says the list is full when a picked folder could not be granted', async () => {
+    vi.stubGlobal('fetch', fullListFetch());
+    render(<FolderAccessNotice path={BACKUP} autoGrant />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('folder-access-error')).toHaveTextContent(/voll/);
+  });
+});
+
+// Review 2026-11-12 #78: the notice did not know a source from a destination.
+// A missing source (typo) or a drive the service cannot see said nothing; a
+// read-only source of a one-way job was flagged as "keine Berechtigung".
+describe('FolderAccessNotice — source or destination', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function answer(data: Record<string, unknown>): ReturnType<typeof vi.fn> {
+    return vi.fn().mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(url.includes('/allowed-roots/check') ? { data } : { data: [] }),
+      }),
+    );
+  }
+
+  function link(state: string, existsForUser?: boolean): void {
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: async () => 't', getLink: async () => state, grant: vi.fn() },
+      ...(existsForUser === undefined
+        ? {}
+        : { fs: { existsForUser: vi.fn().mockResolvedValue(existsForUser) } }),
+    });
+  }
+
+  it('warns about a source folder that does not exist, without a grant button', async () => {
+    vi.stubGlobal('fetch', answer({ status: 'allowed', access: 'missing' }));
+    link('embedded');
+    render(<FolderAccessNotice path="D:\\Praxsidaten" purpose="source" />, { wrapper: Wrapper });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/existiert nicht/);
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+  });
+
+  it('a typed missing source outside the allowlist is not offered a grant either', async () => {
+    vi.stubGlobal('fetch', answer({ status: 'not-allowed', access: 'missing' }));
+    link('embedded');
+    render(<FolderAccessNotice path="D:\\Praxsidaten" purpose="source" />, { wrapper: Wrapper });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/existiert nicht/);
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+  });
+
+  it('stays quiet for a destination that does not exist yet (created on the first run)', async () => {
+    const fetchMock = answer({ status: 'allowed', access: 'missing' });
+    vi.stubGlobal('fetch', fetchMock);
+    link('embedded');
+    render(<FolderAccessNotice path="E:\\Neu" purpose="destination" />, { wrapper: Wrapper });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('in service mode explains a drive the service cannot see, without any grant button', async () => {
+    vi.stubGlobal('fetch', answer({ status: 'allowed', access: 'missing' }));
+    link('paired', true);
+    render(<FolderAccessNotice path="M:\\Sicherung" purpose="destination" />, { wrapper: Wrapper });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Dienst sieht dieses Laufwerk nicht/,
+    );
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('folder-access-service-grant')).not.toBeInTheDocument();
+  });
+
+  it('does not warn about a readable, read-only source in a one-way mode', async () => {
+    const fetchMock = answer({
+      status: 'allowed',
+      access: 'no-access',
+      readable: true,
+      writable: false,
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    link('embedded');
+    render(<FolderAccessNotice path="R:\\Archiv" purpose="source" needsWrite={false} />, {
+      wrapper: Wrapper,
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument();
+  });
+
+  it('still warns when the mode writes to the source', async () => {
+    vi.stubGlobal(
+      'fetch',
+      answer({ status: 'allowed', access: 'no-access', readable: true, writable: false }),
+    );
+    link('embedded');
+    render(<FolderAccessNotice path="R:\\Archiv" purpose="source" needsWrite />, {
+      wrapper: Wrapper,
+    });
+    expect(await screen.findByTestId('folder-access-notice')).toHaveTextContent(/Berechtigung/);
+  });
+
+  it('still warns about a read-only destination', async () => {
+    vi.stubGlobal(
+      'fetch',
+      answer({ status: 'allowed', access: 'no-access', readable: true, writable: false }),
+    );
+    link('embedded');
+    render(<FolderAccessNotice path="R:\\Ziel" purpose="destination" />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('folder-access-notice')).toHaveTextContent(/Berechtigung/);
   });
 });

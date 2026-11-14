@@ -19,7 +19,7 @@
 // resolves, React keeps rendering the previous (fully loaded) language.
 //
 // Call sites that switch the language at runtime:
-//   - `main.tsx` → `applySavedLanguage()` (persisted `language` setting)
+//   - `startup-settings.ts` (remembered / system / persisted `language`)
 //   - `pages/SettingsPage.tsx` → `loadSettings()` and `handleSave()`
 // All three `await` the call.
 // ---------------------------------------------------------------------------
@@ -34,6 +34,25 @@ export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
 /** The one locale that ships inside the entry chunk — always available. */
 export const DEFAULT_LANGUAGE: SupportedLanguage = 'de';
+
+/**
+ * The language the UI should show: the stored setting when it is one we ship,
+ * else the language part of the system locale, else German. The same rule as
+ * `resolveMainLocale` in the main process — tray, dialogs and the window must
+ * agree, also on a fresh profile (Review 2026-11-12 #102).
+ */
+export function resolveUiLanguage(
+  setting: string | null | undefined,
+  systemLocale: string | null | undefined,
+): SupportedLanguage {
+  const supported = (value: string | undefined): SupportedLanguage | undefined =>
+    SUPPORTED_LANGUAGES.find((lang) => lang === value);
+  return (
+    supported(setting ?? undefined) ??
+    supported((systemLocale ?? '').toLowerCase().split(/[-_]/)[0]) ??
+    DEFAULT_LANGUAGE
+  );
+}
 
 /** The namespace every SyncVault key lives in (i18next's default). */
 const NAMESPACE = 'translation';

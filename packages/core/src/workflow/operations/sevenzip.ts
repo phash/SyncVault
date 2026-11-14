@@ -552,6 +552,13 @@ export async function appendGroupToArchive(
         // pipe), read by `parseSevenZipProgress`. Was `-bd`, which printed
         // none: a Sicherung packing for an hour showed a frozen card.
         '-bsp1',
+        // Review 2026-11-12 #102: read files another program has open for
+        // writing (an active log, an Access database in shared mode), as the
+        // pre-flight and the zip/tar writers do. Without it 7-Zip opens with
+        // read sharing only and skipped those files in every 7z Sicherung.
+        // A file held WITHOUT read sharing still exits 1 and is reported per
+        // file (CORE-6).
+        '-ssw',
         '-y', // never prompt
         archivePath,
         `@${listFile}`,

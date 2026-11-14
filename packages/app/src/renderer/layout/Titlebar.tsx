@@ -1,9 +1,29 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SyncVaultIcon } from '../components/icons/SyncVaultIcon.js';
 
 export function Titlebar(): React.JSX.Element {
   const { t } = useTranslation();
+  // Review 2026-11-12 #180: the middle button toggles, so on a maximized
+  // window it restores — and has to say so.
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    const bridge = window.syncvault?.window;
+    if (bridge?.onMaximizedChange === undefined) return undefined;
+    let active = true;
+    const off = bridge.onMaximizedChange((next) => setMaximized(next));
+    void bridge
+      .isMaximized()
+      .then((initial): void => {
+        if (active) setMaximized(initial);
+      })
+      .catch((): void => undefined);
+    return (): void => {
+      active = false;
+      off();
+    };
+  }, []);
 
   return (
     <header className="sv-titlebar" role="banner" data-testid="titlebar">
@@ -16,7 +36,7 @@ export function Titlebar(): React.JSX.Element {
       </div>
 
       {/* Window controls — no-drag region */}
-      <div className="sv-titlebar__controls" aria-label={t('common.windowControls')}>
+      <div className="sv-titlebar__controls" role="group" aria-label={t('common.windowControls')}>
         <button
           className="sv-titlebar__btn sv-titlebar__btn--minimize"
           aria-label={t('common.minimize')}
@@ -30,14 +50,21 @@ export function Titlebar(): React.JSX.Element {
         </button>
         <button
           className="sv-titlebar__btn sv-titlebar__btn--maximize"
-          aria-label={t('common.maximize')}
+          aria-label={maximized ? t('common.restoreWindow') : t('common.maximize')}
           type="button"
           data-testid="window-maximize"
           onClick={() => void window.syncvault.window.maximize()}
         >
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-            <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" />
-          </svg>
+          {maximized ? (
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <rect x="0.5" y="2.5" width="7" height="7" stroke="currentColor" />
+              <path d="M2.5 2.5V0.5H9.5V7.5H7.5" stroke="currentColor" />
+            </svg>
+          ) : (
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" />
+            </svg>
+          )}
         </button>
         <button
           className="sv-titlebar__btn sv-titlebar__btn--close"

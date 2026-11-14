@@ -1,0 +1,805 @@
+{
+  "results": [
+    {
+      "cluster": "engine-run-control",
+      "base_sha": "a569ce1",
+      "head_sha": "fdaef01088f3fd527c0835ad824e435cdc9cba20",
+      "items": [
+        {
+          "id": 97,
+          "status": "fixed",
+          "what": "Predecessor commit 8b75829: a job run removes its runningJobs entry only while the map still holds that same entry (identity, as for workflows), so a stale run left over from an earlier stop()/start() no longer unregisters its successor.",
+          "tests": "sync-engine-service.run-control.spec.ts (predecessor; re-run green here: 33/33)"
+        },
+        {
+          "id": 48,
+          "status": "fixed",
+          "what": "Predecessor commit 88a4926: step:progress, step:completed and step:log now carry an optional workflowId (StepProgressEvent/StepCompletedEvent/StepLogEvent in core workflow-types.ts). The change only adds a field, so old consumers keep working. step:started and run:summary are unchanged. The renderer does not read it yet.",
+          "tests": "run-control spec (predecessor), green"
+        },
+        {
+          "id": 96,
+          "status": "fixed",
+          "what": "Predecessor commit 88a4926: when a Sicherung's start throws after its run row was written, the service now writes the file log and emits workflow:finished (Error) once the row is final and the id is free. A listener that throws cannot replace the caller's error.",
+          "tests": "run-control spec + email-notifier.spec.ts (predecessor), green"
+        },
+        {
+          "id": 85,
+          "status": "fixed",
+          "what": "Predecessor commit e2c66a8: a paused run now stores only the two roots and a remainingCount instead of the whole remaining plan. Rows paused by older versions are still read. The run responses no longer contain remainingPlan.",
+          "tests": "predecessor specs (run-routes / run-control), re-run green"
+        },
+        {
+          "id": 108,
+          "status": "fixed",
+          "what": "Predecessor commit ffd1e11: a resumed run no longer counts files that the first pass copied as skipped. Not covered: duration and average speed of a paused run still include the pause, which needs a new runs column.",
+          "tests": "predecessor spec, green"
+        },
+        {
+          "id": 105,
+          "status": "fixed",
+          "what": "Predecessor commit c6b59fa: SyncProgress gets an optional filesDeleted field, so a delete-only run now shows progress. live-transfer counts copied plus deleted files. The move step's verify loop now checks the cancel signal at each file.",
+          "tests": "sync-executor.spec.ts, move.spec.ts, live-transfer.spec.ts (predecessor)"
+        },
+        {
+          "id": 47,
+          "status": "fixed",
+          "what": "Predecessor commit 4ef5551: the scan takes the run's cancel signal. A start while a cancelled run is still letting go is refused with 409 JOB_STOPPING and writes no history row; a real duplicate start answers JOB_ALREADY_RUNNING. Message shown in all five languages. Scheduler triggers no longer throw out of the timer callback. I added commit 7df32b0: that commit's job-routes.spec.ts failed `npm run typecheck` (ReturnType<typeof app.inject> resolved to the Chain overload). The inject helper is now typed; the spec asserts the same things.",
+          "tests": "job-routes.spec.ts 34/34 green; typecheck now clean"
+        },
+        {
+          "id": 83,
+          "status": "fixed",
+          "what": "Commit fdaef01, finishing the predecessor's uncommitted work. runJob(jobId, origin='manual'). Scheduler triggers pass 'schedule' (cron, system start) or 'watcher' (file events). An automatic start of a paused job is held back: no run and no skipped row. The paused run gets ONE info log note (one per paused run, tracked in heldBackRuns), and the service emits job:skipped {reason:'paused'} once. A manual start still supersedes the paused run (SVC-11). JobCard shows a hint when paused (data-testid job-paused-hint-<id>), with key jobs.cardPausedHint in all five locales. Not done: emitting job:finished for a superseded paused run (optional in the plan).",
+          "tests": "run-control spec 'automatic triggers while a run is paused (#83)' (5 tests); JobCard.spec.tsx 'paused (#83)' (2 tests). I checked the service specs against the HEAD source: they fail there (9 red) and pass with the fix."
+        },
+        {
+          "id": 9,
+          "status": "fixed",
+          "what": "Commit fdaef01. A watcher-origin start of a busy job or Sicherung adds the id to followUpWanted (a Set, so at most one entry per id) and writes neither a skipped row nor job:skipped. When the run ends with Success or Warning, ONE follow-up starts after FOLLOW_UP_DELAY_MS = 1 s. For a job it uses a tracked, unref'ed timer and goes through runJobFromTrigger, re-checking that the job still exists and is enabled. For a workflow it goes through triggerWorkflowDebounced. The follow-up is dropped on cancelJob, pause, a failed run, removeJobFromScheduler, removeWorkflowFromScheduler and stop(). Cron ticks and manual duplicate starts during a run keep their skipped row. Also changed: three existing spec assertions now expect the origin argument (runWorkflow(id,'watcher'/'schedule')). New option `triggers` on createJobViaApi in the e2e helper.",
+          "tests": "run-control spec 'a file change while the job is running (#9)' (13 tests incl. Sicherung); these failed against HEAD source and pass now. New real-sync e2e packages/app/e2e/tests/26-watcher-follow-up.spec.ts: run against the old service build it fails (destination still 'version 1'); with the fix it passes (1 passed, 10.8 s)."
+        }
+      ],
+      "notes_for_later_clusters": "- Step events step:progress / step:completed / step:log now carry an optional `workflowId?: string` (core workflow-types.ts StepProgressEvent/StepCompletedEvent/StepLogEvent). step:started and run:summary do not have it. The renderer consumer still has to read it (#48 renderer half).\n- New `job:skipped` reason 'paused': sent once per paused run when an automatic trigger was held back. Like the other reasons it only asks the pages to refresh.\n- `SyncEngineService.runJob(jobId, origin?: RunOrigin)` and `runWorkflow(workflowId, origin?)`, with exported type `RunOrigin = 'manual' | 'schedule' | 'watcher'`. Routes and every caller other than a trigger keep the default 'manual'. Specs that spy on runWorkflow from cron or watcher now see a second argument.\n- `syncEngine.pendingFollowUps()` returns the number of planned or armed follow-up runs (for tests).\n- SyncProgress.filesDeleted is optional (#105). JobStateErrorCode.Stopping = 'JOB_STOPPING' gives a 409 (#47).\n- e2e: `createJobViaApi(page, src, dst, { triggers })` now takes optional triggers. New spec e2e/tests/26-watcher-follow-up.spec.ts (1 test), so the e2e count is 91.\n- Paused-run rows no longer carry the full remainingPlan in API responses (#85).",
+      "verification": "- `npm run typecheck`: clean, after the job-routes.spec.ts typing fix (it was red from predecessor commit 4ef5551).\n- `npx eslint` on all changed files: 0 errors. There are 2 warnings at sync-engine-service.ts:1264-1265, in code untouched since 75d6ed1. The e2e files are in eslint's ignore list.\n- `npm run build --workspace=@syncvault/core`, then `cd packages/service && npx vitest run src/services/sync-engine-service src/routes/job-routes.spec.ts src/routes/workflow-routes.spec.ts src/routes/run-routes.spec.ts src/routes/ws-routes.spec.ts`: 10 files, 276 tests passed.\n- `cd packages/app && npx vitest run src/renderer/components/JobCard src/renderer/pages/JobsPage src/renderer/pages/DashboardPage src/renderer/i18n`: 6 files, 232 passed (locale parity included).\n- Red check: with the HEAD sync-engine-service.ts in place, run-control spec gave 9 failed / 24 passed; with the fix, 33/33.\n- e2e:\n  - `npm run build`; `cd packages/app && npx vite build && node scripts/copy-workspace-deps.mjs`; `npm run rebuild:electron`.\n  - `npx playwright test tests/26-watcher-follow-up.spec.ts`: 1 passed.\n  - Against the old service build: 1 failed, Received \"version 1\".\n  - After the fix: 1 passed again.\n  - Then `npm rebuild better-sqlite3 keytar` (host ABI restored) and `packages/core npx vitest run src/db`: 9 files, 167 passed.\n- `git status`: no modified tracked files. Only the owner's untracked files remain.",
+      "open_problems": "- #83: the optional plan item is not done. When a manual start supersedes a paused run, no job:finished is emitted for the superseded run id, and the reason 'Superseded by a new run' is still English and not localised.\n- #108 (predecessor): duration and average speed of a paused-and-resumed run still include the pause, because that needs a new runs column.\n- #48: the renderer does not use the new workflowId on step events yet (later cluster).\n- Commit 7df32b0 got a commitlint footer-leading-blank warning: a warning only, the commit was accepted.\n- The packages/app/node_modules native copies were last rebuilt for Electron by copy-workspace-deps (normal e2e trailing state). The root modules are back on the host ABI."
+    },
+    {
+      "cluster": "core-workflow",
+      "base_sha": "fdaef01088f3fd527c0835ad824e435cdc9cba20",
+      "head_sha": "5b01f2f",
+      "items": [
+        {
+          "id": 11,
+          "status": "fixed",
+          "what": "workflow-executor.ts: new module helper collectInputPaths() feeds a Set instead of `push(...predOutputs)`, so there is no argument-count limit. It is called inside the step's own retry try, so a throw there settles THIS step. The success-path followEdges now runs after the try/catch (`succeeded` flag + break), so a downstream throw can no longer re-mark a finished step as failed or re-run (rescan) it. A throw that escapes now rejects execute(), which the service's .catch records. Join semantics are unchanged. Commit 3af5351.",
+          "tests": "New workflow-executor.large-inputs.spec.ts (3 tests): 300 000 paths reach the successor with one step:completed per step; a source with retryCount 1 is not rescanned; a throwing successor listener does not give a green run or a second verdict for the source. All three failed before the fix (confirmed by reverting the source) and pass after it."
+        },
+        {
+          "id": 104,
+          "status": "fixed",
+          "what": "NON_RETRYABLE_ERROR_CODES now includes PACK_TOO_LARGE and PACK_TOO_MANY_ENTRIES, each with its reason. A DELIBERATELY ABSENT comment explains why BACKUP_ALL_FILES_UNREADABLE stays retryable (a dropped share looks the same). COPY_TARGET_OUTSIDE_DEST was not added, to keep the change minimal. Commit d584fce.",
+          "tests": "New workflow-executor.pack-limits.spec.ts (vi.mock of operations/pack.js; the real error classes are thrown): both codes give one attempt, the coded error once, a 'Not retried' hint and an empty destination. Control test: a plain EIO is still retried twice. Red before the fix (statuses contained 'retrying'), green after."
+        },
+        {
+          "id": 65,
+          "status": "fixed",
+          "what": "A BackupEmptyError with no file errors now marks the step partial (ctx.partial.add), so the run ends as Warning with 'Found no files to back up ...' as its reason; nothing is written or recorded. The retention-skip message is now neutral and also covers 'nothing to back up', and it still contains the word 'partial', so the existing CORE-19 assertion is unchanged. The stale e2e comment in 17-backup-action was corrected. Commit 6fdec4e.",
+          "tests": "workflow-executor.hardening.spec.ts, new describe (empty source, and a filter matching nothing): success true, partial true, nothing new on disk or in the ledger, older backup intact, retention warn. sync-engine-service.spec.ts: the run row and workflow:finished are Warning with the reason text. Both were red before (partial false / status success) and are green after. e2e 17-backup-action: 'an empty source is reported as a warning and writes nothing' passed in the real app."
+        },
+        {
+          "id": 66,
+          "status": "fixed",
+          "what": "The filter step's match roots are now the canonical root from this.safe(r) (the path policy), with the lexical form as a fallback candidate. Patterns that contain a folder part therefore work for a source reached through a junction, symlink or subst drive. The size filter no longer drops a file silently: when stat fails, the file is kept and a warning is logged; when the file vanished (ENOENT), it is left out and a warning is logged. Commit 7e9b618.",
+          "tests": "workflow-executor.spec.ts 'filter step — pattern semantics': exclude 'node_modules' and include 'src/**' through a symlinked source (skipped on win32); an EACCES on the size stat keeps the file and logs a warning naming it; an ENOENT drops the file with a warning. All 4 were red before and are green after. No e2e was added (it corrects an existing branch)."
+        },
+        {
+          "id": 12,
+          "status": "fixed",
+          "what": "pack.ts: the ZIP and TAR writers now build the archive in `<archive>.tmp-<uuid>` (opened with 'wx'), datasync it, and rename it onto the real name only once it is complete. On failure only the temp file is removed, so a previous archive is never truncated or deleted. Return value and createBackup behaviour are unchanged. Commit b74672d.",
+          "tests": "pack.spec.ts, new describe: for zip and tar.gz, a cancelled second run leaves the previous archive byte-identical with no temp file; a mid-read failure does the same for tar.gz; a successful run replaces the archive and leaves no temp file. The 3 failure cases were red before and are green after. The existing ENOSPC test now matches the temp name (`includes` instead of `endsWith`) and additionally asserts that the destination is empty. Real e2e: new 27-pipeline-workflows.spec.ts '#12' (source -> pack tar.gz -> destination; the second run fails with PACK_TOO_LARGE from an 8 GiB + 1 sparse file, and the archive hash is unchanged) passed in the real app. It is skipped on win32."
+        },
+        {
+          "id": 69,
+          "status": "fixed",
+          "what": "copy.ts: new options overwriteIfNewer (replace only when the source mtime is newer than the destination's plus the tolerance, through the ENG-8 temp + rename; a newer destination still fails with EEXIST), skipExisting and onFileKept. skipIdentical now also applies when overwrite is set. move.ts: the Pick type is extended. workflow-schemas: an optional conflictResolution enum ('overwrite' | 'overwrite-if-newer' | 'skip') on the copy, move and destination configs; the configs stay .strict(). CONFLICT_RESOLUTIONS is defined in models/types.ts, which the renderer aliases. Executor copyOptions(step, ...): absent or 'overwrite-if-newer' maps to overwriteIfNewer; 'skip' gives one warning naming the kept files (reportKeptFiles). Renderer: compiler toStepConfig forwards conflictResolution only to copy, move and destination steps, and only with one of the three values; the node-registry default is now 'overwrite-if-newer' and 'copy-with-timestamp' is no longer offered. Commit fe792a0.",
+          "tests": "workflow-executor.hardening.spec.ts, new describe: for copy, destination and move, an edited source file is updated on the rerun and an unchanged file is not recopied; 'skip' keeps the file and logs a warning; 'overwrite' replaces a newer destination file. All 5 were red before. The existing test 'a changed source file still fails loudly' (an edit at the destination) stays green. copy.spec.ts: 4 copyFileTo tests (3 were red before). compiler.spec.ts: every select value is either forwarded and parses with the real WorkflowStepSchema, or is stripped. node-registry.spec.ts: default and options. All were red before and are green after. Real e2e: 27-pipeline-workflows.spec.ts '#69' passed in the real app."
+        },
+        {
+          "id": 63,
+          "status": "fixed",
+          "what": "pack.ts: new PackOptions.onEntry(path, index, total), called when an entry starts (tar, and zip pass 2, using the original index). The ZIP stat pass checks the signal. backup.ts zip/tar.gz branch: files are no longer announced up front. ctx.onFile is driven from onEntry, the signal is passed to packEntries, a WorkflowAbortedError is mapped to BackupAbortedError, and the stale ABORT GRANULARITY comment is updated. Executor: for packed zip/tar.gz, filesCopied = index (a file counts as done when the next one starts) and is completed when the archive is built (first onTransfer or step end, with a forced emit). The speed tracker is unchanged (minimal change). Commits b3608bf and 5b01f2f (e2e wait fix).",
+          "tests": "backup.spec.ts: for zip and tar.gz, a Stop from the first onFile rejects with BACKUP_ABORTED, onFile is called only for index 0, and the destination is empty. pack.spec.ts: onEntry order, Stop from the first entry, and an aborted signal in the zip stat pass before any onSkip. workflow-executor.spec.ts transfer speed: no 'pack' event reaches N/N, and the last event is 3/3. All were red before and are green after. Real e2e: 17-backup-action 'Stop during a tar.gz Sicherung writes nothing and frees the next start' passed (the full 17 spec: 9/9). The e2e cannot by itself tell the old slow Stop from the new one; the unit specs carry that assertion."
+        }
+      ],
+      "notes_for_later_clusters": "- Core: `PackOptions.onEntry(absolutePath, index, total)` reports per-entry start in packEntries/packFiles. The zip pass 1 now honours `signal`.\n- Core: the legacy pack writer publishes through `<archive>.tmp-<uuid>`, then datasync, then rename. A crash can leave stray `*.tmp-<uuid>` files in the destination; nothing sweeps them yet.\n- Core: `CONFLICT_RESOLUTIONS` / `ConflictResolution` are exported from @syncvault/core and live in models/types.ts (the renderer alias). `conflictResolution` is now a valid optional key on the copy, move and destination step configs. The default when it is absent is overwrite-if-newer.\n- Core: `CopyOptions.overwriteIfNewer`, `skipExisting`, `onFileKept`. skipIdentical now short-circuits even with `overwrite: true`.\n- Core: `WorkflowExecutor.execute()` CAN now reject when a throw escapes a step's own handling (for example a throwing event listener). Before, such a throw was swallowed into the predecessor's catch. The service's existing .catch handles it.\n- Core: a Sicherung with nothing to back up now ends as Warning (RunStatus.Warning, reason 'Found no files to back up ...'). Retention is skipped in that run, with the neutral message 'Retention skipped: this run did not produce a complete backup (...)'.\n- Core: the non-retryable list now includes PACK_TOO_LARGE and PACK_TOO_MANY_ENTRIES.\n- Core: the zip/tar.gz backup progress `filesCopied` = index while packing and reaches the total when the archive is built.\n- e2e: new helper `createWorkflowViaApi(page, { name, roots, steps, edges, triggers? })` in real-sync-helper.ts; createBackupWorkflowViaApi now uses it. New spec e2e/tests/27-pipeline-workflows.spec.ts (2 tests) and 2 new tests in 17-backup-action.spec.ts, so the e2e count is 95 (was 91).\n- Renderer: the pipeline node-registry conflict select now offers overwrite / overwrite-if-newer / skip, with default overwrite-if-newer. The locale key pipeline.config.conflictCopyWithTimestamp is now unused; it was left in place to keep parity counts.\n- App specs import @syncvault/core from packages/app/node_modules (physical copies): after a core change, run `node packages/app/scripts/copy-workspace-deps.mjs`, not only the core build, or app specs see the old dist.",
+      "verification": "npm run typecheck: passed, no errors (tsc -b plus typecheck:specs).\nnpx eslint on all changed files: 0 errors. The remaining warnings already existed in untouched lines (explicit-function-return-type at workflow-executor.ts 400/405 and backup.ts 1112; no-useless-assignment in compiler.ts 510, backup.ts 809, copy.ts 336, move.ts 112).\ncore: npx vitest run src/workflow/ src/models/ -> 926 passed, 1 skipped.\nservice (after the core build): npx vitest run src/routes/workflow-routes.spec.ts src/services/ -> 255 passed. One earlier run of src/services/ had 1 failure in the unrelated TST-15 classic-sync cancel test (timing under load); it passed on two reruns.\napp (after copy-workspace-deps): npx vitest run src/renderer/pipeline src/renderer/utils src/renderer/pages/simple-job-mapping.spec.ts -> 453 passed.\ne2e (free memory checked first: ~4.9 GB; then npm run build, vite build, copy-workspace-deps, npm run rebuild:electron): npx playwright test tests/27-pipeline-workflows.spec.ts -> 2 passed; npx playwright test tests/17-backup-action.spec.ts -> 9 passed (including the 2 new tests).\nAfterwards: npm rebuild better-sqlite3 keytar (host ABI). Confirmed with core workflow-executor.hardening.spec.ts (SQLite, 36 passed) and service sync-engine-service.spec.ts (70 passed).\ngit status: clean for tracked files.",
+      "open_problems": "- #63: the e2e Stop case cannot show the timing difference (Stop now acts at the next entry; before, it acted only after the whole archive). Only the unit specs (onFile call count, onEntry abort) carry that. BackupSpeedTracker 'pack' bytes still come from the announced (started) entries' sizes, so they are approximate with no speed. The reviewer marked a simplification of that path optional; it was not done.\n- #12: stray `<archive>.tmp-<uuid>` files left by a hard crash during a legacy pack step are not swept. They are harmless and are never taken for the archive.\n- #66: no real-sync e2e was added for a symlinked source with filters (it corrects an existing branch; covered by core specs with real symlinks on POSIX).\n- #69: the Job path's own mapping of conflictResolution (compiler.ts uiToEnum: 'skip' -> NewerWins) is still inexact for graphs saved as Jobs. Out of scope.\n- #104: COPY_TARGET_OUTSIDE_DEST was deliberately not added to the non-retryable list (only reachable with hand-configured retries).\n- The flaky TST-15 classic-sync cancel spec in sync-engine-service.spec.ts failed once under load and passed on reruns. Its code was not touched by this cluster."
+    },
+    {
+      "cluster": "live-display",
+      "base_sha": "5b01f2f8f9f4ba9885f6c61600b1f68271fd15c0",
+      "head_sha": "715b61fdec5105f056e5cdfb671632ad009b71c7",
+      "items": [
+        {
+          "id": 7,
+          "status": "fixed",
+          "what": "Commit 168cb4a. Service: createProgressThrottle(signal) drops every job:progress once the run's AbortSignal is aborted, so no frame follows job:finished(cancelled). Pause does not abort, so its last frame still lands before job:paused. Renderer useWebSocket and main ServiceManager now keep an EndedRuns set (new packages/app/src/shared/ended-runs.ts, bounded at 200). It is filled on job:finished/job:error and cleared on job:started/job:resumed. A progress frame for an ended run no longer re-creates the live bar, the tray 'running' state or the quit-confirmation count. ServiceManager now also handles job:resumed by marking the run active.",
+          "tests": "sync-engine-service.spec.ts 'sends no job:progress for a cancelled run after its job:finished (#7)': seen red, one late progress frame, then green. useWebSocket.spec.ts 'ignores job:progress of a run that already finished' and service-manager.spec.ts with the same name: both seen red, then green. Two resume guards were added and pass: 'shows progress again for a run that was paused and resumed' and 'counts a resumed run as running again'."
+        },
+        {
+          "id": 46,
+          "status": "fixed",
+          "what": "Commit 94ec16a (shared with #44 and #45, same reducer). useWorkflowProgress reduces workflow:finished: it keeps the existing summary or takes the payload's, sets isRunning false, finalStatus and cancelled, settles the steps, and ignores unknown run ids. useWebSocket feeds workflow:finished to the tracker and removes the workflowId from the active ids. JobCard gets a new 'stopping' prop. A card is 'cancelling' when stopping is set, or when the run row with the same id is Cancelled while the tracker still runs. While cancelling, the card shows a visible role=status line '⊘ Wird abgebrochen …', Stop is disabled with aria-busy, the sr status text is jobs.cancelling and no Start button is shown. JobsPage keeps stoppingIds: an id is added when Stop is clicked, removed on a request error, and pruned once the card is no longer running. In the Dashboard running table, WorkflowRunningRow shows 'Wird abgebrochen …' as its phase when its run row is Cancelled. New key jobs.cancelling in all five locales. CLAUDE.md was not edited because its key count is not asserted anywhere.",
+          "tests": "useWorkflowProgress.spec.ts '#45 / #46' block: workflow:finished without run:summary, a late step:log, the existing summary kept, an unknown run. useWebSocket.spec.ts 'ends a workflow run on workflow:finished without run:summary' (seen red by stashing the hook change). JobCard.spec.tsx: cancelling from the run row, an older cancelled run, the stopping prop. JobsPage.spec.tsx '#46': Stop disabled at once, one cancel request, re-enabled after a failure. DashboardPage.spec.tsx 'names a running Sicherung whose run row is already cancelled'. All were seen red first, then green."
+        },
+        {
+          "id": 45,
+          "status": "fixed",
+          "what": "Commit 94ec16a. RunSummary has a new 'cancelled' prop that renders '⊘ Abgebrochen' (jobs.cancelled) with the class sv-run-summary--cancelled. That class uses the warn colour in components.css and is added to console-contrast.spec. JobCard passes runProgress.cancelled to it. LogConsole now writes a Sicherung's end line from workflow:finished, using the run row's real status: a cancel is a ⚠ 'Cancelled' warning and a partial run is 'warning' (CORE-19). The run:summary case was removed, so each run gets exactly one end line. In the reducer, step:log creates an unknown step as 'pending'. run:summary and workflow:finished settle the steps (settleSteps): stepResults win, and any step still 'running' becomes 'error'.",
+          "tests": "RunSummary.spec.tsx 'renders a cancelled run as cancelled'. LogConsole.spec.tsx: the run:summary tests were moved to workflow:finished, and new tests cover a cancelled Sicherung as a warning line and one end line per run. useWorkflowProgress.spec.ts: a step that only logged is pending, no step stays running after run:summary, cancelled/finalStatus is set. JobCard.spec.tsx: a cancelled summary shows no 'Fehlgeschlagen'. All were seen red first, then green."
+        },
+        {
+          "id": 44,
+          "status": "fixed",
+          "what": "Commit 94ec16a. A new reducer helper focusOn() handles a run joined mid-step. step:progress makes the reporting step the focus step when no step that is still running holds the focus, and it clears currentStepIndex and totalSteps. step:log does the same only while there is no focus yet. step:completed never sets the focus. step:started still overrides everything. ensureRun now takes the optional workflowId on step:progress, step:completed and step:log, which is the renderer half of #48 for that field. WorkflowLiveStatus shows a known step without a position as liveCard.elapsedStepNoIndex ('Läuft seit mm:ss · <step>'). Its announcement uses liveCard.announceNoIndex or liveCard.announcePercentNoIndex. A blank step label counts as no label. The three new keys are in all five locales.",
+          "tests": "useWorkflowProgress.spec.ts 'focus step of a run joined mid-step (#44)' (7 cases, including the parallel-step guard and the workflowId from the event). live-transfer.spec.ts 'a run joined mid-step' uses the real reducer and was seen red with the reducer change stashed. WorkflowLiveStatus.spec.tsx '#44': percent bar, step line without index, announcement. All red first, then green."
+        },
+        {
+          "id": 58,
+          "status": "fixed",
+          "what": "Commit 714ce11. New hook packages/app/src/renderer/hooks/useEventRefresh.ts: useEventRefresh(load: () => Promise<boolean>, shouldRefresh, {delayMs=250, retryMs=5000, maxRetries=3}). It runs one trailing load for the events of one moment and only one load at a time; an event during a load gives exactly one more. A failed or rejected load is retried, and pending timers are cleared on unmount. The shared RUN_LIST_REFRESH_EVENTS list and isRunListRefreshEvent now live there. Dashboard, Jobs and Logs loadData return Promise<boolean>: false on failure, true when superseded. The pages' own REFRESH_EVENTS copies were removed. The first load on mount stays immediate. The rate-limit constants are untouched.",
+          "tests": "New useEventRefresh.spec.tsx (7 tests: merge, ignore, burst trailing, follow-up during a load, retry/stop/give-up, rejection, unmount). DashboardPage.spec.tsx 'merges the events of one moment into one reload' and 'retries a refresh the service refused (429)'. JobsPage.spec.tsx 'merges the events of one moment into one reload'. The page tests were seen red with the page change stashed. LogsPage.spec FUNC-S-50 was adapted: it now races an event refresh against a filter change, because two events no longer overlap. The stale-result guard is still exercised."
+        },
+        {
+          "id": 43,
+          "status": "fixed",
+          "what": "Commit 4ca24b4. 'service:status' (the connect snapshot) was added to RUN_LIST_REFRESH_EVENTS, so Dashboard, Jobs and Logs reload, coalesced, after every reconnect. In JobsPage, handleStop and handlePause handle a 409 with code JOB_NOT_RUNNING (ServiceApiError.code) by reloading instead of opening the error dialog.",
+          "tests": "JobsPage.spec.tsx 'resync after reconnect (#43)': a connect snapshot brings Start back, and Stop on an ended run reloads with no dialog. DashboardPage.spec.tsx 'reloads on the connect snapshot: a Sicherung that ended meanwhile can start again' (seen red with the change stashed). All red first, then green."
+        },
+        {
+          "id": 42,
+          "status": "fixed",
+          "what": "Commit 6f6538f. The Dashboard Sicherung row computes runningWorkflowIds from the live tracker: wfRunning is the live state or the run row being Running, which drives the dot (sv-status-dot--running) and the disabled start button. useRunListRefresh(load) in useEventRefresh.ts adds the FIRST step:started of each Sicherung run (bounded seen-set of 200) to the refresh events. Dashboard, Jobs and Logs use it. runStartErrorKey maps JOB_ALREADY_RUNNING and ALREADY_RUNNING to the new key jobs.alreadyRunning ('Das läuft gerade schon – ein zweiter Start ist nicht nötig.', all five locales) on both Dashboard and Jobs.",
+          "tests": "DashboardPage.spec.tsx: 'the Sicherung row follows the live run', 'reloads once when a Sicherung run is first heard of, not per step', 'a start of a Sicherung that already runs says so'. JobsPage.spec.tsx: 'reloads once when a Sicherung run is first heard of'. run-start-error.spec.ts: the old assertion that JOB_ALREADY_RUNNING maps to runFailed was replaced by the new mapping, which is a deliberate behaviour change. All red first, then green."
+        },
+        {
+          "id": 41,
+          "status": "fixed",
+          "what": "Commit 715b61f. In DashboardPage, pendingJobRuns lists plain-job run rows with status Running and no jobProgress entry. They are rendered through a new PreparingRunRow (RunningJobRow.tsx) with an indeterminate bar (no aria-valuenow) and the phase 'Vorbereiten – Ordner werden verglichen' (new key dashboard.phasePreparing, all five locales). runningJobIds includes them, so start is disabled. runningCount and the section condition include them. The row key is the run id, and the row is replaced by SyncRunningRow once the first sample arrives. Fix-plan items 3 and 4 (reload on connect, the 'already running' toast) are covered by #43 and #42. The optional JobCard 'preparing' line was not done: the card already shows running from the run row.",
+          "tests": "DashboardPage.spec.tsx 'running sync job without a progress sample (#41)': preparing row with count 1 and start disabled, exactly one row once a sample exists, and the row dropped after the run ends. Two of the three were seen red first; the 'once with a sample' case already passed as a guard."
+        }
+      ],
+      "notes_for_later_clusters": "- packages/app/src/shared/ended-runs.ts: an `EndedRuns` class (bounded set of run ids), used in main ServiceManager and in renderer useWebSocket. A job:progress for an ended run is now dropped and never reaches the listeners.\n- Service: `createProgressThrottle(signal)` sends nothing once the run is aborted.\n- `WorkflowRunProgress` has two new required fields: `finalStatus: string | null` and `cancelled: boolean`. Every fixture that builds one must set them.\n- The reducer now handles 'workflow:finished'. A step known only from step:log is created as 'pending'. run:summary and workflow:finished settle the steps: none stays 'running'. Step events with a `workflowId` fill in the run's workflowId (the renderer half of #48 for that field).\n- New hook `renderer/hooks/useEventRefresh.ts`:\n  - `useEventRefresh(load, shouldRefresh, opts)`: coalesced (250 ms), one load at a time, retried 3x at 5 s intervals. `load` must return `Promise<boolean>`.\n  - `useRunListRefresh(load)`: the shared run-list events plus the first step:started per Sicherung run. Dashboard, Jobs and Logs use it.\n  - `RUN_LIST_REFRESH_EVENTS` / `isRunListRefreshEvent`: the one shared list, now including 'service:status'.\n  - Any new page that reloads on run events should use it instead of `useServiceEvents` + `void loadData()`.\n- The page `loadData` functions (Dashboard, Jobs, Logs) return `Promise<boolean>`.\n- `runStartErrorKey` now also returns 'jobs.alreadyRunning' (codes JOB_ALREADY_RUNNING and ALREADY_RUNNING).\n- JobCard has a new `stopping` prop and data-testid `job-cancelling-<id>`. RunSummary has a new `cancelled` prop and class `sv-run-summary--cancelled`. WorkflowRunningRow has a `cancelling` prop. New `PreparingRunRow` in RunningJobRow.tsx.\n- LogConsole no longer prints a line on run:summary; a Sicherung's end line comes from workflow:finished.\n- New locale keys in all five languages: jobs.cancelling, jobs.alreadyRunning, dashboard.phasePreparing, liveCard.elapsedStepNoIndex, liveCard.announceNoIndex, liveCard.announcePercentNoIndex. The '1088 keys' figure in CLAUDE.md is stale but asserted by no spec; not edited.\n- No new IPC channel or preload method.",
+      "verification": "- `npm run typecheck`: 0 errors.\n- `npx eslint <all 34 changed .ts/.tsx files>`: 0 errors, 11 warnings. All warnings are of kinds already present in these files (explicit-function-return-type, react-hooks set-state-in-effect, impure call). One new set-state-in-effect warning comes from the stoppingIds pruning effect in JobsPage.\n- `cd packages/app && npx vitest run src/main/service-manager.spec.ts src/renderer/components/ src/renderer/hooks/ src/renderer/pages/ src/renderer/styles/ src/renderer/utils/ src/renderer/i18n/ src/shared/ src/main/tray-manager.spec.ts`: 74 files, 1424 tests passed.\n- `npx vitest run src/renderer/App.spec.tsx src/renderer/bootstrap.spec.tsx`: 2 files, 20 tests passed.\n- `cd packages/service && npx vitest run src/services/sync-engine-service.spec.ts src/services/sync-engine-service.run-control.spec.ts src/progress-throttle.spec.ts`: 3 files, 114 tests passed.\n- `git status`: clean for tracked files. Only owner-untracked files remain (screenshots/, .win-test/share/, planung/review-2026-11-12/fix-run-1.json).\n- Not run, per the task's memory limit: ci:local, the full suite, e2e.",
+      "open_problems": "- No e2e spec was written or run. The test plans of #7 (cancel mid-copy: the live strip disappears and Start comes back) and #46 (Stop on a Sicherung over one large file shows 'Wird abgebrochen' and then 'Abgebrochen') suggest real-sync e2e cases, for example in 07-sync-modes or 21-live-card. #7 changes service behaviour (no progress frame after an abort); its real-sync coverage is the service spec with real tmp dirs, not a Playwright test. Existing e2e specs that touch these paths (17-backup-action stop case, 21-live-card, 23-transfer-speed, 20-backup-run-history) were read and look compatible, but were not run. The post-run state now arrives about 250 ms later because of the coalescing.\n- #44, #45 and #46 share one commit (94ec16a), because their reducer changes in useWorkflowProgress.ts and the locale hunks interleave.\n- The 'service:status' refresh adds one extra coalesced reload of the page on every connect, including the initial one: 4 requests per mounted page.\n- The JobsPage stoppingIds pruning runs as a useEffect calling setState, which gives a react-hooks warning (not an error)."
+    },
+    {
+      "cluster": "run-ux",
+      "base_sha": "715b61fdec5105f056e5cdfb671632ad009b71c7",
+      "head_sha": "1e0874a6b9e6b17b6780d3c6d165e31c47779567",
+      "items": [
+        {
+          "id": 74,
+          "status": "fixed",
+          "what": "Commit b3aa2b0. Part B (a late progress frame bringing a run back) was already fixed by #7. ServiceManager now calls the listener only when the activity changes (lastReported, reset in setActivityListener). It reports 'idle' when the socket closes, adds the run to endedRuns on workflow:finished, and a late step:started of an ended run is ignored. TrayManager.updateStatus skips a call whose status and tooltip text are unchanged. The tooltip includes the language, so a language change still reaches the tray. Icons are cached per status.",
+          "tests": "service-manager.spec.ts: 4 new tests (report only on change, new listener, close leads to idle, late frame after workflow:finished). tray-manager.spec.ts: 2 new tests (unchanged status touches nothing / icons read once; language change). The existing idle-tooltip test now goes through 'running' first. All new tests were seen failing first (51 calls instead of 1, etc.), then passing."
+        },
+        {
+          "id": 82,
+          "status": "fixed",
+          "what": "Commit ea0000b. The single lastRunFailed flag in service-manager.ts is replaced by failedOwners, keyed by jobId or workflowId. Only a success of the same owner clears an entry. A cancel changes nothing. job:started and step:started no longer clear anything. On every socket open, seedFailedOwners() fetches /api/runs/latest, /api/jobs and /api/workflows over SERVICE_BASE_URL with the verified bearer token. It rebuilds the set from error and warning rows of enabled owners and drops the answer if the generation changed. A failed fetch keeps the current state. The tray.statusError text in all five main-i18n locales now says the last run had problems and to look at the history in SyncVault. No tray menu item or OS notification was added; the review marked both optional.",
+          "tests": "service-manager.spec.ts: new describe 'failed runs stay visible per owner' with 7 tests (cross-owner, Sicherung, cancel, seeding with bearer and 127.0.0.1, disabled job / reconnect reconciliation, fetch failure, answer after disconnect). They were seen failing first, then passing. tray-manager.spec.ts error tooltip assertion updated to the new text."
+        },
+        {
+          "id": 54,
+          "status": "fixed",
+          "what": "Commit 5af0ea3. New utils/api-error-key.ts: apiErrorKey(err, 'run-control'|'delete') maps the service codes (JOB_NOT_RUNNING, JOB_NOT_PAUSABLE, NO_PAUSED_RUN, JOB_CONFIG_CHANGED, ENGINE_STOPPED, JOB_STOPPING, JOB_ALREADY_RUNNING / ALREADY_RUNNING, and for a delete 'still stopping, delete again') plus 429 and 404 to locale keys. A non-ServiceApiError maps to 'unreachable'. err.message is never shown. JobsPage pause, resume, stop and both deletes use it and reload after an error. New keys jobs.errors.* are in all five locales.",
+          "tests": "New utils/api-error-key.spec.ts (11 tests), written alongside the helper. JobsPage.spec.tsx: refused Pause (JOB_NOT_PAUSABLE), job delete and Sicherung delete refused as still running. These assert no braces, code or UUID in the dialog. They were seen failing first, then passing."
+        },
+        {
+          "id": 57,
+          "status": "fixed",
+          "what": "Commit 5af0ea3. JobCard: the status text is visible (sv-job-card__status-label, coloured per status, with an icon), and the sr-only copy is removed. A one-line reason (job-reason-<id>, full text in title) shows for an error or warning last run. A new onShowLog prop adds a log button (job-log-<id>, aria-label runLog.title) outside the toggle. A plain job without workflow, live log or summary has a static, non-interactive header and no body. JobsPage passes a stable handleShowLog and renders RunLogModal. CSS was added in components.css.",
+          "tests": "JobCard.spec.tsx: new describe 'last result (#57)' with 7 tests. The 'expands when header clicked', 'keeps action buttons OUT of the toggle' and summary-outside-toggle tests now use a Sicherung, because a plain job has no toggle any more. JobsPage.spec.tsx: the log button opens the dialog and fetches /api/runs/run-9; the Enter-on-header test now asserts there is no toggle on a plain job. The new tests were seen failing first, then passing."
+        },
+        {
+          "id": 84,
+          "status": "fixed",
+          "what": "Commit 5af0ea3. A paused JobCard shows Resume, 'Pausierten Lauf verwerfen' (job-discard-<id>, calls onStop and so cancelJob, which supersedes the paused run) and 'Neu starten' (the Start button with the restart label, calls onStart). A pausing prop disables Pause and shows 'Wird nach der aktuellen Datei pausiert …' (job-pausing-<id>). JobsPage tracks pausingIds and clears them when the run is no longer running. If Resume gets 409 JOB_CONFIG_CHANGED, a ConfirmDialog explains the cause and offers 'Neu starten', which runs the job. New keys: jobs.cardRestart, cardDiscardPaused, cardPausing.",
+          "tests": "JobCard.spec.tsx: describe 'paused job controls (#84)' with 4 tests. JobsPage.spec.tsx: a Resume refused with config changed leads to the dialog and then POST /run; Discard leads to POST /cancel and a reload; Pause shows the pausing state. These were seen failing first, then passing. The Discard test went green straight away because JobCard was implemented before that page spec was written."
+        },
+        {
+          "id": 93,
+          "status": "fixed",
+          "what": "Commit 5af0ea3. The JobsPage empty state now uses hasAnyJobs = jobs.length + workflows.length > 0 instead of jobs.length === 0. No new locale key.",
+          "tests": "JobsPage.spec.tsx: describe 'empty search with only Sicherungen (#93)' covers search and the Deaktiviert filter. Both were seen failing first, then passing."
+        },
+        {
+          "id": 56,
+          "status": "fixed",
+          "what": "Commits 9926b0f (main), 2fa3738 (spec typing) and 1e0874a (lint). RunningJobRow has a sixth cell with a Stop button (running-job-stop-<rowId>, aria-label 'dashboard.stopJob', visible text 'Stoppen' or 'Wird abgebrochen …'). It is disabled without onStop or while stopping. SyncRunningRow, PreparingRunRow and WorkflowRunningRow pass it through. DashboardPage has a sixth column header (sr-only 'Aktionen') and a handleStop(ownerId, runId) that calls cancelJob. The stopping state is keyed by run id, so a new run of the same job starts clean. JOB_NOT_RUNNING is silent; other errors go to the existing run-error toast via apiErrorKey. A sync row whose run row is not loaded yet keeps the button disabled. The JobCard Stop button now carries the visible word (commit 5af0ea3). New keys: dashboard.colActions, dashboard.stopJob.",
+          "tests": "RunningJobRow.spec.tsx: the cell count is now 6, plus 3 new Stop tests. DashboardPage.spec.tsx: describe 'Stop in the running section (#56)' with 3 tests (sync and Sicherung cancel URLs, unknown job keeps the button disabled, failed cancel re-enables it and shows the error). JobCard.spec.tsx 'Stop label (#56)'. All were seen failing first, then passing."
+        },
+        {
+          "id": 55,
+          "status": "fixed",
+          "what": "Commit da8b910. The Dashboard 'Letzte Aktivität' shows the newest 8 runs (RECENT_ACTIVITY_LIMIT, recentRuns memo). The 200-run fetch still feeds the stats and lookups. A 'Ganzer Verlauf' button (dashboard-full-history) navigates to logs. The Jobs & Workflows card moved above the activity feed. The start-error toast wrappers on Dashboard and JobsPage use a new .sv-page-toast class (position: sticky; top; z-index 20) instead of an inline style. New key: dashboard.fullHistory.",
+          "tests": "DashboardPage.spec.tsx: describe 'bounded activity feed (#55)' with 4 tests (cap at 8 plus navigation, no button with 5 runs, Jobs card before the feed, toast has the sv-page-toast class). JobsPage.spec.tsx: the existing start-error test also asserts the class. New styles/page-toast.spec.ts asserts position: sticky in components.css. All were seen failing first, then passing."
+        },
+        {
+          "id": 95,
+          "status": "fixed",
+          "what": "Commit 7a82b7f. utils/format.ts has a new formatRelativeFromNow(diffMs, language) built on Intl.RelativeTimeFormat (long style, one cached formatter per language). DashboardPage uses it with i18n.language. RunLogModal uses module-level Intl.DateTimeFormat(undefined, …) instead of 'de-DE'. It is aria-modal, uses useDialogFocus (Tab trap, Escape, focus returned to the opener), focuses Close on mount, and its own Escape listener is removed. LivePipelineGraph is now an <ol> with one <li> per step. Each node shows stepLabel(...) and the status in words in an sr-only span (new keys liveLog.stepStatus.pending/running/success/error). The glyph is aria-hidden and role=img is gone. The status modifier classes are kept. CSS adds a list reset and .sv-live-pipeline__item.",
+          "tests": "format.spec.ts: 3 new tests. RunLogModal.spec.tsx: no 'de-DE'; aria-modal, focus inside and returned on unmount; Escape once. LivePipelineGraph.spec.tsx: the old getByText('source'/'copy'/'destination') assertions now use liveCard.step.* keys, plus 2 new tests (backupPacked label; list items with status words, no role=img). These were seen failing first, then passing; the Escape-once guard passed both before and after."
+        },
+        {
+          "id": 86,
+          "status": "partly-fixed",
+          "what": "Commit 2a202f2. Step A from the plan only. New utils/local-day.ts (localDayStart and localDayEnd = the next local midnight). LogsPage uses it instead of new Date('YYYY-MM-DD') and + 86_400_000, which fixes the UTC shift and DST days. The 'latest N' notice now appears whenever the 200-run window is full. Without a filter it uses its own text (new key logs.latestNoticeAll). Not done is step B: server-side filtering and paging on GET /runs (RunRepository filter, route querystring, fetchRunsPage, a paged CSV export). Runs older than the newest 200 are still unreachable from Verlauf, and the CSV export still contains at most those 200 rows.",
+          "tests": "New utils/local-day.spec.ts (4 tests: local midnight, next midnight across DST and year end, a 00:30 run, an unreadable value). LogsPage.spec.tsx: describe 'bounded history notice (#86)' with 2 tests (200 runs show the notice without a filter, 199 do not). Seen failing first, then passing."
+        },
+        {
+          "id": 53,
+          "status": "fixed",
+          "what": "Commit f8d5ec1 (core and service) and commit bc9f1cf (renderer). Core: schema V13 is two guarded ALTERs (logs.code, runs.error_code; a hasTable guard for partial schemas). LogEntry.code and Run.errorCode are optional. LogRepository create/createMany write the code and rowToLogEntry returns it. RunRepository.markAsFinished(..., errorCode?) and createSkipped(owner, reason, errorCode?). Service: WorkflowRunLog keeps each line's code (the key is only added when present). A step's failure row reuses the code of that step's last error line. New getters firstStepFailureCode, firstErrorCode and firstWarningCode. workflowRunReason returns {message, code}. The exported RUN_REASON_CODES are RUN_CANCELLED (all user-cancel sites, including the superseded paused run), RUN_PARTIAL, RUN_ALREADY_RUNNING (both skipped sites) and RUN_MISSED_SCHEDULE. The English and German texts are unchanged. Renderer: step-log-codes maps RUN_* to new runReason.* keys and takes null; its header comment is updated. RunLogModal adds the translated sentence under every coded line (run-log-explain-<code>). The LogsPage detail shows a coded reason translated, with the stored text below it as secondary. The false 'Keine Log-Einträge' line is replaced by an 'Ausführungslog öffnen' button (new key logs.openRunLog). The logs.noLogEntries key is now unused but left in the locales.",
+          "tests": "core: database.spec.ts has a new V13 test (columns, NULL defaults, rerun without harm). The version 12 assertions are now 13, and the full-row toEqual assertions include error_code: null. log-repository.spec.ts: code round-trip. run-repository.spec.ts: 3 tests (null by default, markAsFinished, createSkipped). service: workflow-run-log.spec.ts has 3 tests. sync-engine-service.spec.ts: the cancelled Sicherung row has errorCode RUN_CANCELLED and the skipped row has RUN_ALREADY_RUNNING. app: RunLogModal.spec.tsx (coded line explained, uncoded line not) and LogsPage.spec.tsx (button opens the dialog with no 'no log entries' text; RUN_CANCELLED translated while the raw text is kept). Core, workflow-run-log and renderer specs were seen failing first, then passing. The two sync-engine-service.spec.ts assertions were written before the change but only run after it, so they were not observed failing."
+        }
+      ],
+      "notes_for_later_clusters": "- Schema is now V13: logs.code TEXT and runs.error_code TEXT. LogEntry.code?: string|null and Run.errorCode?: string|null (both optional). RunRepository.markAsFinished(id, status, message?, errorCode?) and createSkipped(owner, reason, errorCode?). Any new spec that does toEqual on a raw `SELECT * FROM runs` row must include error_code. A spec that compares findByRunId rows must include code: null.\n- service: RUN_REASON_CODES (exported from services/sync-engine-service.ts): RUN_CANCELLED, RUN_PARTIAL, RUN_ALREADY_RUNNING, RUN_MISSED_SCHEDULE. A new run reason the service writes should get a code there and a mapping in renderer components/step-log-codes.ts. WorkflowRunLog exposes firstStepFailureCode, firstErrorCode and firstWarningCode.\n- renderer utils/api-error-key.ts: apiErrorKey(err, 'run-control'|'delete') returns jobs.errors.* / jobs.alreadyRunning / jobs.stillStopping. Use it instead of err.message for any refused mutation. SettingsPage, PhotoSyncPage and AiJobChatPanel still show raw err.message; they are out of this cluster.\n- utils/format.ts formatRelativeFromNow(diffMs, language). utils/local-day.ts localDayStart/localDayEnd.\n- CSS: .sv-page-toast (sticky page toast wrapper), .sv-job-card__status-label, .sv-job-card__reason, .sv-job-card__toggle--static, .sv-run-log__explain, .sv-run-detail__reason/__diagnostic, .sv-live-pipeline__item.\n- JobCard has new props pausing and onShowLog, and testids job-log-, job-reason-, job-discard-, job-pausing-. A plain sync job's header is no longer a button: it has no aria-expanded and no .sv-job-card__body. The Start button of a paused job is labelled jobs.cardRestart.\n- RunningJobRow has a sixth cell with running-job-stop-<rowId> (accessible name 'dashboard.stopJob', e.g. 'Praxisdaten stoppen'). SyncRunningRow, PreparingRunRow and WorkflowRunningRow take onStop.\n- LivePipelineGraph is now an <ol>/<li> with translated step names; role=img is gone.\n- RunLogModal is aria-modal, uses useDialogFocus and focuses its Close button on mount.\n- ServiceManager (main): failedOwners per job/workflow, seeded on every socket open from /api/runs/latest + /api/jobs + /api/workflows (bearer token). The activity listener fires only on change. Main specs that emit 'open' should stub fetch.\n- New locale keys in all five languages: jobs.errors.{notRunning,notPausable,noPausedRun,configChanged,engineStopped,stillStoppingDelete,rateLimited,notFound,generic,unreachable}, jobs.cardRestart, jobs.cardDiscardPaused, jobs.cardPausing, dashboard.colActions, dashboard.stopJob, dashboard.fullHistory, liveLog.stepStatus.{pending,running,success,error}, logs.latestNoticeAll, logs.openRunLog, runReason.{cancelled,partial,alreadyRunning,missedSchedule}. logs.noLogEntries is now unused, kept for parity. The main tray.statusError text changed in all five main-i18n tables.\n- No new IPC channel or preload method.",
+      "verification": "At the end:\n- `npm run typecheck`: exit 0 (tsc -b plus typecheck:specs for core, service and app).\n- `npx eslint <all changed .ts/.tsx>`: 0 errors, 7 warnings. All 7 are older than this cluster (set-state-in-effect in Dashboard, Jobs and Logs; impure Date.now in the Dashboard next-run block; two missing return types in sync-engine-service.ts at about line 1306).\n- app vitest (service-manager, tray-manager, JobCard, LivePipelineGraph, RunLogModal, RunningJobRow, LiveLog, DashboardPage, JobsPage, LogsPage specs plus src/renderer/styles, utils, i18n, hooks): 41 files, 864 passed.\n- After the backend changes:\n  - core: `npx vitest run` (whole core package), 63 files, 1485 passed, 1 skipped.\n  - service: `npx vitest run src/routes`, 22 files, 487 passed.\n  - service: `npx vitest run src/services`, 12 files, 215 passed.\n  - service: run-routes, undo-wiring and sync-engine-service run-control/staging/unreachable/triggers specs, 109 passed.\n- Core was rebuilt with `npm run build --workspace=@syncvault/core` and `node packages/app/scripts/copy-workspace-deps.mjs` was run before the service and app specs.\n- `git status`: no tracked changes. The untracked owner files are untouched.",
+      "open_problems": "- #86 is only partly fixed. Server-side filtering and paging of GET /api/runs (step B) is not done. Verlauf still sees only the newest 200 runs (the notice now says so in every case), and the CSV export still contains at most those 200.\n- No e2e spec was written or run. The review suggested several optional ones: Dashboard Stop on a real run, the Jobs card log button on an error run, discarding a paused run, and the Verlauf explanation of a failed Sicherung in 20-backup-run-history. I checked the existing e2e selectors that could be affected (job-stop-, running-job-row-, the 'Pausieren' role name, no .sv-live-pipeline or aria-expanded selectors) and none conflict. The e2e suite was not run, per instructions.\n- #82: no tray menu item to open Verlauf and no OS notification were added; the review marked both optional. The tooltip text points to the history instead.\n- #53: the stored diagnostic text of job (non-workflow) runs has no code (for example 'Destination is not reachable'). Only the 'root-unreachable' text that job runs carry in their message is mapped live. A missed-schedule row's count is not part of the translated sentence; the raw German text with the count stays visible below it.\n- The locale key logs.noLogEntries is unused now; it was left in the five locales.\n- The '1088 keys per locale' figure in CLAUDE.md is stale. No spec asserts it, so it was not edited."
+    },
+    {
+      "cluster": "simple-builder",
+      "base_sha": "1e0874a6b9e6b17b6780d3c6d165e31c47779567",
+      "head_sha": "117bc3675e8318dd094868a70dd2ca7d46c1ba24",
+      "items": [
+        {
+          "id": 2,
+          "status": "fixed",
+          "what": "simple-job-mapping.ts jobToSimpleForm: sync-one with deleteOrphans:false now reads as 'copy' (sync-two -> two-way, sync-one+true -> mirror). job-summary.ts drops its card-only override, so the card and the editor use one rule. Saving such a job without changes writes type backup + deleteOrphans:false. The engine treats that exactly like sync-one+false (diff-calculator), so nothing is deleted. Commit f3cf0e2.",
+          "tests": "simple-job-mapping.spec.ts, new describe 'edit round trip'. A mutation check (reverting the mode rule or the trigger/graph checks) turned 16 tests red; the real code passes them. Payloads are parsed with the real JobSchema. SimpleJobBuilderPage.spec.tsx: rename + save keeps deleteOrphans false and the copy radio checked (red first, then green). The real-sync e2e in 16-simple-job-builder.spec.ts is written but was NOT run."
+        },
+        {
+          "id": 3,
+          "status": "fixed",
+          "what": "New jobToEditableForm(job) returns {form, preserved}, or null when a save without changes would not give the job back exactly. The checks compare triggers as a multiset ([] counts as [Manual]) and filters as they act. So mixed trigger kinds, SystemStart/Shutdown, debounceMs, a second schedule, Manual+watcher and min/maxSize all go to the existing legacy hand-off to the advanced editor. buildJobPayload(form, preserved?) carries description, enabled and verifyIntegrity through the save. SimpleJobBuilderPage keeps `preserved` in a ref and passes it to buildJobPayload. Commit f3cf0e2.",
+          "tests": "simple-job-mapping.spec.ts: table of 8 refused shapes, a round-trip deep-equal for representable jobs, and preserved fields (checked failing via mutation). SimpleJobBuilderPage.spec.tsx: a paused, described job with verifyIntegrity keeps all of it on save; a job with [Schedule, FileWatcher] shows the hand-off and is never saved (red, then green). No size-filter e2e was added."
+        },
+        {
+          "id": 30,
+          "status": "fixed",
+          "what": "New workflowToEditableForm(w). It accepts a Sicherung only when the builder would regenerate exactly the same graph. The graph signature compares steps by type, config, retryCount and retryDelayMs; edges by the steps they join, plus condition and trigger; triggers as for jobs. Step and edge ids may differ, and comma-separated filter patterns are normalised. Extra steps, a second backup, filter min/maxSize or includeHidden:false, other retries, on-failure edges, retention in a different folder and non-file triggers all go to the hand-off. A legacy pack Sicherung goes to the hand-off too, instead of being silently converted on save. workflowToSimpleForm still reads it for the job card. Description and enabled are kept. The App.spec Sicherung fixture was changed to the builder's real stored shape (commit 30cebab).",
+          "tests": "simple-job-mapping.spec.ts: 6 builder variants round-trip unchanged after parsing with WorkflowStepSchema, 10 refused shapes, and a pipeline-made workflow with renamed ids is accepted. SimpleJobBuilderPage.spec.tsx: the pack-shape test was replaced (it now asserts the hand-off and no mutation), and a paused Sicherung stays paused (PATCH body). All seen red, then green."
+        },
+        {
+          "id": 5,
+          "status": "fixed",
+          "what": "SimpleJobBuilderPage.tsx: a local PatternListInput keeps the typed text and reports the parsed list upward. The text is replaced only when the list changes from outside (derived state during render, not an effect). csvToList moved to module scope. The ids and labels are unchanged. Commit 0dcbbaa.",
+          "tests": "SimpleJobBuilderPage.spec.tsx 'Filter pattern fields'. Typing per keystroke into exclude/include keeps the comma (red before) and saves the list; a Sicherung's filter step gets '*.docx,*.xlsx' (red before); an edited job shows 'a, b'."
+        },
+        {
+          "id": 100,
+          "status": "fixed",
+          "what": "useServiceApi: new checkPath(p) returns {status, access} from one POST. checkPathAllowed delegates to it and checkPathAccess was removed (FolderAccessNotice was its only caller). The notice now uses checkPath. The App.spec api mock gains checkPath. Commit 30cebab.",
+          "tests": "FolderAccessNotice.spec.tsx 'one check per folder': 1 POST instead of 2 for a plain check, 2 instead of 3 for an auto-grant (both red, then green). useServiceApi.spec.ts: 3 tests for checkPath (both fields from one request, unknown mapping, rejected fetch)."
+        },
+        {
+          "id": 52,
+          "status": "fixed",
+          "what": "core: new isNetworkSharePath() in file-path-policy.ts, exported from the barrel. It names the reason only; the policy is unchanged and still refuses every UNC path. service path-policy-routes check: a denied path carries reason 'network-path' or 'protected'. useServiceApi.checkPath passes the reason on. FolderAccessNotice shows simpleJob.access.networkPath (connect the share as a drive letter, no grant button). The builder's save-time check (commit 0a5adf5) refuses a share with simpleJob.error.networkPath. saveErrorKey maps a 400 whose Zod details name a path/localPath/destDir field to simpleJob.error.pathRejected instead of 'Bitte erneut versuchen'. Commits aea6263, 0a5adf5.",
+          "tests": "core file-path-policy.spec.ts isNetworkSharePath (true/false table; resolveSafePath still throws). service path-policy-routes.spec.ts: UNC gets reason network-path, /etc gets protected, an allowed path has no reason. FolderAccessNotice.spec.tsx 'a network folder' (red, then green). SimpleJobBuilderPage.spec.tsx: a denied network destination is not saved and the drive-letter text is shown; a 400 with path details shows pathRejected; a 500 still says retry."
+        },
+        {
+          "id": 32,
+          "status": "fixed",
+          "what": "Covered by the save-time folder check in SimpleJobBuilderPage.handleSave (checkFolders, via api.checkPath). A denied folder sets the field error simpleJob.error.folderDenied or networkPath, sets aria-invalid on the field and stops the save. The 400 mapping goes to pathRejected. The missing-source hint (second gap) came with #78 as a non-blocking notice. simpleJob.access.denied was left unchanged, because a share now gets its own text. Commit 0a5adf5.",
+          "tests": "SimpleJobBuilderPage.spec.tsx 'Save checks the folders first': 6 tests (typed not-allowed, network denied, picked grant before create, unknown still saves, 400 path details, 500 generic). 4 were red before the fix."
+        },
+        {
+          "id": 75,
+          "status": "fixed",
+          "what": "New hooks/folder-access.ts: grantFolder(api, p) always PUTs the full list (fetchAllowedRoots + append), and allowlistFullMax(err). FolderAccessNotice and the builder share it. handleSave asks the service about every distinct source and the destination. A picked 'not-allowed' folder is granted on the spot and checked again. A typed 'not-allowed' folder is never granted: it stops the save with simpleJob.error.folderNotGranted, and the notice's grant button stays. 'unknown' does not block. The renderer still never decides membership itself. Commit 0a5adf5.",
+          "tests": "SimpleJobBuilderPage.spec.tsx: Save right after a browse does the PUT ['C:\\\\Docs','E:\\\\Pick'] before POST /api/jobs, and the job is created (red before). A typed not-allowed folder gives no POST and no PUT. A new e2e test in 18-allowed-roots.spec.ts (Save straight after picking, then a real copy check) is written but was NOT run."
+        },
+        {
+          "id": 107,
+          "status": "fixed",
+          "what": "service: MAX_ALLOWED_ROOTS = 32. PUT /settings/allowed-roots answers code 'too-many-roots' and max for a too_big issue on roots. details and error are unchanged, and nothing is stored. FolderAccessNotice (manual grant and auto-grant) shows simpleJob.access.grantListFull; AllowedRootsSettings shows settings.paths.errorFull. Both name the limit and say where to remove a folder. grant-on-pick semantics are unchanged. Commit aea6263.",
+          "tests": "service path-policy-routes.spec.ts: 33 roots give 400 with code and max, and the stored list is unchanged. FolderAccessNotice.spec.tsx 'a full allowlist': button and autoGrant cases (red, then green). AllowedRootsSettings.spec.tsx: names the full list (red, then green)."
+        },
+        {
+          "id": 31,
+          "status": "fixed",
+          "what": "NavigationContext gains unsavedWork and setUnsavedWork(confirmText|null), with the question kept in a ref so navigate stays stable. navigate asks window.confirm first and stays on the page when the user declines; this covers Cancel, the sidebar and deep links. New useUnsavedWork() does not throw outside a provider. SimpleJobBuilderPage registers the question while isDirty (new key simpleJob.discardConfirm) and clears it before its own navigations: after a save, and after the advanced-editor question, so no double prompt. Cancel goes through the guarded navigate. The optional PipelineEditorPage part is done in commit 78ff863. Commits 35f7f8d, 78ff863.",
+          "tests": "New context/NavigationContext.spec.tsx (5 tests). SimpleJobBuilderPage.spec.tsx 'Leaving with unsaved input' (6 tests; declined Cancel and outside navigate were red before). PipelineEditorPage.spec.tsx 'unsaved input' (2 tests; a mutation check proves the clear-after-save matters)."
+        },
+        {
+          "id": 79,
+          "status": "fixed",
+          "what": "ServicePairingNotice: both reload triggers (link turns paired, and pairing from the banner) go through requestReload. While useUnsavedWork().unsavedWork is set, the reload waits. A role=status notice (servicePairing.reloadDeferred) with a 'Jetzt neu laden' button is shown, and the reload happens once the unsaved flag drops. SimpleJobBuilderPage disables Save while the link is needs-pairing or unreachable and explains why (aria-describedby, simpleJob.saveNeedsService); the fields stay editable. PipelineEditorPage registers its unsaved changes too. This uses the NavigationContext registry from #31 instead of a separate UnsavedWorkContext. Commit 78ff863.",
+          "tests": "ServicePairingNotice.spec.tsx 'unsaved input survives the connection': 3 tests with an inline provider tree and a rerender of the same tree (all red before). SimpleJobBuilderPage.spec.tsx 'Save while the service is not usable yet' (2 tests, the first red before)."
+        },
+        {
+          "id": 78,
+          "status": "fixed",
+          "what": "service: probeFolder(input) returns {exists, readable, writable}. probeAccess and the new accessOf derive the old verdict from it. The check route makes one probe and adds readable and writable for an existing folder. checkPath carries both. FolderAccessNotice gains the props purpose ('source'|'destination', default destination; renamed from 'role' because of jsx-a11y/aria-role) and needsWrite (default true). Behaviour: a missing source (allowed or not-allowed) gets the alert simpleJob.access.sourceMissing with no grant button. A missing destination is quiet in embedded mode. In service mode, a folder the service cannot find but the user sees gets simpleJob.access.serviceCannotSeeDrive with no buttons. A readable but read-only source with needsWrite=false gets no warning. New bridge window.syncvault.fs.existsForUser(path) (IPC fs:existsForUser) returns a boolean from stat().isDirectory(); it refuses shares, relative paths and non-strings without touching them. The builder passes purpose and needsWrite (true only for two-way). Commit 117bc36.",
+          "tests": "service path-policy-routes.spec.ts: probeFolder (missing, normal, 0o500 read-only on POSIX) and the check route halves. FolderAccessNotice.spec.tsx 'source or destination': 7 tests, 4 red before. ipc-handlers.spec.ts: handler count 30 -> 31 (both places), 3 fs:existsForUser tests. preload.spec.ts: bridge invokes the channel, and preload.d.ts declares it (red before). SimpleJobBuilderPage.spec.tsx: only the source shows the missing-folder notice (red before)."
+        }
+      ],
+      "notes_for_later_clusters": "- simple-job-mapping.ts adds `jobToEditableForm(job)` and `workflowToEditableForm(w)`. Each returns `{ form, preserved }`, or null when a save without changes would alter the entity. The builder then shows its legacy hand-off. `buildJobPayload(form, preserved?: PreservedFields)` with `PreservedFields = { description, enabled, verifyIntegrity? }`. A new job (no `preserved`) still gets '' / true.\n- The simple builder only accepts the builder's exact stored shape for editing. Steps are compared after the server's Zod defaults; ids may differ. Any spec fixture of a Sicherung opened in the builder must be builder output: no `type:'local'` in source config, and retention must carry destDir. Use `buildJobPayload(...)` to make fixtures.\n- jobToSimpleForm: sync-one + deleteOrphans:false now reads as mode 'copy'. job-summary.ts no longer has its own jobForm override.\n- useServiceApi:\n  - `checkPath(p)` returns `{ status, access, reason?: 'network-path'|'protected', readable?, writable? }` in one POST.\n  - `checkPathAllowed` delegates to it. `checkPathAccess` was REMOVED.\n  - Mocks of useServiceApi used by FolderAccessNotice need `checkPath`.\n- New renderer/hooks/folder-access.ts:\n  - `grantFolder(api, p)` always PUTs the full list.\n  - `allowlistFullMax(err)` returns the max for a 'too-many-roots' refusal, else null.\n- Service:\n  - The PUT /settings/allowed-roots 400 has `code:'too-many-roots', max` when the list is too long. `MAX_ALLOWED_ROOTS` is exported.\n  - The check route adds `reason` for a denied path and `readable`/`writable` for an existing one.\n  - `probeFolder()` and `accessOf()` are exported from path-policy-routes.ts.\n- Core: `isNetworkSharePath(input)` is exported. It names a reason only; the policy is unchanged. Core and service were rebuilt and copy-workspace-deps was run (keytar in app/node_modules was rebuilt for Electron by that script).\n- NavigationContext:\n  - New `unsavedWork` and `setUnsavedWork(confirmText|null)` on the context value. `navigate` asks window.confirm while set and stays on the page if declined.\n  - `useUnsavedWork()` works outside a provider.\n  - A page that navigates after its own save must call `setUnsavedWork(null)` first, or the user gets a prompt.\n  - SimpleJobBuilderPage and PipelineEditorPage register their dirty state. ServicePairingNotice defers its reload while unsavedWork is set.\n- New IPC channel `fs:existsForUser` and bridge `window.syncvault.fs.existsForUser(path): Promise<boolean>` (preload.d.ts `fs` namespace). The ipc-handlers.spec count is now 31.\n- FolderAccessNotice has new props `purpose` ('source'|'destination') and `needsWrite`. The name is not `role`: jsx-a11y flags a `role` prop.\n- New locale keys in all five languages:\n  - simpleJob.access.{networkPath, grantListFull, sourceMissing, serviceCannotSeeDrive}\n  - simpleJob.error.{folderNotGranted, folderDenied, networkPath, pathRejected}\n  - simpleJob.discardConfirm, simpleJob.saveNeedsService\n  - servicePairing.{reloadDeferred, reloadNow}\n  - settings.paths.errorFull\n- e2e: one new test in 16-simple-job-builder.spec.ts and one in 18-allowed-roots.spec.ts. The e2e count rises by 2.",
+      "verification": "Commands run at the end:\n- `npm run typecheck` (tsc -b plus the spec tsconfigs for core, service and app): 0 'error TS' lines.\n- `npx eslint` on every .ts/.tsx file changed in 1e0874a..HEAD: 0 errors. 15 warnings, all react-hooks set-state-in-effect or similar; the builder ones existed before.\n- App, `cd packages/app && npx vitest run` on: src/main/ipc-handlers.spec.ts, src/main/preload.spec.ts, src/renderer/App.spec.tsx, AllowedRootsSettings.spec.tsx, FolderAccessNotice.spec.tsx, ServicePairingNotice.spec.tsx, context/NavigationContext.spec.tsx, hooks/useServiceApi.spec.ts, PipelineEditorPage.spec.tsx, SimpleJobBuilderPage.spec.tsx, simple-job-mapping.spec.ts, utils/job-summary.spec.ts, JobsPage.spec.tsx, src/renderer/i18n (locale parity, smoke, lazy) and src/renderer/layout. Result: 19 files, 682 tests passed.\n- Service: path-policy-routes.spec.ts and backup-staging-routes.spec.ts, 2 files, 49 passed.\n- Core: file-path-policy.spec.ts and file-path-policy-platform.spec.ts, 2 files, 108 passed and 1 skipped.\n- Builds: `npm run build --workspace=@syncvault/core`, then `--workspace=@syncvault/service`, then `node packages/app/scripts/copy-workspace-deps.mjs`.\n- `git status`: clean for tracked files.\n- Not run: e2e/Playwright, ci:local, the full suite.",
+      "open_problems": "- The two new e2e tests have not been run: 16-simple-job-builder.spec.ts ('renaming a non-deleting one-way job keeps the files only the destination has') and 18-allowed-roots.spec.ts ('Save right after picking still grants the folders...'). Run them with vite build + copy-workspace-deps before relying on them. No size-filter real-sync e2e was added for #3; the hand-off itself is unit- and component-tested.\n- Behaviour change for users: any job or Sicherung whose stored shape the simple builder cannot reproduce exactly now opens the 'erweiterte Konfiguration' hand-off instead of the form. This includes legacy pack Sicherungen and anything saved by the pipeline editor with deleteOrphans:false on a mirror, since the pipeline compiler hard-codes deleteOrphans:false and enabled:true. That is the same root cause in the advanced editor (finding #3, part C); it was not fixed here.\n- The page's legacy-format option (a disabled select entry for a packFormat outside the three choices) is now practically unreachable, because pack workflows go to the hand-off. It was left in place.\n- The save-time check is sequential and posts one check per folder. A missing source is a non-blocking hint only and does not stop the save.\n- In #107 a grant failure during Save shows folderNotGranted in the field. The 'list is full' reason appears in the notice under the field.\n- The 'unsaved work' registry lives in NavigationContext rather than a separate UnsavedWorkContext as the fix plan proposed.\n- Main-side findUnreachableJobFolders and the hardening state still do not detect user-mapped drives (out of scope per #78)."
+    },
+    {
+      "cluster": "pipeline-editor",
+      "base_sha": "117bc3675e8318dd094868a70dd2ca7d46c1ba24",
+      "head_sha": "178d53a4e9cd9fb79a4e284a87e746dd22bc5a28",
+      "items": [
+        {
+          "id": 4,
+          "status": "fixed",
+          "what": "compiler.ts: decompilePipeline now carries the job's type/options in new metadata.jobSettings and its on/off state in metadata.enabled. compilePipeline takes type, deleteOrphans, verifyIntegrity and enabled from there, and falls back to the stored conflict strategy (a conflictResolution picked in the editor still wins). Only current JobOptions keys are sent, so legacy retry/versionBackup keys stay out. The conflict select is seeded with the exact equivalent (source-wins->overwrite, newer-wins->overwrite-if-newer; manual has none and is carried). types.ts: PipelineJobSettings, PipelineMetadata.enabled/jobSettings. Commit b3b2262.",
+          "tests": "compiler.spec.ts 'a Job through the advanced editor': 72-case round trip over type x deleteOrphans x strategy x enabled x verifyIntegrity, legacy options, editor override, new pipeline defaults. Seen red (all non-default cases), then green. e2e 07-sync-modes.spec.ts E1.7 added (commit 178d53a), NOT run."
+        },
+        {
+          "id": 6,
+          "status": "fixed",
+          "what": "The decompiled primary action node is marked data.jobPrimary. requiresWorkflowApi ignores it, so an untouched Backup/SyncOne/SyncTwo job saves through updateJob without the convert confirm. A user-added workflow-only node still routes to the workflow API. Filter minSize/maxSize are no longer decompiled as ''. PipelineEditorPage refuses to convert a non-Backup or deleteOrphans job into a workflow and shows the new key pipeline.errorConvertSyncMode (5 locales). The conflictResolution 400 had already been fixed by #69. Commit b3b2262.",
+          "tests": "compiler.spec.ts: requiresWorkflowApi false for decompiled jobs, true after adding copy/backup nodes, decompiled job forced through compileWorkflow parses with the real WorkflowStepSchema. PipelineEditorPage.spec.tsx '#4 / #6 / #39': a disabled sync-one job saves via updateJob with type/options/enabled kept and no confirm/createWorkflow/deleteJob; a mirror conversion is refused. Seen red, then green."
+        },
+        {
+          "id": 33,
+          "status": "fixed",
+          "what": "New DEFAULT_SCHEDULE_CRON ('0 2 * * *') in pipeline/types.ts. TriggerEditor seeds it when the select switches to schedule (an existing cron is kept, switching away drops it) and uses it as the picker fallback. metaTriggerToTrigger maps an undefined/empty/whitespace cron to it, which covers drafts and edge triggers too. PipelineEditorPage's edge trigger uses the constant. Commit d4e2073.",
+          "tests": "TriggerEditor.spec.tsx (2 new), compiler.spec.ts '#33' parses compilePipeline and compileWorkflow triggers with the real TriggerSchema. Seen red, then green."
+        },
+        {
+          "id": 34,
+          "status": "fixed",
+          "what": "compiler.ts toStepConfig: a per-step-type allowlist (STEP_CONFIG_KEYS, mirrors workflow-schemas.ts). Numeric keys with ''/non-finite values are dropped, and unknown legacy step types pass through as before. node-registry.ts: wait-action keeps only waitMinutes (no dependsOn, default 5), since waitMode/waitTriggerCount were dropped. FTP/SFTP nodes are removed from NODE_REGISTRY (sidebar/suggestions) but still resolve via getNodeDefinition (LEGACY_NODES), and RELEVANCE_MAP no longer has ftp entries. NodeConfigFields.isDependencyMet uses the other field's default. A cleared number deliberately stays '' in the form (undefined snapped the field back to its default; NodeConfigPanel.spec guards that) and the compiler treats '' as unset. The routing part is done under #6 and the save-error part under #37. Commit df34024.",
+          "tests": "compiler.spec.ts 'every offered node compiles to a valid step': every NODE_REGISTRY node x every select option x numbers {1,'',undefined} parsed with the real WorkflowStepSchema, plus empty retention destDir kept. node-registry.spec.ts (no ftp offered, legacy resolvable, wait fields). NodeConfigFields.spec.tsx (dependsOn default). Seen red, then green."
+        },
+        {
+          "id": 36,
+          "status": "fixed",
+          "what": "node-registry.ts exports RETRY_DEFAULTS {count 3, delayMs 5000}, used by RETRY_FIELDS. decompileWorkflow seeds retry/retryCount/retryDelayMs from each step (retryFormOf). compileWorkflow uses stepRetry: the checkbox decides, a missing/''/non-finite number gets the default, and values are clamped to 0..10 and 0..600000 ms integers. The keys are still stripped from step config. Commit 2c71924.",
+          "tests": "compiler.spec.ts 'per-step retry round trip (#36)': simple-builder Sicherung (real buildJobPayload) through decompile/compile keeps backup retryCount 3 and parses with WorkflowStepSchema; seeding; checkbox-only; cleared; unticked; clamping. Seen red (6), then green."
+        },
+        {
+          "id": 37,
+          "status": "fixed",
+          "what": "New shared renderer/utils/save-error-key.ts saveErrorKey(err, fallbackKey), moved from SimpleJobBuilderPage (which now uses it; behaviour unchanged), plus WORKFLOW_CYCLE -> pipeline.errorCycle and adapter-not-wired -> pipeline.errorAdapterNotWired. PipelineEditorPage handleSave catch uses it with fallback pipeline.errorSave. validatePipeline adds a 'cycle' error (Kahn + backward walk; PipelineError type extended) with pipeline.validation.cycle. New keys in 5 locales. Commit 2c4fd88.",
+          "tests": "utils/save-error-key.spec.ts (one case per code + fallbacks). compiler.spec.ts loop detected, two-source join not a loop. PipelineEditorPage.spec.tsx '#37' (nested-sync-roots text, WORKFLOW_CYCLE text, 500 keeps generic). The spec's useServiceApi mock now spreads importOriginal so ServiceApiError is real. Seen red, then green. SimpleJobBuilderPage.spec unchanged and green."
+        },
+        {
+          "id": 38,
+          "status": "fixed",
+          "what": "useUndoRedo rewritten with explicit past/future stacks: push(prev), undo(current), redo(current); canUndo = past>0, and an undo on empty history returns undefined without arming redo. PipelineEditorPage passes the on-screen state, closes the expanded/pending config on undo/redo and marks dirty. handleNodeConfigUpdate and onDrop now push history. Delete-key removals and drags via onNodesChange are still not recorded (out of scope). Commit 2b6ce45.",
+          "tests": "hooks/useUndoRedo.spec.ts rewritten for the new contract (4 red, then green). PipelineEditorPage.spec.tsx '#38': first change undoable + redo, one Ctrl+Z reverts exactly one of two adds (red, then green)."
+        },
+        {
+          "id": 39,
+          "status": "fixed",
+          "what": "Editor half (b3b2262): compilePipeline/compileWorkflow emit metadata.enabled ?? true; decompilePipeline/decompileWorkflow carry the entity's enabled. The simple-builder half was already done by the simple-builder cluster (PreservedFields.enabled). Toggle (3412ea3): JobCard prop onToggleEnabled(id, enabled) adds an 'Ausschalten'/'Einschalten' button (glyph + word, testid job-toggle-enabled-<id>) with a tooltip explaining what off means. JobsPage sends only {enabled} via updateJob / updateWorkflow, shows errors via apiErrorKey and reloads. DashboardPage no longer disables a manual start of a switched-off job or workflow, matching the Jobs page. New keys jobs.cardDisable/cardEnable/cardDisableHint in 5 locales.",
+          "tests": "compiler.spec.ts (enabled false kept for job compile, workflow compile, conversion; default true). JobCard.spec.tsx (3 new), JobsPage.spec.tsx (PUT body exactly {enabled} for both directions), DashboardPage.spec.tsx (switched-off job startable). All seen red, then green. No service-level spec was added (routes already handle partial enabled)."
+        },
+        {
+          "id": 40,
+          "status": "fixed",
+          "what": "PipelineToolbar: Run is disabled while isDirty, with a visible hint span (#pipeline-run-hint, testid pipeline-run-hint, class sv-pipeline-toolbar__hint in components.css) referenced by aria-describedby. PipelineEditorPage.handleRun returns early while dirty. New key pipeline.runNeedsSave in 5 locales. Commit 796967e.",
+          "tests": "PipelineToolbar.spec.tsx '#40' (2 new; the existing 'calls onRun' passes isDirty:false). PipelineEditorPage.spec.tsx '#40' (no run with unsaved edits; run when unchanged). Seen red, then green."
+        },
+        {
+          "id": 76,
+          "status": "partly-fixed",
+          "what": "NodeConfigFields: path fields are now a PathField component that renders FolderAccessNotice under the input. autoGrant applies only while the value equals the folder picked in the dialog, so a typed path keeps the button. purpose is 'source' for source nodes (needsWrite false), else 'destination'. PhotoSyncPage: FolderAccessNotice under source (needsWrite false) and destination, with a picked set as in the simple builder. Scan/apply errors go through photoErrorText: PATH_POLICY -> new photoSync.errorPathNotAllowed (5 locales), another ServiceApiError -> body.error, never the raw JSON. Commit 42270d2. NOT done: the optional third part (service-mode banner listing not-allowed folders and refreshing after a save; IPC shape change in service-folder-access.ts) and the e2e extension of 18-allowed-roots.spec.ts.",
+          "tests": "NodeConfigFields.spec.tsx '#76' (typed path not auto-granted; dialog pick auto-granted; typed over afterwards not). PhotoSyncPage.spec.tsx '#76' (refused folder explained without JSON; notices under both fields, pick auto-granted). Both stub FolderAccessNotice, whose own behaviour is covered by FolderAccessNotice.spec.tsx. Seen red, then green."
+        }
+      ],
+      "notes_for_later_clusters": "- pipeline/types.ts: new `DEFAULT_SCHEDULE_CRON` ('0 2 * * *'), `PipelineJobSettings { type, options }`, `PipelineMetadata.enabled?` and `.jobSettings?`, `PipelineNodeData.jobPrimary?`, and PipelineError type 'cycle'.\n- compiler.ts:\n  - decompilePipeline marks the job's action node `jobPrimary: true`; requiresWorkflowApi ignores it.\n  - compilePipeline/compileWorkflow read enabled/jobSettings from metadata.\n  - toStepConfig is now a per-step-type allowlist (`STEP_CONFIG_KEYS`). A new step config key needs adding there as well as in workflow-schemas.ts.\n- node-registry.ts:\n  - exports `RETRY_DEFAULTS`.\n  - NODE_REGISTRY no longer lists ftp/sftp nodes; getNodeDefinition still resolves them via LEGACY_NODES.\n  - wait-action has only waitMinutes (+ retry). The locale keys pipeline.config.waitMode/waitModeTime/waitModeTriggers/waitTriggerCount are now unused, kept for parity.\n- New shared `renderer/utils/save-error-key.ts` `saveErrorKey(err, fallbackKey)`. Use it for any refused save; the SimpleJobBuilderPage local copy was removed.\n- useUndoRedo contract changed: push(prev), undo(current), redo(current).\n- JobCard has a new optional prop `onToggleEnabled(id, enabled)`, testid `job-toggle-enabled-<id>`. The Dashboard 'Jetzt starten' is no longer disabled for enabled=false entities.\n- PipelineEditorPage.spec's useServiceApi mock now spreads importOriginal (real ServiceApiError).\n- New locale keys (all 5):\n  - pipeline: runNeedsSave, errorConvertSyncMode, errorCycle, errorAdapterNotWired, validation.cycle\n  - photoSync.errorPathNotAllowed\n  - jobs: cardDisable, cardEnable, cardDisableHint\n- e2e count +1: 07-sync-modes.spec.ts E1.7.\n- No new IPC channel or preload method.",
+      "verification": "- `npm run typecheck`: exit 0 (tsc -b plus typecheck:specs for core/service/app).\n- `npx eslint <all 30 changed .ts/.tsx files>`: 0 errors, 16 warnings, all pre-existing kinds (set-state-in-effect, missing return types, exhaustive-deps on untouched callbacks).\n- `cd packages/app && npx vitest run` over the following files: 28 files, 916 tests passed.\n  - src/renderer/pipeline/ (all pipeline specs)\n  - pages/PipelineEditorPage.spec.tsx, SimpleJobBuilderPage.spec.tsx, PhotoSyncPage.spec.tsx, JobsPage.spec.tsx, DashboardPage.spec.tsx, simple-job-mapping.spec.ts\n  - components/JobCard.spec.tsx, components/FolderAccessNotice.spec.tsx\n  - hooks/useUndoRedo.spec.ts, utils/save-error-key.spec.ts\n  - src/renderer/i18n/ (parity, smoke, lazy), a11y.spec.tsx, App.spec.tsx\n- Pre-commit hooks (lint-staged eslint+prettier, commitlint) passed on all 10 commits.\n- No e2e or Playwright run (per cluster rules).",
+      "open_problems": "- The new e2e test E1.7 in packages/app/e2e/tests/07-sync-modes.spec.ts was written but NOT run. It needs `npx vite build` and copy-workspace-deps first. It relies on the card label 'Bearbeiten', the simple builder showing `simple-advanced-link` for a sync-one/source-wins/deleteOrphans job, and the pipeline-name-input / pipeline-save testids.\n- #76: two parts are not done:\n  - the optional service-mode banner part (list allowlist-missing folders separately, refresh after save; needs an IPC shape change);\n  - the 18-allowed-roots e2e extension for an advanced-editor pick.\n- #38: Delete-key removals and node drags (onNodesChange) are still not recorded in undo history.\n- The job conflict select still offers 'skip', which maps to NewerWins for a Job. This lossy mapping predates this cluster (#69 territory) and was not changed.\n- #39: the toggle's tooltip is the only place that says a switched-off job can still be started by hand. No service-level spec was added for PATCH {enabled:false} unscheduling; the routes already handled it."
+    },
+    {
+      "cluster": "misc",
+      "base_sha": "178d53a4e9cd9fb79a4e284a87e746dd22bc5a28",
+      "head_sha": "1422741791055cfa860fabb7be6bcb858b26c4a0",
+      "items": [
+        {
+          "id": 15,
+          "status": "fixed",
+          "what": "Commit c7de3e7. email-service.ts: JobCompletedData.reason; jobCompletedTemplate branches on status 'warning' (sentence 'finished, but not everything could be processed', class status-warning, escaped Reason row, heading 'Job finished with warnings'); subject '[SyncVault] Job finished with warnings: <name>'. email-notifier.ts passes run.errorMessage as reason for Warning job runs and reads the run row for Warning workflows. Success mail unchanged. Note: this commit also already contains the #72 transport timeouts/SmtpSendError in email-service.ts (same file); the commit message of d2b88c3 says so.",
+          "tests": "email-service.spec.ts (warning subject/escaped reason; success has no Reason row), email-notifier.spec.ts (job Warning run: subject, no 'successfully', status-warning, run errorMessage in html; new workflow Warning case via emitted workflow:finished with a run row). Seen red (3 failures), then green."
+        },
+        {
+          "id": 72,
+          "status": "fixed",
+          "what": "Commits c7de3e7 + d2b88c3. createTransport sets connectionTimeout 10s, greetingTimeout 10s, dnsTimeout 5s, socketTimeout 30s (exported constants), requireTLS/rejectUnauthorized untouched. New SmtpSendError extends EmailError with smtpCode; all three send paths throw it. POST /settings/test-email returns data.code when present. SettingsPage maps ETIMEDOUT/ECONNECTION/EDNS (ESOCKET left out: it also carries TLS cert errors) to new key settings.testEmailUnreachable (5 locales). useServiceApi.testEmail type gains code.",
+          "tests": "email-service.spec.ts (transport options incl. timeouts; smtpCode kept), new email-service.timeout.spec.ts (real net server that never greets: rejects with EmailError in < 12 s; was 20 s timeout before), email-routes.spec.ts (code passed on), SettingsPage.spec.tsx (unreachable text shown, raw text not). All seen red, then green."
+        },
+        {
+          "id": 109,
+          "status": "fixed",
+          "what": "Commit 6a5b49d. BackupHistoryList.tsx: positional index>=keepCount replaced by retentionPreview() that counts like planRetention (gone rows -> prune-entry and take no slot; exists:null takes a slot; keepCount<=0/non-finite marks nothing). No core import into renderer; cross-referenced in a comment.",
+          "tests": "BackupHistoryList.spec.tsx: 3 new cases (B6/B5gone/B4gone/B3 keepCount 3; present overflow past counted window; unknown row occupies a slot). 2 seen red, then all 17 green."
+        },
+        {
+          "id": 98,
+          "status": "fixed",
+          "what": "Commit e6d1717. Sidebar.tsx: dropped autoCollapsed state; media query only sets a default (collapse on crossing below 1100 px, re-expand on widening only if the collapse was automatic); an explicit toggle click clears the auto flag. Refs synced in useLayoutEffect (react-hooks/refs rule). global.css: removed the @media (max-width:1099px) !important width lock and dead .sr-only rule.",
+          "tests": "Sidebar.spec.tsx new describe 'narrow window (auto-collapse)' with a stateful Harness rendered inline and a matchMedia mock exposing the change listener (3 tests); new styles/responsive-sidebar.spec.ts guards against a width !important on [data-testid='sidebar']. 4 seen red, then green."
+        },
+        {
+          "id": 77,
+          "status": "fixed",
+          "what": "Commit 47ebd81. ipc-handlers service:grant: exit 1223 -> 'cancelled', any other non-zero -> 'refused'. preload.d.ts grant error union adds 'refused'. FolderAccessNotice maps refused -> simpleJob.access.serviceGrantRefused; ServicePairingNotice problem state adds 'refused' -> servicePairing.grantRefused. Texts (5 locales) say the grant was refused, retrying will not help, and name 'syncvault service grant <Ordner>' / NT SERVICE\\syncvault.exe. Not done: re-querying the unreachable list after a partial refusal (main only updates the list on exit 0, so a re-query would return the stale list; needs a main-side re-check).",
+          "tests": "ipc-handlers.spec.ts (1223 -> cancelled, 1 -> refused), FolderAccessNotice.spec.tsx and ServicePairingNotice.spec.tsx (refused text shown, 'wurde abgebrochen' not). Seen red, then green."
+        },
+        {
+          "id": 80,
+          "status": "fixed",
+          "what": "Commit 9acbe54. AllowedRootsSettings.tsx: per-root access from api.checkPath (one POST each). Stored roots are probed only in service mode (paired/needs-pairing) to avoid probe files and sync policy calls on every visit in embedded mode; a newly added root is checked in every mode (handleAdd now uses checkPath instead of checkPathAllowed). Row shows icon+text: no access (service vs embedded wording reused from simpleJob.access.*), read-only (new settings.paths.accessReadOnly), missing (new settings.paths.accessMissing); unknown/failed shows nothing. In service mode a no-access non-UNC root gets 'Dem Dienst Zugriff geben' (window.syncvault.service.grant([root]), re-check on ok, row error on cancelled/refused). No hook extraction from FolderAccessNotice (kept minimal). CSS: .sv-allowed-roots__access, item wraps.",
+          "tests": "AllowedRootsSettings.spec.tsx new describe (6 tests: service-mode warning + grant + recheck, cancelled prompt, no grant for UNC, failed/unknown check shows nothing, embedded add checks only the new folder, missing folder). Seen red (6), then green; existing 15 still green."
+        },
+        {
+          "id": 14,
+          "status": "fixed",
+          "what": "Commit eff3cb4 (ordering refined in 303fe3c). Core UndoRepository.findAll newest first (now ORDER BY run start DESC, rowid DESC via LEFT JOIN runs) + totalSize(). GET /api/undo adds pagination.totalSize. useServiceApi: requestRaw() (envelope kept) and fetchUndoPage({limit,offset}) -> {items,total,totalSize} (tolerates a bare array). UndoPage: server paging (20 per page), header shows size and count of ALL entries (undo.totalSize now takes {{entries}}), header checkbox selects visible page only, page change clears selection, restore reloads current page and clamps an emptied last page; full-page spinner only on first load.",
+          "tests": "undo-repository.spec.ts (newest first page by page, write-order tie, totalSize), run-routes.spec.ts (250 rows: newest first, total, totalSize, offset 240), UndoPage.spec.tsx (server totals + offset=20 request; select-all per page and cleared on page change; existing paging test now awaits the next page). Seen red, then green."
+        },
+        {
+          "id": 13,
+          "status": "fixed",
+          "what": "Commit 303fe3c. Core models/undo-retention.ts: UNDO_AGE_LIMIT_KEY/UNDO_SIZE_LIMIT_KEY (existing key names), parseUndoRetention (age default 30 d, clamp 1..365; size: none set or empty = NO limit, clamp 1..102400 MB), isValidUndoRetentionValue (empty size allowed = no limit). UndoRepository.purgeOlderThan(cutoff) by run start (applies a lowered age to old rows) and purgeOldestUntilUnder(maxBytes) oldest-first in one transaction. Service: persistUndo uses the configured age (read once per run); sweep = purgeExpired + purgeOlderThan + size cap, serialized (one sweep at a time, rerun flag), triggered after every run that wrote undo rows and via public SyncEngineService.applyUndoRetention() right after PUT /api/settings changes either key; PUT refuses invalid values with 400 code invalid-undo-retention. UndoPage: fields kept as text, size empty with placeholder 'unbegrenzt', validation message undo.cleanupInvalid, hint undo.cleanupHint, reload after save. Deliberate deviation from the fix plan: default size cap is 'none' (not 1024 MB) so an update never starts deleting restore copies the user did not ask to lose.",
+          "tests": "core undo-retention.spec.ts, undo-repository.spec.ts (purgeOlderThan, purgeOldestUntilUnder order by run start), new service/src/services/undo-retention.spec.ts (real sync: expiresAt = now+1d; 3x600 KB overwrites with 1 MB cap -> 2 rows AND 2 trash files gone, survivor restores via route; lowered age removes an old row + its file right after PUT; invalid values 400 and not stored), UndoPage.spec.tsx (no-limit display and save sends '', invalid age refused without PUT). Seen red, then green. No e2e added (not run in this cluster)."
+        },
+        {
+          "id": 81,
+          "status": "fixed",
+          "what": "Commit 3c2d7b0. Service run-routes: restore logic extracted into restoreUndoItem(id) shared by the single route and new POST /api/undo/restore (strict Zod body {ids: 1..200}), sequential, ordered newest first server-side via new UndoRepository.sortNewestFirst (APP-28 decided by the service), results [{id, ok, code?}] without paths; single-route 404/410 now carry codes not-found/expired/backup-gone; all guards (A-1 canonical paths, re-validate after mkdir, 409 target-exists, row deleted only after fs success) unchanged. Renderer: restoreReason/RESTORE_ERROR_KEYS map target-exists/backup-gone/expired/404/410/PATH_POLICY/429; single restore shows the reason and reloads on failure; batch restore opens ConfirmDialog with count and overwrite count (no API call until confirmed), then one restoreUndoItems() request; partial result lists reasons (undo.reasonCount), failed ids stay selected. Page-scoped select-all came with #14.",
+          "tests": "run-routes.spec.ts batch describe (target-exists/ok/backup-gone with on-disk checks, rows, no paths in body; newest-first by run start with oldest backup ending on disk; 150 ids in one request; malformed bodies 400), undo-repository.spec.ts (sortNewestFirst), UndoPage.spec.tsx (4 single-restore reasons, confirm dialog counts and single POST with newest-first ids, cancel restores nothing, partial breakdown keeps failure selected). The two old per-item batch tests were replaced. Seen red, then green."
+        },
+        {
+          "id": 73,
+          "status": "fixed",
+          "what": "Commit 0ee1617. Core ConfigBackupService.undoRestore({dbPath, preRestoreBackup, logger}): removes the restored DB's sidecars, then rolls the moved-aside DB + its WAL/SHM back (null -> remove restored file only). New main/restore-config.ts runConfigRestore(deps) + RestoreStartFailedError (code restore-start-failed): restore throws -> start once, rethrow; start fails -> log, release server, undoRestore, start again, throw. electron-main restoreConfig uses it (boot wrapper startEmbeddedServiceAsync, logServiceError). ipc backup:restore maps it to {success:false, code, error: mt('restore.startFailed')} (5 main-i18n tables, path-free). preload.d.ts code union extended. SettingsPage handleRestoreConfirmed catches a rejected invoke, shows restoreError and unlocks; shows res.error for restore-start-failed.",
+          "tests": "core config-backup-service.spec.ts (undoRestore puts DB + WAL back and drops restored SHM; null case), new main/restore-config.spec.ts (5 cases, fakes - the app's better-sqlite3 is Electron-ABI so no real DB in app specs; disk behaviour is covered in core), ipc-handlers.spec.ts (restore-start-failed mapping), SettingsPage.spec.tsx (rejected invoke unlocks section; restore-start-failed text shown). App/Settings cases seen red first; core undoRestore spec was written together with the implementation."
+        },
+        {
+          "id": 99,
+          "status": "fixed",
+          "what": "Five commits. bec29f3: simple builder shows 'WENN ... ändern oder neu hinzukommen' only for when='auto'; schedule/manual show marker 'QUELLE' + 'Diese Ordner:' (new keys simpleJob.sources/sourcesIntro), source field aria-labels follow. 5691fee: de.json unified on 'Sie' (39 strings incl. ai.you 'Sie'). 069403b: new hook useServiceUnavailableMessage maps the stored common.serviceUnavailable at render time: embedded/unknown link -> new common.appServiceUnavailable ('SyncVault startet noch oder konnte nicht starten...'), service link -> reworded common.serviceUnavailable ('Der SyncVault-Dienst ist nicht erreichbar...'); used on Dashboard, Jobs, Logs, Undo, CompareView. 1422741: Dashboard badge 'Sicherung' (simpleJob.tpl.backup) when workflowToSimpleForm gives mode backup, else 'Workflow'; on an empty install a single welcome EmptyState with the only 'Neuer Job' button sits above the stats; jobs card shows a plain hint. Not done: the optional 'SyncVault neu starten' secondary button on ErrorState (the text names the step instead).",
+          "tests": "SimpleJobBuilderPage.spec.tsx (schedule/manual vs auto clause and accessible names), new i18n/i18n-address-form.spec.ts (no du-forms in de.json, placeholders ignored), new hooks/useServiceUnavailableMessage.spec.tsx (embedded vs paired vs other text), DashboardPage.spec.tsx (paired text; Sicherung badge; Workflow badge kept for unrepresentable pipeline; one welcome, one 'Neuer Job', before stats). Existing specs asserting 'Service nicht erreichbar' / old du-texts updated (UndoPage, Dashboard, CompareView, reload-on-connect, SimpleJobBuilderPage). New specs seen red, then green."
+        }
+      ],
+      "notes_for_later_clusters": "- Core (rebuilt; app/node_modules copies refreshed via copy-workspace-deps): `parseUndoRetention(get)`, `isValidUndoRetentionValue(key, value)`, `UNDO_AGE_LIMIT_KEY`/`UNDO_SIZE_LIMIT_KEY` ('undoAgeLimitDays'/'undoSizeLimitMb'), MIN/MAX constants, type `UndoRetention { ageMs; maxBytes: number|null }`. UndoRepository: `totalSize()`, `purgeOlderThan(cutoffMs)` (by run start), `purgeOldestUntilUnder(maxBytes)`, `sortNewestFirst(ids)`; `findAll` now orders by run start DESC, rowid DESC (LEFT JOIN runs). `ConfigBackupService.undoRestore({dbPath, preRestoreBackup, logger})`.\n- Service: `SyncEngineService.applyUndoRetention()` (public; serialized sweep, also runs after every run that wrote undo rows). PUT /api/settings 400 `code:'invalid-undo-retention'` for the two keys (empty size allowed = no limit). GET /api/undo `pagination.totalSize`. New POST /api/undo/restore `{ids}` (1..200, strict) -> `{data:{results:[{id, ok, code?}]}}`; single restore 404/410 now carry codes `not-found`/`expired`/`backup-gone`. `SmtpSendError` (extends EmailError, `smtpCode`) and SMTP_*_TIMEOUT_MS exported from services/email-service.ts; POST /settings/test-email returns `data.code`. Warning job/workflow mails: subject 'Job finished with warnings: <name>', JobCompletedData.reason.\n- Renderer: `useServiceApi` gains `fetchUndoPage`, `restoreUndoItems`, types `UndoItemsPage`, `UndoRestoreResult`; internal `requestRaw()` returns the full envelope. `testEmail()` result has `code?`. New hook `hooks/useServiceUnavailableMessage.ts` -> `(message) => string` (render-time mapping of common.serviceUnavailable; does not change load callback identity). `isSimpleBackup` helper in DashboardPage.\n- Main: `main/restore-config.ts` `runConfigRestore(deps)` / `RestoreStartFailedError` (code 'restore-start-failed'); `backup:restore` may return that code; main-i18n key `restore.startFailed` in all five tables. `service:grant` now returns error 'refused' for any non-1223 failure exit; preload.d.ts updated. No new IPC channel (ipc-handlers count unchanged).\n- New locale keys (all five): settings.testEmailUnreachable, simpleJob.access.serviceGrantRefused, servicePairing.grantRefused, settings.paths.accessMissing, settings.paths.accessReadOnly, undo.sizeUnlimited, undo.cleanupHint, undo.cleanupInvalid, undo.restoreErrorTargetExists/BackupGone/NotAllowed/RateLimited, undo.reasonTargetExists/BackupGone/NotAllowed/Other, undo.reasonCount, undo.confirmBatchTitle/Message/Overwrites, simpleJob.sources, simpleJob.sourcesIntro, common.appServiceUnavailable. Changed values: undo.totalSize (now takes {{entries}}), common.serviceUnavailable (all five reworded), 39 German du->Sie strings. New guard spec i18n/i18n-address-form.spec.ts fails on any German du-form - new German texts must use 'Sie'.\n- In jsdom the default link is 'embedded', so a page's first-load error now reads 'SyncVault startet noch ...', not 'Service nicht erreichbar'.\n- App specs cannot open SQLite (app better-sqlite3 is Electron ABI); test disk behaviour in core/service specs.",
+      "verification": "At the end (HEAD 1422741):\n- `npm run typecheck` -> clean (tsc -b + typecheck:specs, no errors).\n- `npx eslint <all 54 .ts/.tsx files changed since base>` -> 0 errors, 24 warnings (all pre-existing kinds: react-hooks/set-state-in-effect, explicit-function-return-type on existing code, no-useless-assignment in config-backup-service).\n- core: `npx vitest run src/db/repositories/undo-repository.spec.ts src/models/undo-retention.spec.ts src/backup/config-backup-service.spec.ts` -> 3 files, 42 passed.\n- service: `npx vitest run src/services/email-service.spec.ts src/services/email-service.timeout.spec.ts src/services/email-notifier.spec.ts src/routes/email-routes.spec.ts src/routes/run-routes.spec.ts src/routes/undo-wiring.spec.ts src/services/undo-retention.spec.ts src/routes/settings-routes.spec.ts src/services/sync-engine-service.spec.ts` -> 9 files, 225 passed.\n- app: `npx vitest run src/renderer/pages src/renderer/components src/renderer/hooks src/renderer/i18n src/renderer/layout src/renderer/styles src/main/ipc-handlers.spec.ts src/main/restore-config.spec.ts src/main/main-i18n.spec.ts src/preload.spec.ts` -> 71 files, 1486 passed.\n- core was rebuilt (`npm run build --workspace=@syncvault/core`) and `node packages/app/scripts/copy-workspace-deps.mjs` was run after the core changes for #13/#14/#73 (sortNewestFirst for #81 was added after that copy; app specs do not call it). Service dist was not rebuilt for the app copy.\n- No ci:local, no full suite, no e2e run (per cluster rules). git status: no tracked changes.",
+      "open_problems": "- No e2e/Playwright run in this cluster, and no new e2e spec written. #13 (undo size cap) and #81 (batch restore) touch filesystem paths; they have real-disk service specs (undo-retention.spec.ts, run-routes.spec.ts batch describe) but no real-sync Electron e2e yet, as the stability rules ask for. The renderer bundle and app/node_modules copy of @syncvault/service are stale for e2e: run `cd packages/app && npx vite build` and `node packages/app/scripts/copy-workspace-deps.mjs` before any single e2e spec.\n- #13 deliberate deviation: without a stored size the trash keeps having no size limit (the UI used to show 1024 MB as a default it never applied). A user who had pressed Save before has `undoSizeLimitMb=1024` stored, and it is now enforced: after the update the first sweep may delete the oldest restore copies above 1 GB. Owner may want a release note.\n- #13: a lowered age is applied by run start (run duration can make an entry go slightly early); a raised age applies to new entries only (the UI hint says so). The list order and the batch order now use run start, not expiresAt.\n- #77: after a partly refused batch in ServicePairingNotice, the folders that WERE granted stay listed until the next connect: main updates its unreachable list only on exit 0, so a renderer re-query would return the stale list. Fixing it needs a main-side re-check after a refused grant.\n- #80: the advisory check calls the check route, which still runs resolveSafePath synchronously on the path (noted by the engine cluster); probing stored roots is limited to service mode to keep that exposure down. Also, stored roots are re-probed whenever the list changes, so an added root gets two probes in service mode.\n- #99: the optional 'SyncVault neu starten' button on the error state was not added; the text names the step instead. Settings' own email-test catch still uses common.serviceUnavailable unmapped.\n- Showcase mock (showcase/src/mock-fetch.ts) has no handler for POST /api/undo/restore; the demo's batch restore would report 0 restored. Not product code; left alone.\n- The commit for #15 (c7de3e7) also contains the #72 transport-timeout/SmtpSendError part of email-service.ts and its unit specs, because both live in the same file; d2b88c3's message says so."
+    }
+  ],
+  "reviewed": [
+    {
+      "cluster": "engine-run-control",
+      "range": "a569ce1..fdaef01088f3fd527c0835ad824e435cdc9cba20",
+      "issues": [
+        {
+          "severity": "minor",
+          "file": "packages/service/src/services/sync-engine-service.ts",
+          "line": 1501,
+          "problem": "#83 is still open for one kind of automatic start. `runShutdownJobsWithDeadline` calls `this.runJob(job.id)`, so the origin defaults to 'manual'. In `runJob` (line ~506) only `origin !== 'manual'` goes through the paused-run hold-back; everything else reaches `supersedePausedRun(jobId, 'Superseded by a new run')`. Scenario: a job has a SystemShutdown trigger, the user pauses it, then quits the app. The quit hook marks the paused run Cancelled ('Superseded') and starts a fresh full re-plan, which the 15 s deadline usually aborts. After the restart nothing is paused any more, so cron and watcher starts carry on although the user had paused the job. The new `RunOrigin` doc comment even lists 'shutdown job' as manual, although no user is involved.",
+          "fix": "Pass a non-manual origin from runShutdownJobsWithDeadline, e.g. `this.runJob(job.id, 'schedule')`, so a paused job is held back at shutdown as well. Skip the '' return in runIds. Add a run-control spec: pause a job, call runShutdownJobsWithDeadline, and check that the paused row stays Paused."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/service/src/services/sync-engine-service.ts",
+          "line": 466,
+          "problem": "The new JOB_STOPPING check runs before the duplicate check for every origin, including cron and system-start triggers. `runJobFromTrigger` catches JobStateError Stopping and writes only an info line to the daily file log, with no `createSkipped` row and no `job:skipped` event. `logTriggerError` (line ~1756) does the same for workflows. Before this change, a cron slot that hit a run still busy (or still finishing a large file after Stop) left an 'Übersprungen – läuft bereits' row in the history. Now the nightly slot disappears from the history without a trace. On a slow NAS copy the stopping window can last minutes, and this is the silent misbehaviour that CLAUDE.md rates worse than a loud error.",
+          "fix": "Apply the Stopping refusal only to manual starts (the API 409 case it was made for). For origin 'schedule', keep recording the skipped row as before, e.g. `createSkipped(..., 'Vorheriger Lauf wird noch beendet')` plus `job:skipped`, and do the same in the workflow path. A watcher start may stay dropped, because Stop is the user's word."
+        }
+      ]
+    },
+    {
+      "cluster": "core-workflow",
+      "range": "fdaef01088f3fd527c0835ad824e435cdc9cba20..5b01f2f",
+      "issues": [
+        {
+          "severity": "major",
+          "file": "packages/core/src/workflow/workflow-executor.ts",
+          "line": 1120,
+          "problem": "#11 now lets a throw from a downstream step's code outside its own try reject execute() (for example a throwing 'step:started' listener such as runLog.stepStarted or a WS forwarder). The commit message counts on that. But executeSteps (line 896) uses Promise.all, which rejects as soon as one branch throws while the sibling branches keep running and writing. The service's .catch/.finally (sync-engine-service.ts ~1364-1400) then marks the run row final as Error, removes the workflow from runningJobs and emits workflow:finished, while the other branch is still copying or packing. Nothing aborts that branch. Once the id is free, a scheduled or debounced or manual start can run the same workflow alongside the orphaned branch, and cancelJob/stop() can no longer reach it. Before this commit a non-root throw was caught by the predecessor's try. Wrong, but the run stayed registered until everything had settled.",
+          "fix": "Make executeSteps use Promise.allSettled and rethrow the first rejection only after every branch has settled. Alternatively, wrap the pre-try part of executeStep (step:started emit) in the step's own failure path, so execute() never rejects while a branch is still running."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/core/src/workflow/workflow-executor.ts",
+          "line": 2624,
+          "problem": "The new size-filter error path writes one 'warn' step log PER FILE, for ENOENT (line ~2614) and for any other stat error. In the service, every warn step log also goes to the daily file log (sync-engine-service.ts step:log listener). The backup step deliberately logs per-file skips at 'info' with ONE bounded warn summary, so that a source with a systematic problem cannot write an unbounded number of lines into a log that rotates by day and not by size. A filter over a temp-heavy folder that churns between scan and filter, or a share whose stat fails for many files, now floods app-*.log.",
+          "fix": "Log the per-file lines at 'info' and emit one bounded 'warn' summary after the loop: count plus the first 3 paths, matching the fileErrors/reportKeptFiles pattern."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/core/src/workflow/operations/pack.ts",
+          "line": 282,
+          "problem": "The legacy `pack` step writes straight into the user's destination folder. The new temp name `<archive>.tmp-<uuid>` is not the executor temp shape (EXECUTOR_TEMP_INFIX '.svtmp-'). A crash, power loss or service kill during packing leaves the half-written temp in the destination, where the startup sweep never collects it. A source step scanning that folder later lists it, and every interrupted run adds another file of up to several GB. copy.ts's ENG-8 temp uses EXECUTOR_TEMP_INFIX for exactly this reason.",
+          "fix": "Build the temp name with EXECUTOR_TEMP_INFIX (`${archivePath}${EXECUTOR_TEMP_INFIX}${randomUUID()}`) so isExecutorTempName/sweepExecutorTempFiles and the scanner treat it like the other executor temp files."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/core/src/workflow/workflow-executor.ts",
+          "line": 1416,
+          "problem": "#69 changes the default for every EXISTING copy/move/destination step (no conflictResolution stored) from 'fail loudly with EEXIST' to 'overwrite-if-newer'. The replace goes through temp + rename with no undo backup, and there is no step-log line naming the replaced files. Only the copied count moves. A destination file with the same relative path that is older than the source is now destroyed without a trace on the first run after the update. 'skip' gets a warning naming the kept files (reportKeptFiles), but the destructive branch gets nothing. Separately, the editor offers 'skip' on the move node (node-registry.ts:117 via CONFLICT_FIELDS), and for move it cannot succeed: a kept destination file that differs from the source fails sameContent in move.ts, so the step always ends in MoveUnlinkError ('destination does not hold the same content; source kept').",
+          "fix": "Report overwritten files the way reportKeptFiles reports kept ones: an onFileReplaced hook with one bounded line per step. Also either drop 'skip' from the move node's options or document it as 'fails when the destination differs'."
+        }
+      ]
+    },
+    {
+      "cluster": "live-display",
+      "range": "5b01f2f8f9f4ba9885f6c61600b1f68271fd15c0..715b61fdec5105f056e5cdfb671632ad009b71c7",
+      "issues": [
+        {
+          "severity": "major",
+          "file": "packages/app/src/renderer/pages/DashboardPage.tsx",
+          "line": 177,
+          "problem": "pendingJobRuns treats any plain-job run row with status Running and no jobProgress entry as \"preparing\". But useWebSocket deletes the jobProgress entry right away on job:finished, job:error and job:paused, and on every socket close it clears the whole map (useWebSocket.ts ~289, APP-5). The REST run list is only reloaded later: 250 ms after the event, after up to 3x5 s retries on a 429, or never while the service is down. In that window a run that has just finished, been cancelled or paused shows up again as a running row reading 'Vorbereiten – Ordner werden verglichen'. 'Läuft gerade' stays at 1 or more and the job's start button stays disabled. The worst case is a disconnect: every job that was copying when the link dropped is listed as preparing, with start disabled, for the whole outage. Before this change the bar went away on the event. This is the #7/APP-5 'comes back as running' symptom, reached by a different route. The #41 spec 'drops the row when the run row is no longer running' passes only because its fetch stub already returns 'success' when job:finished is emitted. It never checks the state between the event and the reload.",
+          "fix": "Only count a run as preparing when the renderer has no end/suspend event for it. Two ways: (a) export the renderer's EndedRuns, plus the paused run ids, from useWebSocket and exclude those ids from pendingJobRuns; or (b) let the terminal events update the cached run row's status locally until the reload lands. On socket close, don't list Running rows as preparing; show them as unknown/stale, or not at all, until the service:status reload. Add a spec that emits job:finished while the stub still returns 'running' and asserts the row goes away."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/app/src/renderer/pages/JobsPage.tsx",
+          "line": 213,
+          "problem": "loadData returns true when another load supersedes it ('a newer load reports for itself'). The hook never overlaps its own loads, so whatever supersedes it is a direct call: handleStop/handlePause/handleStart's `void loadData()`, or useRetryLoadOnConnect. Those calls drop their result, and nothing retries them if they fail. Scenario: an event-driven refresh is in flight, the user clicks Stop, and the action's loadData supersedes the refresh. If that load then gets a 429, which is exactly the #58 rate-limit case, useEventRefresh sees `true` and never retries. The page keeps the stale run list. Dashboard (line ~128) and Logs (line ~148) have the same pattern.",
+          "fix": "Send the action-triggered reloads through the hook, e.g. expose a `request()` from useEventRefresh/useRunListRefresh that marks dirty and arms the timer, instead of calling `void loadData()` directly. Or have a superseded load return the outcome of the load that superseded it, so a failure is still retried."
+        }
+      ]
+    },
+    {
+      "cluster": "run-ux",
+      "range": "715b61fdec5105f056e5cdfb671632ad009b71c7..1e0874a6b9e6b17b6780d3c6d165e31c47779567",
+      "issues": [
+        {
+          "severity": "minor",
+          "file": "packages/app/src/main/service-manager.ts",
+          "line": 265,
+          "problem": "#82: an owner's entry in failedOwners is removed only by a later success of that same owner, or by seedFailedOwners() on a socket open. If the user deletes or disables a job or Sicherung whose last run failed, no success event ever comes for it. In embedded mode the WebSocket normally stays connected for the whole session, so no reseed happens either. The tray then shows the red 'Letzter Lauf mit Problemen' for an owner that no longer exists until the app restarts. The seed filters out disabled and deleted owners, but the live set never does.",
+          "fix": "Drop the owner from failedOwners when it is deleted or disabled. Either handle the job/workflow deleted and updated events, or reseed (call seedFailedOwners with the current token) after a refresh-worthy event such as a job or workflow delete or update."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/app/src/main/service-manager.ts",
+          "line": 307,
+          "problem": "#82 race at connect: seedFailedOwners clears failedOwners and rebuilds it from an HTTP snapshot whose requests were sent at socket 'open'. A job:error or workflow:finished(error) that reaches handleMessage after the snapshot was taken but before the fetch resolves is lost, because clear() removes it and the stale /runs/latest row (still 'running') does not add it back. In the other direction, a success that clears an owner during the fetch is undone when the snapshot re-adds the old error, and the tray stays red until that owner's next success.",
+          "fix": "Record owners touched by WS end events while the seed is in flight (for example a per-generation 'touchedDuringSeed' map). When the seed result arrives, apply the snapshot only to owners the WS did not report in the meantime, instead of clearing the whole set."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/service/src/services/workflow-run-log.ts",
+          "line": 157,
+          "problem": "#53: lastErrorCodeByStep keeps the code of the step's last *coded* error line, and the map is never reset between attempts or for uncoded errors. Take a retried step whose first attempt throws a retryable SyncVaultError (coded line X) and whose final attempt throws a plain errno or another uncoded error. stepCompleted tags the failure row and stepFailureCode with X, so runs.error_code becomes X. LogsPage and RunLogModal then show X's translated sentence as the primary reason for a failure that had a different cause. That is a wrong explanation shown above the correct English diagnostic.",
+          "fix": "Have the executor pass the code on StepCompletedEvent (err instanceof SyncVaultError ? err.code : undefined) and use that. Otherwise, delete lastErrorCodeByStep for the step on every step:started and on each uncoded error line, so only the final attempt's coded line can tag the failure."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/app/src/renderer/components/JobCard.tsx",
+          "line": 330,
+          "problem": "#57/#53: the new one-line card reason shows lastRun.errorMessage as stored. That is the English diagnostic text ('Some files were not backed up', a step's English failure message), or the German literal 'Job läuft bereits'. This happens although the same commits added Run.errorCode and the runReason.* / step-code translations that LogsPage now uses. A de/it/fr/es user sees an English reason on the Jobs page and a translated one in Verlauf for the same run.",
+          "fix": "Use stepLogCodeKey(lastRun.errorCode). When it returns a key, show t(key), keeping errorMessage in the title. Fall back to errorMessage only when there is no known code, as the LogsPage detail does."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/app/src/renderer/components/RunLogModal.tsx",
+          "line": 162,
+          "problem": "#53: a failed workflow step writes two log rows with the same code. The first is executeStep's coded error line; the second is WorkflowRunLog.stepCompleted's 'Step n/m failed: … — …' row, which reuses lastErrorCodeByStep. RunLogModal adds the translated explanation under every coded row, so the same sentence (for example the 7-Zip-not-found guidance) appears twice in a row in the run log.",
+          "fix": "Show the explanation only once per code per step, for example skip it when the previous coded entry had the same code. Alternatively, do not attach the code to the synthetic 'Step failed' row when the step already logged a coded error line, and keep it on the run row only."
+        }
+      ]
+    },
+    {
+      "cluster": "simple-builder",
+      "range": "1e0874a6b9e6b17b6780d3c6d165e31c47779567..117bc3675e8318dd094868a70dd2ca7d46c1ba24",
+      "issues": [
+        {
+          "severity": "minor",
+          "file": "packages/app/src/renderer/pages/SimpleJobBuilderPage.tsx",
+          "line": 439,
+          "problem": "The save-time check and the folder notice can tell the user two different things. checkFolders maps every 'not-allowed' folder that was not picked in the dialog to simpleJob.error.folderNotGranted, which says: \"Gib ihn mit „Ordner freigeben“ frei und speichere dann erneut\". But since 117bc36, FolderAccessNotice (FolderAccessNotice.tsx:217) returns early, with no grant button, when a folder is not-allowed and missing: for a source it shows sourceMissing, and in service mode, for a folder only the user can see, it shows serviceCannotSeeDrive. Two examples, both with no grant button. (1) A typed source with a typo outside the allowlist, e.g. D:\\Praxsidaten in embedded mode. FolderAccessNotice.spec.tsx 'a typed missing source outside the allowlist is not offered a grant either' asserts this case. (2) In service mode, where the allowlist starts empty, a typed path on a drive the user mapped (M:\\...). In both cases Save shows an error that points to a button that is not on the page. In case (2), the notice right above even says \"Eine Freigabe hilft hier nicht\". The user ends up at a dead end with contradicting instructions, which breaks the 'easy to use' rule.",
+          "fix": "Have checkFolders match what the notice shows. Return (or also take) the probe's access and existsForUser result, and when access === 'missing' put a matching error on the field, e.g. simpleJob.access.sourceMissing for a source, or serviceCannotSeeDrive when the user can see the folder in service mode, instead of folderNotGranted. Alternatively, keep folderNotGranted only for folders where the notice actually shows the grant button (status 'not-allowed' and access !== 'missing'). Add a builder spec: a typed, not-allowed, missing source → Save shows the same reason as the notice and no reference to „Ordner freigeben“."
+        }
+      ]
+    },
+    {
+      "cluster": "pipeline-editor",
+      "range": "117bc3675e8318dd094868a70dd2ca7d46c1ba24..178d53a4e9cd9fb79a4e284a87e746dd22bc5a28",
+      "issues": [
+        {
+          "severity": "major",
+          "file": "packages/app/src/renderer/pipeline/compiler.ts",
+          "line": 938,
+          "problem": "The new STEP_CONFIG_KEYS allowlist in toStepConfig quietly strips the connection keys (host, port, username, password, privateKey, secure) from a legacy FTP/SFTP node, because mapNodeTypeToStepType maps 'ftp-source'/'sftp-source' to the known step type 'source' (and the -dest types to 'destination'). The 'unknown legacy step types pass through' exception therefore never applies to them. Scenario: a legacy job stored with an FTP source (decompilePipeline builds an 'ftp-source' node from job.source, host and the rest included) is opened in the advanced editor, and the user adds a Sicherung, retention or another workflow-only node. requiresWorkflowApi returns true, and the new #6 convert guard lets it through (type Backup, no deleteOrphans). compileWorkflow then sends a 'source' step whose only key is { path: '<remote FTP path>' }. The structural OptionalSafePathSchema accepts it (on Windows '/backup' resolves to C:\\backup), the workflow is created and handleSave deletes the original job. The FTP configuration is lost and replaced by a local-folder source that nobody chose. Before this diff the extra keys reached the .strict() schema, the save got a 400 and the job stayed intact. This breaks the 'no silent fallback / loud beats silent' rule.",
+          "fix": "Do not compile legacy remote nodes into a workflow. In validatePipeline (or compileWorkflow / the convert branch of handleSave), refuse any node whose nodeType is in LEGACY_NODES (ftp-/sftp-source/-dest) with the pipeline.errorAdapterNotWired key. The alternative is to have toStepConfig keep the host/credential keys for those node types so the service still refuses the save loudly. Add a compiler spec in which an ftp-source graph is refused rather than compiled to { path }."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/app/src/renderer/pages/PipelineEditorPage.tsx",
+          "line": 525,
+          "problem": "The convert guard refuses every job with base.options.deleteOrphans === true, Backup type included, and shows errorConvertSyncMode ('Dieser Job spiegelt oder gleicht ab'). For JobType.Backup the engine ignores deleteOrphans (diff-calculator handleDestOnly: 'Backup never deletes destination-only files'). A Backup job stored with deleteOrphans true (CreateJob/UpdateJob accept that combination) therefore copies plainly, yet it cannot be converted when a Sicherung step is added. The message also tells the user that the job mirrors, which is false.",
+          "fix": "Base the guard on the effective mode only: refuse when base.type !== JobType.Backup. deleteOrphans has no effect on a Backup job, so it should not block the conversion. Add a spec case for a Backup job with deleteOrphans true that converts after the confirm."
+        }
+      ]
+    },
+    {
+      "cluster": "misc",
+      "range": "178d53a4e9cd9fb79a4e284a87e746dd22bc5a28..1422741791055cfa860fabb7be6bcb858b26c4a0",
+      "issues": [
+        {
+          "severity": "major",
+          "file": "packages/core/src/db/repositories/undo-repository.ts",
+          "line": 210,
+          "problem": "purgeOlderThan judges an entry's age by its run's started_at. A resumed run reuses its original run row: executeSyncResume only calls updateStatus(Running) and never resets started_at (sync-engine-service.ts ~852). Scenario: Maximalalter is 7 days, a job is paused for 8 days and then resumed. Every file the resumed pass overwrites or deletes gets an undo row tied to a run that 'started' 8 days ago. The sweep that executeSync now fires at the end of the run (sync-engine-service.ts:2513, `if (undoRowsWritten > 0) void this.sweepExpiredUndo()`) then deletes those rows and their backup files within seconds. The restore copies of what that run just changed are gone silently. The same thing happens to the late files of any single run that lasts longer than the age limit. Because findAll and purgeOldestUntilUnder sort by run start, these fresh copies also count as the 'oldest' ones for the size cap and are removed first there.",
+          "fix": "Age an entry by when it was written, not by its run's start. Either compare against the row's own write time (expires_at minus the age that was stored with it), or add a created_at column to undo_items and use it in purgeOlderThan, OLDEST_FIRST and NEWEST_ORDER. Add a spec for a resumed run whose start is older than the cutoff."
+        },
+        {
+          "severity": "major",
+          "file": "packages/core/src/models/undo-retention.ts",
+          "line": 65,
+          "problem": "The commit says the default size cap is 'none' so that 'an update never starts deleting restore copies the user did not ask to lose'. That does not hold for users who ever clicked Save on the old Undo page. The old page started with sizeLimitMb = 1024 (UndoPage.tsx@178d53a line 145) and always saved both keys together (`undoSizeLimitMb: String(sizeLimitMb)`, line 289). So anyone who saved only to change the age has undoSizeLimitMb='1024' stored. After the update, parseUndoRetention reads that value as a real 1 GB cap. The sweep that runs at service start (sync-engine-service.ts:966) then calls purgeOldestUntilUnder and deletes every restore copy above 1 GB, oldest first, without telling the user. Until now that value had never been applied.",
+          "fix": "Do not trust a size value saved by the old page. Options: a one-time migration that clears undoSizeLimitMb when it equals the old default '1024' (or a migration marker so that only values saved by the new page count), or write the size under a new key from now on. At minimum, show the user once that a stored cap will now be applied, before anything is deleted."
+        },
+        {
+          "severity": "minor",
+          "file": "packages/app/src/renderer/pages/UndoPage.tsx",
+          "line": 41,
+          "problem": "The route answers 410 code 'expired' (run-routes.ts:337) without deleting the row; only 'backup-gone' calls repos.undo.delete. The UI maps 'expired' to backupGone, and the text undo.restoreErrorBackupGone says 'Der Eintrag wurde aus der Liste genommen.' ('the entry was removed from the list'). After the reload the expired row is still listed, and clicking Restore again gives the same message. The UI contradicts itself until the next sweep runs.",
+          "fix": "Either delete the expired row in restoreUndoItem before returning 410 (the sweep would have removed it anyway), or give 'expired' its own text that does not claim the entry was removed."
+        }
+      ]
+    }
+  ],
+  "fixup": {
+    "items": [
+      {
+        "issue": "[major] main-start: #88 relaunch guard misses install-on-quit (auto-updater / electron-main)",
+        "status": "fixed",
+        "detail": "2d8b719. isUpdateInstallInProgress() is now also true once 'update-downloaded' has fired while autoUpdater.autoInstallOnAppQuit is on. The flag is set synchronously in the event handler, before onBeforeInstall runs. Spec added in auto-updater.spec.ts."
+      },
+      {
+        "issue": "[major] main-start: #90 tray 'unreachable > 60 s' can be missed for good",
+        "status": "fixed",
+        "detail": "839d807. New createUnreachableGrace() in tray-status.ts: the timer sets a flag, every link change resets it, and electron-main reads the flag instead of Date.now()-since. Fake-timer spec includes a timer firing early on the clock."
+      },
+      {
+        "issue": "[major] engine: #0 not closed for a stored backup_staging_dir (sync realpath in effectiveStagingRoot / findStagingConflicts)",
+        "status": "fixed",
+        "detail": "aa77398. When a staging dir is stored, runWorkflow first awaits rootProber on that dir plus every job's and workflow's local folders, then calls startWorkflowRun. A stored dir on a silent drive falls back to the default through onIgnored, and findStagingConflicts skips folders on drives that did not answer. The executor gets reuseProbe(), so a silent drive's timeout is not waited twice. failStart removes the registration only by identity. With no stored dir nothing changes. Two specs in sync-engine-service.unreachable.spec.ts check that nothing below the silent root reaches realpathSync.native."
+      },
+      {
+        "issue": "[major] core-workflow: executeSteps Promise.all rejects while sibling branches still run",
+        "status": "fixed",
+        "detail": "15dbefc. Promise.allSettled, then the first rejection is rethrown after every branch has settled. Spec: a step:started listener throws for one branch, and the sibling's step:completed has arrived before execute() rejects."
+      },
+      {
+        "issue": "[major] live-display: Dashboard pendingJobRuns resurrects ended/paused runs and lists every run as preparing during a disconnect",
+        "status": "fixed",
+        "detail": "c8becca. DashboardPage subscribes to job:finished/error/paused (adds the run to a settled set) and job:started/resumed (removes it). Settled runs are excluded, and nothing counts as preparing while !isConnected. New specs: job:finished, job:error and job:paused while the stub still says 'running'; resume lists the run as preparing again; link down shows no preparing row."
+      },
+      {
+        "issue": "[major] pipeline-editor: legacy FTP/SFTP node compiled into a local 'source' {path} step and the job deleted",
+        "status": "fixed",
+        "detail": "feaf4b7. validatePipeline refuses any LEGACY_NODE_TYPES node (new export in node-registry) with the existing pipeline.errorAdapterNotWired key and the new error type 'legacy-adapter'. This blocks both save paths; the service already refused such jobs. Compiler specs cover all four legacy types."
+      },
+      {
+        "issue": "[major] misc: undo purgeOlderThan ages entries by run start (a resumed run's new copies are purged at once)",
+        "status": "fixed",
+        "detail": "fad76d1. Schema v14 adds undo_items.created_at, which create and createMany set. Age is COALESCE(created_at, run start); purgeOlderThan, NEWEST and OLDEST order use it, and pre-v14 rows fall back to the run start. Repo specs added (resumed run, NULL fallback), plus a V14 migration spec. Version expectations in database.spec moved to 14, and the service undo-retention spec now sets created_at."
+      },
+      {
+        "issue": "[major] misc: old Undo page's default undoSizeLimitMb=1024 would become a real 1 GB cap",
+        "status": "fixed",
+        "detail": "48dc58e. The size cap moves to a new key, undoMaxSizeMb (UNDO_SIZE_LIMIT_KEY). The old undoSizeLimitMb is ignored and documented as LEGACY_UNDO_SIZE_LIMIT_KEY. UndoPage reads and writes through the core constants. Core spec: the legacy '1024' is not applied."
+      },
+      {
+        "issue": "[minor] App.tsx: StrictMode drops the cold-start deep link (dev)",
+        "status": "fixed",
+        "detail": "076c29d. The consumed payload now depends on a component-level mountedRef, not on a per-effect flag, and navigate comes through a ref that an effect updates. Spec renders App inside StrictMode."
+      },
+      {
+        "issue": "[minor] startup-settings: step-1 language switch still loading overrides the service value",
+        "status": "fixed",
+        "detail": "71d5076. Step 1's switch promise is kept in a WeakMap keyed by deps, and loadStartupSettings awaits it before comparing. Spec with a slow step-1 chunk."
+      },
+      {
+        "issue": "[minor] engine: probe wait not raced against abort (job + WorkflowExecutor)",
+        "status": "fixed",
+        "detail": "a984c8f. New core helper probeUnlessAborted(). executeSync abandons when it returns undefined. The executor treats an aborted probe as 'nothing reachable', and no step starts after a cancel anyway. Specs: core helper, executor cancel during probe, service job and Sicherung cancel while the drive is silent."
+      },
+      {
+        "issue": "[minor] engine: retention ledger destDir values never probed",
+        "status": "fixed",
+        "detail": "559c088. For a workflow with a retention step, execute() also probes the distinct recorded destDirs (recordedDestDirs). safe() then throws for a silent one and the existing catch leaves that row out of scope. Spec in workflow-executor.unreachable.spec.ts."
+      },
+      {
+        "issue": "[minor] engine: volumeRootOf '/' on POSIX / junction onto a share not covered",
+        "status": "fixed",
+        "detail": "923f4a0, documentation only, as the reviewer's first option. The root-reachability.ts header now states both limits. Probing the path itself was not done."
+      },
+      {
+        "issue": "[minor] engine: cron 24 h late-run starts before the network is back (fast negative answer)",
+        "status": "deferred",
+        "detail": "Unverified, as the reviewer says, and the fix changes probe semantics for every run: retrying fast negative answers would add up to 30 s to every run whose drive is really gone. It should be decided and checked in the VM with the field setup (D:\\ to M:\\ NAS)."
+      },
+      {
+        "issue": "[minor] run-control: shutdown jobs start as 'manual' and supersede a paused run",
+        "status": "fixed",
+        "detail": "4d042a1. runShutdownJobsWithDeadline calls runJob(id, 'schedule') and skips '' in runIds. The RunOrigin doc is corrected. Spec: a paused row stays Paused after the shutdown drain."
+      },
+      {
+        "issue": "[minor] run-control: JOB_STOPPING refusal swallows scheduled starts without a history row",
+        "status": "fixed",
+        "detail": "4d042a1. The Stopping refusal now applies only when origin !== 'schedule', for both jobs and workflows. A scheduled start falls through to the existing duplicate path ('läuft bereits' skipped row plus job:skipped). Manual and watcher starts are still refused. Specs for a job and a Sicherung."
+      },
+      {
+        "issue": "[minor] core-workflow: size filter writes one warn per file",
+        "status": "fixed",
+        "detail": "b354372. Per-file lines are now info, followed by one warn summary with counts and the first three paths. New spec with many EIO stats checks there is exactly one warn; the existing #66 specs still pass."
+      },
+      {
+        "issue": "[minor] core-workflow: pack temp '<archive>.tmp-<uuid>' not executor temp shape",
+        "status": "fixed",
+        "detail": "9f2a386. archiveTempPath uses EXECUTOR_TEMP_INFIX + randomUUID(). Spec checks the temp name with isExecutorTempName."
+      },
+      {
+        "issue": "[minor] core-workflow: #69 overwrite-if-newer replaces files without a trace; 'skip' offered on move",
+        "status": "fixed",
+        "detail": "48d6dd5. New CopyOptions.onFileReplaced, called only when dest existed; the extra stat only runs when someone listens. Executor reportConflicts logs one bounded info line, 'Replaced N existing file(s)…', for copy, move and destination. The move node no longer offers 'skip' (MOVE_CONFLICT_FIELDS). Specs in copy.spec, hardening.spec and node-registry.spec."
+      },
+      {
+        "issue": "[minor] live-display: superseded loadData returns true, so a failed action reload is never retried (Jobs/Dashboard/Logs)",
+        "status": "fixed",
+        "detail": "e48019f. New hook useNewestLoad: a superseded load resolves with the outcome of the load that superseded it. Applied to JobsPage, DashboardPage and LogsPage, replacing their seq refs. Hook spec added; the page specs are green."
+      },
+      {
+        "issue": "[minor] run-ux: failedOwners not cleared when an owner is deleted/disabled",
+        "status": "deferred",
+        "detail": "The service sends no WebSocket event for job or workflow delete/update, so main cannot see it. A clean fix needs a new service broadcast or a periodic reseed, which is outside a small fix. The effect is cosmetic: the tray stays red until the next reconnect or restart, and the seed already filters deleted and disabled owners."
+      },
+      {
+        "issue": "[minor] run-ux: seedFailedOwners race at connect",
+        "status": "fixed",
+        "detail": "6d1f031. Owners touched by WS end events during an in-flight seed are tracked (seedTouched, per seed). The snapshot only applies to untouched owners; touched ones keep their newer state. Two specs: a failure during the seed is not lost, and a success during the seed is not undone."
+      },
+      {
+        "issue": "[minor] run-ux: lastErrorCodeByStep tags a failure with an earlier attempt's code",
+        "status": "fixed",
+        "detail": "80bf772. StepCompletedEvent gets an optional code, which the executor sets from SyncVaultError.code of the final failure. WorkflowRunLog uses event.code for the run's error_code. Specs: a run log spec for the earlier-attempt case and an executor assertion that the code is on step:completed."
+      },
+      {
+        "issue": "[minor] run-ux: JobCard shows the English errorMessage instead of the translated code",
+        "status": "fixed",
+        "detail": "9a1479e. The reason is t(stepLogCodeKey(errorCode)) when the code is known, else errorMessage. The title keeps the diagnostic. Spec with RUN_PARTIAL."
+      },
+      {
+        "issue": "[minor] run-ux: RunLogModal shows the same code explanation twice",
+        "status": "fixed",
+        "detail": "80bf772. The synthetic 'Step n/m failed' row no longer carries a code that the step's coded error line just above already explains. The run row keeps the code. Spec: exactly one row carries the code."
+      },
+      {
+        "issue": "[minor] simple-builder: save error points to „Ordner freigeben“ where the notice offers no grant",
+        "status": "fixed",
+        "detail": "8c171c3. For not-allowed folders with access 'missing', checkFolders uses missingFolderReason(), which follows the notice's rules. In service mode, when the user can see the drive, the error is serviceCannotSeeDrive. A source gets sourceMissing. Otherwise folderNotGranted as before. Spec: a typed missing source shows 'existiert nicht' and no 'speichern Sie dann erneut'."
+      },
+      {
+        "issue": "[minor] pipeline-editor: convert guard refuses Backup jobs with deleteOrphans",
+        "status": "fixed",
+        "detail": "2006ead. The guard now checks only base.type !== JobType.Backup; I verified that diff-calculator ignores deleteOrphans for Backup. Spec: such a job converts after the confirm."
+      },
+      {
+        "issue": "[minor] misc: 410 'expired' leaves the row although the UI says it was removed",
+        "status": "fixed",
+        "detail": "e08e3c8. restoreUndoItem awaits app.syncEngine.applyUndoRetention() before answering 410 'expired'. That sweep removes both the row and the backup file through its own guards. The run-routes spec checks the row is gone."
+      }
+    ],
+    "verification": "All 8 major findings and 18 of 20 minor ones are fixed, in 25 commits from 2d8b719 to 868500c. Two minors are deferred, reasons in their entries. Each fix started from a new or changed failing spec; for a few, noted below, the spec was written after the fix.\n\nCommands run:\n- One focused vitest file at a time, red first, then green after the fix. The specs written after the fix (they pass now; I did not see them fail): the executor assertion for the step:completed code, the core probeUnlessAborted spec, the executor cancel-during-probe spec, and the Sicherung cancel test, which already passed before the change.\n- `npm run build --workspace=@syncvault/core` after every core change.\n- `node packages/app/scripts/copy-workspace-deps.mjs` once, because the app specs read core from `packages/app/node_modules`. That script also rebuilt keytar for Electron in that copy.\n\nFinal checks after the last core rebuild:\n- service, 6 files (unreachable, run-control, staging, workflow-run-log, undo-retention, run-routes): 121 passed.\n- service, sync-engine-service.spec + triggers: 87 passed.\n- core, `src/workflow` + `src/db` + root-reachability + undo-retention: 34 files, 799 passed.\n- app files touched: auto-updater, tray-status, second-instance, DashboardPage, JobsPage, LogsPage, PipelineEditorPage, compiler, node-registry, NodeConfigPanel, UndoPage, JobCard, App, startup-settings, service-manager, SimpleJobBuilderPage, useNewestLoad. All green when last run, but the four app files changed only by the core rename commit (node-registry and compiler/NodeConfigPanel in 48d6dd5) were not re-run after the last core rebuild and copy-workspace-deps.\n- `npm run typecheck`: passes.\n- `npx eslint` on every .ts/.tsx changed since 1422741: 0 errors and 24 warnings. The only new warning was mine and is fixed in 868500c; the rest were already there.\n\nNot run, per the memory limit: ci:local, the full vitest suite, e2e.\n\nNeeds owner attention:\n- Schema version moves 13 → 14 (undo_items.created_at).\n- The Undo size cap now lives under the key undoMaxSizeMb; a value saved under the old undoSizeLimitMb is ignored.",
+    "head_sha": "868500c9053d6d63a8dac056d19ec8b4cac09120"
+  }
+}

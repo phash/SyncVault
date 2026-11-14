@@ -2,11 +2,12 @@
 // SyncVault — Photo Organizer
 // ---------------------------------------------------------------------------
 
-import { readdir, access } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
-import { join, extname, posix } from 'node:path';
+import { readdir, lstat } from 'node:fs/promises';
+import { createReadStream, type Dirent } from 'node:fs';
+import { join, extname, isAbsolute, posix } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ExifReader, type ExifData } from './exif-reader.js';
+import { PhotoSyncError } from '../models/errors.js';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -95,10 +96,17 @@ export class PhotoOrganizer {
    *
    * @param sourceDir  - Absolute path to the source directory.
    * @param pattern    - Destination pattern, e.g. `"{year}/{month}/{filename}"`.
+   * @param destDir    - Absolute destination folder; every planned target lies below it.
    * @returns An {@link OrganizePlan} describing the proposed moves, duplicates,
    *   and files without EXIF dates.
    */
-  async organize(sourceDir: string, pattern: string, destDir?: string): Promise<OrganizePlan> {
+  async organize(sourceDir: string, pattern: string, destDir: string): Promise<OrganizePlan> {
+    // Review 2026-11-12 #73: without an absolute destination the plan held
+    // relative targets, which /execute resolved against the process's
+    // working folder (System32 for the service) — never what the user meant.
+    if (!destDir || !isAbsolute(destDir)) {
+      throw new PhotoSyncError('organize', 'An absolute destination folder is required');
+    }
     const moves: MoveEntry[] = [];
     const duplicates: DuplicateEntry[] = [];
     const noExif: string[] = [];
@@ -113,33 +121,10 @@ export class PhotoOrganizer {
     // regardless of OS separator.
     const assignedDests = new Set<string>();
 
-    // FS1 (audit v0.4.2): recurse into subdirectories. A typical camera
-    // import puts files under DCIM/100MSDCF/... ; the pre-fix flat scan
-    // silently skipped every nested file. `readdir({ recursive: true })`
-    // yields Dirents with a `parentPath` field (Node 20.12+). The existing
-    // `IMAGE_EXTENSIONS` filter still guards non-image files inside those
-    // subdirs (e.g. `.thm`, `.xmp`, DCIM's `MEDIA` metadata folder).
-    const entries = await readdir(sourceDir, {
-      withFileTypes: true,
-      recursive: true,
-    });
-
-    // Collect candidate image files in deterministic readdir order.
-    const candidates: Array<{ filePath: string; filename: string }> = [];
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-
-      const ext = extname(entry.name).toLowerCase();
-      if (!IMAGE_EXTENSIONS.has(ext)) continue;
-
-      // parentPath is the containing dir (absolute for absolute sourceDir).
-      // Older Node returns `path` instead; guard both for safety.
-      const parent =
-        (entry as { parentPath?: string; path?: string }).parentPath ??
-        (entry as { parentPath?: string; path?: string }).path ??
-        sourceDir;
-      candidates.push({ filePath: join(parent, entry.name), filename: entry.name });
-    }
+    // FS1 (audit v0.4.2): recurse into subdirectories — a camera import puts
+    // files under DCIM/100MSDCF/... The `IMAGE_EXTENSIONS` filter still
+    // guards non-image files inside them (`.thm`, `.xmp`, ...).
+    const candidates = await this.collectCandidates(sourceDir, failed);
 
     // PERF-07: read EXIF + hash through a bounded pool so a large library is
     // not processed strictly serially, while never opening an unbounded number
@@ -157,12 +142,13 @@ export class PhotoOrganizer {
           // Only hash files that have a usable date — files routed to noExif
           // never enter duplicate detection, so their hash is wasted work.
           const hasValidDate = !!exif.dateTimeOriginal && this.parseExifDate(exif.dateTimeOriginal);
-          const hash = hasValidDate ? await this.hashFile(filePath) : undefined;
-          return { exif, hash, error: undefined };
+          const hashed = hasValidDate ? await this.hashWithSize(filePath) : undefined;
+          return { exif, hash: hashed?.hash, size: hashed?.size, error: undefined };
         } catch (err) {
           return {
             exif: undefined,
             hash: undefined,
+            size: undefined,
             error: err instanceof Error ? err.message : String(err),
           };
         }
@@ -172,7 +158,7 @@ export class PhotoOrganizer {
     // Assemble the plan serially in input order (cheap, in-memory).
     for (let i = 0; i < candidates.length; i++) {
       const { filePath, filename } = candidates[i]!;
-      const { exif, hash, error } = probed[i]!;
+      const { exif, hash, size, error } = probed[i]!;
       if (error !== undefined || exif === undefined) {
         failed.push({ file: filePath, error: error ?? 'unreadable' });
         continue;
@@ -204,8 +190,18 @@ export class PhotoOrganizer {
         filename,
       });
       // FUNC-H-02: ensure no two distinct photos share a destination.
-      const uniqueRel = await this.disambiguateDestination(relPath, assignedDests, destDir);
-      const destination = destDir ? join(destDir, uniqueRel) : uniqueRel;
+      const target = await this.disambiguateDestination(
+        relPath,
+        fileHash,
+        size,
+        assignedDests,
+        destDir,
+      );
+      if (target.kind === 'duplicate') {
+        duplicates.push({ file: filePath, existingFile: target.existing });
+        continue;
+      }
+      const destination = join(destDir, target.rel);
 
       moves.push({ from: filePath, to: destination });
     }
@@ -216,20 +212,78 @@ export class PhotoOrganizer {
   // ── Private helpers ─────────────────────────────────────────────────────
 
   /**
+   * Review 2026-11-12 #108: walk the source one folder at a time. A single
+   * `readdir({ recursive: true })` rejected the whole scan on the first
+   * subfolder it could not list (`System Volume Information` on a drive
+   * root) — and it followed linked folders out of the source. Now:
+   * - an unreadable SUBfolder is listed in `failed` and the walk goes on;
+   *   the source folder itself still rejects, loudly;
+   * - only real folders are entered (Dirents carry lstat semantics, so a
+   *   symlink or junction is neither `isDirectory()` nor `isFile()`);
+   * - order is deterministic: depth-first, each folder's entries sorted by
+   *   name (duplicate and collision resolution depend on input order).
+   */
+  private async collectCandidates(
+    sourceDir: string,
+    failed: FailedPhotoEntry[],
+  ): Promise<Array<{ filePath: string; filename: string }>> {
+    const candidates: Array<{ filePath: string; filename: string }> = [];
+    const stack: string[] = [sourceDir];
+    while (stack.length > 0) {
+      const dir = stack.pop()!;
+      let entries: Dirent[];
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch (err) {
+        if (dir === sourceDir) throw err;
+        const code = (err as NodeJS.ErrnoException).code;
+        failed.push({
+          file: dir,
+          error: code ?? (err instanceof Error ? err.message : String(err)),
+        });
+        continue;
+      }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      const subdirs: string[] = [];
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          subdirs.push(join(dir, entry.name));
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        if (!IMAGE_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
+        candidates.push({ filePath: join(dir, entry.name), filename: entry.name });
+      }
+      // Reverse so the first subfolder by name is popped (walked) first.
+      for (let i = subdirs.length - 1; i >= 0; i--) stack.push(subdirs[i]!);
+    }
+    return candidates;
+  }
+
+  /**
    * PERF-07: SHA-256 the file via `createReadStream` + incremental
-   * `hash.update`, mirroring `BackupVerifier.hashFile` and the scanner's
+   * `hash.update`, mirroring the scanner's
    * `computeFileHash`. The previous `readFile` buffered the entire image into
    * one Buffer — a 30–80 MB RAW per concurrent hash spiked RSS, and a file
    * over Node's buffer ceiling threw `ERR_FS_FILE_TOO_LARGE` outright.
    * Streaming keeps memory flat regardless of image size.
    */
   private hashFile(filePath: string): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
+    return this.hashWithSize(filePath).then((r) => r.hash);
+  }
+
+  /** {@link hashFile}, plus the number of bytes it read. */
+  private hashWithSize(filePath: string): Promise<{ hash: string; size: number }> {
+    return new Promise((resolve, reject) => {
       const hash = createHash('sha256');
+      let size = 0;
       const stream = createReadStream(filePath);
       stream.on('error', reject);
-      stream.on('data', (chunk) => hash.update(chunk));
-      stream.on('end', () => resolve(hash.digest('hex')));
+      stream.on('data', (chunk) => {
+        size += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+        hash.update(chunk);
+      });
+      stream.on('end', () => resolve({ hash: hash.digest('hex'), size }));
     });
   }
 
@@ -247,39 +301,56 @@ export class PhotoOrganizer {
    */
   private async disambiguateDestination(
     relPath: string,
+    fileHash: string,
+    fileSize: number | undefined,
     assigned: Set<string>,
-    destDir: string | undefined,
-  ): Promise<string> {
+    destDir: string,
+  ): Promise<{ kind: 'move'; rel: string } | { kind: 'duplicate'; existing: string }> {
     const norm = (p: string): string => p.replace(/\\/g, '/');
     const key = (p: string): string => (this.foldCase ? norm(p).toLowerCase() : norm(p));
-    const taken = async (p: string): Promise<boolean> => {
-      if (assigned.has(key(p))) return true;
-      if (destDir === undefined) return false;
+    // Review 2026-11-12 #11: an existing destination file with the SAME
+    // content is this photo, organised by an earlier run — report it as a
+    // duplicate instead of planning another copy at the next `-N` name.
+    // Walking the whole chain also finds the `-1`/`-2` copies earlier runs
+    // left behind. Anything that is not a regular file, or cannot be hashed,
+    // counts as taken: never equal, never overwritten. An lstat that fails
+    // (missing, a parent that is not a folder or cannot be read) answers
+    // "free", as `access` did before — it would fail the same way for every
+    // `-N` name, and the copy's COPYFILE_EXCL is the last guard against
+    // overwriting anyway.
+    const probe = async (p: string): Promise<'free' | 'taken' | 'same'> => {
+      if (assigned.has(key(p))) return 'taken';
+      const target = join(destDir, p);
+      let st: Awaited<ReturnType<typeof lstat>>;
       try {
-        await access(join(destDir, p));
-        return true;
+        st = await lstat(target);
       } catch {
-        return false;
+        return 'free';
+      }
+      if (!st.isFile()) return 'taken';
+      // Another size cannot be the same bytes: taken, without reading the
+      // file (a re-scan of a NAS library read every same-named photo).
+      if (fileSize !== undefined && st.size !== fileSize) return 'taken';
+      try {
+        return (await this.hashFile(target)) === fileHash ? 'same' : 'taken';
+      } catch {
+        return 'taken';
       }
     };
 
-    if (!(await taken(relPath))) {
-      assigned.add(key(relPath));
-      return relPath;
-    }
-
     const ext = posix.extname(norm(relPath));
     const base = norm(relPath).slice(0, norm(relPath).length - ext.length);
-    let counter = 1;
-    let candidate: string;
-    do {
-      candidate = `${base}-${counter}${ext}`;
-      counter++;
-    } while (await taken(candidate));
-    assigned.add(key(candidate));
-    // Return with the original separator style (relPath used forward slashes
-    // from `applyPattern`, so candidate already matches).
-    return candidate;
+    // The first candidate keeps relPath's own form; `-N` names are built from
+    // the forward-slash form `applyPattern` produced.
+    for (let counter = 0; ; counter++) {
+      const candidate = counter === 0 ? relPath : `${base}-${counter}${ext}`;
+      const state = await probe(candidate);
+      if (state === 'same') return { kind: 'duplicate', existing: join(destDir, candidate) };
+      if (state === 'free') {
+        assigned.add(key(candidate));
+        return { kind: 'move', rel: candidate };
+      }
+    }
   }
 
   /**

@@ -2,10 +2,6 @@
 // SyncVault — AI Routes
 // ---------------------------------------------------------------------------
 // Routes:
-//   GET  /api/ai/status                 Legacy GGUF feature status
-//   POST /api/ai/license                Activate GGUF license key
-//   POST /api/ai/model                  Set GGUF model path
-//   POST /api/ai/chat                   GGUF chat completion
 //   GET  /api/ai/ollama/status          Full AI provider status
 //   POST /api/ai/ollama/pull/start      Start model download → { pullId }
 //   GET  /api/ai/ollama/pull/:id        Poll download progress
@@ -19,16 +15,14 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
 import { createDecipheriv, scryptSync } from 'crypto';
-import keytar from 'keytar';
 import { z } from 'zod';
-import { createConsoleLogger, type StructuredLogger } from '@syncvault/core';
-import { validateLicenseKey } from '../services/license-service.js';
-import { LlamaCppLlmService } from '../services/llm-service.js';
+import { createConsoleLogger, SyncVaultError, type StructuredLogger } from '@syncvault/core';
 import {
   isOllamaRunning,
   listOllamaModels,
   pullOllamaModel,
   ollamaChat,
+  isModelInstalled,
 } from '../services/ollama-service.js';
 import type { OllamaPullProgress } from '../services/ollama-service.js';
 import {
@@ -45,18 +39,25 @@ import type { AiProviderType, AiChatMessage } from '../services/ai-providers.js'
 import { assertSafeExternalUrl, createPinnedDispatcher } from './url-safety.js';
 import type { Dispatcher } from 'undici';
 import { RATE_LIMIT_AI_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import { KeyringUnavailableError, OllamaModelMissingError } from '../service-errors.js';
+import { getFileLogger } from '../logger.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
 // ---------------------------------------------------------------------------
 
-const ActivateLicenseBody = z.object({ key: z.string().min(1) });
-const SetModelBody = z.object({ modelPath: z.string().min(1) });
-const ChatBody = z.object({
-  messages: z
-    .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string() }))
-    .min(1),
-});
+/** #110: the response code of a chat whose provider ran into its time limit. */
+export const AI_TIMEOUT_CODE = 'ai-timeout';
+
+/**
+ * True for the rejection of an `AbortSignal.timeout` — fetch rejects with the
+ * signal's `TimeoutError` itself, or a wrapper carries it as its `cause`.
+ */
+function isTimeoutError(err: unknown, depth = 0): boolean {
+  if (depth > 3 || typeof err !== 'object' || err === null) return false;
+  if ('name' in err && err.name === 'TimeoutError') return true;
+  return 'cause' in err && isTimeoutError(err.cause, depth + 1);
+}
 
 const OllamaPullStartBody = z.object({ model: z.string().min(1) });
 const OllamaChatBody = z.object({
@@ -106,9 +107,6 @@ const AiSettingsBody = z.object({
   customModel: z.string().optional(),
 });
 
-type ActivateLicenseBodyType = z.infer<typeof ActivateLicenseBody>;
-type SetModelBodyType = z.infer<typeof SetModelBody>;
-type ChatBodyType = z.infer<typeof ChatBody>;
 type OllamaChatBodyType = z.infer<typeof OllamaChatBody>;
 type ProviderChatBodyType = z.infer<typeof ProviderChatBody>;
 type ProviderTestBodyType = z.infer<typeof ProviderTestBody>;
@@ -118,8 +116,17 @@ type AiSettingsBodyType = z.infer<typeof AiSettingsBody>;
 // Settings keys
 // ---------------------------------------------------------------------------
 
-const SETTINGS_LICENSE_KEY = 'ai_license_key';
-const SETTINGS_MODEL_PATH = 'ai_model_path';
+/**
+ * The 400 body for a provider URL `assertSafeExternalUrl` refused. The code
+ * (INSECURE_PROTOCOL, PRIVATE_ADDRESS_BLOCKED, DNS_RESOLUTION_FAILED,
+ * INVALID_URL) lets the app say why in the user's language (review
+ * 2026-11-12 #200).
+ */
+function urlRefusal(err: unknown, fallback: string): { error: string; code?: string } {
+  const error = err instanceof Error ? err.message : fallback;
+  return err instanceof SyncVaultError ? { error, code: err.code } : { error };
+}
+
 const SETTINGS_AI_BACKEND = 'ai_backend';
 const SETTINGS_OLLAMA_MODEL = 'ai_ollama_model';
 
@@ -148,7 +155,34 @@ const SETTINGS_CUSTOM_MODEL = 'ai_custom_model';
 const KEYTAR_SERVICE = 'SyncVault';
 const KEYTAR_ACCOUNT_PREFIX = 'ai-key-';
 
+// keytar is a native module and is loaded on first use, never with this file:
+// on a Linux system without libsecret its `dlopen` fails, and a static import
+// took the whole service — every job, every Sicherung — down with it, although
+// only the optional AI key storage needs the keyring.
+type Keytar = typeof import('keytar');
+let keytarLoad: Promise<Keytar> | undefined;
+let keyringWarned = false;
+
+async function getKeytar(): Promise<Keytar> {
+  keytarLoad ??= import('keytar').then((m) => m.default);
+  try {
+    return await keytarLoad;
+  } catch (err) {
+    // Not cached: a later call tries again.
+    keytarLoad = undefined;
+    if (!keyringWarned) {
+      keyringWarned = true;
+      // The loader's message names absolute paths: log file only.
+      getFileLogger().warn('OS keyring module could not be loaded — AI keys are unavailable', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    throw new KeyringUnavailableError();
+  }
+}
+
 async function storeApiKey(provider: string, key: string): Promise<void> {
+  const keytar = await getKeytar();
   if (key === '') {
     await keytar.deletePassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider);
   } else {
@@ -156,8 +190,20 @@ async function storeApiKey(provider: string, key: string): Promise<void> {
   }
 }
 
-async function loadApiKey(provider: string): Promise<string | null> {
+/** Throws `KeyringUnavailableError` when the keyring module cannot be loaded. */
+async function readApiKey(provider: string): Promise<string | null> {
+  const keytar = await getKeytar();
   return keytar.getPassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider);
+}
+
+/** For building a provider config: without a keyring there is simply no key. */
+async function loadApiKey(provider: string): Promise<string | null> {
+  try {
+    return await readApiKey(provider);
+  } catch (err) {
+    if (err instanceof KeyringUnavailableError) return null;
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -220,7 +266,10 @@ interface AiMigrationRepos {
 export async function migrateAiKeysToKeytar(
   repos: AiMigrationRepos,
   logger: StructuredLogger = createConsoleLogger('ai-key-migration'),
-): Promise<void> {
+): Promise<boolean> {
+  // False when a key could not be moved: the caller then leaves the one-shot
+  // flag unset and the next start tries again.
+  let complete = true;
   const providers: Array<{ provider: string; settingsKey: string }> = [
     { provider: 'anthropic', settingsKey: SETTINGS_ANTHROPIC_KEY },
     { provider: 'openai', settingsKey: SETTINGS_OPENAI_KEY },
@@ -249,16 +298,21 @@ export async function migrateAiKeysToKeytar(
         });
         continue;
       }
+      const keytar = await getKeytar();
       await keytar.setPassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider, decrypted);
       repos.settings.set(settingsKey, '***'); // mark as migrated
       logger.info('Moved AI key to OS keyring', { provider });
     } catch (err) {
+      // The stored row stays as it is — neither marked '***' (the keyring
+      // never got the key) nor blanked (the key would be lost).
+      complete = false;
       logger.warn('Failed to migrate AI key', {
         provider,
         error: err instanceof Error ? err.message : String(err),
       });
     }
   }
+  return complete;
 }
 
 // ---------------------------------------------------------------------------
@@ -275,16 +329,6 @@ interface ActivePull {
 }
 
 const activePulls = new Map<string, ActivePull>();
-
-// ---------------------------------------------------------------------------
-// Module-level LLM service instance (singleton per server process)
-// ---------------------------------------------------------------------------
-
-export let llmService = new LlamaCppLlmService();
-
-export function setLlmService(svc: LlamaCppLlmService): void {
-  llmService = svc;
-}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -395,7 +439,7 @@ export default function aiRoutes(app: FastifyInstance): void {
     const marker = repos.settings.get(SETTINGS_CUSTOM_KEY);
     if (marker !== null && marker !== '') return true;
     try {
-      const key = await loadApiKey('custom');
+      const key = await readApiKey('custom');
       return key !== null && key !== '';
     } catch {
       // A keyring we cannot read cannot prove there is no key — refuse.
@@ -404,106 +448,21 @@ export default function aiRoutes(app: FastifyInstance): void {
   };
 
   const fail500 = (reply: FastifyReply, err: unknown, what: string): FastifyReply => {
+    // #110: a provider that did not answer within its time limit is a 504 with
+    // a stable code, so the chat can say "took too long" instead of "failed".
+    if (isTimeoutError(err)) {
+      app.log.warn({ err }, `${what}: timed out`);
+      return reply.status(504).send({ error: 'AI request timed out', code: AI_TIMEOUT_CODE });
+    }
+    // #177: Ollama runs but the chosen model is not installed.
+    if (err instanceof OllamaModelMissingError) {
+      app.log.warn({ err }, `${what}: model not installed`);
+      return reply.status(409).send({ error: 'AI model not installed', code: err.code });
+    }
     app.log.error({ err }, what);
     const code = (err as NodeJS.ErrnoException | null)?.code;
     return reply.status(500).send({ error: what, ...(typeof code === 'string' ? { code } : {}) });
   };
-
-  // ── GET /api/ai/status ────────────────────────────────────────────────
-  // Legacy GGUF feature status (kept for backward compatibility).
-
-  app.get('/ai/status', async (_req: FastifyRequest, reply: FastifyReply) => {
-    const settings = repos.settings.getAll();
-    const storedKey = settings[SETTINGS_LICENSE_KEY];
-    const licensed = storedKey !== undefined && validateLicenseKey(storedKey);
-    return reply.send({
-      data: {
-        licensed,
-        modelLoaded: llmService.isReady(),
-        modelPath: llmService.getModelPath() ?? settings[SETTINGS_MODEL_PATH] ?? null,
-      },
-    });
-  });
-
-  // ── POST /api/ai/license ──────────────────────────────────────────────
-
-  app.post(
-    '/ai/license',
-    async (request: FastifyRequest<{ Body: ActivateLicenseBodyType }>, reply: FastifyReply) => {
-      const parsed = ActivateLicenseBody.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
-      }
-      if (!validateLicenseKey(parsed.data.key)) {
-        return reply.status(422).send({ error: 'Invalid license key' });
-      }
-      repos.settings.set(SETTINGS_LICENSE_KEY, parsed.data.key);
-      return reply.send({ data: { activated: true } });
-    },
-  );
-
-  // ── POST /api/ai/model ────────────────────────────────────────────────
-
-  app.post(
-    '/ai/model',
-    aiLimit,
-    async (request: FastifyRequest<{ Body: SetModelBodyType }>, reply: FastifyReply) => {
-      const parsed = SetModelBody.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
-      }
-      const settings = repos.settings.getAll();
-      const storedKey = settings[SETTINGS_LICENSE_KEY];
-      if (!storedKey || !validateLicenseKey(storedKey)) {
-        return reply.status(403).send({ error: 'AI Bot license not activated' });
-      }
-      const { modelPath } = parsed.data;
-      repos.settings.set(SETTINGS_MODEL_PATH, modelPath);
-      try {
-        await llmService.loadModel(modelPath);
-      } catch (err) {
-        return fail500(reply, err, 'Model load failed');
-      }
-      return reply.send({ data: { modelLoaded: true, modelPath } });
-    },
-  );
-
-  // ── POST /api/ai/chat ─────────────────────────────────────────────────
-  // Legacy GGUF chat endpoint.
-
-  app.post(
-    '/ai/chat',
-    aiLimit,
-    async (request: FastifyRequest<{ Body: ChatBodyType }>, reply: FastifyReply) => {
-      const parsed = ChatBody.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
-      }
-      const settings = repos.settings.getAll();
-      const storedKey = settings[SETTINGS_LICENSE_KEY];
-      if (!storedKey || !validateLicenseKey(storedKey)) {
-        return reply.status(403).send({ error: 'AI Bot license not activated' });
-      }
-      if (!llmService.isReady()) {
-        const savedModelPath = settings[SETTINGS_MODEL_PATH];
-        if (savedModelPath) {
-          try {
-            await llmService.loadModel(savedModelPath);
-          } catch {
-            return reply.status(503).send({ error: 'AI model failed to load.' });
-          }
-        } else {
-          return reply.status(503).send({ error: 'No AI model configured.' });
-        }
-      }
-      try {
-        const reply_text = await llmService.chat(parsed.data.messages);
-        return reply.send({ data: { reply: reply_text } });
-      } catch (err) {
-        return fail500(reply, err, 'Inference failed');
-      }
-    },
-  );
 
   // ── GET /api/ai/ollama/status ─────────────────────────────────────────
 
@@ -523,8 +482,13 @@ export default function aiRoutes(app: FastifyInstance): void {
         custom: Boolean(cfg.customUrl),
       };
 
+      // #177: Ollama is only ready when the model the chat will ask for is
+      // installed — otherwise every message failed with a generic error and
+      // the panel never offered the download.
+      const ollamaModel = settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini';
+      const modelInstalled = running && isModelInstalled(ollamaModel, models);
       const configured =
-        (backend === 'ollama' && (running || models.length > 0)) ||
+        (backend === 'ollama' && modelInstalled) ||
         (backend !== 'ollama' && Boolean(keySet[backend]));
 
       return reply.send({
@@ -532,7 +496,8 @@ export default function aiRoutes(app: FastifyInstance): void {
           running,
           models,
           backend,
-          ollamaModel: settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini',
+          ollamaModel,
+          modelInstalled,
           // Anthropic
           anthropicKeySet: keySet.anthropic,
           anthropicModel: cfg.anthropicModel,
@@ -708,10 +673,9 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (backend === 'custom' && cfg.customUrl) {
         try {
           const safe = await assertSafeExternalUrl(cfg.customUrl);
-          customDispatcher = createPinnedDispatcher(safe);
+          customDispatcher = await createPinnedDispatcher(safe);
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Invalid custom URL';
-          return reply.status(400).send({ error: message });
+          return reply.status(400).send(urlRefusal(err, 'Invalid custom URL'));
         }
       }
 
@@ -751,7 +715,18 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Invalid request' });
       }
-      const { provider, apiKey = '', baseUrl = '', model = '' } = parsed.data;
+      const { provider, baseUrl = '', model = '' } = parsed.data;
+      let apiKey = parsed.data.apiKey?.trim() ?? '';
+      // #176: no typed key means "test the stored one". A named provider's URL
+      // is fixed, so its stored key may always be used. The custom key only
+      // ever goes to the URL it was stored with (SEC-11): a different URL
+      // needs the key typed again.
+      if (apiKey === '' && provider !== 'ollama') {
+        const storedUrl = repos.settings.get(SETTINGS_CUSTOM_URL) ?? '';
+        const keyMayTravel =
+          provider !== 'custom' || (storedUrl !== '' && storedUrl === baseUrl.trim());
+        if (keyMayTravel) apiKey = (await loadApiKey(provider)) ?? '';
+      }
 
       // SEC-C3 / SSRF-REBIND: Validate user-supplied baseUrl before any
       // outbound fetch AND pin the connection to the validated addresses.
@@ -762,10 +737,9 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (provider === 'custom' && baseUrl) {
         try {
           const safe = await assertSafeExternalUrl(baseUrl);
-          customDispatcher = createPinnedDispatcher(safe);
+          customDispatcher = await createPinnedDispatcher(safe);
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Invalid URL';
-          return reply.status(400).send({ error: message });
+          return reply.status(400).send(urlRefusal(err, 'Invalid URL'));
         }
       }
 
@@ -780,8 +754,10 @@ export default function aiRoutes(app: FastifyInstance): void {
         } else {
           // openai / mistral / gemini
           const url = PROVIDER_BASE_URLS[provider] ?? baseUrl;
-          const defaultModel = PROVIDER_DEFAULT_MODELS[provider] ?? model;
-          valid = await testOpenAiCompatible(url, apiKey, defaultModel);
+          // #81: test the model the user entered — the one chat will use —
+          // and fall back to the default only when none was given.
+          const testModel = model.trim() || PROVIDER_DEFAULT_MODELS[provider] || '';
+          valid = await testOpenAiCompatible(url, apiKey, testModel);
         }
       } catch {
         valid = false;
@@ -829,6 +805,39 @@ export default function aiRoutes(app: FastifyInstance): void {
         });
       }
 
+      // A key can only be stored in the OS keyring (SEC-H3: never in the
+      // settings DB instead). Checked before anything is written, so a
+      // refused request changes nothing.
+      const writesKey = [
+        body.anthropicKey,
+        body.openaiKey,
+        body.mistralKey,
+        body.geminiKey,
+        body.customKey,
+      ].some((key) => key !== undefined);
+      if (writesKey) {
+        try {
+          await getKeytar();
+        } catch (err) {
+          if (!(err instanceof KeyringUnavailableError)) throw err;
+          return reply.status(503).send({ error: err.message, code: err.code });
+        }
+      }
+
+      // SSRF: validate at write time, not just at chat/test time. Persisting
+      // an unchecked URL lets an attacker store a private-IP / metadata
+      // endpoint (e.g. 169.254.169.254) that a later code path could dial.
+      // Empty string is the "clear it" signal and is allowed through.
+      // Checked before anything is written (review 2026-11-12 #200: the
+      // backend used to be stored as 'custom' before a refused URL).
+      if (body.customUrl !== undefined && body.customUrl !== '') {
+        try {
+          await assertSafeExternalUrl(body.customUrl);
+        } catch (err) {
+          return reply.status(400).send(urlRefusal(err, 'Invalid custom URL'));
+        }
+      }
+
       if (body.backend) repos.settings.set(SETTINGS_AI_BACKEND, body.backend);
       if (body.ollamaModel) repos.settings.set(SETTINGS_OLLAMA_MODEL, body.ollamaModel);
 
@@ -857,19 +866,6 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (body.geminiModel) repos.settings.set(SETTINGS_GEMINI_MODEL, body.geminiModel);
 
       if (body.customUrl !== undefined) {
-        // SSRF: validate at write time, not just at chat/test time. Persisting
-        // an unchecked URL lets an attacker store a private-IP / metadata
-        // endpoint (e.g. 169.254.169.254) that a later code path could dial.
-        // Empty string is the "clear it" signal and is allowed through.
-        if (body.customUrl !== '') {
-          try {
-            await assertSafeExternalUrl(body.customUrl);
-          } catch (err) {
-            return reply
-              .status(400)
-              .send({ error: err instanceof Error ? err.message : 'Invalid custom URL' });
-          }
-        }
         repos.settings.set(SETTINGS_CUSTOM_URL, body.customUrl);
       }
       if (body.customKey !== undefined) {

@@ -9,7 +9,7 @@
 // makes it unverified again.
 // ---------------------------------------------------------------------------
 
-import type { IdentityVerdict } from '@syncvault/service';
+import type { IdentityVerdict } from '@syncvault/service/client';
 
 export interface PairedClientRef {
   clientId: string;

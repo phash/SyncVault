@@ -179,7 +179,9 @@ export async function launchRealApp(
 ): Promise<{ app: ElectronApplication; page: Page }> {
   await assertServicePortFree();
   const app = await electron.launch({
-    args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
+    // `--lang=de`: a fresh profile follows the system language (Review
+    // 2026-11-12 #102); the specs assert German text on any host.
+    args: [APP_ROOT, `--user-data-dir=${userDataDir}`, '--lang=de'],
     env: {
       ...process.env,
       NODE_ENV: 'production',
@@ -284,6 +286,8 @@ export interface CreateJobOptions {
     maxSize?: number;
     includeHidden?: boolean;
   };
+  /** Defaults to a manual trigger (started by a click on Start). */
+  triggers?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -315,7 +319,7 @@ export async function createJobViaApi(
     type: (opts.type ?? 'backup') as JobType,
     source: { type: 'local', path: sourceDir },
     destination: { type: 'local', path: destDir },
-    triggers: [{ type: 'manual' }],
+    triggers: opts.triggers ?? [{ type: 'manual' }],
     filters: opts.filters ?? {},
     options: {
       conflictStrategy: opts.conflictStrategy ?? 'newer-wins',
@@ -449,7 +453,9 @@ export async function waitForTerminalRuns(
     if (executed.length >= minRuns && executed.every((r) => TERMINAL_RUN_STATUSES.has(r.status))) {
       return rows;
     }
-    await new Promise((r) => setTimeout(r, 150));
+    // The service rate-limits every client to 100 requests a minute; a
+    // 150 ms poll alone used 400, so a run longer than ~15 s got a 429.
+    await new Promise((r) => setTimeout(r, 750));
   }
   throw new Error(
     `job ${jobId} did not reach ${minRuns} terminal run(s) within ${timeoutMs} ms; ` +
@@ -487,6 +493,8 @@ export interface CreateBackupWorkflowOptions {
   format: '7z' | 'zip' | 'tar.gz' | 'unpacked';
   nameTemplate: string;
   keepCount: number;
+  /** Defaults to a manual trigger (started by a click on Start). */
+  triggers?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -502,8 +510,6 @@ export async function createBackupWorkflowViaApi(
   page: Page,
   opts: CreateBackupWorkflowOptions,
 ): Promise<string> {
-  await setAllowedRootsViaApi(page, [...opts.sources, opts.destDir]);
-
   const steps: Array<Record<string, unknown>> = opts.sources.map((p, i) => ({
     id: `source-${i + 1}`,
     type: 'source',
@@ -544,6 +550,34 @@ export async function createBackupWorkflowViaApi(
     { id: 'e-backup', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
   ];
 
+  return createWorkflowViaApi(page, {
+    name: opts.name,
+    roots: [...opts.sources, opts.destDir],
+    steps,
+    edges,
+    triggers: opts.triggers ?? [{ type: 'manual' }],
+  });
+}
+
+export interface CreateWorkflowOptions {
+  name: string;
+  /** Folders to grant (allowlist) before the POST — every source and target. */
+  roots: string[];
+  steps: Array<Record<string, unknown>>;
+  edges: Array<Record<string, unknown>>;
+  triggers?: Array<Record<string, unknown>>;
+}
+
+/**
+ * POST an arbitrary workflow (the advanced pipeline editor's save path) and
+ * return its id. The payload goes through the service's real
+ * `WorkflowStepSchema`, so a config key it refuses fails HERE, loudly.
+ */
+export async function createWorkflowViaApi(
+  page: Page,
+  opts: CreateWorkflowOptions,
+): Promise<string> {
+  await setAllowedRootsViaApi(page, opts.roots);
   const id = await page.evaluate(
     async (payload) => {
       const token = await window.syncvault.service.getAuthToken();
@@ -570,9 +604,9 @@ export async function createBackupWorkflowViaApi(
     {
       name: opts.name,
       description: '',
-      steps,
-      edges,
-      triggers: [{ type: 'manual' }],
+      steps: opts.steps,
+      edges: opts.edges,
+      triggers: opts.triggers ?? [{ type: 'manual' }],
       enabled: true,
     },
   );
@@ -720,6 +754,7 @@ export async function runBackupWorkflowInUi(
 }
 
 export interface BackupHistoryEntry {
+  id: string;
   path: string;
   kind: 'archive' | 'directory';
   /** 0.10.4 §C: SHA-256 of the archive as read back from the destination; null for older rows. */
@@ -727,6 +762,8 @@ export interface BackupHistoryEntry {
   size: number;
   createdAt: number;
   exists: boolean;
+  /** #98: an archive whose size differs from the ledger. */
+  sizeMismatch?: boolean;
 }
 
 /** `GET /api/workflows/:id/backups` — the ledger-backed backup history. */

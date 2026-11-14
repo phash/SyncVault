@@ -98,3 +98,39 @@ describe('node-registry — Task 7', () => {
     });
   });
 });
+
+// Review 2026-11-12 #69: the editor showed "Überschreiben" as the default of
+// "Wenn Zieldatei bereits vorhanden" while the engine did something else, and
+// offered "copy with timestamp", which neither save path can carry out.
+describe('node-registry — conflict setting (review 2026-11-12 #69)', () => {
+  it.each([
+    ['copy-action', ['overwrite', 'overwrite-if-newer', 'skip']],
+    // A move cannot "skip": a kept destination file that differs from the
+    // source fails the move's content check (the source is kept), always.
+    ['move-action', ['overwrite', 'overwrite-if-newer']],
+    ['local-dest', ['overwrite', 'overwrite-if-newer', 'skip']],
+  ])('%s shows the engine default and offers only what the engine does', (type, values) => {
+    const field = getNodeDefinition(type)?.configFields.find((f) => f.key === 'conflictResolution');
+    expect(field?.defaultValue).toBe('overwrite-if-newer');
+    expect(field?.options?.map((o) => o.value).sort()).toEqual(values);
+  });
+});
+
+// Review 2026-11-12 #34: the editor offered nodes and fields the strict step
+// schemas refuse, so the whole workflow could not be saved.
+describe('node-registry — only what can be saved (#34)', () => {
+  it('offers no FTP / SFTP node (no sync path carries them), but still resolves stored ones', () => {
+    expect(NODE_REGISTRY.some((n) => /^s?ftp-/.test(n.type))).toBe(false);
+    expect(getNodeDefinition('ftp-source')?.type).toBe('ftp-source');
+    expect(getNodeDefinition('sftp-dest')?.type).toBe('sftp-dest');
+  });
+
+  it('the wait node asks only for minutes, always visible', () => {
+    const fields = getNodeDefinition('wait-action')?.configFields ?? [];
+    expect(fields.map((f) => f.key)).not.toContain('waitMode');
+    expect(fields.map((f) => f.key)).not.toContain('waitTriggerCount');
+    const minutes = fields.find((f) => f.key === 'waitMinutes');
+    expect(minutes?.dependsOn).toBeUndefined();
+    expect(minutes?.defaultValue).toBe(5);
+  });
+});

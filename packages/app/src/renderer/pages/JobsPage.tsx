@@ -8,21 +8,34 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import { RunStatus } from '@syncvault/core';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
-import type { ServiceEvent } from '../hooks/useWebSocket.js';
+import { noteAnnouncedRun, pruneAnnouncedRuns } from './announced-runs.js';
+import { useRunListRefresh } from '../hooks/useEventRefresh.js';
+import { useNewestLoad } from '../hooks/useNewestLoad.js';
+import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import { Toast } from '../components/ui/Toast.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { JobCard } from '../components/JobCard.js';
 import type { DisplayJob } from '../components/JobCard.js';
+import type { BackupHistoryApi } from '../components/BackupHistoryList.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { RunLogModal } from '../components/RunLogModal.js';
 import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
-import { lastRunOf } from '../utils/run-utils.js';
+import { findRunById, lastRunOf } from '../utils/run-utils.js';
+import { reuseUnchanged } from '../utils/reuse-unchanged.js';
+import { jobTypeLabelKey } from '../utils/job-type-label.js';
+import { scrollBehavior } from '../utils/reduced-motion.js';
+import { START_SEEN_FALLBACK_MS, runStartErrorKey } from '../utils/run-start-error.js';
+import { apiErrorKey } from '../utils/api-error-key.js';
+import { isSimpleBackup } from './simple-job-mapping.js';
 import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
 import type { TFunction } from 'i18next';
 
@@ -38,28 +51,65 @@ const AiJobChatPanel = lazy(() =>
 // ---------------------------------------------------------------------------
 
 type SortKey = 'name' | 'type' | 'status' | 'lastRun' | 'schedule';
+
+export { START_SEEN_FALLBACK_MS };
+
+/**
+ * Review 2026-11-12 #132: "Status" ascending lists what needs attention first.
+ * A job that never ran sorts last.
+ */
+const STATUS_SORT_RANK: Readonly<Record<RunStatus, number>> = {
+  [RunStatus.Error]: 0,
+  [RunStatus.Warning]: 1,
+  [RunStatus.Running]: 2,
+  [RunStatus.Paused]: 3,
+  [RunStatus.Cancelled]: 4,
+  [RunStatus.Skipped]: 5,
+  [RunStatus.Success]: 6,
+};
+const NEVER_RUN_RANK = 7;
+
+function statusSortRank(run: Run | undefined): number {
+  return run === undefined ? NEVER_RUN_RANK : STATUS_SORT_RANK[run.status];
+}
 type SortDir = 'asc' | 'desc';
 
+/**
+ * Review 2026-11-12 #99: one card object per job/workflow object — with the
+ * rows a reload left unchanged (reuseUnchanged), the memoised card skips.
+ */
+const displayCache = new WeakMap<Job | Workflow, DisplayJob>();
+
 function workflowToDisplay(w: Workflow): DisplayJob {
-  return {
-    id: w.id,
-    name: w.name,
-    description: w.description,
-    type: 'workflow',
-    enabled: w.enabled,
-    _workflow: w,
-  };
+  let display = displayCache.get(w);
+  if (display === undefined) {
+    display = {
+      id: w.id,
+      name: w.name,
+      description: w.description,
+      type: 'workflow',
+      enabled: w.enabled,
+      _workflow: w,
+    };
+    displayCache.set(w, display);
+  }
+  return display;
 }
 
 function jobToDisplay(j: Job): DisplayJob {
-  return {
-    id: j.id,
-    name: j.name,
-    description: j.description,
-    type: j.type,
-    enabled: j.enabled,
-    _job: j,
-  };
+  let display = displayCache.get(j);
+  if (display === undefined) {
+    display = {
+      id: j.id,
+      name: j.name,
+      description: j.description,
+      type: j.type,
+      enabled: j.enabled,
+      _job: j,
+    };
+    displayCache.set(j, display);
+  }
+  return display;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,24 +159,16 @@ function getScheduleGroupLabel(group: ScheduleGroup, t: TFunction): string {
   return t(key);
 }
 
+/** The service's answer to Stop / Pause for a run that already ended (409). */
+function isNotRunning(err: unknown): boolean {
+  return err instanceof ServiceApiError && err.code === 'JOB_NOT_RUNNING';
+}
+
 function getTriggersFromDisplay(dj: DisplayJob): Job['triggers'] {
   if (dj._workflow) return dj._workflow.triggers;
   if (dj._job) return dj._job.triggers;
   return [];
 }
-
-/** Events after which the run list is stale (APP-6) — same set as the Dashboard. */
-const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
-  'job:started',
-  'job:finished',
-  'job:error',
-  'job:skipped',
-  'job:paused',
-  'job:resumed',
-  'run:summary',
-  // 0.10.4: a Sicherung's `runs` row is final only now.
-  'workflow:finished',
-]);
 
 // ---------------------------------------------------------------------------
 // Component
@@ -135,8 +177,18 @@ const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
 type FilterMode = 'all' | 'active' | 'disabled';
 
 export function JobsPage(): React.JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
+  const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
+  // Review 2026-11-12 (2) #168: one stable object, so the cards stay memoized.
+  const backupHistoryApi = useMemo<BackupHistoryApi>(
+    (): BackupHistoryApi => ({
+      listBackups: (id) => api.fetchWorkflowBackups(id),
+      verifyBackup: (id, artifactId) => api.verifyWorkflowBackup(id, artifactId),
+    }),
+    [api],
+  );
   const { navigate, params } = useNavigation();
   // v0.3.0: pull jobProgress from the WebSocket hook so every JobCard
   // gets live byte / speed / current-file updates, not just the
@@ -151,7 +203,7 @@ export function JobsPage(): React.JSX.Element {
    * the card of a just-started job showed no running state until the refetch
    * landed (and before APP-6, the run list was never refetched at all).
    */
-  const [announcedRuns, setAnnouncedRuns] = useState<Map<string, string>>(new Map());
+  const [announcedRuns, setAnnouncedRuns] = useState<ReadonlyMap<string, string>>(() => new Map());
 
   // -- State ----------------------------------------------------------------
 
@@ -171,80 +223,126 @@ export function JobsPage(): React.JSX.Element {
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [showAiChat, setShowAiChat] = useState(false);
 
+  // Review 2026-11-12 #120: the editors come back here after a save with the
+  // saved entity's id and name. Said once (politely), and the focus moves to
+  // its card once the list is there — never again on a later refresh.
+  const savedId = params['saved'];
+  const [savedName, setSavedName] = useState<string | null>(() =>
+    savedId ? (params['savedName'] ?? '') : null,
+  );
+  const savedFocusDoneRef = useRef(!savedId);
+  const pageRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
   // -- Confirm dialog state -------------------------------------------------
 
   const [confirmDialog, setConfirmDialog] = useState<{
     name: string;
     /**
-     * A job delete also deletes the job's restore copies (its Undo entries —
-     * `SyncEngineService.deleteJob`); a workflow writes none. Each kind gets
-     * the confirmation that is true for it.
+     * A delete also deletes the restore copies (Undo entries) of the deleted
+     * job or workflow — `SyncEngineService.deleteJob` / `deleteWorkflow`.
+     * Since #46 a workflow writes them too (Review 2026-11-12 #38); a pure
+     * Sicherung rarely has any, so its text says "any".
      */
-    messageKey: 'jobs.confirmDelete' | 'jobs.confirmDeleteWorkflow';
+    messageKey: 'jobs.confirmDelete' | 'jobs.confirmDeleteWorkflow' | 'jobs.confirmDeleteBackup';
     onConfirm: () => void;
   } | null>(null);
   const [errorDialog, setErrorDialog] = useState<string | null>(null);
   /** APP-7: a failed "start", shown until dismissed. */
   const [runError, setRunError] = useState<string | null>(null);
-  /** APP-7: ids whose start request is in flight (button disabled). */
+  /**
+   * APP-7: ids whose start request is in flight (button disabled). #37: kept
+   * until the card is seen running, or {@link START_SEEN_FALLBACK_MS}.
+   */
   const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(new Set());
+  const startFallbackTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = startFallbackTimers.current;
+    return (): void => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+  /**
+   * Review 2026-11-12 #46: ids whose Stop was sent and whose run has not ended
+   * yet. The card says "being cancelled" and Stop is disabled meanwhile.
+   */
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(new Set());
+  /**
+   * Review 2026-11-12 #84: ids whose Pause was accepted and whose run has not
+   * paused yet (it pauses after the file in hand).
+   */
+  const [pausingIds, setPausingIds] = useState<ReadonlySet<string>>(new Set());
+  /**
+   * #84: Resume was refused because the job's folders changed since the
+   * pause — the dialog offers to start the job fresh.
+   */
+  const [restartDialogJobId, setRestartDialogJobId] = useState<string | null>(null);
+  /** #57: the run log opened from a card. */
+  const [logModal, setLogModal] = useState<{ runId: string; jobName: string } | null>(null);
 
   // -- Data fetching --------------------------------------------------------
 
   /** True once a load succeeded — later loads are silent background refreshes. */
   const loadedRef = useRef(false);
-  /** Only the newest of overlapping refreshes may land. */
-  const loadSeqRef = useRef(0);
 
-  const loadData = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    // APP-14 pattern: the full-page spinner only on the first load; an
-    // event-driven refresh must not unmount the grid (focus, expanded cards).
-    if (!loadedRef.current) setLoading(true);
-    try {
-      const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
-        api.fetchJobs(),
-        api.fetchRuns({ limit: 100 }),
-        api.fetchWorkflows(),
-        api.fetchLatestRuns(),
-      ]);
-      if (seq !== loadSeqRef.current) return;
-      setJobs(fetchedJobs);
-      setWorkflows(fetchedWorkflows);
-      setRuns(fetchedRuns);
-      setLatestRuns(fetchedLatest);
-      setError(null);
-      loadedRef.current = true;
-    } catch {
-      if (seq !== loadSeqRef.current) return;
-      if (!loadedRef.current) setError(t('common.serviceUnavailable'));
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
-    }
-  }, [api, t]);
+  /** Resolves false when the load failed (the event refresh retries it). */
+  const loadData = useNewestLoad(
+    useCallback(
+      async (isCurrent: () => boolean): Promise<boolean> => {
+        // APP-14 pattern: the full-page spinner only on the first load; an
+        // event-driven refresh must not unmount the grid (focus, expanded cards).
+        if (!loadedRef.current) setLoading(true);
+        try {
+          const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
+            api.fetchJobs(),
+            api.fetchRuns({ limit: 100 }),
+            api.fetchWorkflows(),
+            api.fetchLatestRuns(),
+          ]);
+          // Superseded: the newer load's outcome is reported (useNewestLoad).
+          if (!isCurrent()) return true;
+          // #99: an unchanged row keeps its object, so its card skips the render.
+          setJobs((prev) => reuseUnchanged(prev, fetchedJobs));
+          setWorkflows((prev) => reuseUnchanged(prev, fetchedWorkflows));
+          setRuns((prev) => reuseUnchanged(prev, fetchedRuns));
+          // #118: forget the runs the list shows ended, keep the map bounded.
+          setAnnouncedRuns((prev) => pruneAnnouncedRuns(prev, fetchedRuns));
+          setLatestRuns((prev) => reuseUnchanged(prev, fetchedLatest));
+          setError(null);
+          loadedRef.current = true;
+          return true;
+        } catch {
+          if (!isCurrent()) return true;
+          if (!loadedRef.current) setError(t('common.serviceUnavailable'));
+          return false;
+        } finally {
+          if (isCurrent()) setLoading(false);
+        }
+      },
+      [api, t],
+    ),
+  );
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
+  // A first load that failed because the service was not up yet is repeated
+  // as soon as the service is connected — no click on "Retry" needed.
+  useRetryLoadOnConnect(loadedRef, () => void loadData());
+
   // APP-6: the run list was fetched once on mount and never again, so a card
   // never showed a run starting, finishing or failing. Refresh on the same
   // events as the Dashboard.
   useServiceEvents((event) => {
-    if (event.type === 'job:started') {
-      const { runId, jobId } = event.payload;
-      setAnnouncedRuns((prev) => new Map(prev).set(runId, jobId));
-    } else if (event.type === 'job:finished' || event.type === 'job:error') {
-      const { runId } = event.payload;
-      setAnnouncedRuns((prev) => {
-        if (!prev.has(runId)) return prev;
-        const next = new Map(prev);
-        next.delete(runId);
-        return next;
-      });
+    // Only run events: a progress frame must not even queue a state update.
+    if (event.type.startsWith('job:') && event.type !== 'job:progress') {
+      setAnnouncedRuns((prev) => noteAnnouncedRun(prev, event));
     }
-    if (REFRESH_EVENTS.has(event.type)) void loadData();
   });
+  // #58: one reload for the events of one moment, retried when it fails.
+  useRunListRefresh(loadData);
 
   // -- Derived: last run per job --------------------------------------------
 
@@ -267,12 +365,55 @@ export function JobsPage(): React.JSX.Element {
   const liveProgressByJob = useMemo(() => {
     const map = new Map<string, SyncProgress>();
     for (const progress of jobProgress.values()) {
+      // #88: the per-owner latest run backs up the newest-100 window.
       const jobId =
-        runs.find((r) => r.id === progress.runId)?.jobId ?? announcedRuns.get(progress.runId);
+        findRunById(progress.runId, runs, latestRuns)?.jobId ?? announcedRuns.get(progress.runId);
       if (jobId) map.set(jobId, progress);
     }
     return map;
-  }, [jobProgress, runs, announcedRuns]);
+  }, [jobProgress, runs, latestRuns, announcedRuns]);
+
+  // #46: a card whose run ended is no longer "being cancelled". The same
+  // test as JobCard's `isRunning`, so the two cannot disagree.
+  useEffect(() => {
+    setStoppingIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(
+        [...prev].filter(
+          (id) =>
+            liveProgressByJob.has(id) ||
+            (currentRunForWorkflow(workflowRuns, id)?.isRunning ??
+              lastRunByJob.get(id)?.status === RunStatus.Running),
+        ),
+      );
+      return next.size === prev.size ? prev : next;
+    });
+    // #37: a start is no longer pending once its card is seen running.
+    setStartingIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(
+        [...prev].filter(
+          (id) =>
+            !(
+              liveProgressByJob.has(id) ||
+              (currentRunForWorkflow(workflowRuns, id)?.isRunning ??
+                lastRunByJob.get(id)?.status === RunStatus.Running)
+            ),
+        ),
+      );
+      return next.size === prev.size ? prev : next;
+    });
+    // #84: the same for a pending pause — a paused run is no longer running.
+    setPausingIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(
+        [...prev].filter(
+          (id) => liveProgressByJob.has(id) || lastRunByJob.get(id)?.status === RunStatus.Running,
+        ),
+      );
+      return next.size === prev.size ? prev : next;
+    });
+  }, [liveProgressByJob, workflowRuns, lastRunByJob]);
 
   // -- Filtering & sorting --------------------------------------------------
 
@@ -300,15 +441,17 @@ export function JobsPage(): React.JSX.Element {
         case 'name':
           cmp = a.name.localeCompare(b.name);
           break;
+        // Review 2026-11-12 #132: by the label the card shows, in the UI
+        // language, and by meaning — not by English tokens.
         case 'type':
-          cmp = String(a.type).localeCompare(String(b.type));
+          cmp = t(jobTypeLabelKey(String(a.type)), String(a.type)).localeCompare(
+            t(jobTypeLabelKey(String(b.type)), String(b.type)),
+            i18n.language,
+          );
           break;
-        case 'status': {
-          const sA = lastRunByJob.get(a.id)?.status ?? '';
-          const sB = lastRunByJob.get(b.id)?.status ?? '';
-          cmp = sA.localeCompare(sB);
+        case 'status':
+          cmp = statusSortRank(lastRunByJob.get(a.id)) - statusSortRank(lastRunByJob.get(b.id));
           break;
-        }
         case 'lastRun': {
           const tA = lastRunByJob.get(a.id)?.startedAt ?? 0;
           const tB = lastRunByJob.get(b.id)?.startedAt ?? 0;
@@ -316,11 +459,13 @@ export function JobsPage(): React.JSX.Element {
           break;
         }
       }
+      // Equal keys keep a stable, readable order: by name.
+      if (cmp === 0 && sortKey !== 'name') cmp = a.name.localeCompare(b.name);
       return sortDir === 'asc' ? cmp : -cmp;
     });
 
     return result;
-  }, [jobs, workflows, searchQuery, filter, sortKey, sortDir, lastRunByJob]);
+  }, [jobs, workflows, searchQuery, filter, sortKey, sortDir, lastRunByJob, t, i18n.language]);
 
   // -- Schedule grouping (for "Nach Zeit" sort) ------------------------------
 
@@ -336,16 +481,20 @@ export function JobsPage(): React.JSX.Element {
       groups.set(group, arr);
     }
 
+    // Review 2026-11-12 #117: each job's next run once, all from one "now" —
+    // the comparator used to parse both crons on every comparison, each with
+    // its own clock. No schedule sorts last.
+    const now = new Date();
+    const nextRun = new Map<string, number>();
+    for (const job of filteredJobs) {
+      const sched = findScheduleTrigger(getTriggersFromDisplay(job));
+      nextRun.set(
+        job.id,
+        sched ? (getNextCronDate(sched.cron, now)?.getTime() ?? Infinity) : Infinity,
+      );
+    }
     for (const [, jobsInGroup] of groups) {
-      jobsInGroup.sort((a, b) => {
-        const triggersA = getTriggersFromDisplay(a);
-        const triggersB = getTriggersFromDisplay(b);
-        const schedA = findScheduleTrigger(triggersA);
-        const schedB = findScheduleTrigger(triggersB);
-        const nextA = schedA ? (getNextCronDate(schedA.cron)?.getTime() ?? Infinity) : Infinity;
-        const nextB = schedB ? (getNextCronDate(schedB.cron)?.getTime() ?? Infinity) : Infinity;
-        return nextA - nextB;
-      });
+      jobsInGroup.sort((a, b) => (nextRun.get(a.id) ?? Infinity) - (nextRun.get(b.id) ?? Infinity));
     }
 
     return SCHEDULE_GROUP_ORDER.filter((g) => groups.has(g)).map((g) => ({
@@ -376,8 +525,10 @@ export function JobsPage(): React.JSX.Element {
         await api.deleteJob(job.id);
         setJobs((prev) => prev.filter((j) => j.id !== job.id));
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(t('jobs.deleteFailed', { name: job.name, error: msg }));
+        // #54: a sentence for the service's code, never its raw JSON body.
+        setErrorDialog(
+          t('jobs.deleteFailed', { name: job.name, error: t(apiErrorKey(err, 'delete')) }),
+        );
       }
     },
     [api, t],
@@ -403,8 +554,9 @@ export function JobsPage(): React.JSX.Element {
         await api.deleteWorkflow(workflow.id);
         setWorkflows((prev) => prev.filter((w) => w.id !== workflow.id));
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(t('jobs.deleteFailed', { name: workflow.name, error: msg }));
+        setErrorDialog(
+          t('jobs.deleteFailed', { name: workflow.name, error: t(apiErrorKey(err, 'delete')) }),
+        );
       }
     },
     [api, t],
@@ -414,7 +566,11 @@ export function JobsPage(): React.JSX.Element {
     (workflow: Workflow) => {
       setConfirmDialog({
         name: workflow.name,
-        messageKey: 'jobs.confirmDeleteWorkflow',
+        // Review 2026-11-12 #60: a Sicherung's archives stay in its folder,
+        // no longer listed or pruned — the confirmation says so.
+        messageKey: isSimpleBackup(workflow)
+          ? 'jobs.confirmDeleteBackup'
+          : 'jobs.confirmDeleteWorkflow',
         onConfirm: () => {
           setConfirmDialog(null);
           void executeDeleteWorkflow(workflow);
@@ -426,28 +582,45 @@ export function JobsPage(): React.JSX.Element {
 
   // -- Card action handlers -------------------------------------------------
 
+  const dropStarting = useCallback((id: string): void => {
+    setStartingIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+
   const handleStart = useCallback(
     async (id: string, isWorkflow: boolean) => {
       setStartingIds((prev) => new Set(prev).add(id));
+      const pending = startFallbackTimers.current.get(id);
+      if (pending !== undefined) clearTimeout(pending);
       try {
         if (isWorkflow) await api.runWorkflow(id);
         else await api.runJob(id);
-      } catch {
+        // Review 2026-11-12 #37: still "starting" until the card is seen
+        // running (pruned below) or the fallback passes — the Stop that
+        // replaces Start must not catch the second click of a double click.
+        startFallbackTimers.current.set(
+          id,
+          setTimeout(() => {
+            startFallbackTimers.current.delete(id);
+            dropStarting(id);
+          }, START_SEEN_FALLBACK_MS),
+        );
+      } catch (err) {
         // APP-7: NOT silent — the user pressed "start" on a backup; without
         // a word they walk away believing it runs.
-        setRunError(t('dashboard.runFailed'));
-      } finally {
-        setStartingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
+        setRunError(t(runStartErrorKey(err)));
+        dropStarting(id);
       }
     },
-    [api, t],
+    [api, t, dropStarting],
   );
 
-  // APP-27: the Compare (preview) view was unreachable from the UI.
+  // APP-27 / review 2026-11-12 #10: the card's preview opens the read-only
+  // Compare view, built by GET /api/jobs/:id/compare.
   const handlePreview = useCallback(
     (jobId: string) => navigate('compare-view', { jobId }),
     [navigate],
@@ -478,13 +651,20 @@ export function JobsPage(): React.JSX.Element {
     async (jobId: string) => {
       try {
         await api.pauseJob(jobId);
+        // #84: the run pauses after the file in hand — say so meanwhile.
+        setPausingIds((prev) => new Set(prev).add(jobId));
         void loadData();
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(msg);
+        // #43: the run already ended — the card was stale, not the click wrong.
+        if (isNotRunning(err)) {
+          void loadData();
+          return;
+        }
+        setErrorDialog(t(apiErrorKey(err)));
+        void loadData();
       }
     },
-    [api, loadData],
+    [api, loadData, t],
   );
 
   const handleResume = useCallback(
@@ -493,12 +673,22 @@ export function JobsPage(): React.JSX.Element {
         await api.resumeJob(jobId);
         void loadData();
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(msg);
+        // #84: the folders changed since the pause — the paused run cannot
+        // continue, but a fresh start can. Offer it right there.
+        if (err instanceof ServiceApiError && err.code === 'JOB_CONFIG_CHANGED') {
+          setRestartDialogJobId(jobId);
+        } else {
+          setErrorDialog(t(apiErrorKey(err)));
+        }
+        void loadData();
       }
     },
-    [api, loadData],
+    [api, loadData, t],
   );
+
+  const handleShowLog = useCallback((runId: string, jobName: string) => {
+    setLogModal({ runId, jobName });
+  }, []);
 
   // FUNC-S-54: cancel a running job from the Jobs grid. Both jobs and
   // workflows go through the same `POST /jobs/:id/cancel` endpoint — NOT
@@ -512,15 +702,45 @@ export function JobsPage(): React.JSX.Element {
   // card status updates.
   const handleStop = useCallback(
     async (id: string, _isWorkflow: boolean) => {
+      setStoppingIds((prev) => new Set(prev).add(id));
       try {
         await api.cancelJob(id);
         void loadData();
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(msg);
+        setStoppingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        // #43: the run already ended (e.g. while the connection was away):
+        // the card was stale. Show what is true now instead of an error.
+        if (isNotRunning(err)) {
+          void loadData();
+          return;
+        }
+        setErrorDialog(t(apiErrorKey(err)));
+        void loadData();
       }
     },
-    [api, loadData],
+    [api, loadData, t],
+  );
+
+  // Review 2026-11-12 #39: switch a job or Sicherung off (no automatic runs)
+  // or on. Only `enabled` is sent; the service re-arms or drops its triggers.
+  const handleToggleEnabled = useCallback(
+    async (id: string, enabled: boolean) => {
+      try {
+        if (workflows.some((w) => w.id === id)) {
+          await api.updateWorkflow(id, { enabled });
+        } else {
+          await api.updateJob(id, { enabled });
+        }
+      } catch (err: unknown) {
+        setErrorDialog(t(apiErrorKey(err)));
+      }
+      void loadData();
+    },
+    [api, workflows, loadData, t],
   );
 
   // -- Find matching workflow run progress ----------------------------------
@@ -536,6 +756,22 @@ export function JobsPage(): React.JSX.Element {
   );
 
   // -- Render: loading / error ----------------------------------------------
+
+  useEffect(() => {
+    if (savedFocusDoneRef.current || loading || !savedId) return;
+    savedFocusDoneRef.current = true;
+    const card = [...(pageRef.current?.querySelectorAll<HTMLElement>('[data-job-id]') ?? [])].find(
+      (el) => el.dataset['jobId'] === savedId,
+    );
+    if (!card) {
+      // Hidden by a filter or not listed yet: the page title instead.
+      titleRef.current?.focus();
+      return;
+    }
+    card.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() });
+    const toggle = card.querySelector<HTMLElement>('button.sv-job-card__toggle');
+    (toggle ?? card).focus();
+  }, [loading, savedId, filteredJobs]);
 
   if (loading) {
     return (
@@ -554,7 +790,7 @@ export function JobsPage(): React.JSX.Element {
     return (
       <section className="sv-page sv-page--jobs" data-testid="page-jobs">
         <ErrorState
-          message={error}
+          message={unavailableMessage(error)}
           onRetry={() => void loadData()}
           retryLabel={t('common.retry')}
         />
@@ -574,10 +810,23 @@ export function JobsPage(): React.JSX.Element {
 
   // -- Render: main content -------------------------------------------------
 
+  const hasAnyJobs = jobs.length + workflows.length > 0;
+
   return (
-    <section className="sv-page sv-page--jobs" data-testid="page-jobs">
+    <section className="sv-page sv-page--jobs" data-testid="page-jobs" ref={pageRef}>
+      {savedName !== null && (
+        <div className="sv-page-toast" data-testid="jobs-saved">
+          <Toast
+            message={t('jobs.savedToast', { name: savedName })}
+            type="success"
+            politeness="polite"
+            onClose={() => setSavedName(null)}
+            closeLabel={t('common.close')}
+          />
+        </div>
+      )}
       {runError !== null && (
-        <div style={{ marginBottom: 'var(--sv-space-4)' }} data-testid="jobs-run-error">
+        <div className="sv-page-toast" data-testid="jobs-run-error">
           <Toast
             message={runError}
             type="error"
@@ -589,7 +838,9 @@ export function JobsPage(): React.JSX.Element {
       {/* Page header */}
       <div className="sv-page-header">
         <div>
-          <h2 className="sv-page__title">{t('jobs.title')}</h2>
+          <h2 className="sv-page__title" ref={titleRef} tabIndex={-1}>
+            {t('jobs.title')}
+          </h2>
           <p className="sv-page__subtitle">{t('jobs.subtitle', { count: filteredJobs.length })}</p>
         </div>
         <button
@@ -652,18 +903,31 @@ export function JobsPage(): React.JSX.Element {
         </div>
       </div>
 
-      {/* Empty state */}
+      {/* Empty state — #93: "no jobs yet" only when there are neither jobs
+          nor Sicherungen; otherwise the search or filter found nothing. */}
       {filteredJobs.length === 0 ? (
         <EmptyState
-          icon={jobs.length === 0 ? '\uD83D\uDCC1' : '\uD83D\uDD0D'}
-          title={jobs.length === 0 ? t('emptyStates.noJobsTitle') : t('emptyStates.noResultsTitle')}
+          icon={!hasAnyJobs ? '\uD83D\uDCC1' : '\uD83D\uDD0D'}
+          title={!hasAnyJobs ? t('emptyStates.noJobsTitle') : t('emptyStates.noResultsTitle')}
           description={
-            jobs.length === 0
+            !hasAnyJobs
               ? t('emptyStates.noJobsDescription')
-              : t('emptyStates.noResultsDescription')
+              : searchQuery.trim()
+                ? t('emptyStates.noResultsDescription')
+                : // Review 2026-11-12 #121: no search — the filter found nothing.
+                  t('emptyStates.noJobsFilteredDescription', {
+                    filter: t(filter === 'disabled' ? 'jobs.filterDisabled' : 'jobs.filterActive'),
+                  })
           }
-          actionLabel={jobs.length === 0 ? t('jobs.newJob') : undefined}
-          onAction={jobs.length === 0 ? (): void => navigate('job-editor') : undefined}
+          actionLabel={!hasAnyJobs ? t('jobs.newJob') : t('emptyStates.noLogsFilteredAction')}
+          onAction={
+            !hasAnyJobs
+              ? (): void => navigate('job-editor')
+              : (): void => {
+                  setSearchQuery('');
+                  setFilter('all');
+                }
+          }
         />
       ) : sortKey === 'schedule' && groupedJobs ? (
         /* Grouped schedule view */
@@ -687,9 +951,12 @@ export function JobsPage(): React.JSX.Element {
                       job={job}
                       lastRun={lastRun}
                       workflow={job._workflow}
+                      backupHistoryApi={backupHistoryApi}
                       runProgress={runProgress}
                       liveProgress={liveProgress}
                       starting={startingIds.has(job.id)}
+                      stopping={stoppingIds.has(job.id)}
+                      pausing={pausingIds.has(job.id)}
                       onStart={handleStart}
                       onPreview={handlePreview}
                       onEdit={handleEdit}
@@ -697,6 +964,8 @@ export function JobsPage(): React.JSX.Element {
                       onStop={handleStop}
                       onPause={handlePause}
                       onResume={handleResume}
+                      onShowLog={handleShowLog}
+                      onToggleEnabled={handleToggleEnabled}
                     />
                   );
                 })}
@@ -717,9 +986,12 @@ export function JobsPage(): React.JSX.Element {
                 job={job}
                 lastRun={lastRun}
                 workflow={job._workflow}
+                backupHistoryApi={backupHistoryApi}
                 runProgress={runProgress}
                 liveProgress={liveProgress}
                 starting={startingIds.has(job.id)}
+                stopping={stoppingIds.has(job.id)}
+                pausing={pausingIds.has(job.id)}
                 onStart={handleStart}
                 onPreview={handlePreview}
                 onEdit={handleEdit}
@@ -727,6 +999,8 @@ export function JobsPage(): React.JSX.Element {
                 onStop={handleStop}
                 onPause={handlePause}
                 onResume={handleResume}
+                onShowLog={handleShowLog}
+                onToggleEnabled={handleToggleEnabled}
               />
             );
           })}
@@ -762,6 +1036,32 @@ export function JobsPage(): React.JSX.Element {
           variant="danger"
           onConfirm={confirmDialog.onConfirm}
           onCancel={() => setConfirmDialog(null)}
+        />
+      )}
+
+      {/* #84: Resume refused because the folders changed — start fresh? */}
+      {restartDialogJobId !== null && (
+        <ConfirmDialog
+          title={t('jobs.paused')}
+          message={t('jobs.errors.configChanged')}
+          confirmLabel={t('jobs.cardRestart')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => {
+            const id = restartDialogJobId;
+            setRestartDialogJobId(null);
+            void handleStart(id, false).then(() => loadData());
+          }}
+          onCancel={() => setRestartDialogJobId(null)}
+        />
+      )}
+
+      {/* #57: the run log of a card's last run. */}
+      {logModal !== null && (
+        <RunLogModal
+          key={logModal.runId}
+          runId={logModal.runId}
+          jobName={logModal.jobName}
+          onClose={() => setLogModal(null)}
         />
       )}
 

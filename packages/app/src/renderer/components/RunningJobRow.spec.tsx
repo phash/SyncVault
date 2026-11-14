@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, it, expect, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import i18n from '../i18n/index.js';
 import { ANNOUNCE_INTERVAL_MS } from './WorkflowLiveStatus.js';
 import { RunningAnnouncer, RunningJobRow, type RunningJobRowProps } from './RunningJobRow.js';
@@ -34,10 +34,10 @@ function renderRow(over: Partial<RunningJobRowProps> = {}): void {
 }
 
 describe('RunningJobRow', () => {
-  it('renders name, phase, Jetzt, Ø and a progress bar in five cells', () => {
+  it('renders name, phase, Jetzt, Ø, a progress bar and Stop in six cells', () => {
     renderRow();
     const row = screen.getByTestId('running-job-row-j1');
-    expect(within(row).getAllByRole('cell')).toHaveLength(5);
+    expect(within(row).getAllByRole('cell')).toHaveLength(6);
     expect(within(row).getByText('Praxisdaten')).toBeInTheDocument();
     expect(within(row).getByText('Kopieren aufs Ziel')).toBeInTheDocument();
     expect(within(row).getByTestId('running-job-now-j1')).toHaveTextContent(
@@ -116,5 +116,31 @@ describe('RunningAnnouncer', () => {
     expect(screen.getByTestId('running-announce')).toHaveTextContent(
       'Laufende Jobs: 2. Ohne Fortschritt: Praxisdaten',
     );
+  });
+});
+
+// Review 2026-11-12 #56: a run started on the dashboard could not be stopped
+// there.
+describe('RunningJobRow — Stop', () => {
+  it('names the job, says Stoppen and calls onStop once', () => {
+    const onStop = vi.fn();
+    renderRow({ onStop });
+    const stop = screen.getByTestId('running-job-stop-j1');
+    expect(stop).toHaveAccessibleName('Praxisdaten stoppen');
+    expect(stop).toHaveTextContent('Stoppen');
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('while stopping it is disabled and says so', () => {
+    renderRow({ onStop: vi.fn(), stopping: true });
+    const stop = screen.getByTestId('running-job-stop-j1');
+    expect(stop).toBeDisabled();
+    expect(stop).toHaveTextContent('Wird abgebrochen');
+  });
+
+  it('without onStop the button is not usable', () => {
+    renderRow();
+    expect(screen.getByTestId('running-job-stop-j1')).toBeDisabled();
   });
 });

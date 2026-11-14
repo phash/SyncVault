@@ -89,8 +89,10 @@ describe('preload service bridge', () => {
     grant: 'service:grant',
     getUnreachableFolders: 'service:unreachableFolders',
     getHardening: 'service:hardening',
+    getHardeningOffer: 'service:hardeningOffer',
     harden: 'service:harden',
     waitReady: 'service:waitReady',
+    getStartupPhase: 'service:startupPhase',
     restart: 'service:restart',
   };
 
@@ -116,6 +118,31 @@ describe('preload service bridge', () => {
     const declared = [...block.matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]).sort();
     const service = (ipc.exposed.value as { service: Record<string, unknown> }).service;
     expect(Object.keys(service).sort()).toEqual(declared);
+  });
+});
+
+// Review 2026-11-12 #54: the per-user UI language reaches main (tray,
+// dialogs) in service mode.
+describe('preload app bridge — UI language', () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+  });
+
+  it('app.setUiLanguage invokes app:setUiLanguage with the language', async () => {
+    const app = (ipc.exposed.value as { app: Record<string, unknown> }).app;
+    expect(typeof app['setUiLanguage']).toBe('function');
+    await (app['setUiLanguage'] as (l: string) => Promise<void>)('en');
+    expect(ipc.invoke).toHaveBeenCalledWith('app:setUiLanguage', 'en');
+  });
+
+  it('preload.d.ts declares it', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /\n {2}app: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    expect(block).toMatch(/^ {4}setUiLanguage: /m);
   });
 });
 
@@ -156,6 +183,25 @@ describe('preload service subscriptions', () => {
     off();
   });
 
+  // Review 2026-11-12 #1: main pushes the result of every service (re)start.
+  it('onReady delivers the start result and unsubscribes only its own listener', () => {
+    const svc = (
+      ipc.exposed.value as {
+        service: { onReady: (cb: (r: { success: boolean; error?: string }) => void) => () => void };
+      }
+    ).service;
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = svc.onReady(a);
+    svc.onReady(b);
+    emit('service:ready', { success: true });
+    expect(a).toHaveBeenCalledWith({ success: true });
+    offA();
+    emit('service:ready', { success: false, error: 'x' });
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenLastCalledWith({ success: false, error: 'x' });
+  });
+
   it('accepts the new channels on the generic on() allowlist', () => {
     const api = ipc.exposed.value as { on: (ch: string, cb: () => void) => void };
     api.on('service:link-changed', vi.fn());
@@ -187,5 +233,127 @@ describe('preload app bridge: start in tray', () => {
     const block = /\n {2}app: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
     expect(block).toContain('getStartInTray: () => Promise<boolean>;');
     expect(block).toContain('setStartInTray: (enabled: boolean) => Promise<void>;');
+  });
+});
+
+// Review 2026-11-12 #92: a deep link is fetched, not only pushed.
+describe('preload deep-link bridge', () => {
+  interface DeepLinkBridge {
+    consumePending: () => Promise<unknown>;
+    onNavigate: (cb: () => void) => () => void;
+  }
+  let deepLink: DeepLinkBridge;
+
+  beforeEach(async () => {
+    ipc.listeners.clear();
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+    deepLink = (ipc.exposed.value as { deepLink: DeepLinkBridge }).deepLink;
+  });
+
+  it('consumePending reaches its channel', async () => {
+    await deepLink.consumePending();
+    expect(ipc.invoke).toHaveBeenCalledWith('deep-link:consumePending');
+  });
+
+  it('onNavigate unsubscribes only its own listener', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = deepLink.onNavigate(a);
+    deepLink.onNavigate(b);
+    emit('deep-link:navigate', { action: 'open/jobs', params: {} });
+    offA();
+    emit('deep-link:navigate', { action: 'open/jobs', params: {} });
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenCalledTimes(2);
+  });
+
+  it('preload.d.ts declares both methods', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /deepLink: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    expect(block).toMatch(/consumePending: /);
+    expect(block).toMatch(/onNavigate: /);
+  });
+});
+
+// Review 2026-11-12 #78: the folder notice asks main whether the USER sees a
+// folder the service cannot (a mapped network drive).
+describe('preload fs bridge', () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+  });
+
+  it('fs.existsForUser invokes fs:existsForUser with the path', async () => {
+    const fsBridge = (ipc.exposed.value as { fs?: { existsForUser?: (p: string) => unknown } }).fs;
+    expect(typeof fsBridge?.existsForUser).toBe('function');
+    await fsBridge?.existsForUser?.('M:\\Sicherung');
+    expect(ipc.invoke).toHaveBeenCalledWith('fs:existsForUser', 'M:\\Sicherung');
+  });
+
+  it('is declared in preload.d.ts', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    expect(dts).toMatch(/fs: \{\s*[^}]*existsForUser: \(path: string\) => Promise<boolean>;/);
+  });
+});
+
+// Review 2026-11-12 #180: the titlebar follows the window's maximized state.
+describe('preload window bridge', () => {
+  interface WindowBridge {
+    isMaximized: () => Promise<boolean>;
+    onMaximizedChange: (cb: (maximized: boolean) => void) => () => void;
+  }
+  let win: WindowBridge;
+
+  beforeEach(async () => {
+    ipc.listeners.clear();
+    vi.resetModules();
+    await import('./preload.js');
+    win = (ipc.exposed.value as { window: WindowBridge }).window;
+  });
+
+  it('onMaximizedChange delivers the state and unsubscribes only its own listener', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = win.onMaximizedChange(a);
+    win.onMaximizedChange(b);
+    emit('window:maximized-changed', true);
+    expect(a).toHaveBeenCalledWith(true);
+    offA();
+    emit('window:maximized-changed', false);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenLastCalledWith(false);
+  });
+
+  it('preload.d.ts declares every window method', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /\n {2}window: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    const declared = [...block.matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]).sort();
+    expect(Object.keys(win).sort()).toEqual(declared);
+  });
+});
+
+// Review 2026-11-12 #153
+describe('preload update auto-check bridge', () => {
+  it('maps getAutoCheck / setAutoCheck to their IPC channels', async () => {
+    vi.resetModules();
+    await import('./preload.js');
+    const update = (
+      ipc.exposed.value as {
+        update: { getAutoCheck: () => unknown; setAutoCheck: (v: boolean) => unknown };
+      }
+    ).update;
+    void update.getAutoCheck();
+    expect(ipc.invoke).toHaveBeenLastCalledWith('update:getAutoCheck');
+    void update.setAutoCheck(false);
+    expect(ipc.invoke).toHaveBeenLastCalledWith('update:setAutoCheck', false);
   });
 });

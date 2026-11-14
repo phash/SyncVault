@@ -2,17 +2,36 @@
 // SyncVault — NodeConfigFields tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../../i18n/index.js';
 import { NodeConfigFields } from './NodeConfigFields.js';
+import { PickedFoldersContext } from '../picked-folders.js';
 
 vi.mock('../node-registry.js', () => ({
   getNodeDefinition: vi.fn(),
 }));
 import { getNodeDefinition } from '../node-registry.js';
+
+// The notice's own behaviour (check, grant, full list) is covered in
+// FolderAccessNotice.spec.tsx; here only what the field hands it.
+vi.mock('../../components/FolderAccessNotice.js', () => ({
+  FolderAccessNotice: (props: {
+    path: string | null | undefined;
+    autoGrant?: boolean;
+    purpose?: string;
+  }) =>
+    props.path ? (
+      <div
+        data-testid="folder-access-notice-stub"
+        data-path={props.path}
+        data-auto-grant={String(props.autoGrant ?? false)}
+        data-purpose={props.purpose ?? ''}
+      />
+    ) : null,
+}));
 
 // ---------------------------------------------------------------------------
 // Wrapper
@@ -391,5 +410,217 @@ describe('NodeConfigFields', () => {
     );
     fireEvent.click(screen.getByText('Übernehmen'));
     expect(onSave).toHaveBeenCalledWith({ host: 'example.com' });
+  });
+});
+
+// Review 2026-11-12 #34
+describe('NodeConfigFields — values the step schema accepts (#34)', () => {
+  it('a field whose condition is met by the default of the other field is shown', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'x',
+      category: 'action',
+      labelKey: 'pipeline.nodes.filter',
+      descriptionKey: 'pipeline.nodes.filterDesc',
+      icon: 'filter',
+      configFields: [
+        {
+          key: 'mode',
+          labelKey: 'pipeline.config.packFormat',
+          type: 'select',
+          defaultValue: 'a',
+          options: [{ value: 'a', labelKey: 'pipeline.config.packFormatZip' }],
+        },
+        {
+          key: 'minutes',
+          labelKey: 'pipeline.config.waitMinutes',
+          type: 'number',
+          dependsOn: { key: 'mode', value: 'a' },
+        },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(
+      <NodeConfigFields
+        nodeId="n"
+        nodeType="x"
+        config={{}}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    expect(screen.getByRole('spinbutton')).toBeInTheDocument();
+  });
+});
+
+// Review 2026-11-12 #76: the editor let the user pick a folder outside the
+// allowlist with no check and no grant — the job then failed on every run.
+describe('NodeConfigFields — folder access under a path field (#76)', () => {
+  const pathDefinition = (category: 'source' | 'destination') => ({
+    type: category === 'source' ? 'local-source' : 'local-dest',
+    category,
+    labelKey: 'pipeline.nodes.localSource',
+    descriptionKey: 'pipeline.nodes.localSourceDesc',
+    icon: 'folder',
+    configFields: [
+      { key: 'path', labelKey: 'pipeline.config.path', type: 'path' as const, required: true },
+    ],
+    validPredecessors: [],
+    validSuccessors: [],
+  });
+
+  function renderPath(category: 'source' | 'destination', path: string, onChange = vi.fn()) {
+    vi.mocked(getNodeDefinition).mockReturnValue(pathDefinition(category));
+    const tree = (p: string): React.JSX.Element => (
+      <I18nextProvider i18n={i18n}>
+        <NodeConfigFields
+          nodeId="n"
+          nodeType={category === 'source' ? 'local-source' : 'local-dest'}
+          config={{ path: p }}
+          onChange={onChange}
+          onSave={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </I18nextProvider>
+    );
+    const utils = render(tree(path));
+    return { ...utils, setPath: (p: string) => utils.rerender(tree(p)) };
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('checks a typed folder, without granting it on its own', () => {
+    renderPath('destination', '/mnt/e/Backup');
+    const notice = screen.getByTestId('folder-access-notice-stub');
+    expect(notice).toHaveAttribute('data-path', '/mnt/e/Backup');
+    expect(notice).toHaveAttribute('data-auto-grant', 'false');
+    expect(notice).toHaveAttribute('data-purpose', 'destination');
+  });
+
+  it('grants a folder picked in the dialog (the pick is the consent)', async () => {
+    vi.stubGlobal('syncvault', { dialog: { openDirectory: async () => '/mnt/e/Picked' } });
+    const onChange = vi.fn();
+    const { setPath } = renderPath('source', '', onChange);
+    fireEvent.click(screen.getByRole('button', { name: /Durchsuchen/i }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith('path', '/mnt/e/Picked'));
+    setPath('/mnt/e/Picked');
+    const notice = screen.getByTestId('folder-access-notice-stub');
+    expect(notice).toHaveAttribute('data-auto-grant', 'true');
+    expect(notice).toHaveAttribute('data-purpose', 'source');
+    // Typed over afterwards: no longer the picked folder, no silent grant.
+    setPath('/mnt/e/Picked2');
+    expect(screen.getByTestId('folder-access-notice-stub')).toHaveAttribute(
+      'data-auto-grant',
+      'false',
+    );
+  });
+});
+
+// Review 2026-11-12 (3) #13: the pick lived in the field. Confirming the
+// panel unmounted it before the notice granted, and a reopened node no longer
+// knew the folder was picked.
+describe('NodeConfigFields — picks kept by the editor (#13)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function sourceDef() {
+    return {
+      type: 'local-source',
+      category: 'source' as const,
+      labelKey: 'x',
+      descriptionKey: 'x',
+      icon: 'folder',
+      configFields: [{ key: 'path', labelKey: 'pipeline.config.path', type: 'path' as const }],
+      validPredecessors: [],
+      validSuccessors: [],
+    };
+  }
+
+  it('reports a pick to the editor', async () => {
+    vi.mocked(getNodeDefinition).mockReturnValue(sourceDef());
+    vi.stubGlobal('syncvault', { dialog: { openDirectory: async () => 'D:\\praxisdaten' } });
+    const onPicked = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PickedFoldersContext.Provider value={{ picked: new Set(), onPicked }}>
+          <NodeConfigFields
+            nodeId="n"
+            nodeType="local-source"
+            config={{ path: '' }}
+            onChange={vi.fn()}
+            onSave={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </PickedFoldersContext.Provider>
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Durchsuchen/i }));
+    await waitFor(() => expect(onPicked).toHaveBeenCalledWith('D:\\praxisdaten'));
+  });
+
+  it('a freshly opened field grants a folder the editor knows was picked', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue(sourceDef());
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PickedFoldersContext.Provider
+          value={{ picked: new Set(['D:\\praxisdaten']), onPicked: vi.fn() }}
+        >
+          <NodeConfigFields
+            nodeId="n"
+            nodeType="local-source"
+            config={{ path: 'D:\\praxisdaten' }}
+            onChange={vi.fn()}
+            onSave={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </PickedFoldersContext.Provider>
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('folder-access-notice-stub')).toHaveAttribute(
+      'data-auto-grant',
+      'true',
+    );
+  });
+});
+
+// Review 2026-11-12 (3) #80: a number the service refuses (Aufbewahren 1000,
+// 1,5 Tage) was only answered with "try again".
+describe('NodeConfigFields — number bounds (#80)', () => {
+  it('gives a bounded whole-number field its min, max and step', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'retention-action',
+      category: 'action',
+      labelKey: 'x',
+      descriptionKey: 'x',
+      icon: 'trash',
+      configFields: [
+        {
+          key: 'keepCount',
+          labelKey: 'pipeline.config.keepCount',
+          type: 'number',
+          min: 0,
+          max: 999,
+          integer: true,
+        },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(
+      <NodeConfigFields
+        nodeId="n"
+        nodeType="retention-action"
+        config={{ keepCount: 3 }}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    const input = screen.getByDisplayValue('3');
+    expect(input).toHaveAttribute('min', '0');
+    expect(input).toHaveAttribute('max', '999');
+    expect(input).toHaveAttribute('step', '1');
   });
 });

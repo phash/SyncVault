@@ -1,12 +1,17 @@
 import eslint from '@eslint/js';
+import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
 import reactHooks from 'eslint-plugin-react-hooks';
 
-export default tseslint.config(
-  // Global ignores
+// eslint's own defineConfig — typescript-eslint deprecated its config helper.
+export default defineConfig(
+  // Global ignores. vite.config.ts is linted (review 2026-11-12 #106: its
+  // deprecated Rolldown options went unnoticed while it was ignored). e2e
+  // specs stay ignored: no tsconfig covers them, so the type-checked rules
+  // cannot run there.
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/vite.config.ts', '**/e2e/**', '.remember/**', '.win-build/**', '.win-test/**', '.claude/**'],
+    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/e2e/**', '.remember/**', '.win-build/**', '.win-test/**', '.claude/**'],
   },
 
   // Base config for all TS files
@@ -19,7 +24,6 @@ export default tseslint.config(
           allowDefaultProject: [
             'vitest.config.ts',
             'packages/*/vitest.config.ts',
-            'packages/*/scripts/*.ts',
             'packages/app/.storybook/*.ts',
             'packages/app/vite.config.ts',
           ],
@@ -31,6 +35,15 @@ export default tseslint.config(
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unsafe-assignment': 'error',
       '@typescript-eslint/no-floating-promises': 'error',
+      // Review 2026-11-12 #144: a deprecated API (z.nativeEnum, a Vite or
+      // Electron option) is removed by the next major. Allowed: our own
+      // keytar migration, still called on every start until it is removed.
+      '@typescript-eslint/no-deprecated': [
+        'error',
+        {
+          allow: [{ from: 'file', name: ['migrateAiKeysToKeytar', '_legacyDecryptApiKey'] }],
+        },
+      ],
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'warn',
       'no-console': ['warn', { allow: ['warn', 'error'] }],
@@ -91,6 +104,34 @@ export default tseslint.config(
       '@typescript-eslint/unbound-method': 'off',
       '@typescript-eslint/require-await': 'off',
       'no-console': 'off',
+    },
+  },
+
+  // Review 2026-11-12 #35: no native browser dialogs in the renderer. Every
+  // question goes through ConfirmDialog (window.confirm could leave the
+  // form's text fields without a caret on Windows Electron). Guarded by
+  // packages/app/src/renderer/no-native-dialogs.spec.ts as well.
+  {
+    files: ['packages/app/src/renderer/**/*.ts', 'packages/app/src/renderer/**/*.tsx'],
+    ignores: ['**/*.spec.ts', '**/*.spec.tsx', '**/*.stories.tsx'],
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        ...['confirm', 'alert', 'prompt'].map((name) => ({
+          name,
+          message: 'Use ConfirmDialog, not a native browser dialog (review 2026-11-12 #35).',
+        })),
+      ],
+      'no-restricted-properties': [
+        'error',
+        ...['window', 'globalThis'].flatMap((object) =>
+          ['confirm', 'alert', 'prompt'].map((property) => ({
+            object,
+            property,
+            message: 'Use ConfirmDialog, not a native browser dialog (review 2026-11-12 #35).',
+          })),
+        ),
+      ],
     },
   },
 

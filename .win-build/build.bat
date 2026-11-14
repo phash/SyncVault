@@ -65,7 +65,7 @@ if errorlevel 1 ( >> "%LOG%" echo ERROR: electron-builder dist failed & goto :fa
 
 >> "%LOG%" echo [6/6] collect artifacts + verify ...
 if not exist "%SHARE%\out" mkdir "%SHARE%\out"
-for %%A in ("SyncVault Setup %VER%.exe" "latest.yml" "SyncVault-Portable-%VER%.exe") do (
+for %%A in ("SyncVault Setup %VER%.exe" "SyncVault Setup %VER%.exe.blockmap" "latest.yml") do (
   copy /Y "dist\installer\%%~A" "%SHARE%\out\" >> "%LOG%" 2>&1
   if not exist "%SHARE%\out\%%~A" ( >> "%LOG%" echo ERROR: artifact missing after copy: %%~A & goto :fail )
 )

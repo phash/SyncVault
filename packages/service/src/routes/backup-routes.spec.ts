@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, existsSync, promises as fsp } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -25,6 +25,79 @@ describe('Backup Routes', () => {
   afterEach(async () => {
     await app.close();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  // Review 2026-11-12 #150: in service mode the app asks the service for the
+  // pre-update snapshot; like the embedded one, only the newest 3 are kept
+  // and a manual snapshot is never pruned (#122).
+  it('POST /api/backup with reason pre-update keeps the newest 3 and no manual one is pruned', async () => {
+    const manual = await app.inject({
+      method: 'POST',
+      url: '/api/backup',
+      payload: { reason: 'manual' },
+    });
+    expect(manual.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 1_050));
+    for (let i = 0; i < 4; i++) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/backup',
+        payload: { reason: 'pre-update', targetVersion: '9.9.10' },
+      });
+      expect(res.statusCode).toBe(200);
+      // Snapshot folders are named to the second.
+      await new Promise((r) => setTimeout(r, 1_050));
+    }
+    const list = await app.inject({ method: 'GET', url: '/api/backup' });
+    const entries = list.json<{
+      data: Array<{ manifest?: { reason?: string }; reason?: string }>;
+    }>().data;
+    const reasons = entries.map((e) => e.manifest?.reason ?? e.reason);
+    expect(reasons.filter((r) => r === 'pre-update')).toHaveLength(3);
+    expect(reasons.filter((r) => r === 'manual')).toHaveLength(1);
+  }, 15_000);
+
+  // Review 2026-11-12 #151: manual snapshots are never pruned; the user
+  // deletes one — only a listed one.
+  it('DELETE /api/backup removes a listed snapshot from disk', async () => {
+    const create = await app.inject({
+      method: 'POST',
+      url: '/api/backup',
+      payload: { reason: 'manual' },
+    });
+    const { backupDir } = create.json<{ data: { backupDir: string } }>().data;
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/backup',
+      payload: { backupDir },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(existsSync(backupDir)).toBe(false);
+  });
+
+  it('DELETE /api/backup refuses a folder the list does not hold, and deletes nothing', async () => {
+    const elsewhere = join(tempDir, 'elsewhere');
+    const exported = await app.inject({
+      method: 'POST',
+      url: '/api/backup',
+      payload: { reason: 'manual', destDir: elsewhere },
+    });
+    expect(exported.statusCode).toBe(200);
+    const { backupDir } = exported.json<{ data: { backupDir: string } }>().data;
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/backup',
+      payload: { backupDir },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(existsSync(backupDir)).toBe(true);
+  });
+
+  it('DELETE /api/backup refuses a body without backupDir or with extra keys', async () => {
+    for (const payload of [{}, { backupDir: 'x', recursive: true }]) {
+      const res = await app.inject({ method: 'DELETE', url: '/api/backup', payload });
+      expect(res.statusCode).toBe(400);
+    }
   });
 
   it('POST /api/backup creates a backup and GET lists it', async () => {
@@ -103,6 +176,44 @@ describe('Backup Routes', () => {
     }
   });
 
+  // Review 2026-11-12 #193: the scrubbed copy was read whole into memory to
+  // hash it — a second full read on top of the one in createBackup.
+  it('POST /api/backup hashes the scrubbed copy without reading it whole', async () => {
+    const readSpy = vi.spyOn(fsp, 'readFile');
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/backup',
+        payload: { reason: 'manual' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(
+        readSpy.mock.calls.some(([p]) => typeof p === 'string' && p.endsWith('syncvault.db')),
+      ).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  // Review 2026-11-12 #122: a manual snapshot never prunes anything — before,
+  // the eleventh one deleted the oldest, pre-update rollback snapshots included.
+  it('POST /api/backup never prunes manual or pre-update snapshots in the folder', async () => {
+    const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
+    const svc = new ConfigBackupService(app.db, createConsoleLogger('spec'));
+    const backups = join(tempDir, 'backups');
+    for (let i = 0; i < 11; i++) {
+      await svc.createBackup({ destDir: backups, reason: 'manual', appVersion: `0.9.${i}` });
+    }
+    for (let i = 0; i < 3; i++) {
+      await svc.createBackup({ destDir: backups, reason: 'pre-update', appVersion: `0.10.${i}` });
+    }
+    const res = await app.inject({ method: 'POST', url: '/api/backup', payload: {} });
+    expect(res.statusCode).toBe(200);
+    const left = svc.listBackups(backups);
+    expect(left.filter((e) => e.manifest?.reason === 'manual')).toHaveLength(12);
+    expect(left.filter((e) => e.manifest?.reason === 'pre-update')).toHaveLength(3);
+  });
+
   it('POST /api/backup rejects a destDir outside the allowed roots', async () => {
     // Platform-aware denied path. The test allowlist permits '/' on POSIX, so a
     // Windows literal like `C:\…` resolves cwd-relative under '/' and would pass;
@@ -128,6 +239,60 @@ describe('Backup Routes — auth', () => {
       expect(res.statusCode).toBe(401);
     } finally {
       await app.close();
+    }
+  });
+});
+
+// Review 2026-11-12 (2) #164: the builder preselected 7z where no 7-Zip binary
+// exists; the first run then failed. It asks first — a yes/no, never a path.
+describe('GET /api/backup/capabilities', () => {
+  let app: FastifyInstance;
+  let tempDir: string;
+  const savedEnv = { ...process.env };
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'svault-backup-caps-'));
+    app = await createServer({
+      dbPath: join(tempDir, 'syncvault.db'),
+      logger: false,
+      enableAuth: false,
+    });
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    process.env = { ...savedEnv };
+    await app.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === 'win32')('says false when no 7-Zip can be found', async () => {
+    delete process.env['SYNCVAULT_SEVENZIP_PATH'];
+    delete process.env['SYNCVAULT_RESOURCES_DIR'];
+    process.env['PATH'] = '';
+    const res = await app.inject({ method: 'GET', url: '/api/backup/capabilities' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ data: { sevenZip: false } });
+  });
+
+  it('says true for a binary the override points at, and never names its path', async () => {
+    const bin = join(tempDir, process.platform === 'win32' ? '7z.exe' : '7z');
+    await fsp.writeFile(bin, '#!/bin/sh\n');
+    await fsp.chmod(bin, 0o755);
+    process.env['SYNCVAULT_SEVENZIP_PATH'] = bin;
+    const res = await app.inject({ method: 'GET', url: '/api/backup/capabilities' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ data: { sevenZip: true } });
+    expect(res.body).not.toContain(tempDir);
+  });
+
+  it('requires a bearer token', async () => {
+    const authed = await createAuthTestServer();
+    try {
+      const res = await authed.inject({ method: 'GET', url: '/api/backup/capabilities' });
+      expect(res.statusCode).toBe(401);
+    } finally {
+      await authed.close();
     }
   });
 });

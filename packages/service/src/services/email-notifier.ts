@@ -9,16 +9,24 @@
 // ---------------------------------------------------------------------------
 
 import { RunStatus } from '@syncvault/core';
+import type { Workflow } from '@syncvault/core';
+import type { RunKind } from './email-strings.js';
 import type { Repositories } from '../server.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import { EmailService } from './email-service.js';
 import { getFileLogger } from '../logger.js';
 
-function formatDuration(ms: number): string {
-  const totalSeconds = Math.max(0, Math.round(ms / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+/**
+ * Review 2026-11-12 #130: a workflow that writes a backup — a `backup` step,
+ * or the legacy `pack` + `destination` pair — is a Sicherung; any other
+ * workflow is mailed as a "Workflow", as the app labels it.
+ */
+export function workflowMailKind(workflow: Pick<Workflow, 'steps'> | null): RunKind {
+  if (workflow === null) return 'workflow';
+  const types = new Set(workflow.steps.map((s) => s.type));
+  return types.has('backup') || (types.has('pack') && types.has('destination'))
+    ? 'workflow'
+    : 'pipeline';
 }
 
 /**
@@ -84,11 +92,15 @@ export function attachEmailNotifications(
           jobName: job?.name ?? jobId,
           runId,
           status,
+          reason: status === RunStatus.Warning ? (run?.errorMessage ?? undefined) : undefined,
+          // #39: the code the app tells in the user's language.
+          reasonCode: status === RunStatus.Warning ? (run?.errorCode ?? undefined) : undefined,
           filesScanned: run?.filesScanned ?? 0,
           filesCopied: run?.filesCopied ?? 0,
           filesDeleted: run?.filesDeleted ?? 0,
           filesSkipped: run?.filesSkipped ?? 0,
-          duration: run ? formatDuration((run.finishedAt ?? Date.now()) - run.startedAt) : '-',
+          durationMs: run ? (run.finishedAt ?? Date.now()) - run.startedAt : null,
+          finishedAt: run?.finishedAt ?? Date.now(),
         }),
       status === RunStatus.Warning,
     );
@@ -96,6 +108,9 @@ export function attachEmailNotifications(
 
   engine.on('job:error', ({ jobId, runId, error }) => {
     const job = repos.jobs.findById(jobId);
+    // #39: the run row is final before the event; its code names the cause
+    // in the user's language.
+    const errorCode = repos.runs.findById(runId)?.errorCode ?? undefined;
     dispatch(
       'job-failed',
       { jobId, runId },
@@ -105,7 +120,8 @@ export function attachEmailNotifications(
           jobName: job?.name ?? jobId,
           runId,
           error,
-          timestamp: new Date().toISOString(),
+          ...(errorCode === undefined ? {} : { errorCode }),
+          finishedAt: Date.now(),
         }),
       true,
     );
@@ -118,39 +134,55 @@ export function attachEmailNotifications(
     if (cancelled || status === RunStatus.Cancelled) return;
     const workflow = repos.workflows.findById(workflowId);
     const name = workflow?.name ?? workflowId;
+    const kind = workflowMailKind(workflow);
     const context = { workflowId, runId };
     if (status === RunStatus.Success || status === RunStatus.Warning) {
+      const row = status === RunStatus.Warning ? repos.runs.findById(runId) : null;
+      const reason = row?.errorMessage ?? undefined;
+      const reasonCode = row?.errorCode ?? undefined;
       dispatch(
         'workflow-completed',
         context,
         () =>
           emailService.sendJobCompleted({
+            kind,
             jobId: workflowId,
             jobName: name,
             runId,
             status,
+            reason,
+            reasonCode,
             filesScanned: summary.filesScanned,
             filesCopied: summary.filesCopied,
-            filesDeleted: 0,
+            // A workflow summary counts no deletions: no row, not a false 0
+            // (review 2026-11-12 #63).
             filesSkipped: summary.skipped,
-            duration: formatDuration(summary.durationMs),
+            durationMs: summary.durationMs,
+            finishedAt: Date.now(),
           }),
         status === RunStatus.Warning,
       );
     } else {
-      // The cause from the run row — the words the Verlauf shows — plus the
-      // pointer to the full run log, which since 0.10.4 really exists.
-      const cause = repos.runs.findById(runId)?.errorMessage ?? `${summary.errors} error(s)`;
+      // The cause from the run row — the words the Verlauf shows. The mail
+      // itself points to the Verlauf, in the UI language (#63).
+      // #39: the code beside it is told in the mail's language; without any
+      // message the mail counts the errors in that language.
+      const failedRow = repos.runs.findById(runId);
+      const cause = failedRow?.errorMessage ?? '';
+      const errorCode = failedRow?.errorCode ?? undefined;
       dispatch(
         'workflow-failed',
         context,
         () =>
           emailService.sendJobFailed({
+            kind,
             jobId: workflowId,
             jobName: name,
             runId,
-            error: `${cause} - see the run log in SyncVault`,
-            timestamp: new Date().toISOString(),
+            error: cause,
+            ...(errorCode === undefined ? {} : { errorCode }),
+            errorCount: summary.errors,
+            finishedAt: Date.now(),
           }),
         true,
       );

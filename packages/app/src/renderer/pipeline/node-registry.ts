@@ -69,6 +69,13 @@ const sftpSource: NodeDefinition = {
 
 // ── Action Nodes ───────────────────────────────────────────────────────────
 
+/**
+ * What the retry fields show before the user types a number, and what a
+ * ticked "retry" compiles to when the number fields were left alone or
+ * cleared. One constant for both, so they cannot drift (review 2026-11-12 #36).
+ */
+export const RETRY_DEFAULTS = { count: 3, delayMs: 5000 } as const;
+
 /** Shared retry config fields added to all action nodes (shown in Advanced section). */
 const RETRY_FIELDS: NodeDefinition['configFields'] = [
   {
@@ -82,7 +89,7 @@ const RETRY_FIELDS: NodeDefinition['configFields'] = [
     key: 'retryCount',
     labelKey: 'pipeline.config.retryCount',
     type: 'number',
-    defaultValue: 3,
+    defaultValue: RETRY_DEFAULTS.count,
     dependsOn: { key: 'retry', value: true },
     section: 'advanced',
   },
@@ -90,24 +97,30 @@ const RETRY_FIELDS: NodeDefinition['configFields'] = [
     key: 'retryDelayMs',
     labelKey: 'pipeline.config.retryDelayMs',
     type: 'number',
-    defaultValue: 5000,
+    defaultValue: RETRY_DEFAULTS.delayMs,
     dependsOn: { key: 'retry', value: true },
     section: 'advanced',
   },
 ];
 
-/** Conflict resolution field for file-writing nodes (shown in Advanced section). */
+/**
+ * Conflict resolution field for file-writing nodes (shown in Advanced section).
+ *
+ * Review 2026-11-12 #69: the default shown is what the engine does when the
+ * field is never touched (`overwrite-if-newer` for a workflow step,
+ * NewerWins for a job), and only values the engine carries out are offered —
+ * "copy with timestamp" had no implementation on either save path.
+ */
 const CONFLICT_FIELDS: NodeDefinition['configFields'] = [
   {
     key: 'conflictResolution',
     labelKey: 'pipeline.config.conflictResolution',
     type: 'select',
-    defaultValue: 'overwrite',
+    defaultValue: 'overwrite-if-newer',
     section: 'advanced',
     options: [
       { value: 'overwrite', labelKey: 'pipeline.config.conflictOverwrite' },
       { value: 'overwrite-if-newer', labelKey: 'pipeline.config.conflictOverwriteIfNewer' },
-      { value: 'copy-with-timestamp', labelKey: 'pipeline.config.conflictCopyWithTimestamp' },
       { value: 'skip', labelKey: 'pipeline.config.conflictSkip' },
     ],
   },
@@ -133,13 +146,17 @@ const filterAction: NodeDefinition = {
       type: 'text',
       placeholder: 'node_modules, .git',
     },
-    { key: 'minSize', labelKey: 'pipeline.config.minSize', type: 'number' },
-    { key: 'maxSize', labelKey: 'pipeline.config.maxSize', type: 'number' },
+    // Bounds: the step schemas in core `workflow-schemas.ts` (review 3 #80).
+    { key: 'minSize', labelKey: 'pipeline.config.minSize', type: 'number', min: 0, integer: true },
+    { key: 'maxSize', labelKey: 'pipeline.config.maxSize', type: 'number', min: 0, integer: true },
     {
       key: 'includeHidden',
       labelKey: 'pipeline.config.includeHidden',
       type: 'checkbox',
-      defaultValue: false,
+      // Review 2026-11-12 (3) #10 / owner decision #50: dot-files are
+      // included by default. A filter node in a loaded mirror or two-way job
+      // starts unticked instead (`initialNodeConfig`).
+      defaultValue: true,
     },
     ...RETRY_FIELDS,
   ],
@@ -164,6 +181,18 @@ const copyAction: NodeDefinition = {
   validSuccessors: ['action', 'destination'],
 };
 
+/**
+ * A move offers no "skip": a kept destination file that differs from the
+ * source fails the move's content check (the source is kept, the step
+ * fails) — the option could never succeed.
+ */
+const MOVE_CONFLICT_FIELDS: NodeDefinition['configFields'] = CONFLICT_FIELDS.map((field) => ({
+  ...field,
+  ...(field.options === undefined
+    ? {}
+    : { options: field.options.filter((o) => o.value !== 'skip') }),
+}));
+
 const moveAction: NodeDefinition = {
   type: 'move-action',
   category: 'action',
@@ -171,7 +200,7 @@ const moveAction: NodeDefinition = {
   descriptionKey: 'pipeline.nodes.moveActionDesc',
   icon: 'move',
   group: 'fileOps',
-  configFields: [...CONFLICT_FIELDS, ...RETRY_FIELDS],
+  configFields: [...MOVE_CONFLICT_FIELDS, ...RETRY_FIELDS],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
 };
@@ -197,8 +226,20 @@ const deleteConditionAction: NodeDefinition = {
   group: 'fileOps',
   advanced: true,
   configFields: [
-    { key: 'olderThanDays', labelKey: 'pipeline.config.olderThanDays', type: 'number' },
-    { key: 'largerThanKb', labelKey: 'pipeline.config.largerThanKb', type: 'number' },
+    {
+      key: 'olderThanDays',
+      labelKey: 'pipeline.config.olderThanDays',
+      type: 'number',
+      min: 0,
+      integer: true,
+    },
+    {
+      key: 'largerThanKb',
+      labelKey: 'pipeline.config.largerThanKb',
+      type: 'number',
+      min: 0,
+      integer: true,
+    },
     { key: 'nameRegex', labelKey: 'pipeline.config.nameRegex', type: 'text' },
     ...RETRY_FIELDS,
   ],
@@ -321,6 +362,9 @@ const retentionAction: NodeDefinition = {
       labelKey: 'pipeline.config.keepCount',
       type: 'number',
       defaultValue: 0,
+      min: 0,
+      max: 999,
+      integer: true,
     },
   ],
   validPredecessors: ['action'],
@@ -335,30 +379,18 @@ const waitAction: NodeDefinition = {
   icon: 'clock',
   group: 'flow',
   advanced: true,
+  // Review 2026-11-12 #34: the engine only waits a number of minutes. The
+  // "wait for triggers" mode it offered next to that never existed, and its
+  // keys made the step unsavable.
   configFields: [
-    {
-      key: 'waitMode',
-      labelKey: 'pipeline.config.waitMode',
-      type: 'select',
-      defaultValue: 'time',
-      options: [
-        { value: 'time', labelKey: 'pipeline.config.waitModeTime' },
-        { value: 'triggers', labelKey: 'pipeline.config.waitModeTriggers' },
-      ],
-    },
     {
       key: 'waitMinutes',
       labelKey: 'pipeline.config.waitMinutes',
       type: 'number',
       defaultValue: 5,
-      dependsOn: { key: 'waitMode', value: 'time' },
-    },
-    {
-      key: 'waitTriggerCount',
-      labelKey: 'pipeline.config.waitTriggerCount',
-      type: 'number',
-      defaultValue: 1,
-      dependsOn: { key: 'waitMode', value: 'triggers' },
+      min: 0,
+      max: 1440,
+      integer: true,
     },
     ...RETRY_FIELDS,
   ],
@@ -462,19 +494,33 @@ const ACTION_NODES = {
   'wait-action': waitAction,
 } satisfies Record<ActionType, NodeDefinition>;
 
-/** All registered pipeline node definitions. */
+/**
+ * Every node the editor OFFERS (sidebar, suggestions).
+ *
+ * Review 2026-11-12 #34: the FTP / SFTP nodes are not offered. No sync path
+ * carries them (the job route answers `adapter-not-wired`, the workflow
+ * schema has no host fields), so a graph with one could never be saved.
+ * Their definitions stay resolvable through `getNodeDefinition`, so a stored
+ * graph that still has one is shown as it is.
+ */
 export const NODE_REGISTRY: readonly NodeDefinition[] = [
   // Sources
   localSource,
-  ftpSource,
-  sftpSource,
   // Actions
   ...Object.values(ACTION_NODES),
   // Destinations
   localDest,
-  ftpDest,
-  sftpDest,
 ];
+
+/** Definitions no longer offered, but still shown for stored graphs. */
+const LEGACY_NODES: readonly NodeDefinition[] = [ftpSource, sftpSource, ftpDest, sftpDest];
+
+/**
+ * Node types of the removed FTP / SFTP adapters. A graph holding one is
+ * refused before save (`validatePipeline`): compiled into a workflow it would
+ * lose its connection and silently become a local folder.
+ */
+export const LEGACY_NODE_TYPES: ReadonlySet<string> = new Set(LEGACY_NODES.map((n) => n.type));
 
 /**
  * Static relevance scores: for each node type, maps successor types to a
@@ -488,22 +534,20 @@ export const RELEVANCE_MAP: Record<string, Record<string, number>> = {
     'move-action': 0.6,
     'local-dest': 0.4,
   },
-  'ftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6 },
-  'sftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6 },
   filter: {
     'copy-action': 1.0,
     'move-action': 0.8,
     'pack-action': 0.6,
     'local-dest': 0.5,
   },
-  'copy-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8 },
-  'move-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8 },
-  'pack-action': { 'copy-action': 0.9, 'local-dest': 0.8, 'ftp-dest': 0.6 },
+  'copy-action': { 'local-dest': 1.0 },
+  'move-action': { 'local-dest': 1.0 },
+  // Review 2026-11-12 #11: Packen writes into the destination right after
+  // it — Packen → Kopieren left no archive, so it is no longer suggested.
+  'pack-action': { 'local-dest': 1.0 },
   'wait-action': { 'copy-action': 0.8, 'move-action': 0.7 },
   'delete-action': {}, // terminal — no successors
   'delete-condition-action': {}, // terminal — no successors
-  'ftp-dest': {}, // terminal — destination
-  'sftp-dest': {}, // terminal — destination
 };
 
 /** Get the static relevance score for a from→to node type pair. */
@@ -538,7 +582,7 @@ export function getValidTriggerEvents(actionTypes: string[]): string[] {
 
 /** Look up a node definition by type string. */
 export function getNodeDefinition(type: string): NodeDefinition | undefined {
-  return NODE_REGISTRY.find((n) => n.type === type);
+  return NODE_REGISTRY.find((n) => n.type === type) ?? LEGACY_NODES.find((n) => n.type === type);
 }
 
 /** Get all node definitions for a given category. */

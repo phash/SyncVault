@@ -4,9 +4,12 @@
 
 import { EventEmitter } from 'node:events';
 import cron, { type ScheduledTask } from 'node-cron';
-import { watch, type FSWatcher } from 'chokidar';
+import type { FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
-import { isStagingWatchPath } from '../workflow/operations/backup.js';
+import { createJobWatchIgnore } from './watch-ignore.js';
+import { watchSourceRoots } from './watch-roots.js';
+import { lateRunCronOptions } from './cron-options.js';
+import { startDstGapGuard, type DstGapGuard } from './dst-gap.js';
 import type {
   Job,
   ScheduleTrigger,
@@ -39,8 +42,18 @@ export interface JobErrorEvent {
   error: string;
 }
 
+/**
+ * A planned run that did not start: its timer fired so late that the slot
+ * was given up (review 2026-11-12 #8). Emitted once per missed slot.
+ */
+export interface JobMissedEvent {
+  jobId: string;
+  scheduledFor: Date;
+}
+
 export interface SchedulerEvents {
   'job:trigger': [JobTriggerEvent];
+  'job:missed': [JobMissedEvent];
   'job:started': [JobStartedEvent];
   'job:finished': [JobFinishedEvent];
   'job:error': [JobErrorEvent];
@@ -51,6 +64,16 @@ export interface SchedulerEvents {
 // ── Constants ───────────────────────────────────────────────────────────────
 
 const DEFAULT_DEBOUNCE_MS = 30_000;
+
+type FileEventTrigger = FileWatcherTrigger | FileAddedTrigger | FileDeletedTrigger;
+type WatchEvent = 'add' | 'change' | 'unlink';
+
+/** The file events a trigger type stands for. */
+const WATCH_EVENTS: Readonly<Record<FileEventTrigger['type'], readonly WatchEvent[]>> = {
+  [TriggerType.FileWatcher]: ['add', 'change', 'unlink'],
+  [TriggerType.FileAdded]: ['add'],
+  [TriggerType.FileDeleted]: ['unlink'],
+};
 
 // ── Watcher info (tracks debounce timer + watcher) ──────────────────────────
 
@@ -63,13 +86,19 @@ interface WatcherInfo {
 
 export class JobScheduler extends EventEmitter<SchedulerEvents> {
   private cronTasks: Map<string, ScheduledTask[]> = new Map();
+  /** #71: one spring-forward guard per schedule trigger, kept beside its task. */
+  private dstGuards: Map<string, DstGapGuard[]> = new Map();
   private watchers: Map<string, WatcherInfo[]> = new Map();
   private running: boolean = false;
 
   /**
    * Start the scheduler — sets up triggers for all enabled jobs.
+   *
+   * `fireSystemStart: false` (review 2026-11-12 #73) schedules everything but
+   * fires no system-start trigger: the app restarts its engine after a config
+   * restore, and system start happens once per process.
    */
-  start(jobs: Job[]): void {
+  start(jobs: Job[], { fireSystemStart = true }: { fireSystemStart?: boolean } = {}): void {
     this.running = true;
     this.emit('scheduler:started');
 
@@ -80,7 +109,9 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
 
     // CORE-17: system-start fires from here and nowhere else. It used to fire
     // inside scheduleJob, which addJob also calls on every job save — so
-    // pressing Save on a job with this trigger ran it.
+    // pressing Save on a job with this trigger ran it. #73: and once per
+    // process — not again when the app restarts its engine.
+    if (!fireSystemStart) return;
     for (const job of jobs) {
       if (!job.enabled) continue;
       if (job.triggers.some((t) => t.type === TriggerType.SystemStart)) {
@@ -93,13 +124,18 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
    * Stop the scheduler — cancel all cron tasks, close all watchers.
    */
   stop(): void {
-    // Stop all cron tasks
+    // Stop all cron tasks. Review 2026-11-12 #104: `destroy`, not `stop` —
+    // only that removes the task from node-cron's module-level registry.
     for (const tasks of this.cronTasks.values()) {
       for (const task of tasks) {
-        void task.stop();
+        void task.destroy();
       }
     }
     this.cronTasks.clear();
+    for (const guards of this.dstGuards.values()) {
+      for (const guard of guards) guard.stop();
+    }
+    this.dstGuards.clear();
 
     // Close all file watchers and clear debounce timers
     for (const watcherInfos of this.watchers.values()) {
@@ -132,10 +168,12 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     const tasks = this.cronTasks.get(jobId);
     if (tasks) {
       for (const task of tasks) {
-        void task.stop();
+        void task.destroy(); // #104: leaves node-cron's registry too
       }
       this.cronTasks.delete(jobId);
     }
+    for (const guard of this.dstGuards.get(jobId) ?? []) guard.stop();
+    this.dstGuards.delete(jobId);
 
     // Close file watchers for this job
     const watcherInfos = this.watchers.get(jobId);
@@ -151,6 +189,14 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
   }
 
   /**
+   * Whether a file-watcher trigger of this job is waiting out its debounce —
+   * a change that `removeJob` would drop with the timer.
+   */
+  hasPendingTrigger(jobId: string): boolean {
+    return (this.watchers.get(jobId) ?? []).some((info) => info.debounceTimer !== null);
+  }
+
+  /**
    * Check if scheduler is running.
    */
   isRunning(): boolean {
@@ -160,6 +206,11 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
   // ── Private helpers ─────────────────────────────────────────────────────
 
   private scheduleJob(job: Job): void {
+    // Review 2026-11-12 #20: the file-event triggers of a job share ONE
+    // watcher. One per trigger meant the builder's default job (changed +
+    // added) walked its source tree twice at every start and started twice
+    // per added file — the second start was recorded as a "skipped" run.
+    const fileTriggers: FileEventTrigger[] = [];
     for (const trigger of job.triggers) {
       try {
         switch (trigger.type) {
@@ -167,13 +218,9 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
             this.setupCronTrigger(job, trigger);
             break;
           case TriggerType.FileWatcher:
-            this.setupFileWatcher(job, trigger, ['add', 'change', 'unlink']);
-            break;
           case TriggerType.FileAdded:
-            this.setupFileWatcher(job, trigger, ['add']);
-            break;
           case TriggerType.FileDeleted:
-            this.setupFileWatcher(job, trigger, ['unlink']);
+            fileTriggers.push(trigger);
             break;
           case TriggerType.SystemStart:
             // Fired once by start() — see CORE-17 there.
@@ -194,6 +241,14 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
         this.emit('job:error', { jobId: job.id, error: message });
       }
     }
+
+    if (fileTriggers.length === 0) return;
+    try {
+      this.setupFileWatcher(job, fileTriggers);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.emit('job:error', { jobId: job.id, error: message });
+    }
   }
 
   private setupCronTrigger(job: Job, trigger: ScheduleTrigger): void {
@@ -205,9 +260,37 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
       return;
     }
 
-    const task = cron.schedule(trigger.cron, () => {
-      this.emit('job:trigger', { jobId: job.id, triggerType: trigger.type });
+    // Review 2026-11-12 #71: the spring-forward guard (created below, once
+    // the task exists), looked at again on every run of the task.
+    // Filled in once the task exists; the task's callbacks re-arm it.
+    const dst: { guard?: DstGapGuard } = {};
+
+    // Review 2026-11-12 #8: a timer that fires late (sleep, a busy process)
+    // still runs its most recent slot — see `cron-options.ts`.
+    const task = cron.schedule(
+      trigger.cron,
+      () => {
+        dst.guard?.rearm();
+        this.emit('job:trigger', { jobId: job.id, triggerType: trigger.type });
+      },
+      lateRunCronOptions(),
+    );
+    // A slot that was given up all the same is reported, never dropped
+    // silently (node-cron only prints a console warning nobody sees).
+    task.on('execution:missed', (context) => {
+      dst.guard?.rearm();
+      this.emit('job:missed', { jobId: job.id, scheduledFor: context.date });
     });
+
+    // #71: a slot in the spring-forward gap (02:00 on the last Sunday of
+    // March in Germany) is dropped by node-cron without a word. The guard
+    // runs it once at the moment of the jump.
+    const guard = startDstGapGuard(trigger.cron, {
+      onSlot: () => this.emit('job:trigger', { jobId: job.id, triggerType: trigger.type }),
+      onMissed: (slot) => this.emit('job:missed', { jobId: job.id, scheduledFor: slot }),
+      nextRegularRun: () => task.getNextRuns(1)[0],
+    });
+    dst.guard = guard;
 
     const existing = this.cronTasks.get(job.id);
     if (existing) {
@@ -215,13 +298,13 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     } else {
       this.cronTasks.set(job.id, [task]);
     }
+    const guards = this.dstGuards.get(job.id);
+    if (guards) guards.push(guard);
+    else this.dstGuards.set(job.id, [guard]);
   }
 
-  private setupFileWatcher(
-    job: Job,
-    trigger: FileWatcherTrigger | FileAddedTrigger | FileDeletedTrigger,
-    events: Array<'add' | 'change' | 'unlink'>,
-  ): void {
+  /** One watcher for all file-event triggers of `job` (at least one). */
+  private setupFileWatcher(job: Job, triggers: FileEventTrigger[]): void {
     // Determine the path to watch from the job source
     if (job.source.type !== 'local') {
       this.emit('job:error', {
@@ -232,7 +315,12 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     }
 
     const watchPath = job.source.path;
-    const debounceMs = trigger.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+    // The union of what the triggers ask for, and the shortest of their
+    // waiting times. The trigger type is only logged; the first one stands
+    // for the group.
+    const events = new Set<WatchEvent>(triggers.flatMap((t) => WATCH_EVENTS[t.type]));
+    const debounceMs = Math.min(...triggers.map((t) => t.debounceMs ?? DEFAULT_DEBOUNCE_MS));
+    const triggerType = triggers[0]?.type ?? TriggerType.FileWatcher;
 
     // STABILITY-M6 (v0.2.3): `atomic: true` coalesces an editor's
     // write-tmp-then-rename burst into a single add event. Chokidar's
@@ -244,12 +332,24 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     // root since S7). Without `ignored`, this job's own watcher re-triggers
     // itself on that OTHER feature's staging churn too. `isStagingWatchPath`
     // is name-only by design — see its doc comment.
-    const watcher = watch(watchPath, {
-      ignoreInitial: true,
-      persistent: true,
-      atomic: true,
-      ignored: isStagingWatchPath,
-    });
+    //
+    // Review 2026-11-12 #33: and everything else the scanner skips — hidden
+    // entries, excluded files, the executor's temp files. Each of those
+    // started a full scan of both trees that copied nothing.
+    // #23: links are not followed — the scanner does not follow them either,
+    // and chokidar walked and watched every file behind a junction. A source
+    // folder that is ITSELF a link is watched under its real path
+    // (`watchSourceRoots`) — the sync follows it, so the watcher must too.
+    const watcher = watchSourceRoots(
+      watchPath,
+      {
+        ignoreInitial: true,
+        persistent: true,
+        atomic: true,
+        followSymlinks: false,
+      },
+      (root) => createJobWatchIgnore(root, job.filters),
+    );
 
     const info: WatcherInfo = {
       watcher,
@@ -262,7 +362,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
       }
       info.debounceTimer = setTimeout(() => {
         info.debounceTimer = null;
-        this.emit('job:trigger', { jobId: job.id, triggerType: trigger.type });
+        this.emit('job:trigger', { jobId: job.id, triggerType });
       }, debounceMs);
     };
 

@@ -13,11 +13,25 @@ import {
   findSyncRootOverlap,
   describeOverlap,
   SYNC_ROOTS_OVERLAP_CODE,
+  ROOT_UNREACHABLE_CODE,
 } from '@syncvault/core';
 import type { Location } from '@syncvault/core';
 import { redactJobSecrets, redactJobListSecrets } from '../redact-job.js';
 import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
-import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import {
+  COMPARE_PREVIEW_TIMEOUT_MS,
+  RATE_LIMIT_COMPARE_MAX,
+  RATE_LIMIT_RUN_MAX,
+  RATE_LIMIT_WINDOW_MS,
+} from '../constants.js';
+import { logRouteError } from '../logger.js';
+import { keepUndoRequested } from './keep-undo.js';
+import {
+  onSilentDrive,
+  probePolicyDrives,
+  rawJobLocalPaths,
+  rootUnreachableBody,
+} from './policy-drives.js';
 
 /**
  * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
@@ -74,6 +88,37 @@ function rejectOverlappingRoots(
   });
 }
 
+/**
+ * Review 2026-11-12 #0: the job's folders are canonicalised synchronously by
+ * the schema refine and the overlap check. Ask their drives first; the field
+ * of one that does not reply, or undefined. (Returns no reply: a Fastify
+ * reply is thenable, so awaiting one from an async helper yields undefined.)
+ */
+async function silentDriveField(
+  app: FastifyInstance,
+  locations: Array<{ field: 'source' | 'destination'; path: string }>,
+): Promise<'source' | 'destination' | undefined> {
+  if (locations.length === 0) return undefined;
+  const drives = await probePolicyDrives(
+    app,
+    locations.map((l) => l.path),
+  );
+  return locations.find((l) => onSilentDrive(drives, l.path))?.field;
+}
+
+/**
+ * Review 2026-11-12 #10: how a refused preview answers. The run's own refusal
+ * messages name absolute paths; the client gets a fixed text and the code
+ * (global error-handler rule), the UI words it in the user's language.
+ */
+const COMPARE_REFUSALS: Record<string, { status: number; error: string }> = {
+  [ROOT_UNREACHABLE_CODE]: { status: 409, error: 'A drive of this job does not answer' },
+  RUN_DESTINATION_UNREACHABLE: { status: 409, error: 'The destination is not reachable' },
+  PATH_NOT_ALLOWED: { status: 403, error: 'A folder of this job is not allowed' },
+  PATH_TRAVERSAL: { status: 403, error: 'A folder of this job is not allowed' },
+  [SYNC_ROOTS_OVERLAP_CODE]: { status: 400, error: 'Source and destination are nested' },
+};
+
 // ---------------------------------------------------------------------------
 // Request schemas
 // ---------------------------------------------------------------------------
@@ -129,6 +174,11 @@ export default function jobRoutes(app: FastifyInstance): void {
   app.post(
     '/jobs',
     async (request: FastifyRequest<{ Body: CreateJobBody }>, reply: FastifyReply) => {
+      const silentField = await silentDriveField(app, rawJobLocalPaths(request.body));
+      if (silentField !== undefined) {
+        return reply.status(409).send(rootUnreachableBody('job', silentField));
+      }
+
       const parsed = CreateJobBodySchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({
@@ -172,6 +222,19 @@ export default function jobRoutes(app: FastifyInstance): void {
       return reply.status(404).send({ error: 'Job not found' });
     }
 
+    // #0: a changed root is compared with the kept one (overlap check), so
+    // both drives are asked — only when a root changes at all.
+    const changed = rawJobLocalPaths(request.body);
+    if (changed.length > 0) {
+      const kept = rawJobLocalPaths(existing).filter(
+        (l) => !changed.some((c) => c.field === l.field),
+      );
+      const silentField = await silentDriveField(app, [...changed, ...kept]);
+      if (silentField !== undefined) {
+        return reply.status(409).send(rootUnreachableBody('job', silentField));
+      }
+    }
+
     const parsed = UpdateJobBodySchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({
@@ -201,32 +264,41 @@ export default function jobRoutes(app: FastifyInstance): void {
     const updated = repos.jobs.update(request.params.id, parsed.data);
 
     // Re-register with scheduler
-    syncEngine.removeJobFromScheduler(updated.id);
+    // #158: an edit that leaves the job enabled keeps a planned follow-up.
+    syncEngine.removeJobFromScheduler(updated.id, { keepFollowUp: updated.enabled });
     if (updated.enabled) {
       syncEngine.addJobToScheduler(updated);
     }
+    syncEngine.notifyOwnerUpdated(updated.id, 'job', updated.enabled);
 
     return reply.send({ data: redactJobSecrets(updated) });
   });
 
   // ── DELETE /jobs/:id ──────────────────────────────────────────────────
-  app.delete<{ Params: IdParams }>('/jobs/:id', async (request, reply) => {
-    const existing = repos.jobs.findById(request.params.id);
-    if (!existing) {
-      return reply.status(404).send({ error: 'Job not found' });
-    }
+  app.delete<{ Params: IdParams; Querystring: { keepUndo?: string } }>(
+    '/jobs/:id',
+    async (request, reply) => {
+      const existing = repos.jobs.findById(request.params.id);
+      if (!existing) {
+        return reply.status(404).send({ error: 'Job not found' });
+      }
 
-    // SVC-10: cancel a running run and wait for it before the rows go, and
-    // take the job's undo-trash files with it (see SyncEngineService.deleteJob).
-    const outcome = await syncEngine.deleteJob(existing.id);
-    if (outcome === 'still-running') {
-      return reply.status(409).send({
-        error: 'The job is still stopping — try again in a moment',
-        code: JobStateErrorCode.AlreadyRunning,
+      // SVC-10: cancel a running run and wait for it before the rows go, and
+      // take the job's undo-trash files with it (see SyncEngineService.deleteJob).
+      // #46 follow-up: a builder save that changes the kind (APP-10) keeps the
+      // previous versions in the undo trash restorable.
+      const outcome = await syncEngine.deleteJob(existing.id, undefined, {
+        keepUndo: keepUndoRequested(request.query),
       });
-    }
-    return reply.status(204).send();
-  });
+      if (outcome === 'still-running') {
+        return reply.status(409).send({
+          error: 'The job is still stopping — try again in a moment',
+          code: JobStateErrorCode.AlreadyRunning,
+        });
+      }
+      return reply.status(204).send();
+    },
+  );
 
   // ── POST /jobs/:id/run ────────────────────────────────────────────────
   app.post<{ Params: IdParams }>(
@@ -241,20 +313,87 @@ export default function jobRoutes(app: FastifyInstance): void {
       try {
         const runId = syncEngine.runJob(request.params.id);
         if (!runId) {
-          return reply.status(409).send({ error: `Job "${request.params.id}" is already running` });
+          return reply.status(409).send({
+            error: `Job "${request.params.id}" is already running`,
+            code: JobStateErrorCode.AlreadyRunning,
+          });
         }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
-        // e.g. ENGINE_STOPPED during shutdown — a precondition, not a crash.
+        // e.g. ENGINE_STOPPED during shutdown, JOB_STOPPING right after a
+        // cancel — a precondition, not a crash.
         if (err instanceof JobStateError) {
           return reply.status(409).send({ error: err.message, code: err.code });
         }
         // A path-policy / fs error here embeds absolute paths in err.message —
         // log it server-side, return only a generic message + errno code.
-        app.log.error({ err, jobId: request.params.id }, 'Job run failed');
+        logRouteError(app.log, 'Job run failed', { err, jobId: request.params.id });
         const code = (err as NodeJS.ErrnoException).code;
         return reply.status(500).send({ error: 'Job run failed', code });
       }
+    },
+  );
+
+  // ── GET /jobs/:id/compare ─────────────────────────────────────────────
+  // Review 2026-11-12 #10: the plan the next run would execute — same scan,
+  // same diff, same refusals — and nothing executed. Ends when the client
+  // goes away, after COMPARE_PREVIEW_TIMEOUT_MS or when the engine stops.
+  app.get<{ Params: IdParams }>(
+    '/jobs/:id/compare',
+    { config: { rateLimit: { max: RATE_LIMIT_COMPARE_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
+    async (request, reply) => {
+      if (!repos.jobs.findById(request.params.id)) {
+        return reply.status(404).send({ error: 'Job not found', code: 'job-not-found' });
+      }
+      const clientGone = new AbortController();
+      const onClose = (): void => {
+        if (!reply.raw.writableEnded) clientGone.abort();
+      };
+      reply.raw.on('close', onClose);
+      const timeout = AbortSignal.timeout(COMPARE_PREVIEW_TIMEOUT_MS);
+      const signal = AbortSignal.any([clientGone.signal, timeout]);
+      try {
+        const outcome = await syncEngine.previewJob(request.params.id, signal);
+        switch (outcome.kind) {
+          case 'planned':
+            return reply.send({ data: outcome.preview });
+          case 'not-found':
+            return reply.status(404).send({ error: 'Job not found', code: 'job-not-found' });
+          case 'refused': {
+            const known = outcome.code === undefined ? undefined : COMPARE_REFUSALS[outcome.code];
+            return reply.status(known?.status ?? 400).send({
+              error: known?.error ?? 'This job cannot be previewed',
+              code: known === undefined ? 'compare-refused' : outcome.code,
+            });
+          }
+          case 'aborted':
+            break;
+        }
+      } catch (err: unknown) {
+        if (!signal.aborted) {
+          // A scan failure names the folder in its message: log it here,
+          // send only the errno code.
+          logRouteError(app.log, 'Job compare failed', { err, jobId: request.params.id });
+          const cause = err instanceof Error ? err.cause : undefined;
+          const errno =
+            (cause as NodeJS.ErrnoException | undefined)?.code ??
+            (err as NodeJS.ErrnoException).code;
+          return reply.status(409).send({
+            error: 'A folder of this job could not be read',
+            code: 'scan-failed',
+            ...(errno === undefined ? {} : { errno }),
+          });
+        }
+      } finally {
+        reply.raw.off('close', onClose);
+      }
+      if (timeout.aborted) {
+        return reply
+          .status(504)
+          .send({ error: 'The comparison took too long', code: 'compare-timeout' });
+      }
+      // The client left (or the service is stopping): nobody to answer.
+      return reply.status(503).send({ error: 'Comparison stopped', code: 'compare-aborted' });
     },
   );
 
@@ -269,7 +408,7 @@ export default function jobRoutes(app: FastifyInstance): void {
       if (err instanceof JobStateError) {
         return reply.status(409).send({ error: err.message, code: err.code });
       }
-      app.log.error({ err, jobId: request.params.id }, 'Job cancel failed');
+      logRouteError(app.log, 'Job cancel failed', { err, jobId: request.params.id });
       const code = (err as NodeJS.ErrnoException).code;
       return reply.status(500).send({ error: 'Cancel failed', code });
     }
@@ -284,7 +423,7 @@ export default function jobRoutes(app: FastifyInstance): void {
       if (err instanceof JobStateError) {
         return reply.status(409).send({ error: err.message, code: err.code });
       }
-      app.log.error({ err, jobId: request.params.id }, 'Job pause failed');
+      logRouteError(app.log, 'Job pause failed', { err, jobId: request.params.id });
       const code = (err as NodeJS.ErrnoException).code;
       return reply.status(500).send({ error: 'Pause failed', code });
     }
@@ -299,7 +438,7 @@ export default function jobRoutes(app: FastifyInstance): void {
       if (err instanceof JobStateError) {
         return reply.status(409).send({ error: err.message, code: err.code });
       }
-      app.log.error({ err, jobId: request.params.id }, 'Job resume failed');
+      logRouteError(app.log, 'Job resume failed', { err, jobId: request.params.id });
       const code = (err as NodeJS.ErrnoException).code;
       return reply.status(500).send({ error: 'Resume failed', code });
     }

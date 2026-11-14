@@ -11,7 +11,20 @@
 
 import { dedupeFolders } from './service-folder-access.js';
 
-export type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network';
+/**
+ * `mapped-drive` (review 2026-11-12 #80): a drive letter mapped in the user's
+ * session — it does not exist for the service, and no grant can change that.
+ */
+/**
+ * Review 2026-11-12 #58: exit codes of `syncvault service reconfigure`
+ * (EXIT_RECONFIGURE_LEFT_STOPPED / EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED in
+ * the service CLI): the switch failed and its rollback left the service
+ * stopped, or the previous account is not in effect again.
+ */
+export const RECONFIGURE_LEFT_STOPPED_EXIT = 8;
+export const RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT = 9;
+
+export type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
 
 export interface HardeningStatus {
   /** True while the service runs as LocalSystem and the switch is possible. */
@@ -32,6 +45,8 @@ export interface HardeningDeps {
    * user's own rights; null when the folder does not exist.
    */
   hasServiceAce: (folder: string) => Promise<boolean | null>;
+  /** Whether `folder` is on a drive letter mapped to a share (user session). */
+  isMappedDrive?: (folder: string) => Promise<boolean>;
 }
 
 function dataArray(body: unknown): unknown[] {
@@ -46,23 +61,48 @@ function dataArray(body: unknown): unknown[] {
   return [];
 }
 
-export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningStatus> {
-  const health = await deps.getJson('/health');
+/** `stored` of GET /api/settings/backup-staging, when set. */
+function storedStagingFolder(body: unknown): string | null {
+  if (body === null || typeof body !== 'object') return null;
+  const data = (body as { data?: unknown }).data;
+  if (data === null || typeof data !== 'object') return null;
+  const stored = (data as { stored?: unknown }).stored;
+  return typeof stored === 'string' && stored.trim() !== '' ? stored.trim() : null;
+}
+
+/**
+ * Whether the switch is offered at all: only while the service runs as
+ * LocalSystem — decided by /health alone (review 2026-11-12 #15: Settings
+ * needs nothing more, and the full status probes every job folder).
+ */
+export async function hardeningOffer(getJson: HardeningDeps['getJson']): Promise<boolean> {
+  const health = await getJson('/health');
   const account =
     health !== null && typeof health === 'object'
       ? (health as Record<string, unknown>)['serviceAccount']
       : undefined;
-  if (account !== 'localsystem') return { offer: false, folders: [] };
+  return account === 'localsystem';
+}
+
+export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningStatus> {
+  if (!(await hardeningOffer(deps.getJson))) return { offer: false, folders: [] };
 
   const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
   const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));
   const folders: HardeningStatus['folders'] = [];
+  // Review 2026-11-12 #92: a stored work folder for packed Sicherungen is
+  // written by the service too. The default sits in the data dir (prepared).
+  const configured = deps.collectFolders({ jobs, workflows, allowedRoots: null });
+  const staging = storedStagingFolder(await deps.getJson('/api/settings/backup-staging'));
+  if (staging !== null) configured.push(staging);
   // F11: one entry per folder (case-insensitive) — see dedupeFolders.
-  for (const folder of dedupeFolders(
-    deps.collectFolders({ jobs, workflows, allowedRoots: null }),
-  )) {
+  for (const folder of dedupeFolders(configured)) {
     if (/^(\\\\|\/\/)/.test(folder)) {
       folders.push({ path: folder, state: 'network' });
+      continue;
+    }
+    if (deps.isMappedDrive && (await deps.isMappedDrive(folder))) {
+      folders.push({ path: folder, state: 'mapped-drive' });
       continue;
     }
     const ace = await deps.hasServiceAce(folder);

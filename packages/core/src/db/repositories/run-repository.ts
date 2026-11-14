@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
+import { durableWrite, reclaimFreePages } from '../database.js';
 import { RunStatus } from '../../models/types.js';
 import type { Run, RunKind, RunOwner } from '../../models/types.js';
 
@@ -21,6 +22,10 @@ interface RunRow {
   remaining_plan: string | null;
   /** NULL for a run recorded before V12. */
   throughput_bytes: number | null;
+  /** V13 (#53). */
+  error_code: string | null;
+  /** V16 (#15): when the run was paused; NULL for a run never paused. */
+  paused_at: number | null;
 }
 
 function rowToRun(row: RunRow): Run {
@@ -43,6 +48,8 @@ function rowToRun(row: RunRow): Run {
     errorMessage: row.error_message,
     remainingPlan: row.remaining_plan,
     throughputBytes: row.throughput_bytes ?? null,
+    errorCode: row.error_code ?? null,
+    pausedAt: row.paused_at ?? null,
   };
 }
 
@@ -165,12 +172,29 @@ export class RunRepository {
    * Returns the number of rows that were swept.
    */
   sweepOrphanRunningRuns(errorMessage = 'Service restarted mid-run'): number {
-    const result = this.db
-      .prepare(
-        "UPDATE runs SET status = 'error', finished_at = ?, error_message = ? WHERE status = 'running'",
-      )
-      .run(Date.now(), errorMessage);
-    return result.changes;
+    return this.sweepOrphanRunningRunsDetailed(errorMessage).length;
+  }
+
+  /**
+   * As {@link sweepOrphanRunningRuns}, returning the swept rows with their
+   * owner (review 2026-11-12 #13: the temp-file sweep walks only the folders
+   * of jobs that were interrupted). Read and update in one transaction, so a
+   * row is reported exactly when it is swept.
+   */
+  sweepOrphanRunningRunsDetailed(
+    errorMessage = 'Service restarted mid-run',
+  ): Array<{ id: string; jobId: string | null; workflowId: string | null }> {
+    return this.db.transaction(() => {
+      const rows = this.db
+        .prepare("SELECT id, job_id, workflow_id FROM runs WHERE status = 'running'")
+        .all() as Array<{ id: string; job_id: string | null; workflow_id: string | null }>;
+      this.db
+        .prepare(
+          "UPDATE runs SET status = 'error', finished_at = ?, error_message = ? WHERE status = 'running'",
+        )
+        .run(Date.now(), errorMessage);
+      return rows.map((r) => ({ id: r.id, jobId: r.job_id, workflowId: r.workflow_id }));
+    })();
   }
 
   /**
@@ -191,17 +215,17 @@ export class RunRepository {
   }
 
   /** A run that did not happen (already running) — recorded with its reason. */
-  createSkipped(owner: RunOwner, reason: string): Run {
+  createSkipped(owner: RunOwner, reason: string, errorCode: string | null = null): Run {
     const id = crypto.randomUUID();
     const now = Date.now();
     const { jobId, workflowId } = ownerColumns(owner);
 
     this.db
       .prepare(
-        `INSERT INTO runs (id, job_id, workflow_id, status, started_at, finished_at, error_message)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO runs (id, job_id, workflow_id, status, started_at, finished_at, error_message, error_code)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, jobId, workflowId, RunStatus.Skipped, now, now, reason);
+      .run(id, jobId, workflowId, RunStatus.Skipped, now, now, reason, errorCode);
 
     return this.findById(id)!;
   }
@@ -263,7 +287,8 @@ export class RunRepository {
     this.db.prepare(`UPDATE runs SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
   }
 
-  markAsFinished(id: string, status: RunStatus, errorMessage?: string): void {
+  /** `errorCode` (#53): the reason's stable code, stored beside the message. */
+  markAsFinished(id: string, status: RunStatus, errorMessage?: string, errorCode?: string): void {
     const now = Date.now();
     // REL-04: idempotent finalize — only a still-active run (running or
     // paused) may transition to a terminal status. A second finalize (e.g.
@@ -272,27 +297,93 @@ export class RunRepository {
     // force-cancelled run can never be flipped back to Success. The orphan
     // sweep's `status='running'` targeting is unaffected.
     const activeClause = "status IN ('running', 'paused')";
+    // #191: durable — the outcome of the run, and with it every row the run
+    // wrote before, survives a power cut.
     if (errorMessage !== undefined) {
-      this.db
-        .prepare(
-          `UPDATE runs SET status = ?, finished_at = ?, error_message = ? WHERE id = ? AND ${activeClause}`,
-        )
-        .run(status, now, errorMessage, id);
+      const stmt = this.db.prepare(
+        `UPDATE runs SET status = ?, finished_at = ?, error_message = ?, error_code = ? WHERE id = ? AND ${activeClause}`,
+      );
+      durableWrite(this.db, () => stmt.run(status, now, errorMessage, errorCode ?? null, id));
     } else {
-      this.db
-        .prepare(`UPDATE runs SET status = ?, finished_at = ? WHERE id = ? AND ${activeClause}`)
-        .run(status, now, id);
+      const stmt = this.db.prepare(
+        `UPDATE runs SET status = ?, finished_at = ? WHERE id = ? AND ${activeClause}`,
+      );
+      durableWrite(this.db, () => stmt.run(status, now, id));
     }
   }
 
   markAsPaused(id: string, remainingPlan: string): void {
     this.db
-      .prepare('UPDATE runs SET status = ?, remaining_plan = ? WHERE id = ?')
-      .run(RunStatus.Paused, remainingPlan, id);
+      .prepare('UPDATE runs SET status = ?, remaining_plan = ?, paused_at = ? WHERE id = ?')
+      .run(RunStatus.Paused, remainingPlan, Date.now(), id);
   }
 
   clearRemainingPlan(id: string): void {
     this.db.prepare('UPDATE runs SET remaining_plan = NULL WHERE id = ?').run(id);
+  }
+
+  /**
+   * Review 2026-11-12 #37: one bounded step of pruning the run history.
+   *
+   * Candidates are finished runs (success, warning, error, cancelled,
+   * skipped) that ended before `cutoff` — never a running or paused run
+   * (resume and the orphan sweep need them), never one that still has undo
+   * entries (the cascade would drop restorable files from the Undo page),
+   * and never the newest run of its job or Sicherung ("last run" keeps
+   * working). Up to `maxRuns` of them are taken, oldest first. Their log rows
+   * go first, at most `maxLogs` per call; the runs themselves only once
+   * their logs are gone, so no single statement deletes an unbounded number
+   * of rows. `more` says another call may find work. `backup_artifacts` is
+   * never touched: the retention ledger does not depend on runs.
+   *
+   * When `RunStatus` gains a state, decide here whether it is "finished".
+   */
+  /**
+   * Review 2026-11-12 #74: give up to `maxPages` of the pages a prune freed
+   * back to the file system; returns how many are still free.
+   */
+  reclaimFreePages(maxPages: number): number {
+    return reclaimFreePages(this.db, maxPages);
+  }
+
+  pruneHistoryChunk(opts: { cutoff: number; maxRuns: number; maxLogs: number }): {
+    runsDeleted: number;
+    logsDeleted: number;
+    more: boolean;
+  } {
+    return this.db.transaction(() => {
+      const ids = (
+        this.db
+          .prepare(
+            `SELECT r.id FROM runs r
+              WHERE r.status IN ('success', 'warning', 'error', 'cancelled', 'skipped')
+                AND COALESCE(r.finished_at, r.started_at) < ?
+                AND NOT EXISTS (SELECT 1 FROM undo_items u WHERE u.run_id = r.id)
+                AND r.started_at < CASE
+                      WHEN r.job_id IS NOT NULL
+                        THEN (SELECT MAX(x.started_at) FROM runs x WHERE x.job_id = r.job_id)
+                      ELSE (SELECT MAX(x.started_at) FROM runs x WHERE x.workflow_id = r.workflow_id)
+                    END
+              ORDER BY r.started_at
+              LIMIT ?`,
+          )
+          .all(opts.cutoff, opts.maxRuns) as { id: string }[]
+      ).map((r) => r.id);
+      if (ids.length === 0) return { runsDeleted: 0, logsDeleted: 0, more: false };
+
+      const list = ids.map(() => '?').join(', ');
+      const logsDeleted = this.db
+        .prepare(
+          `DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE run_id IN (${list}) LIMIT ?)`,
+        )
+        .run(...ids, opts.maxLogs).changes;
+      if (logsDeleted >= opts.maxLogs) return { runsDeleted: 0, logsDeleted, more: true };
+
+      const runsDeleted = this.db
+        .prepare(`DELETE FROM runs WHERE id IN (${list})`)
+        .run(...ids).changes;
+      return { runsDeleted, logsDeleted, more: ids.length >= opts.maxRuns };
+    })();
   }
 
   /**

@@ -13,7 +13,9 @@ describe('serviceFailureText', () => {
   });
 
   it('falls back to German', () => {
-    expect(serviceFailureText(['ja-JP']).title).toBe('SyncVault konnte den Service nicht starten');
+    expect(serviceFailureText(['ja-JP']).title).toBe(
+      'SyncVault konnte den Hintergrunddienst nicht starten',
+    );
     expect(serviceFailureText([]).unknownError).toBe('Unbekannter Fehler');
   });
 
@@ -25,5 +27,16 @@ describe('serviceFailureText', () => {
       expect(t.unknownError.length).toBeGreaterThan(0);
       expect(t.hint.length).toBeGreaterThan(0);
     }
+  });
+
+  // Review 2026-11-12 #26: the screen replaces the titlebar of the frameless
+  // window, so it carries its own two buttons.
+  it('has a label for both buttons in all five languages', () => {
+    for (const t of Object.values(SERVICE_FAILURE_TEXT)) {
+      expect(t.restart.length).toBeGreaterThan(0);
+      expect(t.close.length).toBeGreaterThan(0);
+    }
+    expect(new Set(Object.values(SERVICE_FAILURE_TEXT).map((t) => t.restart)).size).toBe(5);
+    expect(new Set(Object.values(SERVICE_FAILURE_TEXT).map((t) => t.close)).size).toBe(5);
   });
 });

@@ -16,14 +16,17 @@ import {
   Background,
   BackgroundVariant,
 } from '@xyflow/react';
-import type { Node, Edge, Connection, NodeTypes, EdgeTypes } from '@xyflow/react';
+import type { Node, Edge, Connection, NodeTypes, EdgeTypes, OnBeforeDelete } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useTranslation } from 'react-i18next';
 import type { Job, Workflow } from '@syncvault/core';
+import { JobType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useWorkflowRuns } from '../hooks/useWebSocket.js';
 import { Toast } from '../components/ui/Toast.js';
-import { useNavigation } from '../context/NavigationContext.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { EdgeOptionsPopup } from '../pipeline/components/EdgeOptionsPopup.js';
+import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { useNodeFrequency } from '../hooks/useNodeFrequency.js';
 import {
   PipelineNode,
@@ -43,17 +46,26 @@ import {
   decompileWorkflow,
   requiresWorkflowApi,
   hiddenConfigKeysForGraph,
+  initialNodeConfig,
+  JobConflictUnsupportedError,
   validatePipeline,
 } from '../pipeline/compiler.js';
 import { getNodeDefinition } from '../pipeline/node-registry.js';
+import { buildFlowAriaLabels, createEdgeLabeller } from '../pipeline/flow-a11y.js';
 import { computeLayout } from '../pipeline/auto-layout.js';
 import { useUndoRedo } from '../hooks/useUndoRedo.js';
+import { runStartErrorKey } from '../utils/run-start-error.js';
+import { saveErrorKey } from '../utils/save-error-key.js';
+import { checkFolderForSave, folderCheckErrorKey } from '../utils/check-folders.js';
+import { PickedFoldersContext } from '../pipeline/picked-folders.js';
+import type { PickedFolders } from '../pipeline/picked-folders.js';
+import { motionDuration } from '../utils/reduced-motion.js';
 import type {
   PipelineNodeData,
   NodeDefinition,
   NodeCategory,
   PipelineMetadata,
-  EdgeTrigger,
+  PipelineEdgeData,
 } from '../pipeline/types.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -72,6 +84,12 @@ const nodeTypes: NodeTypes = {
 const edgeTypes: EdgeTypes = {
   pipelineEdge: PipelineEdge,
 };
+
+// Review 2026-11-12 (3) #98: one object each, so a re-render of the editor
+// does not make React Flow write them into its store again.
+const SNAP_GRID: [number, number] = [20, 20];
+const FIT_VIEW_OPTIONS = { padding: 0.3, maxZoom: 1 };
+const PRO_OPTIONS = { hideAttribution: true };
 
 // ── Helper to create add-node data ─────────────────────────────────────────
 
@@ -96,6 +114,45 @@ function isEditableTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   return target.isContentEditable || target.closest('[contenteditable="true"]') !== null;
+}
+
+/**
+ * The first folder of the graph the save must stop on (review 2026-11-12 (3)
+ * #13), with the node it belongs to, or `null`. Every non-empty `path` field
+ * of every step is asked once; a folder picked in the dialog is granted
+ * first. The service decides — the renderer never judges the allowlist.
+ */
+async function firstRefusedFolder(
+  api: Parameters<typeof checkFolderForSave>[0],
+  nodes: Node<PipelineNodeData>[],
+  picked: ReadonlySet<string>,
+): Promise<{ nodeId: string; key: string } | null> {
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    const fields = getNodeDefinition(node.data.nodeType)?.configFields ?? [];
+    for (const field of fields) {
+      if (field.type !== 'path') continue;
+      const raw = node.data.config[field.key];
+      const folder = typeof raw === 'string' ? raw.trim() : '';
+      if (folder === '' || seen.has(folder)) continue;
+      seen.add(folder);
+      const check = await checkFolderForSave(api, folder, picked);
+      const key = folderCheckErrorKey(check);
+      if (key === null) continue;
+      // A source that does not exist has no grant button under it.
+      const missingSource = node.data.category === 'source' && check.access === 'missing';
+      return {
+        nodeId: node.id,
+        key:
+          key === 'simpleJob.error.folderNotGranted'
+            ? missingSource
+              ? 'simpleJob.access.sourceMissing'
+              : 'pipeline.errorFolderNotGranted'
+            : key,
+      };
+    }
+  }
+  return null;
 }
 
 // ── Component ──────────────────────────────────────────────────────────────
@@ -152,10 +209,48 @@ function PipelineEditorInner(): React.JSX.Element {
   const [pendingNodeId, setPendingNodeId] = useState<string | null>(null);
   /** ID of node pending deletion confirmation. */
   const [deleteConfirmNodeId, setDeleteConfirmNodeId] = useState<string | null>(null);
+  // Review 2026-11-12 #35: the job → workflow conversion asks in the shared
+  // dialog (it used the native window.confirm); a save waits for the answer.
+  const [convertQuestion, setConvertQuestion] = useState(false);
+  const convertAnswerRef = useRef<((ok: boolean) => void) | null>(null);
+  const askConvert = useCallback(
+    (): Promise<boolean> =>
+      new Promise<boolean>((resolve) => {
+        convertAnswerRef.current = resolve;
+        setConvertQuestion(true);
+      }),
+    [],
+  );
+  const answerConvert = useCallback((ok: boolean): void => {
+    const resolve = convertAnswerRef.current;
+    convertAnswerRef.current = null;
+    setConvertQuestion(false);
+    resolve?.(ok);
+  }, []);
+  // Leaving the page with the question open is a "no".
+  useEffect(() => (): void => convertAnswerRef.current?.(false), []);
   /** Whether the pipeline has unsaved changes. */
   const [isDirty, setIsDirty] = useState(false);
+  // Review 2026-11-12 #31 / #79: leaving with unsaved changes asks first
+  // (Cancel, sidebar, deep link), and a pairing reload waits for them.
+  const { setUnsavedWork } = useUnsavedWork();
+  useEffect(() => {
+    setUnsavedWork(isDirty ? t('simpleJob.discardConfirm') : null);
+  }, [isDirty, setUnsavedWork, t]);
+  useEffect(() => (): void => setUnsavedWork(null), [setUnsavedWork]);
   /** Validation error shown near the Save button (i18n key or null). */
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Review 2026-11-12 (3) #13: folders picked in the folder dialog — the
+  // pick is the consent to grant them, also after the step was confirmed.
+  const [pickedFolders, setPickedFolders] = useState<ReadonlySet<string>>(() => new Set());
+  const pickedFoldersValue = useMemo<PickedFolders>(
+    () => ({
+      picked: pickedFolders,
+      onPicked: (folder) =>
+        setPickedFolders((prev) => (prev.has(folder) ? prev : new Set(prev).add(folder))),
+    }),
+    [pickedFolders],
+  );
   /** Whether the name field should be shown as invalid (set after a failed save attempt). */
   const [nameErrorVisible, setNameErrorVisible] = useState(false);
 
@@ -166,8 +261,9 @@ function PipelineEditorInner(): React.JSX.Element {
   const { recordEdge } = useNodeFrequency();
   // APP-12/APP-18: the step tracker lives in the shared WebSocket provider,
   // so events are never lost to React batching and a run that started before
-  // this page opened is still shown.
-  const { workflowRuns: runs } = useWebSocket();
+  // this page opened is still shown. (3) #98: only the runs — a plain job's
+  // progress frames must not re-render the editor.
+  const runs = useWorkflowRuns();
 
   // The running run of THIS workflow — the tracker holds every run of the
   // session, so an unfiltered "any running run" would paint another
@@ -181,19 +277,25 @@ function PipelineEditorInner(): React.JSX.Element {
     const run = runs.get(activeRunId);
     if (!run) return;
 
-    setNodes((nds) =>
-      nds.map((n) => {
+    // Review 2026-11-12 #128: keep the same array when no status changed —
+    // every progress sample and log line of the run lands here, and a new
+    // array re-ran validation, the memos and every node.
+    setNodes((nds) => {
+      let changed = false;
+      const next = nds.map((n) => {
         if (n.type === 'addNode') return n;
         const stepProgress = run.steps.get(n.id);
         const prevData = n.data as PipelineNodeData;
         const newStatus = stepProgress?.status;
         if (prevData.runStatus === newStatus) return n;
+        changed = true;
         return {
           ...n,
           data: { ...prevData, runStatus: newStatus } satisfies PipelineNodeData,
         };
-      }),
-    );
+      });
+      return changed ? next : nds;
+    });
   }, [activeRunId, runs, setNodes]);
 
   // Load existing job or workflow for editing
@@ -306,28 +408,65 @@ function PipelineEditorInner(): React.JSX.Element {
     [setEdges],
   );
 
+  /** The "add a step" popup after the last real node, at a screen position. */
+  const openAddSuggestion = useCallback(
+    (position: { x: number; y: number }) => {
+      // Determine the category of the last real node
+      const realNodes = nodes.filter((n) => n.type !== 'addNode');
+      const lastReal = realNodes[realNodes.length - 1];
+      const fromCategory: NodeCategory | null = lastReal
+        ? (lastReal.data as PipelineNodeData).category
+        : null;
+      setShowSuggestion({
+        fromCategory,
+        fromNodeType: lastReal ? (lastReal.data as PipelineNodeData).nodeType : undefined,
+        position,
+        afterNodeId: lastReal?.id,
+      });
+    },
+    [nodes],
+  );
+
   const onNodeClick = useCallback(
     (event: React.MouseEvent, node: Node) => {
       if (node.type === 'addNode') {
-        // Determine the category of the last real node
-        const realNodes = nodes.filter((n) => n.type !== 'addNode');
-        const lastReal = realNodes[realNodes.length - 1];
-        const fromCategory: NodeCategory | null = lastReal
-          ? (lastReal.data as PipelineNodeData).category
-          : null;
-
         // Use screen coordinates so the popup appears at the cursor, not at canvas coords
-        setShowSuggestion({
-          fromCategory,
-          fromNodeType: lastReal ? (lastReal.data as PipelineNodeData).nodeType : undefined,
-          position: { x: event.clientX, y: event.clientY },
-          afterNodeId: lastReal?.id,
-        });
+        openAddSuggestion({ x: event.clientX, y: event.clientY });
+      } else if (
+        event.target instanceof Element &&
+        event.target.closest('.sv-pipeline-node__inline-config') !== null
+      ) {
+        // Review 2026-11-12 (3) #13: a click IN the open settings (the folder
+        // button, a field) is not a click on the node — it closed the form,
+        // and a folder picked a moment later was lost with it.
       } else {
         setExpandedNodeId((prev) => (prev === node.id ? null : node.id));
       }
     },
-    [nodes],
+    [openAddSuggestion],
+  );
+
+  // Review 2026-11-12 (2) #69: Enter (or F2) on a focused node does what a
+  // click does — opens its settings, or the "add a step" popup. Only keys on
+  // the node wrapper itself: a key typed in a field of the form is the field's.
+  const handleCanvasKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== 'Enter' && event.key !== 'F2') return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.classList.contains('react-flow__node')) {
+        return;
+      }
+      const node = nodes.find((n) => n.id === target.getAttribute('data-id'));
+      if (!node) return;
+      event.preventDefault();
+      if (node.type === 'addNode') {
+        const rect = target.getBoundingClientRect();
+        openAddSuggestion({ x: rect.right, y: rect.top });
+      } else {
+        setExpandedNodeId((prev) => (prev === node.id ? null : node.id));
+      }
+    },
+    [nodes, openAddSuggestion],
   );
 
   // Re-fit the viewport shortly after nodes change so freshly added nodes stay
@@ -336,7 +475,8 @@ function PipelineEditorInner(): React.JSX.Element {
   // capped so a 1–2 node graph never blows up to fill the screen.
   const scheduleRefit = useCallback(() => {
     window.setTimeout(() => {
-      void fitView({ maxZoom: 1, padding: 0.3, duration: 200 });
+      // #179: no animated pan and zoom under reduced motion.
+      void fitView({ maxZoom: 1, padding: 0.3, duration: motionDuration(200) });
     }, 60);
   }, [fitView]);
 
@@ -356,7 +496,7 @@ function PipelineEditorInner(): React.JSX.Element {
           nodeType: definition.type,
           label: definition.labelKey,
           icon: definition.icon,
-          config: {},
+          config: initialNodeConfig(definition.type, metadata),
           isConfigured: definition.configFields.length === 0,
         } satisfies PipelineNodeData,
       };
@@ -419,7 +559,7 @@ function PipelineEditorInner(): React.JSX.Element {
       }
       setIsDirty(true);
     },
-    [nodes, edges, showSuggestion, setNodes, setEdges, recordEdge, history],
+    [nodes, edges, showSuggestion, setNodes, setEdges, recordEdge, history, metadata],
   );
 
   // Add a new isolated source node (multi-source DAG support)
@@ -450,6 +590,7 @@ function PipelineEditorInner(): React.JSX.Element {
 
   const handleNodeConfigUpdate = useCallback(
     (nodeId: string, config: Record<string, unknown>) => {
+      history.push({ nodes: [...nodes], edges: [...edges] });
       setNodes((nds) =>
         nds.map((n) => {
           if (n.id !== nodeId) return n;
@@ -469,8 +610,17 @@ function PipelineEditorInner(): React.JSX.Element {
       setExpandedNodeId(null);
       setIsDirty(true);
     },
-    [setNodes],
+    [setNodes, nodes, edges, history],
   );
+
+  // The graph as it is now, and the newest handleSave — an edit made while
+  // the folder check waits (seconds for a sleeping NAS) restarts the save
+  // with it instead of being dropped.
+  const latestGraph = useRef({ nodes, edges, metadata });
+  const handleSaveRef = useRef<(() => Promise<void>) | null>(null);
+  useEffect(() => {
+    latestGraph.current = { nodes, edges, metadata };
+  });
 
   const handleSave = useCallback(async () => {
     const realNodes = nodes.filter((n) => n.type !== 'addNode') as Node<PipelineNodeData>[];
@@ -489,6 +639,30 @@ function PipelineEditorInner(): React.JSX.Element {
     setSaveError(null);
     setNameErrorVisible(false);
 
+    // Review 2026-11-12 (3) #13: every folder of the graph is checked by the
+    // service before anything is stored; a picked one is granted here. A
+    // folder that may not be used stops the save and its step opens, with
+    // the notice and its grant button.
+    setIsSaving(true);
+    let changedMeanwhile: boolean;
+    try {
+      const refused = await firstRefusedFolder(api, realNodes, pickedFolders);
+      if (refused !== null) {
+        setSaveError(refused.key);
+        setExpandedNodeId(refused.nodeId);
+        return;
+      }
+      const now = latestGraph.current;
+      changedMeanwhile = now.nodes !== nodes || now.edges !== edges || now.metadata !== metadata;
+    } finally {
+      setIsSaving(false);
+    }
+    // Edited during the check: save what is there now (checked again).
+    if (changedMeanwhile) {
+      await handleSaveRef.current?.();
+      return;
+    }
+
     // Determine if we should use the Workflow API (new action types or
     // multi-source/dest). The decision lives in compiler.ts next to the
     // `compilePipeline` guard that refuses the same node types — the second
@@ -499,19 +673,40 @@ function PipelineEditorInner(): React.JSX.Element {
     const useWorkflowApi = requiresWorkflowApi(realNodes);
 
     setIsSaving(true);
+    // Review 2026-11-12 #120: the id the jobs page shows as saved.
+    let savedId: string;
     try {
       if (jobId && (useWorkflowApi || convertedWorkflowIdRef.current !== null)) {
         // APP-19: a JOB that now contains workflow-only nodes (Sicherung,
         // Aufbewahrung) can only be stored as a workflow. `updateWorkflow`
         // with the job's id is a 404 — convert instead: create the workflow
         // FIRST (a failed create never loses the job), then delete the job.
-        if (convertedWorkflowIdRef.current === null) {
+        let convertedId = convertedWorkflowIdRef.current;
+        if (convertedId === null) {
+          // Review 2026-11-12 #6: a workflow has no mirror or two-way mode and
+          // no orphan deletion. Converting such a job would quietly turn it
+          // into a plain copy — refused, with the reason and the way out.
+          // The effective mode only: a Backup job never deletes at the
+          // destination, whatever its stored `deleteOrphans` says.
+          const base = metadata.jobSettings;
+          if (base && base.type !== JobType.Backup) {
+            setSaveError('pipeline.errorConvertSyncMode');
+            return;
+          }
+          // Review 2026-11-12 (3) #175: a workflow cannot check file content.
+          // Converting would quietly drop the job's integrity check.
+          if (base?.options.verifyIntegrity === true) {
+            setSaveError('pipeline.errorConvertIntegrity');
+            return;
+          }
           // The conversion deletes the job and its restore copies (Undo):
           // asked like a delete, before anything is created.
-          if (!window.confirm(t('jobs.convertConfirm'))) return;
+          if (!(await askConvert())) return;
           const created = await api.createWorkflow(compileWorkflow(realNodes, edges, metadata));
           convertedWorkflowIdRef.current = created.id;
+          convertedId = created.id;
         }
+        savedId = convertedId;
         try {
           await api.deleteJob(jobId);
         } catch {
@@ -524,25 +719,51 @@ function PipelineEditorInner(): React.JSX.Element {
         const wfPayload = compileWorkflow(realNodes, edges, metadata);
         if (isEditing && editId) {
           await api.updateWorkflow(editId, wfPayload);
+          savedId = editId;
         } else {
-          await api.createWorkflow(wfPayload);
+          savedId = (await api.createWorkflow(wfPayload)).id;
         }
       } else {
         const payload = compilePipeline(realNodes, edges, metadata);
         if (isEditing && editId) {
           await api.updateJob(editId, payload);
+          savedId = editId;
         } else {
-          await api.createJob(payload);
+          savedId = (await api.createJob(payload)).id;
         }
       }
       setIsDirty(false);
-      navigate('jobs');
-    } catch {
-      setSaveError('pipeline.errorSave');
+      // Saved: nothing left to ask about before leaving.
+      setUnsavedWork(null);
+      navigate('jobs', { saved: savedId, savedName: metadata.name.trim() });
+    } catch (err) {
+      // Review 2026-11-12 #37: the service's reason, when it gave one.
+      // (2) #47: a conflict choice a job cannot carry out is named as such.
+      setSaveError(
+        err instanceof JobConflictUnsupportedError
+          ? err.i18nKey
+          : saveErrorKey(err, 'pipeline.errorSave'),
+      );
     } finally {
       setIsSaving(false);
     }
-  }, [nodes, edges, metadata, isEditing, isWorkflowEdit, editId, jobId, api, navigate]);
+  }, [
+    nodes,
+    edges,
+    metadata,
+    isEditing,
+    isWorkflowEdit,
+    editId,
+    jobId,
+    api,
+    navigate,
+    setUnsavedWork,
+    pickedFolders,
+    askConvert,
+  ]);
+  useEffect(() => {
+    handleSaveRef.current = handleSave;
+  }, [handleSave]);
 
   const handleCancel = useCallback(() => {
     navigate('jobs');
@@ -550,13 +771,15 @@ function PipelineEditorInner(): React.JSX.Element {
 
   const handleNodeFocus = useCallback(
     (nodeId: string) => {
-      void fitView({ nodes: [{ id: nodeId }], duration: 300, padding: 0.5 });
+      void fitView({ nodes: [{ id: nodeId }], duration: motionDuration(300), padding: 0.5 });
     },
     [fitView],
   );
 
   const handleRun = useCallback(async () => {
-    if (!editId || isStartingRun) return;
+    // Review 2026-11-12 #40: the service runs the stored version — never
+    // while the screen shows something else.
+    if (!editId || isStartingRun || isDirty) return;
     setIsStartingRun(true);
     setRunError(null);
     try {
@@ -565,13 +788,13 @@ function PipelineEditorInner(): React.JSX.Element {
       } else {
         await api.runJob(editId);
       }
-    } catch {
+    } catch (err) {
       // Never silent: without this the user believes a run is in progress.
-      setRunError(t('dashboard.runFailed'));
+      setRunError(t(runStartErrorKey(err)));
     } finally {
       setIsStartingRun(false);
     }
-  }, [editId, isWorkflowEdit, isStartingRun, api, t]);
+  }, [editId, isWorkflowEdit, isStartingRun, isDirty, api, t]);
 
   // Discard a pending node when the user cancels the inline config
   const handleNodeConfigCancel = useCallback(
@@ -593,16 +816,16 @@ function PipelineEditorInner(): React.JSX.Element {
     event.dataTransfer.dropEffect = 'move';
   }, []);
 
-  const onDrop = useCallback(
-    (event: React.DragEvent) => {
-      event.preventDefault();
-      const nodeType = event.dataTransfer.getData('application/syncvault-node-type');
-      if (!nodeType) return;
-
+  /**
+   * A block from the palette, as a free-standing node at `position` with its
+   * settings open (dropped, or — review 2026-11-12 (3) #146 — clicked or
+   * pressed with Enter / Space).
+   */
+  const addPaletteNode = useCallback(
+    (nodeType: string, position: { x: number; y: number }) => {
       const definition = getNodeDefinition(nodeType);
       if (!definition) return;
 
-      const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
       const nodeId = `node-${Date.now()}`;
       const newNode: Node = {
         id: nodeId,
@@ -613,11 +836,12 @@ function PipelineEditorInner(): React.JSX.Element {
           nodeType: definition.type,
           label: definition.labelKey,
           icon: definition.icon,
-          config: {},
+          config: initialNodeConfig(definition.type, metadata),
           isConfigured: definition.configFields.length === 0,
         } satisfies PipelineNodeData,
       };
 
+      history.push({ nodes: [...nodes], edges: [...edges] });
       setNodes((nds) => [...nds, newNode]);
       setIsDirty(true);
       scheduleRefit();
@@ -628,13 +852,60 @@ function PipelineEditorInner(): React.JSX.Element {
         setPendingNodeId(nodeId);
       }
     },
-    [screenToFlowPosition, setNodes, scheduleRefit],
+    [setNodes, scheduleRefit, nodes, edges, history, metadata],
+  );
+
+  const onDrop = useCallback(
+    (event: React.DragEvent) => {
+      event.preventDefault();
+      const nodeType = event.dataTransfer.getData('application/syncvault-node-type');
+      if (!nodeType) return;
+      addPaletteNode(nodeType, screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+    },
+    [screenToFlowPosition, addPaletteNode],
+  );
+
+  // A clicked block goes to the right of the right-most node on the canvas —
+  // the '+' placeholders included, or it would cover one.
+  const handlePaletteAdd = useCallback(
+    (nodeType: string) => {
+      const x =
+        nodes.length === 0
+          ? NODE_START_X
+          : Math.max(...nodes.map((n) => n.position.x)) + NODE_SPACING_X;
+      addPaletteNode(nodeType, { x, y: NODE_Y });
+    },
+    [nodes, addPaletteNode],
   );
 
   // Request deletion of a node (shows confirmation)
   const handleDeleteNodeRequest = useCallback((nodeId: string) => {
     setDeleteConfirmNodeId(nodeId);
   }, []);
+
+  // Review 2026-11-12 (2) #68: the Delete key goes the same way as the ×
+  // button — a node is asked about (and then undoable and dirty); an edge
+  // goes at once, with an undo entry and the dirty flag. React Flow's own
+  // removal never runs for a node, so nothing vanishes unrecorded.
+  const handleBeforeDelete = useCallback<OnBeforeDelete<Node, Edge>>(
+    ({ nodes: doomedNodes, edges: doomedEdges }) => {
+      const realNode = doomedNodes.find((n) => n.type !== 'addNode');
+      if (realNode) {
+        handleDeleteNodeRequest(realNode.id);
+        return Promise.resolve(false);
+      }
+      if (doomedNodes.length > 0) return Promise.resolve(false);
+      const realEdges = doomedEdges.filter(
+        (e) => !e.source.startsWith('add-node') && !e.target.startsWith('add-node'),
+      );
+      if (realEdges.length === 0) return Promise.resolve(false);
+      history.push({ nodes: [...nodes], edges: [...edges] });
+      setIsDirty(true);
+      setSelectedEdgeId((prev) => (prev && realEdges.some((e) => e.id === prev) ? null : prev));
+      return Promise.resolve({ nodes: [], edges: realEdges });
+    },
+    [handleDeleteNodeRequest, history, nodes, edges],
+  );
 
   // Confirmed deletion
   const handleDeleteNodeConfirm = useCallback(() => {
@@ -662,21 +933,28 @@ function PipelineEditorInner(): React.JSX.Element {
   }, [nodes, edges, history, setNodes, scheduleRefit]);
 
   // ── Undo / Redo handlers ──────────────────────────────────────────────────
-  const handleUndo = useCallback(() => {
-    const state = history.undo();
-    if (state) {
+  // Review 2026-11-12 #38: the history gets the state on screen and returns
+  // the one to show. An open config panel belongs to a node that may no
+  // longer exist, so it closes.
+  const applyHistoryState = useCallback(
+    (state: { nodes: Node[]; edges: Edge[] } | undefined) => {
+      if (!state) return;
       setNodes(state.nodes);
       setEdges(state.edges);
-    }
-  }, [history, setNodes, setEdges]);
+      setExpandedNodeId(null);
+      setPendingNodeId(null);
+      setIsDirty(true);
+    },
+    [setNodes, setEdges],
+  );
+
+  const handleUndo = useCallback(() => {
+    applyHistoryState(history.undo({ nodes: [...nodes], edges: [...edges] }));
+  }, [history, nodes, edges, applyHistoryState]);
 
   const handleRedo = useCallback(() => {
-    const state = history.redo();
-    if (state) {
-      setNodes(state.nodes);
-      setEdges(state.edges);
-    }
-  }, [history, setNodes, setEdges]);
+    applyHistoryState(history.redo({ nodes: [...nodes], edges: [...edges] }));
+  }, [history, nodes, edges, applyHistoryState]);
 
   // Keyboard shortcuts: Ctrl+Z = undo, Ctrl+Shift+Z / Ctrl+Y = redo
   useEffect(() => {
@@ -731,6 +1009,14 @@ function PipelineEditorInner(): React.JSX.Element {
       ),
     [nodes, isWorkflowEdit],
   );
+
+  // Review 2026-11-12 (2) #176: React Flow's screen-reader texts in the UI
+  // language, and edges named by the steps they connect.
+  const flowAriaLabels = useMemo(() => buildFlowAriaLabels(t), [t]);
+  // One labeller per editor: unchanged edges keep their objects, and the
+  // array stays the same while a node is dragged (nodes change every frame).
+  const [edgeLabeller] = useState(createEdgeLabeller);
+  const flowEdges = useMemo(() => edgeLabeller(edges, nodes, t), [edgeLabeller, edges, nodes, t]);
 
   // Context value for child node components
   const editorContextValue = useMemo(
@@ -790,6 +1076,10 @@ function PipelineEditorInner(): React.JSX.Element {
       </div>
     );
   }
+
+  const selectedEdgeData: Partial<PipelineEdgeData> | undefined = selectedEdgeId
+    ? edges.find((e) => e.id === selectedEdgeId)?.data
+    : undefined;
 
   return (
     <div className="sv-page sv-pipeline-editor" data-testid="pipeline-editor">
@@ -876,41 +1166,48 @@ function PipelineEditorInner(): React.JSX.Element {
       </div>
 
       <div className="sv-pipeline-editor__workspace">
-        <NodeSidebar />
+        <NodeSidebar onAddNode={handlePaletteAdd} />
+        {/* Keys bubble here from the focusable node wrappers inside. */}
+        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div
           className="sv-canvas"
           data-testid="pipeline-canvas"
           onDragOver={onDragOver}
           onDrop={onDrop}
+          onKeyDown={handleCanvasKeyDown}
         >
-          <PipelineEditorContext.Provider value={editorContextValue}>
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onConnect={onConnect}
-              onNodeClick={onNodeClick}
-              onEdgeClick={onEdgeClick}
-              nodeTypes={nodeTypes}
-              edgeTypes={edgeTypes}
-              snapToGrid
-              snapGrid={[20, 20]}
-              fitView
-              fitViewOptions={{ padding: 0.3, maxZoom: 1 }}
-              minZoom={0.2}
-              maxZoom={1.5}
-              proOptions={{ hideAttribution: true }}
-              deleteKeyCode="Delete"
-            >
-              <Background
-                variant={BackgroundVariant.Dots}
-                gap={20}
-                size={1}
-                color="var(--sv-canvas-dot, rgba(255,255,255,0.06))"
-              />
-            </ReactFlow>
-          </PipelineEditorContext.Provider>
+          <PickedFoldersContext.Provider value={pickedFoldersValue}>
+            <PipelineEditorContext.Provider value={editorContextValue}>
+              <ReactFlow
+                nodes={nodes}
+                edges={flowEdges}
+                ariaLabelConfig={flowAriaLabels}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                onConnect={onConnect}
+                onNodeClick={onNodeClick}
+                onEdgeClick={onEdgeClick}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                snapToGrid
+                snapGrid={SNAP_GRID}
+                fitView
+                fitViewOptions={FIT_VIEW_OPTIONS}
+                minZoom={0.2}
+                maxZoom={1.5}
+                proOptions={PRO_OPTIONS}
+                deleteKeyCode="Delete"
+                onBeforeDelete={handleBeforeDelete}
+              >
+                <Background
+                  variant={BackgroundVariant.Dots}
+                  gap={20}
+                  size={1}
+                  color="var(--sv-canvas-dot, rgba(255,255,255,0.06))"
+                />
+              </ReactFlow>
+            </PipelineEditorContext.Provider>
+          </PickedFoldersContext.Provider>
         </div>
       </div>
 
@@ -924,44 +1221,30 @@ function PipelineEditorInner(): React.JSX.Element {
         actionTypes={actionTypes}
       />
 
-      {/* Delete confirmation dialog */}
+      {/* Delete confirmation — (2) #171: the shared dialog, modal, with
+          the focus inside, a focus trap and Escape. */}
       {deleteConfirmNodeId && (
-        <div
-          className="sv-confirm-dialog"
-          role="alertdialog"
-          aria-labelledby="sv-confirm-title"
-          aria-describedby="sv-confirm-desc"
-        >
-          <div
-            className="sv-confirm-dialog__backdrop"
-            onClick={() => setDeleteConfirmNodeId(null)}
-            aria-hidden="true"
-          />
-          <div className="sv-confirm-dialog__box">
-            <h4 id="sv-confirm-title" className="sv-confirm-dialog__title">
-              {t('pipeline.deleteNodeTitle')}
-            </h4>
-            <p id="sv-confirm-desc" className="sv-confirm-dialog__desc">
-              {t('pipeline.deleteNodeDesc')}
-            </p>
-            <div className="sv-confirm-dialog__actions">
-              <button
-                type="button"
-                className="sv-btn sv-btn--ghost"
-                onClick={() => setDeleteConfirmNodeId(null)}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="sv-btn sv-btn--danger"
-                onClick={handleDeleteNodeConfirm}
-              >
-                {t('common.delete')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          variant="danger"
+          title={t('pipeline.deleteNodeTitle')}
+          message={t('pipeline.deleteNodeDesc')}
+          confirmLabel={t('common.delete')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={handleDeleteNodeConfirm}
+          onCancel={() => setDeleteConfirmNodeId(null)}
+        />
+      )}
+
+      {convertQuestion && (
+        <ConfirmDialog
+          variant="danger"
+          title={t('jobs.convertTitle')}
+          message={t('jobs.convertConfirm')}
+          confirmLabel={t('jobs.convertOk')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => answerConvert(true)}
+          onCancel={() => answerConvert(false)}
+        />
       )}
 
       {/* Suggestion popup */}
@@ -975,86 +1258,13 @@ function PipelineEditorInner(): React.JSX.Element {
         />
       )}
 
-      {/* Edge condition + trigger selector */}
+      {/* Edge condition selector — (2) #171: a modal dialog */}
       {selectedEdgeId && (
-        <div
-          className="sv-edge-condition-selector"
-          role="dialog"
-          aria-label={t('pipeline.config.edgeCondition')}
-        >
-          <div
-            className="sv-edge-condition-selector__backdrop"
-            onClick={() => setSelectedEdgeId(null)}
-            aria-hidden="true"
-          />
-          <div className="sv-edge-condition-selector__popup">
-            <p className="sv-edge-condition-selector__title">
-              {t('pipeline.config.edgeCondition')}
-            </p>
-            {(['always', 'on-success', 'on-failure'] as const).map((cond) => (
-              <button
-                key={cond}
-                type="button"
-                className={`sv-btn sv-btn--ghost sv-edge-condition-selector__option sv-edge-condition-selector__option--${cond}`}
-                onClick={() => handleEdgeConditionChange(selectedEdgeId, cond)}
-              >
-                {cond === 'always' && t('pipeline.config.edgeConditionAlways')}
-                {cond === 'on-success' && `✓ ${t('pipeline.config.edgeConditionOnSuccess')}`}
-                {cond === 'on-failure' && `✗ ${t('pipeline.config.edgeConditionOnFailure')}`}
-              </button>
-            ))}
-
-            {/* Edge trigger section */}
-            <hr
-              style={{
-                border: 'none',
-                borderTop: '1px solid var(--sv-border-subtle)',
-                margin: '8px 0',
-              }}
-            />
-            <p className="sv-edge-condition-selector__title">{t('trigger.title')}</p>
-            {(() => {
-              const selectedEdge = edges.find((e) => e.id === selectedEdgeId);
-              const currentTrigger = selectedEdge?.data?.['trigger'] as EdgeTrigger | undefined;
-              return (
-                <>
-                  {[
-                    { type: '', label: t('trigger.noTriggerOnEdge', 'Kein Trigger') },
-                    { type: 'manual', label: t('trigger.manual') },
-                    { type: 'schedule', label: t('trigger.schedule') },
-                    { type: 'file-watcher', label: t('trigger.file-watcher') },
-                  ].map((opt) => (
-                    <button
-                      key={opt.type}
-                      type="button"
-                      className={`sv-btn sv-btn--ghost sv-edge-condition-selector__option${currentTrigger?.type === opt.type || (!currentTrigger && opt.type === '') ? ' sv-edge-condition-selector__option--active' : ''}`}
-                      onClick={() => {
-                        setEdges((eds) =>
-                          eds.map((e) => {
-                            if (e.id !== selectedEdgeId) return e;
-                            const data = { ...((e.data as Record<string, unknown>) ?? {}) };
-                            if (opt.type === '') {
-                              delete data['trigger'];
-                            } else {
-                              data['trigger'] = {
-                                type: opt.type,
-                                cron: opt.type === 'schedule' ? '0 2 * * *' : undefined,
-                              };
-                            }
-                            return { ...e, data };
-                          }),
-                        );
-                        setIsDirty(true);
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </>
-              );
-            })()}
-          </div>
-        </div>
+        <EdgeOptionsPopup
+          condition={selectedEdgeData?.condition ?? 'always'}
+          onConditionChange={(cond) => handleEdgeConditionChange(selectedEdgeId, cond)}
+          onClose={() => setSelectedEdgeId(null)}
+        />
       )}
     </div>
   );

@@ -203,6 +203,19 @@ export interface Run {
    * recorded before V12 or one that never reported it.
    */
   throughputBytes: number | null;
+  /**
+   * Review 2026-11-12 #53: the stable code of the run's reason
+   * (`RUN_CANCELLED`, `RUN_ALREADY_RUNNING`, a step's `SEVENZIP_NOT_FOUND` …)
+   * beside the English `errorMessage`. Null when there is none or the run
+   * predates V13; optional for clients of an older service.
+   */
+  errorCode?: string | null;
+  /**
+   * Review 2026-11-12 #15: when the run was paused (epoch ms); null for a run
+   * never paused. The pause lifts {@link PAUSE_AUTO_LIFT_MS} later.
+   * Optional for clients of an older service.
+   */
+  pausedAt?: number | null;
 }
 
 // ── Log Entry ──────────────────────────────────────────────────────────────
@@ -214,7 +227,20 @@ export interface LogEntry {
   message: string;
   filePath: string | null;
   timestamp: number;
+  /**
+   * Review 2026-11-12 #53: the stable code of a workflow step's line
+   * (`StepLogEvent.code`), null when it has none. Optional on input.
+   */
+  code?: string | null;
+  /**
+   * Review 2026-11-12 #58: the values the coded line is told with in the
+   * user's language (step position, step type, counts). Null when none.
+   */
+  params?: LogParams | null;
 }
+
+/** #58: flat values only — what a translation interpolates. */
+export type LogParams = Readonly<Record<string, string | number | boolean>>;
 
 // ── Undo Item ──────────────────────────────────────────────────────────────
 
@@ -226,6 +252,40 @@ export interface UndoItem {
   action: 'overwrite' | 'delete';
   size: number;
   expiresAt: number;
+}
+
+/**
+ * One row of the Undo page (review 2026-11-12 #57, #55): an undo entry plus
+ * when it was written, the job or workflow whose run wrote it, and whether
+ * that job's next run takes a restore back.
+ */
+export interface UndoListItem extends UndoItem {
+  /** When the file was moved to the undo trash; null for very old rows. */
+  changedAt: number | null;
+  /** Name of the owning job or workflow; null once it was deleted. */
+  ownerName: string | null;
+  /**
+   * The restore lands in the destination of a one-way job that undoes it
+   * again: a deleted file is deleted again by a job that removes orphans,
+   * an overwritten one is replaced again by the newer source version.
+   */
+  reversedByNextRun: boolean;
+}
+
+/**
+ * Filter of the Undo page: a part of the original path, any case, and the
+ * job or workflow whose runs wrote the entries (`jobId` takes either id).
+ */
+export interface UndoFilter {
+  q?: string;
+  jobId?: string;
+}
+
+/** A job or workflow that has entries on the Undo page (#57). */
+export interface UndoOwner {
+  id: string;
+  name: string;
+  count: number;
 }
 
 // ── File Info & Tree ───────────────────────────────────────────────────────
@@ -339,7 +399,12 @@ export interface SyncResult {
   filesCopied: number;
   filesDeleted: number;
   filesSkipped: number;
-  errors: Array<{ path: string; error: string }>;
+  /**
+   * `code` (review 2026-11-12 #40): the cause — Node's errno code (`EACCES`,
+   * `EBUSY`, ...), a SyncVaultError's code, or `FILE_CASE_TWIN` — so the UI
+   * can explain the English message in the user's language.
+   */
+  errors: Array<{ path: string; error: string; code?: string }>;
   bytesTotal: number;
   startedAt: number;
   finishedAt: number;
@@ -378,6 +443,12 @@ export interface SyncProgress {
   currentFile: string;
   filesTotal: number;
   filesCopied: number;
+  /**
+   * Files deleted so far (review 2026-11-12 #105). `filesTotal` counts copies
+   * AND deletes, so without this a run that only deletes stood at "0 of N"
+   * until it ended. Optional: absent on samples of an older service.
+   */
+  filesDeleted?: number;
   /** Planned total bytes to copy for the whole run — fixed per run. */
   bytesTotal: number;
   /** Bytes already copied so far — increases monotonically. */
@@ -426,3 +497,38 @@ export {
   BYTE_MOVING_PHASES,
 } from './transfer-speed.js';
 export type { TransferPhaseLabel } from './transfer-speed.js';
+
+// The renderer's Undo page reads and writes these two settings keys. The
+// module has no imports, so it is safe for the browser-only alias target.
+// Review 2026-11-12 #122: the job builder's mirror question names how long
+// deleted files stay restorable — the same reading the service applies.
+export {
+  UNDO_AGE_LIMIT_KEY,
+  UNDO_SIZE_LIMIT_KEY,
+  DEFAULT_UNDO_AGE_DAYS,
+  parseUndoRetention,
+} from './undo-retention.js';
+
+// #37: Settings › Verlauf reads and writes the history retention. No imports.
+export {
+  HISTORY_RETENTION_DAYS_KEY,
+  DEFAULT_HISTORY_RETENTION_DAYS,
+  MIN_HISTORY_RETENTION_DAYS,
+  MAX_HISTORY_RETENTION_DAYS,
+} from './history-retention.js';
+
+// #15: the job card says until when a pause holds. No imports either.
+export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';
+
+// ── Workflow copy / move / destination conflict setting ─────────────────────
+/**
+ * What a copy / move / destination workflow step does with a file that
+ * already exists in the destination (review 2026-11-12 #69). Absent means
+ * `overwrite-if-newer`: a file edited in the source since the last run is
+ * brought up to date, a destination file newer than the source fails loudly.
+ * `overwrite` replaces it regardless; `skip` leaves it alone (and the step
+ * says how many it left). Here, not in `workflow-schemas.ts`, because the
+ * renderer bundle aliases `@syncvault/core` to this file (pipeline compiler).
+ */
+export const CONFLICT_RESOLUTIONS = ['overwrite', 'overwrite-if-newer', 'skip'] as const;
+export type ConflictResolution = (typeof CONFLICT_RESOLUTIONS)[number];

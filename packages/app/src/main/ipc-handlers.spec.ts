@@ -2,7 +2,7 @@
 // SyncVault — ipc-handlers tests
 // ---------------------------------------------------------------------------
 
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,6 +20,7 @@ vi.mock('electron', () => ({
     exit: vi.fn(),
     getVersion: vi.fn().mockReturnValue('1.0.0'),
     getAppPath: vi.fn().mockReturnValue('/mock/app/path'),
+    getPath: vi.fn(),
     setLoginItemSettings: vi.fn(),
     getLoginItemSettings: vi.fn().mockReturnValue({ openAtLogin: false }),
   },
@@ -27,9 +28,14 @@ vi.mock('electron', () => ({
     openExternal: vi.fn().mockResolvedValue(undefined),
     openPath: vi.fn().mockResolvedValue(''),
   },
+  BrowserWindow: { fromWebContents: vi.fn().mockReturnValue(null) },
   dialog: {
     showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: ['/selected/path'] }),
   },
+}));
+
+vi.mock('./update-state.js', () => ({
+  isUpdateInstallInProgress: vi.fn().mockReturnValue(false),
 }));
 
 vi.mock('./auto-updater.js', () => ({
@@ -37,6 +43,8 @@ vi.mock('./auto-updater.js', () => ({
   triggerUpdateCheck: vi.fn().mockResolvedValue(undefined),
   triggerUpdateDownload: vi.fn().mockResolvedValue(undefined),
   triggerInstall: vi.fn(),
+  getAutoUpdateCheck: vi.fn().mockReturnValue(true),
+  setAutoUpdateCheck: vi.fn(),
 }));
 
 vi.mock('./auth-state.js', () => ({
@@ -57,15 +65,18 @@ vi.mock('./service-identity.js', () => ({ setPairedClient: vi.fn() }));
 vi.mock('./service-pairing-deps.js', () => ({
   currentServiceToken: vi.fn().mockResolvedValue('test-token'),
   currentHardeningStatus: vi.fn().mockResolvedValue({ offer: false, folders: [] }),
+  currentHardeningOffer: vi.fn().mockResolvedValue(false),
   runElevatedCli: vi.fn().mockResolvedValue(0),
   createPairingDeps: vi.fn().mockResolvedValue({}),
   grantServiceAccess: vi.fn().mockResolvedValue(0),
   findUnreachableAfterConnect: vi.fn().mockResolvedValue([]),
   UnsafeElevatedArgumentError: class extends Error {},
+  isMappedNetworkDrive: vi.fn().mockResolvedValue(false),
 }));
 
 vi.mock('./service-state.js', () => ({
   waitForService: vi.fn().mockResolvedValue({ success: true }),
+  getStartupPhase: vi.fn().mockReturnValue('listen'),
 }));
 
 // FUNC-S-60: app:openDocs now checks existsSync before claiming success.
@@ -109,9 +120,17 @@ const startupPrefsDir = path.join(tmpdir(), `sv-ipc-startup-${process.pid}-${Dat
 beforeAll(() => mkdir(startupPrefsDir, { recursive: true }));
 afterAll(() => rm(startupPrefsDir, { recursive: true, force: true }));
 
+// Review 2026-11-12 #147: a restore source must lie in the backups folder.
+const backupsRoot = path.join(startupPrefsDir, 'backups');
+const BACKUP_ENTRY = path.join(backupsRoot, 'syncvault-backup-x');
+beforeAll(() => mkdir(BACKUP_ENTRY, { recursive: true }));
+
 const stubHooks = {
   startupPrefsFile: path.join(startupPrefsDir, 'startup-prefs.json'),
-  restoreConfig: vi.fn<(source: string) => Promise<void>>().mockResolvedValue(undefined),
+  backupsRoot,
+  restoreConfig: vi
+    .fn<(source: string) => Promise<{ trackingLost: boolean } | void>>()
+    .mockResolvedValue(undefined),
   trust: rendererTrustFor(false, RENDERER_INDEX),
   confirmInstall: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
 };
@@ -123,6 +142,18 @@ const stubHooks = {
 async function getHandler(channel: string): Promise<(...args: unknown[]) => unknown> {
   const { ipcMain } = await import('electron');
   const call = vi.mocked(ipcMain.handle).mock.calls.find((c) => c[0] === channel);
+  if (!call) throw new Error(`No handler registered for channel: ${channel}`);
+  const handler = call[1] as (...args: unknown[]) => unknown;
+  return (...args: unknown[]) => handler(args[0] ?? TRUSTED_EVENT, ...args.slice(1));
+}
+
+/** Like getHandler, for the most recent registration of `channel`. */
+async function getHandlerLatest(channel: string): Promise<(...args: unknown[]) => unknown> {
+  const { ipcMain } = await import('electron');
+  const call = vi
+    .mocked(ipcMain.handle)
+    .mock.calls.filter((c) => c[0] === channel)
+    .at(-1);
   if (!call) throw new Error(`No handler registered for channel: ${channel}`);
   const handler = call[1] as (...args: unknown[]) => unknown;
   return (...args: unknown[]) => handler(args[0] ?? TRUSTED_EVENT, ...args.slice(1));
@@ -153,6 +184,78 @@ describe('registerIpcHandlers', () => {
     expect(app.relaunch).toHaveBeenCalled();
     expect(app.quit).toHaveBeenCalled();
     expect(app.exit).not.toHaveBeenCalled();
+  });
+
+  // Review 2026-11-12 #60: a login-started app that restarts must come back
+  // with its window, not hidden in the tray again.
+  it('service:restart does not hand --autostart to the relaunched app', async () => {
+    const originalArgv = process.argv;
+    process.argv = ['SyncVault.exe', '--autostart', '--keep'];
+    try {
+      const { app } = await import('electron');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      await (
+        await getHandler('service:restart')
+      )();
+      expect(app.relaunch).toHaveBeenCalledWith({ args: ['--keep'] });
+      expect(app.quit).toHaveBeenCalled();
+    } finally {
+      process.argv = originalArgv;
+    }
+  });
+
+  // Review 2026-11-12 #16: with a downloaded update, a quit runs the silent
+  // installer; a relaunch next to it started the app under the installer.
+  describe('service:restart with a downloaded update', () => {
+    afterEach(async () => {
+      const state = await import('./update-state.js');
+      vi.mocked(state.isUpdateInstallInProgress).mockReturnValue(false);
+    });
+
+    it('installs the update instead of relaunching', async () => {
+      const { app } = await import('electron');
+      const updater = await import('./auto-updater.js');
+      const state = await import('./update-state.js');
+      vi.mocked(state.isUpdateInstallInProgress).mockReturnValue(true);
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      await (
+        await getHandler('service:restart')
+      )();
+      expect(app.relaunch).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(updater.triggerInstall).toHaveBeenCalledTimes(1);
+    });
+
+    it('does nothing when the user declines while syncs run', async () => {
+      const { app } = await import('electron');
+      const updater = await import('./auto-updater.js');
+      const state = await import('./update-state.js');
+      vi.mocked(state.isUpdateInstallInProgress).mockReturnValue(true);
+      stubHooks.confirmInstall.mockResolvedValue(false);
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      await (
+        await getHandler('service:restart')
+      )();
+      expect(app.relaunch).not.toHaveBeenCalled();
+      expect(app.quit).not.toHaveBeenCalled();
+      expect(updater.triggerInstall).not.toHaveBeenCalled();
+    });
+
+    it('relaunches as before when no update waits', async () => {
+      const { app } = await import('electron');
+      const updater = await import('./auto-updater.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      await (
+        await getHandler('service:restart')
+      )();
+      expect(app.relaunch).toHaveBeenCalled();
+      expect(app.quit).toHaveBeenCalled();
+      expect(updater.triggerInstall).not.toHaveBeenCalled();
+    });
   });
 
   // SEC-16: a frame that is not the app's own renderer document gets nothing.
@@ -199,7 +302,38 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(28);
+    // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92),
+    // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15),
+    // app:setUiLanguage (#54).
+    expect(ipcMain.handle).toHaveBeenCalledTimes(35);
+  });
+
+  // Review 2026-11-12 #54: the per-user UI language goes to startup-prefs,
+  // next to startInTray, and neither write drops the other.
+  it('app:setUiLanguage stores a supported language and keeps startInTray', async () => {
+    const { readStartupPrefs } = await import('./startup-mode.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    await (
+      await getHandler('app:setStartInTray')
+    )(undefined, false);
+    await (
+      await getHandler('app:setUiLanguage')
+    )(undefined, 'en');
+    expect(readStartupPrefs(stubHooks.startupPrefsFile)).toEqual({
+      startInTray: false,
+      language: 'en',
+    });
+    await (
+      await getHandler('app:setStartInTray')
+    )(undefined, true);
+    expect(readStartupPrefs(stubHooks.startupPrefsFile)).toEqual({
+      startInTray: true,
+      language: 'en',
+    });
+    await expect((await getHandler('app:setUiLanguage'))(undefined, 'xx')).rejects.toThrow();
+    await expect((await getHandler('app:setUiLanguage'))(undefined, 42)).rejects.toThrow();
+    expect(readStartupPrefs(stubHooks.startupPrefsFile).language).toBe('en');
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -244,6 +378,23 @@ describe('registerIpcHandlers', () => {
   // F10: hardening needs the job list, i.e. a client token — only a paired
   // app has one in service mode. Unpaired, the offer came from the public
   // /health and showed an empty folder list.
+  // Review 2026-11-12 #15: Settings asks only whether to offer the switch.
+  it('service:hardeningOffer answers false unless paired, and never lists folders', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const auth = await import('./auth-state.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const offer = await getHandler('service:hardeningOffer');
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+    expect(await offer()).toBe(false);
+    expect(deps.currentHardeningOffer).not.toHaveBeenCalled();
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
+    vi.mocked(deps.currentHardeningOffer).mockResolvedValueOnce(true);
+    expect(await offer()).toBe(true);
+    expect(deps.currentHardeningStatus).not.toHaveBeenCalled();
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+  });
+
   it('service:hardening offers nothing unless paired', async () => {
     const deps = await import('./service-pairing-deps.js');
     const auth = await import('./auth-state.js');
@@ -289,6 +440,43 @@ describe('registerIpcHandlers', () => {
   });
 
   // SEC-6: folder paths cross into an elevated process — validate first.
+  // Review 2026-11-12 #81: the elevated pair ran and failed — not "cancelled".
+  it.each([
+    [1, 'refused'],
+    [2, 'refused'],
+    [-1, 'failed'],
+    // Review 2026-11-12 #1: the service still runs as LocalSystem.
+    [7, 'harden-first'],
+    // Review 2026-11-12 #163: the pairing folder belongs to another user.
+    [6, 'dir-foreign'],
+  ] as const)('service:pair maps exit code %s to "%s"', async (code, error) => {
+    const { PairingFailedError } = await import('./service-pairing.js');
+    pairing.pairWithService.mockRejectedValueOnce(new PairingFailedError(code));
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:pair'))()).toMatchObject({ error });
+  });
+
+  // Review 2026-11-12 #80: a mapped drive letter cannot be granted to the
+  // service — no icacls, no UAC prompt, and no fake success.
+  it('service:grant refuses a mapped network drive without any prompt', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    vi.mocked(deps.isMappedNetworkDrive).mockImplementation(async (f: string) =>
+      f.startsWith('M:'),
+    );
+    try {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (
+        await getHandler('service:grant')
+      )(undefined, ['D:\\Daten', 'M:\\Backup']);
+      expect(result).toEqual({ ok: false, error: 'mapped-drive' });
+      expect(deps.grantServiceAccess).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(deps.isMappedNetworkDrive).mockResolvedValue(false);
+    }
+  });
+
   it('service:grant refuses anything but absolute local folder paths', async () => {
     const deps = await import('./service-pairing-deps.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -303,6 +491,20 @@ describe('registerIpcHandlers', () => {
     expect(deps.grantServiceAccess).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
   });
 
+  // Review 2026-11-12 #77: only a declined UAC prompt is "cancelled". An
+  // elevated grant that ran and refused (exit 1) was reported as cancelled
+  // too, and the user retried a prompt that could never succeed.
+  it('service:grant reports only a declined UAC prompt as cancelled', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const grant = await getHandler('service:grant');
+    vi.mocked(deps.grantServiceAccess).mockResolvedValueOnce(1223);
+    expect(await grant(undefined, ['C:\\Daten'])).toEqual({ ok: false, error: 'cancelled' });
+    vi.mocked(deps.grantServiceAccess).mockResolvedValueOnce(1);
+    expect(await grant(undefined, ['C:\\Daten'])).toEqual({ ok: false, error: 'refused' });
+  });
+
   // "Dienst härten": exit 3 = folders not ready — told apart from a failure.
   it('service:harden maps the reconfigure exit code', async () => {
     const deps = await import('./service-pairing-deps.js');
@@ -313,9 +515,43 @@ describe('registerIpcHandlers', () => {
     expect(await harden()).toEqual({ result: 'done' });
     vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(3);
     expect(await harden()).toEqual({ result: 'not-ready' });
+    // Only a subfolder with its own permissions blocks: said apart (#93).
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(4);
+    expect(await harden()).toEqual({ result: 'subfolders-not-ready' });
     vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(1223);
     expect(await harden()).toEqual({ result: 'cancelled' });
+    // Review 2026-11-12 #58: what a failed rollback left behind is said.
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(8);
+    expect(await harden()).toEqual({ result: 'left-stopped' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(9);
+    expect(await harden()).toEqual({ result: 'account-unknown' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(1);
+    expect(await harden()).toEqual({ result: 'failed' });
     expect(deps.runElevatedCli).toHaveBeenCalledWith(['service', 'reconfigure']);
+  });
+
+  // Review 2026-11-12 #59: a second click while an elevated reconfigure
+  // still runs started a second one; both raced on sc config / net start.
+  it('service:harden refuses a second switch while one is still running', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const harden = await getHandler('service:harden');
+    let finish: (code: number) => void = () => {};
+    vi.mocked(deps.runElevatedCli).mockClear();
+    vi.mocked(deps.runElevatedCli).mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const first = harden();
+    expect(await harden()).toEqual({ result: 'busy' });
+    expect(deps.runElevatedCli).toHaveBeenCalledTimes(1);
+    finish(0);
+    expect(await first).toEqual({ result: 'done' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(0);
+    expect(await harden()).toEqual({ result: 'done' });
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -382,6 +618,120 @@ describe('registerIpcHandlers', () => {
     expect(result).toBe('test-token');
   });
 
+  // Review 2026-11-12 #43: a packaged app with NODE_ENV=development in the
+  // user's environment must not read a token file or skip the folder picker.
+  describe('developer flags follow the run mode, not the environment', () => {
+    const saved = { ...process.env };
+    afterEach(() => {
+      process.env = { ...saved };
+    });
+
+    it('service:authToken reads no dev token file in production mode', async () => {
+      process.env['NODE_ENV'] = 'development';
+      const { app } = await import('electron');
+      await writeFile(path.join(startupPrefsDir, 'dev-auth-token'), 'planted-token');
+      vi.mocked(app.getPath).mockReturnValue(startupPrefsDir);
+      const deps = await import('./service-pairing-deps.js');
+      vi.mocked(deps.currentServiceToken).mockResolvedValueOnce(null);
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+        ...stubHooks,
+        runMode: { dev: false, e2e: false, skipDialogs: false },
+      });
+      expect(await (await getHandler('service:authToken'))()).toBeNull();
+    });
+
+    it('dialog:openDirectory shows the picker unless the run mode skips dialogs', async () => {
+      process.env['SYNCVAULT_SKIP_DIALOGS'] = '1';
+      const { dialog } = await import('electron');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+        ...stubHooks,
+        runMode: { dev: false, e2e: false, skipDialogs: false },
+      });
+      expect(await (await getHandler('dialog:openDirectory'))()).toBe('/selected/path');
+      expect(dialog.showOpenDialog).toHaveBeenCalled();
+
+      vi.mocked(dialog.showOpenDialog).mockClear();
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+        ...stubHooks,
+        runMode: { dev: false, e2e: true, skipDialogs: true },
+      });
+      expect(await (await getHandlerLatest('dialog:openDirectory'))()).toBeNull();
+      expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+    });
+  });
+
+  // Review 2026-11-12 #1: the renderer's first requests asked for the token
+  // before the embedded server listened and got `null` — the Dashboard then
+  // showed "Service nicht verfügbar" for a service that came up a moment later.
+  describe('service:authToken waits for the service start', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('answers only once the start has finished', async () => {
+      const state = await import('./service-state.js');
+      const deps = await import('./service-pairing-deps.js');
+      let ready!: (v: { success: boolean }) => void;
+      vi.mocked(state.waitForService).mockReturnValueOnce(
+        new Promise((r) => {
+          ready = r;
+        }),
+      );
+      vi.mocked(deps.currentServiceToken).mockResolvedValueOnce(null);
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const settled = vi.fn();
+      const answer = Promise.resolve((await getHandler('service:authToken'))()).then(settled);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      expect(deps.currentServiceToken).not.toHaveBeenCalled();
+      // The server listens now and has its token.
+      vi.mocked(deps.currentServiceToken).mockReset().mockResolvedValue('test-token');
+      ready({ success: true });
+      await answer;
+      expect(settled).toHaveBeenCalledWith('test-token');
+    });
+
+    it('gives up waiting after a bound — a hung start ends in the error UI, not a spinner', async () => {
+      vi.useFakeTimers();
+      const state = await import('./service-state.js');
+      const deps = await import('./service-pairing-deps.js');
+      vi.mocked(state.waitForService).mockReturnValueOnce(new Promise(() => undefined));
+      vi.mocked(deps.currentServiceToken).mockResolvedValue(null);
+      const { registerIpcHandlers, AUTH_TOKEN_START_WAIT_MS } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const settled = vi.fn();
+      void Promise.resolve((await getHandler('service:authToken'))()).then(settled);
+      await vi.advanceTimersByTimeAsync(AUTH_TOKEN_START_WAIT_MS - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith(null);
+      vi.mocked(deps.currentServiceToken).mockResolvedValue('test-token');
+    });
+  });
+
+  // Review 2026-11-12 #22: answered at once, also while the start hangs.
+  it('service:startupPhase names the running phase without waiting for the start', async () => {
+    const state = await import('./service-state.js');
+    vi.mocked(state.waitForService).mockClear();
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:startupPhase'))()).toBe('listen');
+    expect(state.waitForService).not.toHaveBeenCalled();
+  });
+
+  // Review 2026-11-12 #92
+  it('deep-link:consumePending hands a stored link over exactly once', async () => {
+    const { setPendingDeepLink } = await import('./deep-links.js');
+    setPendingDeepLink({ action: 'open/job', params: { id: 'j1' } });
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const handler = await getHandler('deep-link:consumePending');
+    expect(await handler()).toEqual({ action: 'open/job', params: { id: 'j1' } });
+    expect(await handler()).toBeNull();
+  });
+
   describe('service:waitReady', () => {
     it('returns the waitForService() result', async () => {
       const { waitForService } = await import('./service-state.js');
@@ -400,6 +750,69 @@ describe('registerIpcHandlers', () => {
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       const result = await (await getHandler('service:waitReady'))();
       expect(result).toEqual({ success: false, error: 'port in use' });
+    });
+  });
+
+  // Review 2026-11-12 #78: in service mode the service cannot see a drive the
+  // user mapped (M:). Main runs as the user and answers only "is it there".
+  describe('fs:existsForUser', () => {
+    let dir: string;
+    beforeEach(async () => {
+      dir = path.join(tmpdir(), `sv-exists-${process.pid}-${Date.now()}`);
+      await mkdir(dir, { recursive: true });
+    });
+    afterEach(() => rm(dir, { recursive: true, force: true }));
+
+    async function existsForUser(p: unknown): Promise<unknown> {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      return (await getHandler('fs:existsForUser'))(undefined, p);
+    }
+
+    it('is true for a folder the user sees', async () => {
+      expect(await existsForUser(dir)).toBe(true);
+    });
+
+    it('is false for a missing folder', async () => {
+      expect(await existsForUser(path.join(dir, 'nope'))).toBe(false);
+    });
+
+    it('is false for a file, a relative path, a share and a non-string, without touching them', async () => {
+      await writeFile(path.join(dir, 'x.txt'), 'x');
+      expect(await existsForUser(path.join(dir, 'x.txt'))).toBe(false);
+      expect(await existsForUser('relative/dir')).toBe(false);
+      expect(await existsForUser('\\\\nas\\share')).toBe(false);
+      expect(await existsForUser('//nas/share')).toBe(false);
+      expect(await existsForUser(42)).toBe(false);
+    });
+    // Review 2026-11-12 #119: mixed separators, device and stream forms
+    // passed the old prefix test on Windows and stat() opened an SMB session.
+    it.each([
+      '\\/attacker.example/x',
+      '/\\attacker.example\\x',
+      '\\\\?\\UNC\\h\\s',
+      '\\??\\UNC\\h\\s',
+      '/\\.\\pipe\\x',
+      'C:\\x::$DATA',
+      'C:\\GLOBALROOT\\x',
+      'C:relative',
+      '\\x',
+    ])('on Windows, %s is no folder of a drive letter', async (input) => {
+      const { isDriveLetterFolder } = await import('./ipc-handlers.js');
+      expect(isDriveLetterFolder(input, 'win32')).toBe(false);
+    });
+
+    it('on Windows, a drive-letter folder (also with forward slashes) passes', async () => {
+      const { isDriveLetterFolder } = await import('./ipc-handlers.js');
+      expect(isDriveLetterFolder('M:\\Sicherung', 'win32')).toBe(true);
+      expect(isDriveLetterFolder('m:/Sicherung/2026', 'win32')).toBe(true);
+    });
+
+    it('elsewhere, only an absolute path passes', async () => {
+      const { isDriveLetterFolder } = await import('./ipc-handlers.js');
+      expect(isDriveLetterFolder('/home/u/x', 'linux')).toBe(true);
+      expect(isDriveLetterFolder('//nas/share', 'linux')).toBe(false);
+      expect(isDriveLetterFolder('rel/x', 'linux')).toBe(false);
     });
   });
 
@@ -599,6 +1012,22 @@ describe('registerIpcHandlers', () => {
     });
   });
 
+  // Review 2026-11-12 #153: automatic update checks can be switched off.
+  it('update:getAutoCheck / update:setAutoCheck read and store the preference', async () => {
+    const { getAutoUpdateCheck, setAutoUpdateCheck } = await import('./auto-updater.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('update:getAutoCheck'))()).toBe(true);
+    expect(getAutoUpdateCheck).toHaveBeenCalled();
+    await (
+      await getHandler('update:setAutoCheck')
+    )(undefined, false);
+    expect(setAutoUpdateCheck).toHaveBeenCalledWith(false);
+    await expect((await getHandler('update:setAutoCheck'))(undefined, 'no')).rejects.toThrow(
+      TypeError,
+    );
+  });
+
   it('update:install calls triggerInstall', async () => {
     const { triggerInstall } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -628,7 +1057,7 @@ describe('registerIpcHandlers', () => {
         vi.mocked(auth.getServiceLinkState).mockReturnValue(link);
         const { registerIpcHandlers } = await import('./ipc-handlers.js');
         registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-        const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+        const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
         expect(result).toEqual({ success: false, code: 'service-mode', error: expect.any(String) });
         expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
       },
@@ -638,8 +1067,30 @@ describe('registerIpcHandlers', () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockResolvedValue(undefined);
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
-      expect(stubHooks.restoreConfig).toHaveBeenCalledWith('/path/to/backup');
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      expect(stubHooks.restoreConfig).toHaveBeenCalledWith(await realpath(BACKUP_ENTRY));
+      expect(result).toEqual({ success: true });
+    });
+
+    // Follow-up of #96: archives made after the snapshot are untracked when
+    // the live ledger could not be read — the success says so.
+    it('returns trackingLost with a localized notice when the snapshot ledger was kept', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockResolvedValue({ trackingLost: true });
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      expect(result).toEqual({
+        success: true,
+        trackingLost: true,
+        notice: expect.stringMatching(/\S/),
+      });
+    });
+
+    it('returns a plain success when the ledger was carried over', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockResolvedValue({ trackingLost: false });
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
       expect(result).toEqual({ success: true });
     });
 
@@ -649,20 +1100,70 @@ describe('registerIpcHandlers', () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockRejectedValue(new JobsRunningError(3));
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
       expect(result).toEqual({
         success: false,
         code: 'jobs-running',
         count: 3,
         error: expect.any(String),
       });
+      // Review 2026-11-12 #133: a real plural, no "Synchronisierung(en)".
+      expect((result as { error: string }).error).toContain('3 Jobs laufen');
+    });
+
+    it('names a single running job in the singular', async () => {
+      const { JobsRunningError } = await import('./shutdown-drain.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(new JobsRunningError(1));
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      const text = (result as { error: string }).error;
+      expect(text).toContain('noch ein Job läuft');
+      expect(text).not.toContain('{count}');
+    });
+
+    // Review 2026-11-12 #73: the service did not start on the restored DB.
+    it('returns code "restore-start-failed" with a localized text when the restore was taken back', async () => {
+      const { RestoreStartFailedError } = await import('./restore-config.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(new RestoreStartFailedError());
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      expect(result).toEqual({
+        success: false,
+        code: 'restore-start-failed',
+        error: expect.stringMatching(/\S/),
+      });
+      expect(JSON.stringify(result)).not.toContain('did not start on the restored');
+    });
+
+    // Review 2026-11-12 #97: a refused source gets a stable code and a
+    // localized, path-free text instead of the raw core message.
+    it.each([
+      ['not-a-syncvault-db', 'restore-not-syncvault'],
+      ['schema-too-new', 'restore-schema-too-new'],
+      ['manifest-mismatch', 'restore-manifest-mismatch'],
+    ] as const)('maps a %s refusal to code %s with a localized text', async (reason, code) => {
+      // Shape of core's ConfigRestoreRefusedError (the app's test build maps
+      // @syncvault/core to its types module, so the class is not loadable here).
+      const refused = Object.assign(new Error(`Config restore refused: ${reason}`), {
+        name: 'ConfigRestoreRefusedError',
+        code: 'CONFIG_RESTORE_REFUSED',
+        reason,
+      });
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(refused);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
+      expect(result).toEqual({ success: false, code, error: expect.stringMatching(/\S/) });
+      expect(JSON.stringify(result)).not.toContain('Config restore refused');
     });
 
     it('returns { success: false, error } when restoreConfig throws', async () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockRejectedValue(new Error('DB locked'));
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      const result = await (await getHandler('backup:restore'))(undefined, BACKUP_ENTRY);
       expect(result).toEqual({ success: false, error: 'DB locked' });
     });
 
@@ -681,6 +1182,197 @@ describe('registerIpcHandlers', () => {
       expect(result).toEqual({ success: false, error: 'Invalid backup source' });
       expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
     });
+    // Review 2026-11-12 #147: any renderer-supplied path (a share, any SQLite
+    // file) became the live database.
+    describe('refuses a source outside the backups folder', () => {
+      const outside = path.join(startupPrefsDir, 'elsewhere');
+      const link = path.join(backupsRoot, 'link-out');
+      beforeAll(async () => {
+        await mkdir(outside, { recursive: true });
+        await symlink(outside, link, 'dir').catch(() => undefined);
+      });
+
+      it.each([
+        ['a UNC share', '\\\\h\\s\\x'],
+        ['a // share', '//h/s/x'],
+        ['a relative path', 'backups/x'],
+        ['a folder elsewhere', outside],
+        ['a link out of the folder', link],
+        ['the folder itself', backupsRoot],
+        ['a missing entry', path.join(backupsRoot, 'gone')],
+        ['an overlong path', `/${'a'.repeat(5000)}`],
+      ])('%s', async (_label, source) => {
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, source);
+        expect(result).toEqual({
+          success: false,
+          code: 'invalid-source',
+          error: expect.stringMatching(/\S/),
+        });
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+      });
+    });
+
+    // Review 2026-11-12 #3: "In Ordner exportieren …" writes outside the
+    // backups folder and "Aus Ordner wiederherstellen …" was refused for
+    // exactly that folder. Such a folder is now copied into the backups
+    // folder first (two plain files, nothing else) and restored from there.
+    describe('imports an exported backup folder', () => {
+      let exportRoot: string;
+      let exported: string;
+      const importedEntries = async (): Promise<string[]> => {
+        const { readdir } = await import('node:fs/promises');
+        return (await readdir(backupsRoot)).filter((n) => n.startsWith('imported-'));
+      };
+      beforeEach(async () => {
+        exportRoot = path.join(startupPrefsDir, `usb-${Math.random().toString(36).slice(2)}`);
+        exported = path.join(exportRoot, 'syncvault-backup-2026');
+        await mkdir(exported, { recursive: true });
+        await writeFile(path.join(exported, 'syncvault.db'), 'db-bytes');
+        await writeFile(path.join(exported, 'manifest.json'), '{"reason":"manual"}');
+        await writeFile(path.join(exported, 'stray.txt'), 'not copied');
+        for (const n of await importedEntries()) {
+          await rm(path.join(backupsRoot, n), { recursive: true, force: true });
+        }
+      });
+
+      it('restores from a copy inside the backups folder and leaves the source untouched', async () => {
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        let seen = '';
+        let copied: string[] = [];
+        stubHooks.restoreConfig.mockImplementation(async (src) => {
+          seen = src;
+          expect(await readFile(path.join(src, 'syncvault.db'), 'utf-8')).toBe('db-bytes');
+          expect(await readFile(path.join(src, 'manifest.json'), 'utf-8')).toBe(
+            '{"reason":"manual"}',
+          );
+          const { readdir } = await import('node:fs/promises');
+          copied = (await readdir(src)).sort();
+        });
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({ success: true });
+        expect(path.dirname(seen)).toBe(await realpath(backupsRoot));
+        // The shape core's own snapshots have, so it can be deleted from the list.
+        expect(path.basename(seen)).toMatch(/^imported-\d{8}-\d{6}$/);
+        const { readdir } = await import('node:fs/promises');
+        expect(copied).toEqual(['manifest.json', 'syncvault.db']);
+        expect((await readdir(exported)).sort()).toEqual([
+          'manifest.json',
+          'stray.txt',
+          'syncvault.db',
+        ]);
+      });
+
+      // Review of fix run 4: core's delete (#151) accepts only a folder with
+      // its own manifest. A copy without one was listed, and "Löschen"
+      // failed on it every time. Such a copy is not kept after the restore.
+      it('imports a folder without a manifest and keeps no undeletable copy', async () => {
+        await rm(path.join(exported, 'manifest.json'));
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        stubHooks.restoreConfig.mockResolvedValue(undefined);
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({ success: true });
+        expect(await importedEntries()).toEqual([]);
+      });
+
+      it('keeps an imported copy whose manifest is one of our own', async () => {
+        const { KEYRING_NOTE } = await import('@syncvault/core');
+        await writeFile(
+          path.join(exported, 'manifest.json'),
+          JSON.stringify({
+            appVersion: '0.10.8',
+            schemaVersion: 1,
+            createdAt: '2026-11-01T10:00:00.000Z',
+            reason: 'manual',
+            dbFileName: 'syncvault.db',
+            sha256: 'a'.repeat(64),
+            keyringNote: KEYRING_NOTE,
+          }),
+        );
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        stubHooks.restoreConfig.mockResolvedValue(undefined);
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({ success: true });
+        expect(await importedEntries()).toHaveLength(1);
+      });
+
+      it('removes the copy again when the restore is refused', async () => {
+        const refused = Object.assign(new Error('Config restore refused: manifest-mismatch'), {
+          code: 'CONFIG_RESTORE_REFUSED',
+          reason: 'manifest-mismatch',
+        });
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        stubHooks.restoreConfig.mockRejectedValue(refused);
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({
+          success: false,
+          code: 'restore-manifest-mismatch',
+          error: expect.stringMatching(/\S/),
+        });
+        expect(await importedEntries()).toEqual([]);
+      });
+
+      it('refuses a folder whose syncvault.db is a link, and copies nothing', async () => {
+        const target = path.join(exportRoot, 'elsewhere.db');
+        await writeFile(target, 'x');
+        await rm(path.join(exported, 'syncvault.db'));
+        await symlink(target, path.join(exported, 'syncvault.db'));
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toEqual({
+          success: false,
+          code: 'invalid-source',
+          error: expect.stringMatching(/\S/),
+        });
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+        expect(await importedEntries()).toEqual([]);
+      });
+
+      it('refuses a folder without syncvault.db', async () => {
+        await rm(path.join(exported, 'syncvault.db'));
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, exported);
+        expect(result).toMatchObject({ success: false, code: 'invalid-source' });
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+        expect(await importedEntries()).toEqual([]);
+      });
+    });
+  });
+});
+
+// Review 2026-11-12 #180: the titlebar's middle button follows the window.
+describe('forwardMaximizedState', () => {
+  it('sends window:maximized-changed on maximize and unmaximize', async () => {
+    const { EventEmitter } = await import('node:events');
+    const win = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      webContents: { send: vi.fn() },
+    });
+    const { forwardMaximizedState } = await import('./ipc-handlers.js');
+    forwardMaximizedState(win as never);
+    win.emit('maximize');
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window:maximized-changed', true);
+    win.emit('unmaximize');
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window:maximized-changed', false);
+  });
+
+  it('sends nothing to a destroyed window', async () => {
+    const { EventEmitter } = await import('node:events');
+    const win = Object.assign(new EventEmitter(), {
+      isDestroyed: () => true,
+      webContents: { send: vi.fn() },
+    });
+    const { forwardMaximizedState } = await import('./ipc-handlers.js');
+    forwardMaximizedState(win as never);
+    win.emit('maximize');
+    expect(win.webContents.send).not.toHaveBeenCalled();
   });
 });
 
@@ -778,7 +1470,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(28);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(35);
   });
 
   it('removes each expected channel', async () => {
@@ -806,6 +1498,8 @@ describe('removeIpcHandlers', () => {
       'update:check',
       'update:download',
       'update:install',
+      'update:getAutoCheck',
+      'update:setAutoCheck',
       'dialog:openDirectory',
       'backup:restore',
     ];

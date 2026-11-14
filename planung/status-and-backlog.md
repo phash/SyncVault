@@ -4,6 +4,38 @@ History, audit headlines, completed work, and the open backlog. Extracted
 from CLAUDE.md so that file can focus on rules and patterns that guide
 daily development. Linked from CLAUDE.md under "Current state & backlog".
 
+## 2026-11-13 — v0.11.0 (three reviews, removals)
+
+Release v0.11.0 closes the 2026-11-12 review branch: three full reviews
+(`planung/review-2026-11-12/findings*.json`, 110 + 213 + 179 confirmed
+findings) fixed down to low severity, owner decisions in
+`planung/review-2026-11-12/owner-decisions.md`. Removed: the portable build,
+the FTP adapter (`basic-ftp`, `POST /settings/test-ftp`), the companion PWA /
+mobile API / relay, `zod-to-json-schema` and the local GGUF backend. User-
+visible behaviour changes are listed under "Changed" in `CHANGELOG.md`.
+
+### Open follow-ups after v0.11.0
+
+- **Lazy-load luxon / cron-parser.** They sit in the renderer entry chunk
+  (~22 KB gzip); load them with the schedule picker / next-run display.
+- **Electron 45 + better-sqlite3 13** (Electron 42 is EOL; review #38/#140).
+  Separate branch, needs a Windows VM build test.
+- **Replace keytar** (archived, #138): `safeStorage` in the app,
+  `@napi-rs/keyring` in the service, with a migration of the stored keys.
+  Separate branch, VM test.
+- **WinSW 2.x** in place of node-windows' 2015 WinSW (#139). Separate branch,
+  VM test.
+- **`UndoRepository` fsyncs per row.** A run that moves many files to the
+  undo trash pays one durable write per entry; batch the rows per directory
+  or per flush without losing the "row exists the moment the file is in the
+  trash" guarantee.
+- **Review-3 #1 remainder (undo-restore TOCTOU).** Pairing is refused under
+  LocalSystem and the photo copy goes through `routes/verified-copy.ts`, but
+  the undo restore (`run-routes.ts` `placeExclusive` / `renameOverReadOnly`)
+  still moves the trash file by path, and a second, exactly timed parent swap
+  between verification and the final rename/link stays possible. Bounded by
+  the virtual service account; close with a verify-then-move rework.
+
 ## 2026-10-31 — Transfer speed (Jetzt / Ø)
 
 Job card, dashboard and run history show the current speed and the run
@@ -49,14 +81,14 @@ e2e (job created via the builder UI actually copies to disk).
 
 ## Current version
 
-**v0.4.1** is the current release on `master`.
-Phase 3 second-wave work (PR #73) squash-merged in `acf6cee`.
-Local CI pipeline landed in `955c770` / `50c585f`.
+**v0.11.0** is the current release (review branch `review/2026-11-12`,
+merged to `master` with the release).
 
-**Totals on current master:**
+**Totals:**
 
-- **1922 vitest tests** across 121 spec files — all green locally
-- **53 Playwright e2e tests** across 13 spec files — all green locally
+- **7266 vitest tests** — all green locally (`npm run ci:local`)
+- **128 Playwright e2e tests** — all green locally
+- **1365 i18n keys** per locale (de, en, it, fr, es)
 - Path-policy tests are platform-aware via `itWin` helper + `ABS()` —
   the same spec runs green on both Windows and Linux hosts.
 

@@ -13,6 +13,8 @@ import {
   VALID_WORKFLOW_STEP_TYPES,
   findNestedBackupPaths,
   findWorkflowCycle,
+  findWorkflowShapeProblem,
+  resolveAllowedRootsForSync,
 } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import {
@@ -23,6 +25,7 @@ import {
   BACKUP_HISTORY_STAT_TIMEOUT_MS,
   RATE_LIMIT_BACKUP_HISTORY_MAX,
   RATE_LIMIT_RUN_MAX,
+  RATE_LIMIT_VERIFY_MAX,
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
 import {
@@ -31,7 +34,16 @@ import {
   type PaginationQuery,
 } from '../pagination.js';
 import { createGate } from '../concurrency.js';
-import { JobStateErrorCode } from '../services/job-state-error.js';
+import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
+import { logRouteError } from '../logger.js';
+import { verifyBackupArtifact } from '../services/backup-artifact-verify.js';
+import { keepUndoRequested } from './keep-undo.js';
+import {
+  onSilentDrive,
+  probePolicyDrives,
+  rawWorkflowLocalPaths,
+  rootUnreachableBody,
+} from './policy-drives.js';
 
 /**
  * M4: the backup-history `exists` probes, bounded across the WHOLE process.
@@ -44,26 +56,37 @@ import { JobStateErrorCode } from '../services/job-state-error.js';
 const backupStatGate = createGate(BACKUP_HISTORY_STAT_CONCURRENCY);
 
 /**
- * Does this artifact still exist? `null` when the answer did not arrive in
- * time.
+ * #98: one archive re-hash at a time, process-wide. A hash reads the whole
+ * archive; several at once against one NAS only make each slower and keep
+ * the disk busy while a Sicherung may be writing to it.
+ */
+const backupVerifyGate = createGate(1);
+
+/**
+ * Does this artifact still exist, and how big is it? `null` when the answer
+ * did not arrive in time.
  *
- * `fs.promises.access` accepts no `AbortSignal`, so the losing stat keeps its
+ * `fs.promises.stat` accepts no `AbortSignal`, so the losing stat keeps its
  * pool thread until the OS gives up — the timeout bounds the RESPONSE, not
  * the pool, and the gate above is what bounds the pool. Reporting `false` on
  * a timeout would tell a user their backup is gone because a share was slow;
  * `null` says "could not check", which the UI renders as its own state.
  */
-async function probeArtifactExists(artifactPath: string): Promise<boolean | null> {
+async function probeArtifact(
+  artifactPath: string,
+): Promise<{ exists: boolean; size?: number } | null> {
   // The deadline covers the WAIT FOR THE GATE as well as the stat. Putting it
   // inside the gate would have every row after the first two inherit the full
   // stall of a dead share while queueing, which is the very thing the
   // deadline exists to stop. The gate slot is still held until the stat
   // really settles — that is what keeps the pool bounded.
+  // Review 2026-11-12 #98: a stat, not an access check — its size is
+  // compared with the ledger's, at no extra cost.
   const probe = backupStatGate.run(() =>
-    fs
-      .access(artifactPath)
-      .then(() => true)
-      .catch(() => false),
+    fs.stat(artifactPath).then(
+      (st) => ({ exists: true, size: st.size }),
+      () => ({ exists: false }),
+    ),
   );
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<null>((resolve) => {
@@ -127,7 +150,9 @@ const CreateWorkflowBodySchema = z.object({
 const UpdateWorkflowBodySchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),
-  steps: z.array(WorkflowStepSchema).max(MAX_WORKFLOW_STEPS).optional(),
+  // `.min(1)` like the create schema (review 2026-11-12 #204): an empty list
+  // turned a Sicherung into a green run that backed up nothing.
+  steps: z.array(WorkflowStepSchema).min(1).max(MAX_WORKFLOW_STEPS).optional(),
   edges: z.array(WorkflowEdgeSchema).max(MAX_WORKFLOW_EDGES).optional(),
   triggers: z.array(TriggerSchema).optional(),
   enabled: z.boolean().optional(),
@@ -198,6 +223,19 @@ function workflowGraphProblem(
     }
   }
 
+  // Review 2026-11-12 #11 / #69: a copy / move / pack step without its
+  // destination right after it, or a delete fed by a step's own output.
+  const shape = findWorkflowShapeProblem(steps, edges);
+  if (shape !== null) {
+    return {
+      error:
+        shape.code === 'STEP_NO_DESTINATION'
+          ? `Step "${shape.stepId}" needs a destination connected directly after it`
+          : `Step "${shape.stepId}" would delete files an earlier step just wrote`,
+      code: shape.code,
+    };
+  }
+
   for (const st of steps) {
     if (st.type !== 'copy' && st.type !== 'move' && st.type !== 'destination') continue;
     const target = st.type === 'destination' ? st.config['path'] : st.config['destPath'];
@@ -217,6 +255,19 @@ function workflowGraphProblem(
 // ---------------------------------------------------------------------------
 
 export default function workflowRoutes(app: FastifyInstance): void {
+  /**
+   * Review 2026-11-12 #0: the step schemas canonicalise every folder
+   * synchronously. Whether a step folder of the body lies on a drive that
+   * does not reply — asked on the thread pool before the parse. (Returns no
+   * reply: a Fastify reply is thenable, awaiting one yields undefined.)
+   */
+  const onSilentWorkflowDrive = async (body: unknown): Promise<boolean> => {
+    const paths = rawWorkflowLocalPaths(body);
+    if (paths.length === 0) return false;
+    const drives = await probePolicyDrives(app, paths);
+    return paths.some((p) => onSilentDrive(drives, p));
+  };
+
   // ── GET /workflows ──────────────────────────────────────────────────────
   app.get('/workflows', async (_req: FastifyRequest, reply: FastifyReply) => {
     const workflows = app.repos.workflows.findAll();
@@ -231,6 +282,9 @@ export default function workflowRoutes(app: FastifyInstance): void {
 
   // ── POST /workflows ─────────────────────────────────────────────────────
   app.post('/workflows', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (await onSilentWorkflowDrive(request.body)) {
+      return reply.status(409).send(rootUnreachableBody('workflow'));
+    }
     const parsed = CreateWorkflowBodySchema.safeParse(request.body);
     if (!parsed.success) {
       return reply
@@ -306,9 +360,76 @@ export default function workflowRoutes(app: FastifyInstance): void {
       // ceil(25 / width) × the timeout to answer, which is the stall this is
       // supposed to remove.
       const data = await Promise.all(
-        rows.map(async (a) => ({ ...a, exists: await probeArtifactExists(a.path) })),
+        rows.map(async (a) => {
+          const probe = await probeArtifact(a.path);
+          // #98: an archive whose size differs from the ledger is damaged or
+          // replaced. A folder's ledger size is a sum over its files — not
+          // compared. Nothing is decided here; the row only says so.
+          const sizeMismatch =
+            a.kind === 'archive' && probe?.size !== undefined ? probe.size !== a.size : undefined;
+          return {
+            ...a,
+            exists: probe === null ? null : probe.exists,
+            ...(sizeMismatch === undefined ? {} : { sizeMismatch }),
+          };
+        }),
       );
       return reply.send({ data });
+    },
+  );
+
+  // ── POST /workflows/:id/backups/:artifactId/verify ─────────────────────
+  // Review 2026-11-12 #98: re-hash one recorded archive and compare it with
+  // the SHA-256 the ledger stored when it was written. Read-only; it decides
+  // nothing about retention. The guards live in `verifyBackupArtifact`.
+  app.post(
+    '/workflows/:id/backups/:artifactId/verify',
+    { config: { rateLimit: { max: RATE_LIMIT_VERIFY_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { id, artifactId } = request.params as { id: string; artifactId: string };
+      // Follow-up of #98: the path policy below realpaths SYNCHRONOUSLY, and
+      // a dead share would block the event loop there. Ask the destination
+      // folder first — async, through the history probes' gate and deadline
+      // — and never enter the verify gate for a share that does not answer.
+      const row = app.repos.backupArtifacts.findById(artifactId);
+      if (row !== null && row.workflowId === id && (await probeArtifact(row.destDir)) === null) {
+        return reply
+          .status(503)
+          .send({ error: 'The destination did not answer', code: 'unreachable' });
+      }
+      const abort = new AbortController();
+      // The client went away: stop reading at the next chunk.
+      reply.raw.once('close', () => {
+        if (!reply.raw.writableFinished) abort.abort();
+      });
+      try {
+        const outcome = await backupVerifyGate.run(() =>
+          verifyBackupArtifact(
+            row,
+            id,
+            resolveAllowedRootsForSync(app.repos.settings.get('file_path_allowed_roots')),
+            abort.signal,
+          ),
+        );
+        if (outcome.kind === 'refused') {
+          const error =
+            outcome.status === 404
+              ? 'Backup not found'
+              : outcome.status === 503
+                ? 'The destination did not answer'
+                : 'Not verifiable';
+          return reply.status(outcome.status).send({ error, code: outcome.code });
+        }
+        return reply.send({ data: { result: outcome.result } });
+      } catch (err) {
+        if (abort.signal.aborted) return reply;
+        // No err.message: an errno message carries the archive's full path.
+        logRouteError(app.log, 'Backup verification failed', { err, workflowId: id, artifactId });
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        return reply
+          .status(500)
+          .send({ error: 'Verification failed', ...(typeof code === 'string' ? { code } : {}) });
+      }
     },
   );
 
@@ -321,6 +442,9 @@ export default function workflowRoutes(app: FastifyInstance): void {
       return reply.status(404).send({ error: 'Workflow not found' });
     }
 
+    if (await onSilentWorkflowDrive(request.body)) {
+      return reply.status(409).send(rootUnreachableBody('workflow'));
+    }
     const parsed = UpdateWorkflowBodySchema.safeParse(request.body);
     if (!parsed.success) {
       return reply
@@ -342,8 +466,10 @@ export default function workflowRoutes(app: FastifyInstance): void {
 
     const updated = app.repos.workflows.update(id, parsed.data);
     // Re-register cron triggers with updated config
-    app.syncEngine.removeWorkflowFromScheduler(id);
+    // #158: an edit that leaves it enabled keeps a planned follow-up.
+    app.syncEngine.removeWorkflowFromScheduler(id, { keepFollowUp: updated.enabled });
     app.syncEngine.addWorkflowToScheduler(updated);
+    app.syncEngine.notifyOwnerUpdated(id, 'workflow', updated.enabled);
     return reply.send({ data: updated });
   });
 
@@ -353,7 +479,11 @@ export default function workflowRoutes(app: FastifyInstance): void {
   // ledger stays — it describes archives that are still on disk.
   app.delete('/workflows/:id', async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = request.params as IdParams;
-    const outcome = await app.syncEngine.deleteWorkflow(id);
+    // #46 follow-up: a builder save that changes the kind (APP-10) keeps the
+    // previous versions in the undo trash restorable.
+    const outcome = await app.syncEngine.deleteWorkflow(id, undefined, {
+      keepUndo: keepUndoRequested(request.query),
+    });
     if (outcome === 'not-found') {
       return reply.status(404).send({ error: 'Workflow not found' });
     }
@@ -392,9 +522,15 @@ export default function workflowRoutes(app: FastifyInstance): void {
         }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
+        // A precondition, not a crash: the engine is stopping, or the run
+        // the user just cancelled has not let go yet (review 2026-11-12 #47).
+        // The message holds only the client-supplied id.
+        if (err instanceof JobStateError) {
+          return reply.status(409).send({ error: err.message, code: err.code });
+        }
         // Do NOT echo err.message — a path-policy / fs error embeds absolute
         // paths (Node ErrnoException.message). Full detail stays server-side.
-        app.log.error({ err, workflowId: id }, 'Workflow run failed');
+        logRouteError(app.log, 'Workflow run failed', { err, workflowId: id });
         const code = (err as NodeJS.ErrnoException).code;
         return reply.status(500).send({ error: 'Workflow execution failed', code });
       }

@@ -24,7 +24,11 @@ interface MockOptions {
   roots?: string[];
   usage?: Array<{ root: string; entities: Array<{ id: string; name: string; kind: string }> }>;
   putStatus?: number;
+  /** The JSON error body a refused PUT answers with. */
+  putError?: Record<string, unknown>;
   checkStatus?: string;
+  /** Why a `denied` folder is denied (#17). */
+  checkReason?: string;
 }
 
 function createMockFetch(options: MockOptions = {}) {
@@ -32,7 +36,9 @@ function createMockFetch(options: MockOptions = {}) {
     roots = [DOCS],
     usage = [{ root: DOCS, entities: [] }],
     putStatus = 204,
+    putError,
     checkStatus = 'not-allowed',
+    checkReason,
   } = options;
 
   return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
@@ -47,15 +53,18 @@ function createMockFetch(options: MockOptions = {}) {
       return Promise.resolve({
         ok: true,
         status: 200,
-        json: () => Promise.resolve({ data: { status: checkStatus } }),
+        json: () =>
+          Promise.resolve({
+            data: { status: checkStatus, ...(checkReason ? { reason: checkReason } : {}) },
+          }),
       });
     }
     if (url.includes('/allowed-roots') && init?.method === 'PUT') {
       return Promise.resolve({
         ok: putStatus < 400,
         status: putStatus,
-        json: () => Promise.resolve({}),
-        text: () => Promise.resolve('rejected'),
+        json: () => Promise.resolve(putError ?? {}),
+        text: () => Promise.resolve(putError ? JSON.stringify(putError) : 'rejected'),
       });
     }
     return Promise.resolve({
@@ -156,6 +165,86 @@ describe('AllowedRootsSettings', () => {
     await waitFor(() => expect(lastPutRoots(fetchMock)).toBeNull());
   });
 
+  // Review 2026-11-12 #124: the pick did nothing visible.
+  it('says a folder already listed is already allowed, and clears an older error', async () => {
+    const fetchMock = createMockFetch({ roots: [DOCS], checkStatus: 'denied' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    // First an error (a denied pick) …
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+    expect(await screen.findByTestId('allowed-roots-error')).toBeInTheDocument();
+
+    // … then the same folder as a listed one.
+    mockFolderPick(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const notice = await screen.findByTestId('allowed-roots-notice');
+    expect(notice).toHaveAttribute('role', 'status');
+    expect(notice).toHaveTextContent(i18n.t('settings.paths.alreadyAllowed', { path: DOCS }));
+    expect(screen.queryByTestId('allowed-roots-error')).toBeNull();
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  // Review of fix run 4: the notice outlived the folder it was about.
+  it('removing the folder clears the "already allowed" notice', async () => {
+    mockFolderPick(DOCS);
+    vi.stubGlobal('fetch', createMockFetch({ roots: [DOCS] }));
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+    expect(await screen.findByTestId('allowed-roots-notice')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('allowed-root-remove'));
+    fireEvent.click((await dialogButtons()).confirm);
+
+    await waitFor(() => expect(screen.queryByTestId('allowed-roots-notice')).toBeNull());
+  });
+
+  // Review 2026-11-12 #156: Windows paths are case-insensitive.
+  it('does not add a folder twice when only the case differs', async () => {
+    mockFolderPick('D:\\Daten');
+    const fetchMock = createMockFetch({ roots: ['d:\\daten'] });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText('d:\\daten');
+
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    expect(await screen.findByTestId('allowed-roots-notice')).toBeInTheDocument();
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  it('sends one entry when the re-fetched list already holds the folder in another case', async () => {
+    mockFolderPick('D:\\Daten');
+    let gets = 0;
+    const base = createMockFetch({ roots: [DOCS] });
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const isListGet =
+        url.includes('/allowed-roots') &&
+        !url.includes('/usage') &&
+        !url.includes('/check') &&
+        init?.method !== 'PUT';
+      if (isListGet && ++gets > 1) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: [DOCS, 'd:\\daten'] }),
+        });
+      }
+      return base(url, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    await waitFor(() => expect(lastPutRoots(fetchMock)).toEqual([DOCS, 'd:\\daten']));
+  });
+
   // Granting `C:\Windows` would be stored-but-inert before the PUT hardening,
   // and is a 400 after it. Either way the user must be told, not left looking
   // at a list that pretends the folder is now usable.
@@ -172,6 +261,42 @@ describe('AllowedRootsSettings', () => {
     expect(lastPutRoots(fetchMock)).toBeNull();
   });
 
+  // Review 2026-11-12 #17: a NAS share picked under "Netzwerk" was called a
+  // "Systemordner"; the builder already said to map it as a drive.
+  it('says to map a network share as a drive instead of calling it a system folder', async () => {
+    mockFolderPick('\\\\nas\\backup');
+    const fetchMock = createMockFetch({
+      roots: [DOCS],
+      checkStatus: 'denied',
+      checkReason: 'network-path',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const error = await screen.findByTestId('allowed-roots-error');
+    expect(error).toHaveTextContent(/Netzlaufwerk/);
+    expect(error).not.toHaveTextContent(/Systemordner/);
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  it('still calls a protected folder a system folder', async () => {
+    const fetchMock = createMockFetch({
+      roots: [DOCS],
+      checkStatus: 'denied',
+      checkReason: 'protected',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    expect(await screen.findByTestId('allowed-roots-error')).toHaveTextContent(/Systemordner/);
+  });
+
   it('surfaces a failed save instead of showing the folder as added', async () => {
     const fetchMock = createMockFetch({ roots: [DOCS], putStatus: 400 });
     vi.stubGlobal('fetch', fetchMock);
@@ -183,6 +308,52 @@ describe('AllowedRootsSettings', () => {
 
     expect(await screen.findByTestId('allowed-roots-error')).toBeInTheDocument();
     expect(screen.queryByText(BACKUP)).not.toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #107: a full list was reported as "could not be granted".
+  it('names a full list when adding is refused for it', async () => {
+    const fetchMock = createMockFetch({
+      roots: [DOCS],
+      putStatus: 400,
+      putError: { error: 'Validation failed', code: 'too-many-roots', max: 32 },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const error = await screen.findByTestId('allowed-roots-error');
+    expect(error).toHaveTextContent(/voll/);
+    expect(error).toHaveTextContent(/32/);
+  });
+
+  // Review 2026-11-12 #0: a folder on a NAS that is asleep. The service does
+  // not touch it; the page says what to check instead of "could not save".
+  it('says the drive does not answer, before saving and when the save is refused', async () => {
+    const before = createMockFetch({ roots: [DOCS], checkStatus: 'unreachable' });
+    vi.stubGlobal('fetch', before);
+    const { unmount } = render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+    expect(await screen.findByTestId('allowed-roots-error')).toHaveTextContent(
+      i18n.t('simpleJob.access.driveUnreachable'),
+    );
+    expect(lastPutRoots(before)).toBeNull();
+    unmount();
+
+    const refused = createMockFetch({
+      roots: [DOCS],
+      putStatus: 409,
+      putError: { error: 'The drive of this folder does not answer', code: 'root-unreachable' },
+    });
+    vi.stubGlobal('fetch', refused);
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+    expect(await screen.findByTestId('allowed-roots-error')).toHaveTextContent(
+      i18n.t('simpleJob.access.driveUnreachable'),
+    );
   });
 
   describe('removing a folder', () => {
@@ -344,5 +515,227 @@ describe('AllowedRootsSettings', () => {
       expect(await screen.findByTestId('allowed-roots-error')).toBeInTheDocument();
       expect(lastPutRoots(fetchMock)).toBeNull();
     });
+  });
+});
+
+// Review 2026-11-12 #80: a folder added here was listed like every granted
+// folder even when the service account could not reach it — and every backup
+// on it then failed. The list now shows the check endpoint's access answer.
+describe('AllowedRootsSettings — can the service reach the folder?', () => {
+  const PRAXIS = 'D:\\Praxisdaten';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** A fetch whose check answer is decided per path by `accessFor`. */
+  function accessFetch(
+    roots: string[],
+    accessFor: (p: string) => Record<string, unknown> | 'fail',
+  ) {
+    const base = createMockFetch({ roots, usage: [] });
+    const checked: string[] = [];
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/allowed-roots/check')) {
+        const p = (JSON.parse(init?.body as string) as { path: string }).path;
+        checked.push(p);
+        const answer = accessFor(p);
+        if (answer === 'fail') {
+          return Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('x') });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: answer }),
+        });
+      }
+      return base(url, init) as Promise<unknown>;
+    });
+    return { fetchMock, checked };
+  }
+
+  function stubService(
+    link: string,
+    extra: Record<string, unknown> = {},
+    pick: string | null = null,
+  ) {
+    const grant = vi.fn();
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: vi.fn().mockResolvedValue(null),
+        getLink: vi.fn().mockResolvedValue(link),
+        grant,
+        ...extra,
+      },
+      dialog: { openDirectory: vi.fn().mockResolvedValue(pick) },
+    });
+    return grant;
+  }
+
+  // Review of fix run 4: "nothing more to do" next to a row that says the
+  // service cannot use the folder is a misleading success message.
+  it('a listed folder the service cannot reach is not "nothing more to do"', async () => {
+    const { fetchMock } = accessFetch([PRAXIS], () => ({
+      status: 'allowed',
+      access: 'no-access',
+      readable: false,
+      writable: false,
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired', {}, PRAXIS);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByTestId('allowed-root-access');
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const notice = await screen.findByTestId('allowed-roots-notice');
+    expect(notice).toHaveTextContent(
+      i18n.t('settings.paths.alreadyAllowedSeeNote', { path: PRAXIS }),
+    );
+    expect(notice).not.toHaveTextContent(/nichts weiter tun/);
+  });
+
+  it('in service mode marks a root the service cannot reach and offers the service grant', async () => {
+    let access = 'no-access';
+    const { fetchMock } = accessFetch([PRAXIS], () => ({
+      status: 'allowed',
+      access,
+      readable: access === 'ok',
+      writable: access === 'ok',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const grant = stubService('paired');
+    grant.mockImplementation(async () => {
+      access = 'ok';
+      return { ok: true };
+    });
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    const warning = await screen.findByTestId('allowed-root-access');
+    expect(warning).toHaveTextContent(/Dienst hat keinen Zugriff/);
+    fireEvent.click(screen.getByTestId('allowed-root-service-grant'));
+
+    expect(grant).toHaveBeenCalledWith([PRAXIS]);
+    await waitFor(() =>
+      expect(screen.queryByTestId('allowed-root-access')).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('allowed-root-service-grant')).not.toBeInTheDocument();
+  });
+
+  it('shows a cancelled prompt on the row and keeps the warning', async () => {
+    const { fetchMock } = accessFetch([PRAXIS], () => ({ status: 'allowed', access: 'no-access' }));
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired').mockResolvedValue({ ok: false, error: 'cancelled' });
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('allowed-root-service-grant'));
+
+    expect(await screen.findByTestId('allowed-root-grant-error')).toHaveTextContent(/abgebrochen/);
+    expect(screen.getByTestId('allowed-root-access')).toBeInTheDocument();
+  });
+
+  it('offers no service grant for a network share', async () => {
+    const share = '\\\\nas\\backup';
+    const { fetchMock } = accessFetch([share], () => ({ status: 'allowed', access: 'no-access' }));
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired');
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('allowed-root-access')).toBeInTheDocument();
+    expect(screen.queryByTestId('allowed-root-service-grant')).not.toBeInTheDocument();
+  });
+
+  it('renders no warning when the access check fails or is unknown', async () => {
+    const { fetchMock, checked } = accessFetch([PRAXIS, DOCS], (p) =>
+      p === PRAXIS ? 'fail' : { status: 'allowed', access: 'unknown' },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired');
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(PRAXIS);
+    await waitFor(() => expect(checked).toEqual(expect.arrayContaining([PRAXIS, DOCS])));
+    expect(screen.queryByTestId('allowed-root-access')).not.toBeInTheDocument();
+    expect(screen.getByTestId('allowed-roots-add')).toBeEnabled();
+  });
+
+  it('checks a newly added folder and marks it when SyncVault cannot use it (embedded)', async () => {
+    const { fetchMock, checked } = accessFetch([DOCS], (p) =>
+      p === BACKUP
+        ? { status: 'not-allowed', access: 'no-access', readable: false, writable: false }
+        : { status: 'allowed', access: 'ok' },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('embedded', {}, BACKUP);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    // Embedded mode does not probe the stored roots on every visit.
+    expect(checked).toEqual([]);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    expect(await screen.findByTestId('allowed-root-access')).toHaveTextContent(
+      /keine Berechtigung/,
+    );
+    expect(screen.queryByTestId('allowed-root-service-grant')).not.toBeInTheDocument();
+    expect(lastPutRoots(fetchMock)).toEqual([DOCS, BACKUP]);
+  });
+
+  // Review 2026-11-12 #153: before the grant the service only lists the
+  // folder (no write probe outside the allowlist), so the row's note comes
+  // from a check made AFTER the save.
+  it('marks a newly added folder from the check after saving, not the one before', async () => {
+    let backupChecks = 0;
+    const { fetchMock, checked } = accessFetch([DOCS], (p) => {
+      if (p !== BACKUP) return { status: 'allowed', access: 'ok' };
+      backupChecks += 1;
+      return backupChecks === 1
+        ? { status: 'not-allowed', readable: true }
+        : { status: 'allowed', access: 'no-access', readable: true, writable: false };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('embedded', {}, BACKUP);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    expect(await screen.findByTestId('allowed-root-access')).toHaveTextContent(
+      i18n.t('settings.paths.accessReadOnly'),
+    );
+    expect(checked).toEqual([BACKUP, BACKUP]);
+  });
+
+  // Review 2026-11-12 #80: M: exists for the user but not for the service.
+  it('says the service cannot see a drive the user has mapped', async () => {
+    const MAPPED = 'M:\\Backup';
+    const { fetchMock } = accessFetch([MAPPED], () => ({ status: 'allowed', access: 'missing' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const existsForUser = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: vi.fn().mockResolvedValue(null),
+        getLink: vi.fn().mockResolvedValue('paired'),
+        grant: vi.fn(),
+      },
+      fs: { existsForUser },
+      dialog: { openDirectory: vi.fn().mockResolvedValue(null) },
+    });
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    const note = await screen.findByTestId('allowed-root-access');
+    await waitFor(() => expect(note).toHaveTextContent(/sieht dieses Laufwerk nicht/));
+    expect(existsForUser).toHaveBeenCalledWith(MAPPED);
+  });
+
+  it('names a missing folder', async () => {
+    const { fetchMock } = accessFetch([PRAXIS], () => ({ status: 'allowed', access: 'missing' }));
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired');
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('allowed-root-access')).toHaveTextContent(/existiert nicht/);
+    expect(screen.queryByTestId('allowed-root-service-grant')).not.toBeInTheDocument();
   });
 });

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { RunStatus } from '@syncvault/core';
 import type { Run } from '@syncvault/core';
-import { findLastRun, lastRunOf } from './run-utils.js';
+import { findLastRun, findRunById, lastRunOf } from './run-utils.js';
 
 // Only the fields the helpers read; a full Run needs a dozen unrelated ones.
 const run = (id: string, startedAt: number, status = RunStatus.Success, jobId = 'owner'): Run =>
@@ -50,5 +50,37 @@ describe('findLastRun', () => {
     expect(findLastRun(runs, 'wf')?.id).toBe('failed');
     expect(findLastRun(runs, 'job')?.id).toBe('other');
     expect(findLastRun(runs, 'none')).toBeUndefined();
+  });
+});
+
+// Review 2026-11-12 #88: a run outside the newest-N list is still found
+// through the per-owner latest runs.
+describe('findRunById', () => {
+  const run = (id: string, jobId: string): Run => ({
+    id,
+    jobId,
+    kind: 'job',
+    status: RunStatus.Running,
+    startedAt: 1,
+    finishedAt: null,
+    filesScanned: 0,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: null,
+    remainingPlan: null,
+    throughputBytes: null,
+  });
+
+  it('prefers the run list, then the latest runs', () => {
+    const inList = run('r1', 'list-owner');
+    const inLatest = run('r1', 'latest-owner');
+    expect(findRunById('r1', [inList], [inLatest])).toBe(inList);
+    expect(findRunById('r1', [], new Map([['latest-owner', inLatest]]).values())).toBe(inLatest);
+  });
+
+  it('is undefined when neither source has the run', () => {
+    expect(findRunById('r9', [run('r1', 'a')], [run('r2', 'b')])).toBeUndefined();
   });
 });

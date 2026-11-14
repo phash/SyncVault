@@ -376,8 +376,8 @@
         </li>
         <li>
           Klicken Sie auf <strong>Aktion hinzufügen</strong>, um einen
-          Transformationsschritt (z. B. Filter, Verschlüsseln, Packen) oder
-          einen Zielknoten (z. B. Lokaler Ordner, FTP-Server) hinzuzufügen.
+          Transformationsschritt (z. B. Filter, Packen, Sicherung) oder
+          einen Zielknoten (Lokaler Ordner) hinzuzufügen.
         </li>
         <li>
           Verbinden Sie Knoten, indem Sie von einem Ausgangsport zu einem
@@ -419,9 +419,9 @@
       </p>
       <h3>Knotenkategorien</h3>
       <ul>
-        <li><strong>Quelle</strong> — Woher Dateien kommen (Lokaler Ordner, FTP, SFTP)</li>
-        <li><strong>Aktion</strong> — Was mit Dateien geschieht (Filter, Verschlüsseln, Packen, Kopieren, Verschieben, Vergleichen, Synchronisieren)</li>
-        <li><strong>Ziel</strong> — Wohin Dateien gehen (Lokaler Ordner, FTP, SFTP)</li>
+        <li><strong>Quelle</strong> — Woher Dateien kommen (Lokaler Ordner)</li>
+        <li><strong>Aktion</strong> — Was mit Dateien geschieht (Filter, Kopieren, Verschieben, Löschen, Bedingtes Löschen, Packen, Sicherung, Aufbewahrung, Warten)</li>
+        <li><strong>Ziel</strong> — Wohin Dateien gehen (Lokaler Ordner)</li>
       </ul>
       <h3>Validierungsregeln</h3>
       <ul>
@@ -478,13 +478,14 @@
       <p>
         Foto-Sync liest EXIF-Metadaten aus Ihren Fotos und organisiert sie in
         datierte Ordnerstrukturen. Konfigurieren Sie ein Quellverzeichnis, ein
-        optionales Zielverzeichnis und ein Muster wie
+        Zielverzeichnis und ein Muster wie
         <code>{'{year}/{month}/{filename}'}</code>.
       </p>
       <p>
         Klicken Sie auf <strong>Scannen</strong>, um eine Vorschau der
-        Verschiebungen, Duplikate und Dateien ohne EXIF-Daten zu erhalten,
-        bevor Sie den Vorgang bestätigen.
+        geplanten Kopien, Duplikate und Dateien ohne EXIF-Daten zu erhalten,
+        bevor Sie den Vorgang bestätigen. Foto-Sync kopiert die Fotos — die
+        Originale bleiben im Quellordner.
       </p>
       <figure>
         <img src="./screenshots/screen-08-photo-sync.png"

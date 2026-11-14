@@ -2,14 +2,16 @@
 // SyncVault — App tests (routing + lazy loading)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';
-import { useEffect } from 'react';
+import { StrictMode, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from './i18n/index.js';
 import { NavigationProvider, useNavigation } from './context/NavigationContext.js';
 import { App } from './App.js';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -33,7 +35,14 @@ vi.mock('./hooks/useWebSocket.js', () => ({
     workflowRuns: new Map(),
     subscribe: () => () => undefined,
   }),
+  useWebSocketStatus: () => ({
+    isConnected: false,
+    subscribe: () => () => undefined,
+    anyRunActive: false,
+  }),
   useServiceEvents: () => undefined,
+  // The pipeline editor reads its live runs through this since 3f832752.
+  useWorkflowRuns: () => new Map(),
   jobErrorText: (p: { error?: string; message?: string }) => p.error ?? p.message ?? '',
 }));
 
@@ -63,18 +72,20 @@ vi.mock('./hooks/useServiceApi.js', () => ({
     // throwing api method to its empty state (defense-in-depth), but the
     // mock should still describe the real hook surface.
     fetchWorkflowBackups: vi.fn().mockResolvedValue([]),
+    // The builder asks whether 7-Zip is available for a Sicherung.
+    fetchBackupCapabilities: vi.fn().mockResolvedValue({ sevenZip: true }),
     fetchSettings: vi.fn().mockResolvedValue({}),
     // SimpleJobBuilderPage renders <FolderAccessNotice> under every folder
     // field, which checks the chosen path on mount. Same rationale as the
     // entries above: the mock should describe the real hook surface, so a
     // missing method fails as an assertion rather than as a TypeError that
     // unmounts the whole tree.
+    checkPath: vi.fn().mockResolvedValue({ status: 'unknown', access: 'unknown' }),
     checkPathAllowed: vi.fn().mockResolvedValue('unknown'),
     fetchAllowedRoots: vi.fn().mockResolvedValue([]),
     saveAllowedRoots: vi.fn().mockResolvedValue(undefined),
     fetchAllowedRootsUsage: vi.fn().mockResolvedValue([]),
     saveSettings: vi.fn(),
-    fetchAiStatus: vi.fn().mockResolvedValue({ configured: false }),
     fetchUpdateStatus: vi.fn().mockResolvedValue(null),
     fetchRunDetails: vi.fn().mockResolvedValue(null),
   }),
@@ -89,7 +100,9 @@ function emptyWorkflowFixture(id: string): Record<string, unknown> {
 }
 
 /** A representable `backup`+`retention` Sicherung workflow, distinguishable
- * by id — used to prove entity A's data never carries across to entity B. */
+ * by id — used to prove entity A's data never carries across to entity B.
+ * The builder's own stored shape: anything else is handed to the advanced
+ * editor (review 2026-11-12 #30). */
 function backupWorkflowFixture(id: string, label: string): Record<string, unknown> {
   return {
     id,
@@ -103,7 +116,7 @@ function backupWorkflowFixture(id: string, label: string): Record<string, unknow
       {
         id: 'source-1',
         type: 'source',
-        config: { type: 'local', path: `C:\\${label}` },
+        config: { path: `C:\\${label}` },
         retryCount: 0,
         retryDelayMs: 5000,
       },
@@ -122,7 +135,7 @@ function backupWorkflowFixture(id: string, label: string): Record<string, unknow
       {
         id: 'retention-1',
         type: 'retention',
-        config: { keepCount: 3 },
+        config: { destDir: `D:\\${label}`, keepCount: 3 },
         retryCount: 0,
         retryDelayMs: 5000,
       },
@@ -226,7 +239,7 @@ describe('App', () => {
     expect(screen.getByTestId('app-shell')).toBeInTheDocument();
   });
 
-  it('renders the SimpleJobBuilder for a new job (job-editor, no params)', () => {
+  it('renders the SimpleJobBuilder for a new job (job-editor, no params)', async () => {
     render(
       <Wrapper>
         <NavigationProvider initialPage="job-editor">
@@ -234,7 +247,29 @@ describe('App', () => {
         </NavigationProvider>
       </Wrapper>,
     );
-    expect(screen.getByTestId('simple-job-builder')).toBeInTheDocument();
+    expect(await screen.findByTestId('simple-job-builder')).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #124: only the landing pages (Dashboard, Jobs) belong in
+  // the entry chunk. Every other page is a lazy chunk, so a cold start does
+  // not parse Settings, Logs, Undo … before the Dashboard can paint.
+  it('loads every page but Dashboard and Jobs lazily', () => {
+    const src = readFileSync(path.join(__dirname, 'App.tsx'), 'utf8');
+    for (const page of [
+      'LogsPage',
+      'SettingsPage',
+      'CompareViewPage',
+      'UndoPage',
+      'PhotoSyncPage',
+      'UpdatePage',
+      'HelpPage',
+      'SimpleJobBuilderPage',
+    ]) {
+      expect(src, page).not.toMatch(new RegExp(`^import \\{[^}]*\\b${page}\\b`, 'm'));
+      expect(src, page).toContain(`import('./pages/${page}.js')`);
+    }
+    expect(src).toMatch(/^import \{ DashboardPage \}/m);
+    expect(src).toMatch(/^import \{ JobsPage \}/m);
   });
 
   it('renders the Pipeline editor lazily when advanced=1', async () => {
@@ -339,5 +374,154 @@ describe('App', () => {
     expect(await screen.findByTestId('simple-destination')).toHaveValue('D:\\B');
     expect(mockDeleteWorkflow).not.toHaveBeenCalled();
     expect(mockDeleteJob).not.toHaveBeenCalled();
+  });
+});
+
+// Review 2026-11-12 #92: a deep link that STARTED the app was pushed once,
+// before React had attached its listener, and was dropped — the app opened on
+// the dashboard. The link is now fetched from the main process.
+// Review 2026-11-12 #14: after the background prefetch, the first visit to
+// a lazy page renders it at once — no "Lade …" skeleton, which React keeps on
+// screen for at least 300 ms once it was committed.
+describe('App — prefetched pages open without the skeleton (#14)', () => {
+  it('opens Hilfe at once after the prefetch', async () => {
+    await import('./pages/HelpPage.js'); // the chunk itself is warm already
+    let navigateFn: ReturnType<typeof useNavigation>['navigate'] = () => {
+      throw new Error('navigate captured before NavTrigger mounted');
+    };
+    render(
+      <Wrapper>
+        <NavigationProvider initialPage="dashboard">
+          <App />
+          <NavTrigger onReady={(nav) => (navigateFn = nav)} />
+        </NavigationProvider>
+      </Wrapper>,
+    );
+    // The prefetch runs 1.5 s after the first paint.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1_800));
+    });
+    act(() => {
+      navigateFn('help');
+    });
+    expect(screen.getByTestId('page-help')).toBeInTheDocument();
+    expect(document.querySelector('.sv-page-skeleton')).toBeNull();
+  });
+});
+
+describe('App deep links', () => {
+  function PageProbe() {
+    const { currentPage, params } = useNavigation();
+    return <div data-testid="page-probe">{`${currentPage}:${JSON.stringify(params)}`}</div>;
+  }
+
+  function renderApp() {
+    return render(
+      <Wrapper>
+        <NavigationProvider initialPage="dashboard">
+          <App />
+          <PageProbe />
+        </NavigationProvider>
+      </Wrapper>,
+    );
+  }
+
+  function stubDeepLink(pending: unknown[]) {
+    const listeners = new Set<() => void>();
+    const unsubscribe = vi.fn();
+    const bridge = {
+      consumePending: vi.fn(async () => pending.shift() ?? null),
+      onNavigate: vi.fn((cb: () => void) => {
+        listeners.add(cb);
+        return () => {
+          listeners.delete(cb);
+          unsubscribe();
+        };
+      }),
+    };
+    const removeAllListeners = vi.fn();
+    vi.stubGlobal('syncvault', { deepLink: bridge, removeAllListeners, on: vi.fn() });
+    return { bridge, listeners, unsubscribe, removeAllListeners };
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opens the link that started the app, without any pushed event', async () => {
+    stubDeepLink([{ action: 'jobs', params: {} }]);
+    renderApp();
+    await waitFor(() => expect(screen.getByTestId('page-probe')).toHaveTextContent('jobs:'));
+  });
+
+  // Dev builds run effects twice under StrictMode (effect, cleanup, effect).
+  // The first fetch consumed the link in the main process and its answer was
+  // dropped by the torn-down effect; the second got nothing.
+  it('opens the start link under StrictMode as well', async () => {
+    stubDeepLink([{ action: 'jobs', params: {} }]);
+    render(
+      <StrictMode>
+        <Wrapper>
+          <NavigationProvider initialPage="dashboard">
+            <App />
+            <PageProbe />
+          </NavigationProvider>
+        </Wrapper>
+      </StrictMode>,
+    );
+    await waitFor(() => expect(screen.getByTestId('page-probe')).toHaveTextContent('jobs:'));
+  });
+
+  it('stays on the dashboard when nothing is pending', async () => {
+    const { bridge } = stubDeepLink([]);
+    renderApp();
+    await waitFor(() => expect(bridge.consumePending).toHaveBeenCalled());
+    expect(screen.getByTestId('page-probe')).toHaveTextContent('dashboard:');
+  });
+
+  it('a link pushed while the app runs is fetched and opened', async () => {
+    const pending: unknown[] = [];
+    const { listeners, bridge } = stubDeepLink(pending);
+    renderApp();
+    await waitFor(() => expect(bridge.consumePending).toHaveBeenCalledTimes(1));
+    pending.push({ action: 'open/workflow', params: { id: 'wf-1' } });
+    await act(async () => {
+      for (const cb of listeners) cb();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('page-probe')).toHaveTextContent(
+        'job-editor:{"workflowId":"wf-1"}',
+      ),
+    );
+  });
+
+  // Review 2026-11-12 #128: the red tray opens the Verlauf with the problem filter.
+  it('opens the Verlauf with a whitelisted status filter', async () => {
+    stubDeepLink([{ action: 'logs', params: { status: 'problems' } }]);
+    renderApp();
+    await waitFor(() =>
+      expect(screen.getByTestId('page-probe')).toHaveTextContent('logs:{"status":"problems"}'),
+    );
+  });
+
+  it('drops an unknown status value for the Verlauf', async () => {
+    stubDeepLink([{ action: 'logs', params: { status: '<script>', other: 'x' } }]);
+    renderApp();
+    await waitFor(() => expect(screen.getByTestId('page-probe')).toHaveTextContent(/^logs:/));
+    expect(screen.getByTestId('page-probe')).not.toHaveTextContent('script');
+  });
+
+  it('ignores a payload that is not a link', async () => {
+    const { bridge } = stubDeepLink([{ action: 42 }]);
+    renderApp();
+    await waitFor(() => expect(bridge.consumePending).toHaveBeenCalled());
+    expect(screen.getByTestId('page-probe')).toHaveTextContent('dashboard:');
+  });
+
+  it('unmounting removes only its own listener', async () => {
+    const { unsubscribe, removeAllListeners, bridge } = stubDeepLink([]);
+    const view = renderApp();
+    await waitFor(() => expect(bridge.consumePending).toHaveBeenCalled());
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(removeAllListeners).not.toHaveBeenCalled();
   });
 });

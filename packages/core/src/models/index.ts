@@ -24,7 +24,11 @@ export type {
   RunKind,
   RunOwner,
   LogEntry,
+  LogParams,
   UndoItem,
+  UndoListItem,
+  UndoFilter,
+  UndoOwner,
   FileInfo,
   FileTree,
   SyncAction,
@@ -84,19 +88,30 @@ export {
   VerificationError,
   RegistryError,
   ConfigBackupError,
+  ConfigRestoreRefusedError,
+  DamagedRecordError,
+  DatabaseAccessError,
+  DatabaseCorruptError,
+  DatabaseTooNewError,
   WorkflowAbortedError,
+  StepNoDestinationError,
+  DeleteStepOutputError,
 } from './errors.js';
+export type { ConfigRestoreRefusal, DatabaseAccessCode } from './errors.js';
 
 // File path policy (SEC-C2, FILE-POLICY-H1, SEC-M4)
 export {
   resolveSafePath,
   resolveSafeWritePath,
+  resolveSafeReadPath,
   createPathPolicy,
+  createRunPathPolicy,
   nodePathPolicyHost,
   getDefaultAllowedRoots,
   parseAllowedRootsFromSettings,
   resolveAllowedRootsForSync,
   isPathWithinRoot,
+  isNetworkSharePath,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';
@@ -107,12 +122,47 @@ export type {
   PathPolicy,
 } from './file-path-policy.js';
 
+// Is the drive behind a folder answering? (review 2026-11-12 #0)
+export {
+  probeRoots,
+  probePolicyRoots,
+  createRootProber,
+  probeUnlessAborted,
+  volumeRootOf,
+  RootUnreachableError,
+  ROOT_UNREACHABLE_CODE,
+  DEFAULT_ROOT_PROBE_TIMEOUT_MS,
+  DEFAULT_OPTIONAL_PROBE_TIMEOUT_MS,
+} from './root-reachability.js';
+export type {
+  RootProber,
+  RootProbeRequest,
+  RootProbeResult,
+  RootProberOptions,
+} from './root-reachability.js';
+
 // Workflow step schemas (SEC-C6)
 export {
   WorkflowStepSchema,
   VALID_WORKFLOW_STEP_TYPES,
   findWorkflowCycle,
+  findWorkflowShapeProblem,
+  stepLacksDestination,
+  deleteFedByStepOutput,
 } from './workflow-schemas.js';
+export { CONFLICT_RESOLUTIONS } from './types.js';
+export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';
+export { isSafeArchiveName } from './archive-name.js';
+export {
+  HISTORY_RETENTION_DAYS_KEY,
+  DEFAULT_HISTORY_RETENTION_DAYS,
+  MIN_HISTORY_RETENTION_DAYS,
+  MAX_HISTORY_RETENTION_DAYS,
+  isValidHistoryRetentionValue,
+  parseHistoryRetentionDays,
+  historyCutoff,
+} from './history-retention.js';
+export type { ConflictResolution } from './types.js';
 
 // Local path collection (allowed-roots UI)
 export {
@@ -131,3 +181,17 @@ export {
   BYTE_MOVING_PHASES,
 } from './transfer-speed.js';
 export type { TransferPhaseLabel } from './transfer-speed.js';
+
+// Undo retention settings (review 2026-11-12 #13)
+export {
+  UNDO_AGE_LIMIT_KEY,
+  UNDO_SIZE_LIMIT_KEY,
+  DEFAULT_UNDO_AGE_DAYS,
+  MIN_UNDO_AGE_DAYS,
+  MAX_UNDO_AGE_DAYS,
+  MIN_UNDO_SIZE_MB,
+  MAX_UNDO_SIZE_MB,
+  parseUndoRetention,
+  isValidUndoRetentionValue,
+} from './undo-retention.js';
+export type { UndoRetention } from './undo-retention.js';

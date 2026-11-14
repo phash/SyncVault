@@ -17,12 +17,18 @@ import {
   isPathWithinRoot,
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
+  isNetworkSharePath,
+  ACCESS_PROBE_PREFIX,
 } from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
+import { onSilentDrive, probePolicyDrives, rootUnreachableBody } from './policy-drives.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
 // ---------------------------------------------------------------------------
+
+/** How many roots the allowlist holds at most. */
+export const MAX_ALLOWED_ROOTS = 32;
 
 const UpdateAllowedRootsBodySchema = z.object({
   roots: z
@@ -30,14 +36,14 @@ const UpdateAllowedRootsBodySchema = z.object({
       z
         .string()
         .min(1)
-        .max(MAX_PATH_LEN, { message: `Path too long (max ${MAX_PATH_LEN} chars)` })
+        .max(MAX_PATH_LEN, { error: `Path too long (max ${MAX_PATH_LEN} chars)` })
         .refine((p) => path.isAbsolute(p), {
-          message: 'Path must be absolute',
+          error: 'Path must be absolute',
         }),
     )
-    .max(32, { message: 'Too many roots (max 32)' })
+    .max(MAX_ALLOWED_ROOTS, { error: `Too many roots (max ${MAX_ALLOWED_ROOTS})` })
     .refine((arr) => new Set(arr).size === arr.length, {
-      message: 'Duplicate paths are not allowed',
+      error: 'Duplicate paths are not allowed',
     }),
 });
 
@@ -76,16 +82,28 @@ export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied';
  * reworded.
  */
 export function classifyPath(input: string, allowedRoots: string[]): PathCheckStatus {
+  return classifyPathCanonical(input, allowedRoots).status;
+}
+
+/**
+ * {@link classifyPath} plus the canonical path the policy returned (review
+ * 2026-11-12 #153, A-1): every filesystem look at the folder uses THAT, never
+ * the client's string. None for `denied`.
+ */
+export function classifyPathCanonical(
+  input: string,
+  allowedRoots: string[],
+): { status: PathCheckStatus; canonical?: string } {
+  let structural: string;
   try {
-    resolveSafePath(input);
+    structural = resolveSafePath(input);
   } catch {
-    return 'denied';
+    return { status: 'denied' };
   }
   try {
-    resolveSafePath(input, { allowedRoots });
-    return 'allowed';
+    return { status: 'allowed', canonical: resolveSafePath(input, { allowedRoots }) };
   } catch {
-    return 'not-allowed';
+    return { status: 'not-allowed', canonical: structural };
   }
 }
 
@@ -101,28 +119,77 @@ export function classifyPath(input: string, allowedRoots: string[]): PathCheckSt
  */
 export type PathAccess = 'ok' | 'no-access' | 'missing';
 
-export async function probeAccess(input: string): Promise<PathAccess> {
-  // `fs.access` cannot answer this on Windows: libuv reads file ATTRIBUTES
-  // there, never the ACL, so a folder always looks writable (service-mode
-  // review 2026-10-03). Ask the filesystem for real: list it, then create
-  // and remove a probe file — exactly what a job will do.
+/**
+ * What THIS process can do with a folder, read and write apart (review
+ * 2026-11-12 #78): a one-way job only reads its source, so a listable but
+ * read-only source works, while the same answer for a destination does not.
+ */
+export interface FolderProbe {
+  exists: boolean;
+  /** This process can list it. */
+  readable: boolean;
+  /** This process can create a file in it. */
+  writable: boolean;
+}
+
+/**
+ * The read half of the probe only: list the folder, write nothing (#153 —
+ * used for a folder outside the allowlist, which the user never granted).
+ */
+export async function inspectFolder(
+  input: string,
+): Promise<{ exists: boolean; readable: boolean }> {
   let dir: Awaited<ReturnType<typeof fs.opendir>>;
   try {
     dir = await fs.opendir(input);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'no-access';
+    return { exists: !(code === 'ENOENT' || code === 'ENOTDIR'), readable: false };
   }
   await dir.close().catch(() => undefined);
-  const probe = path.join(input, `.syncvault-access-probe-${randomUUID()}`);
+  return { exists: true, readable: true };
+}
+
+/** Where a probe file that could not be removed is reported (#153). */
+export interface ProbeLogger {
+  warn: (obj: object, msg: string) => void;
+}
+
+export async function probeFolder(input: string, logger?: ProbeLogger): Promise<FolderProbe> {
+  // `fs.access` cannot answer this on Windows: libuv reads file ATTRIBUTES
+  // there, never the ACL, so a folder always looks writable (service-mode
+  // review 2026-10-03). Ask the filesystem for real: list it, then create
+  // and remove a probe file — exactly what a job will do.
+  const read = await inspectFolder(input);
+  if (!read.readable) return { ...read, writable: false };
+  // The name core's scanner, Sicherung walk and watchers skip should the
+  // removal below fail (#115).
+  const probe = path.join(input, `${ACCESS_PROBE_PREFIX}${randomUUID()}`);
   try {
     const handle = await fs.open(probe, 'wx');
     await handle.close();
   } catch {
-    return 'no-access';
+    return { exists: true, readable: true, writable: false };
   }
-  await fs.unlink(probe).catch(() => undefined);
-  return 'ok';
+  await fs.unlink(probe).catch((err: unknown) => {
+    // Never silent: the file stays in the user's folder (#153). The code
+    // only — no path.
+    logger?.warn(
+      { code: (err as NodeJS.ErrnoException).code ?? 'UNKNOWN' },
+      'Folder check: the access probe file could not be removed',
+    );
+  });
+  return { exists: true, readable: true, writable: true };
+}
+
+/** The probe folded into one verdict (see `PathAccess`). */
+export function accessOf(probe: FolderProbe): PathAccess {
+  if (!probe.exists) return 'missing';
+  return probe.readable && probe.writable ? 'ok' : 'no-access';
+}
+
+export async function probeAccess(input: string): Promise<PathAccess> {
+  return accessOf(await probeFolder(input));
 }
 
 // ---------------------------------------------------------------------------
@@ -151,9 +218,40 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
     async (request: FastifyRequest<{ Body: UpdateAllowedRootsBody }>, reply: FastifyReply) => {
       const parsed = UpdateAllowedRootsBodySchema.safeParse(request.body);
       if (!parsed.success) {
+        // Review 2026-11-12 #107: a full list is the one refusal the user can
+        // fix themselves (remove an unused folder) — name it.
+        const full = parsed.error.issues.some(
+          (issue) =>
+            issue.code === 'too_big' && issue.path.length === 1 && issue.path[0] === 'roots',
+        );
         return reply.status(400).send({
           error: 'Validation failed',
+          ...(full ? { code: 'too-many-roots', max: MAX_ALLOWED_ROOTS } : {}),
           details: parsed.error.issues,
+        });
+      }
+
+      // Review 2026-11-12 #0: the drives first — the policy call below
+      // dereferences every root synchronously. A NEW root on a drive that
+      // does not reply is refused; one already stored passed this check when
+      // it was stored and must not block re-saving the list (every grant
+      // sends the full list).
+      // Only the NEW roots are required (full timeout); stored ones go through
+      // the short optional probe and its negative cache — one sleeping NAS
+      // root must not make every one-click grant wait the full timeout.
+      const previous = new Set(storedRoots());
+      const drives = await probePolicyDrives(
+        app,
+        parsed.data.roots.filter((root) => !previous.has(root)),
+        parsed.data.roots.filter((root) => previous.has(root)),
+      );
+      const silentNew = parsed.data.roots.filter(
+        (root) => onSilentDrive(drives, root) && !previous.has(root),
+      );
+      if (silentNew.length > 0) {
+        return reply.status(409).send({
+          ...rootUnreachableBody('folder'),
+          details: silentNew.map((root) => ({ path: root })),
         });
       }
 
@@ -163,6 +261,7 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
       // under it. Nothing is written when any entry fails, so a rejected
       // PUT leaves the previous allowlist intact.
       const inert = parsed.data.roots.filter((root) => {
+        if (onSilentDrive(drives, root)) return false;
         try {
           resolveSafePath(root);
           return false;
@@ -202,10 +301,59 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         });
       }
 
-      const status = classifyPath(parsed.data.path, storedRoots());
-      // Only probe what the policy lets through — never touch a denied path.
-      const access = status === 'denied' ? undefined : await probeAccess(parsed.data.path);
-      return reply.send({ data: { status, ...(access === undefined ? {} : { access }) } });
+      // Review 2026-11-12 #0: ask the drives on the thread pool before the
+      // synchronous policy. A folder on a drive that does not reply is not
+      // touched at all; an allowed folder on such a drive is left out, which
+      // only narrows the allowlist.
+      const roots = storedRoots();
+      const drives = await probePolicyDrives(app, [parsed.data.path], roots);
+      if (onSilentDrive(drives, parsed.data.path)) {
+        return reply.send({ data: { status: 'unreachable' } });
+      }
+      const { status, canonical } = classifyPathCanonical(
+        parsed.data.path,
+        roots.filter((root) => !onSilentDrive(drives, root)),
+      );
+      // Never touch a denied path. Review 2026-11-12 #153: the write probe
+      // (create and remove a file) runs only in an ALLOWED folder; a folder
+      // outside the allowlist is only listed — the user never granted it.
+      // Both use the canonical path the policy returned (A-1).
+      let probe: { exists: boolean; readable: boolean; writable?: boolean } | undefined;
+      if (status === 'allowed' && canonical !== undefined) {
+        probe = await probeFolder(canonical, request.log);
+      } else if (status === 'not-allowed' && canonical !== undefined) {
+        probe = await inspectFolder(canonical);
+      }
+      // A listed-only folder has no write half, so no access verdict — except
+      // `missing`, which the job builder's notices need (#78).
+      let access: PathAccess | undefined;
+      if (probe !== undefined && !probe.exists) access = 'missing';
+      else if (probe?.writable !== undefined) {
+        access = accessOf({ ...probe, writable: probe.writable });
+      }
+      // Review 2026-11-12 #52: why a path is denied. A share needs a drive
+      // letter, a system folder cannot be used at all — the UI says which.
+      // The same predicate the policy refuses UNC paths with, not a message.
+      const reason =
+        status === 'denied'
+          ? isNetworkSharePath(parsed.data.path)
+            ? 'network-path'
+            : 'protected'
+          : undefined;
+      return reply.send({
+        data: {
+          status,
+          ...(access === undefined ? {} : { access }),
+          // Review 2026-11-12 #78: which half failed, for a folder that exists.
+          ...(probe?.exists === true
+            ? {
+                readable: probe.readable,
+                ...(probe.writable === undefined ? {} : { writable: probe.writable }),
+              }
+            : {}),
+          ...(reason === undefined ? {} : { reason }),
+        },
+      });
     },
   );
 

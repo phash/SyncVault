@@ -269,18 +269,180 @@ describe('TrayManager', () => {
 
     manager.updateStatus('error', mockWindow as never);
 
-    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Error');
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith(
+      'SyncVault – Last run had problems – see the history in SyncVault',
+    );
+  });
+
+  // Review 2026-11-12 #165: the red tray now says which job had problems.
+  it('names the failed job, and how many more, in the error tooltip (#165)', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+
+    manager.updateStatus('error', mockWindow as never, null, { name: 'Praxisdaten', count: 1 });
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Problems in "Praxisdaten" – see the history in SyncVault',
+    );
+
+    manager.updateStatus('error', mockWindow as never, null, { name: 'Praxisdaten', count: 3 });
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Problems in "Praxisdaten" and 2 more – see the history in SyncVault',
+    );
+  });
+
+  it('cuts a long job name so the tooltip stays within the Windows limit (#165)', async () => {
+    setMainLocaleProvider(() => 'de');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+    manager.updateStatus('error', mockWindow as never, null, { name: 'x'.repeat(200), count: 12 });
+    const tooltip = String(mockTrayMethods.setToolTip.mock.calls.at(-1)?.[0]);
+    expect(tooltip.length).toBeLessThanOrEqual(127);
+    expect(tooltip).toContain('…');
+    expect(tooltip).toContain('11');
+  });
+
+  it('a backend problem text wins over the job name, and no name keeps the old text', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+    manager.updateStatus('error', mockWindow as never, 'tray.statusStartFailed', {
+      name: 'Praxisdaten',
+      count: 1,
+    });
+    expect(String(mockTrayMethods.setToolTip.mock.calls.at(-1)?.[0])).not.toContain('Praxisdaten');
+    manager.updateStatus('error', mockWindow as never, null, { name: null, count: 2 });
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Last run had problems – see the history in SyncVault',
+    );
+  });
+
+  // Review 2026-11-12 #128: the red status line leads to the failed run.
+  describe('status line opens the problems (#128)', () => {
+    async function statusItem(
+      status: 'idle' | 'running' | 'error',
+      detailKey: 'tray.statusServiceUnreachable' | null,
+      onShowProblems = vi.fn(),
+    ): Promise<{
+      item: { enabled?: boolean; click?: () => void };
+      onShowProblems: typeof onShowProblems;
+    }> {
+      const electron = await import('electron');
+      const { TrayManager } = await import('./tray-manager.js');
+      const manager = new TrayManager({ onShowProblems });
+      manager.create(mockWindow as never);
+      manager.updateStatus(status, mockWindow as never, detailKey, {
+        name: 'Praxisdaten',
+        count: 1,
+      });
+      const calls = vi.mocked(electron.Menu.buildFromTemplate).mock.calls;
+      const template = calls.at(-1)?.[0] as Array<{ enabled?: boolean; click?: () => void }>;
+      return { item: template[1] ?? {}, onShowProblems };
+    }
+
+    it('is clickable on a red tray and opens the problems', async () => {
+      const { item, onShowProblems } = await statusItem('error', null);
+      expect(item.enabled).toBe(true);
+      item.click?.();
+      expect(onShowProblems).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays plain text when idle, running or for a backend problem', async () => {
+      expect((await statusItem('idle', null)).item.enabled).toBe(false);
+      expect((await statusItem('running', null)).item.enabled).toBe(false);
+      expect((await statusItem('error', 'tray.statusServiceUnreachable')).item.enabled).toBe(false);
+    });
+  });
+
+  // Review 2026-11-12 #127: a paused job is not "Bereit".
+  it('a paused job gets its own text, with the job name when known', async () => {
+    setMainLocaleProvider(() => 'de');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+    manager.updateStatus('paused', mockWindow as never);
+    const plain = String(mockTrayMethods.setToolTip.mock.calls.at(-1)?.[0]);
+    expect(plain).toContain('Pausiert');
+    expect(plain).not.toContain('Bereit');
+    manager.updateStatus('paused', mockWindow as never, null, { name: 'Praxisdaten', count: 1 });
+    expect(String(mockTrayMethods.setToolTip.mock.calls.at(-1)?.[0])).toContain('Praxisdaten');
+  });
+
+  // Review 2026-11-12 #74: the same status again must not rebuild the tray
+  // (it came ~10 times a second during a sync).
+  it('updateStatus with an unchanged status touches nothing', async () => {
+    const { nativeImage } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+
+    manager.updateStatus('running', mockWindow as never);
+    manager.updateStatus('running', mockWindow as never);
+    expect(mockTrayMethods.setImage).toHaveBeenCalledTimes(1);
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledTimes(1);
+    expect(mockTrayMethods.setContextMenu).toHaveBeenCalledTimes(1);
+
+    // Flipping back and forth reads every icon from disk once.
+    manager.updateStatus('idle', mockWindow as never);
+    manager.updateStatus('running', mockWindow as never);
+    manager.updateStatus('idle', mockWindow as never);
+    expect(mockTrayMethods.setImage).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(nativeImage.createFromPath)).toHaveBeenCalledTimes(1);
+  });
+
+  it('updateStatus with the same status follows a language change', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    manager.updateStatus('running', mockWindow as never);
+    setMainLocaleProvider(() => 'de');
+    manager.updateStatus('running', mockWindow as never);
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith('SyncVault – Synchronisiert…');
   });
 
   it('updateStatus with idle status sets idle tooltip', async () => {
     const { TrayManager } = await import('./tray-manager.js');
     const manager = new TrayManager();
     manager.create(mockWindow as never);
+    manager.updateStatus('running', mockWindow as never);
     vi.clearAllMocks();
 
     manager.updateStatus('idle', mockWindow as never);
 
     expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Idle');
+  });
+
+  // Review 2026-11-12 #90: "Fehler" alone does not say that no backup runs.
+  it('updateStatus shows a specific text in the tooltip and the menu line', async () => {
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const tray = new TrayManager();
+    tray.create(mockWindow as never);
+    tray.updateStatus('error', mockWindow as never, 'tray.statusServiceUnreachable');
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Service not reachable – no backups are running',
+    );
+    const template = vi.mocked(Menu.buildFromTemplate).mock.calls.at(-1)![0];
+    expect(template[1]?.label).toBe('Status: Service not reachable – no backups are running');
+    // Back to plain activity: the specific text is gone.
+    tray.updateStatus('idle', mockWindow as never);
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith('SyncVault – Idle');
+  });
+
+  it('a status set before create() is the one the tray starts with', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const tray = new TrayManager();
+    tray.updateStatus('error', mockWindow as never, 'tray.statusStartFailed');
+    tray.create(mockWindow as never);
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Service not started – no backups are running',
+    );
   });
 
   it('updateStatus is a no-op when no tray has been created', async () => {

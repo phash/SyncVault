@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 import { createDatabase } from '../database.js';
 import { UndoRepository } from './undo-repository.js';
 import { RunRepository } from './run-repository.js';
 import { JobRepository } from './job-repository.js';
+import { WorkflowRepository } from '../workflow-repository.js';
 import { JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
 import type { Job, Trigger } from '../../models/types.js';
 
@@ -74,6 +75,31 @@ describe('UndoRepository', () => {
       });
 
       expect(item.action).toBe('delete');
+    });
+
+    // Review 2026-11-12 #136: one per file sent to the undo trash. Each call
+    // compiled the INSERT again and then a SELECT to read back a row whose
+    // every field the caller had just handed in.
+    it('prepares the INSERT once and does not read the row back', () => {
+      const prepare = vi.spyOn(db, 'prepare');
+      const items = Array.from({ length: 50 }, (_, i) =>
+        undoRepo.create({
+          runId,
+          originalPath: `/dest/${i}`,
+          backupPath: `/undo/${i}`,
+          action: i % 2 === 0 ? 'overwrite' : 'delete',
+          size: i,
+          expiresAt: 9e12 + i,
+        }),
+      );
+      const sqls = prepare.mock.calls.map((c) => String(c[0]));
+      prepare.mockRestore();
+
+      expect(sqls.filter((s) => s.includes('INSERT INTO undo_items')).length).toBeLessThanOrEqual(
+        1,
+      );
+      expect(sqls.filter((s) => s.includes('SELECT'))).toEqual([]);
+      for (const item of items) expect(undoRepo.findById(item.id)).toEqual(item);
     });
   });
 
@@ -170,6 +196,384 @@ describe('UndoRepository', () => {
 
       expect(undoRepo.findAll()).toHaveLength(2);
     });
+
+    // Review 2026-11-12 #14: the page loaded the 200 rows that expire FIRST,
+    // so the files of the latest run were on no page.
+    it('returns the newest entries first, page by page', () => {
+      for (const [path, expiresAt] of [
+        ['/old', 1000],
+        ['/mid', 2000],
+        ['/new', 3000],
+      ] as const) {
+        undoRepo.create({
+          runId,
+          originalPath: path,
+          backupPath: path,
+          action: 'overwrite',
+          size: 1,
+          expiresAt,
+        });
+      }
+      expect(undoRepo.findAll({ limit: 2, offset: 0 }).map((i) => i.originalPath)).toEqual([
+        '/new',
+        '/mid',
+      ]);
+      expect(undoRepo.findAll({ limit: 2, offset: 2 }).map((i) => i.originalPath)).toEqual([
+        '/old',
+      ]);
+      expect(undoRepo.findAll()[0]?.originalPath).toBe('/new');
+    });
+
+    it('keeps the write order for entries of one batch with the same expiry', () => {
+      undoRepo.createMany(
+        ['/1', '/2', '/3'].map((p) => ({
+          runId,
+          originalPath: p,
+          backupPath: p,
+          action: 'delete' as const,
+          size: 1,
+          expiresAt: 5000,
+        })),
+      );
+      expect(undoRepo.findAll({ limit: 10 }).map((i) => i.originalPath)).toEqual([
+        '/3',
+        '/2',
+        '/1',
+      ]);
+    });
+  });
+
+  // Review 2026-11-12 #13: the retention settings the Undo page saves.
+  // Review 2026-11-12 #57 / #55: the Undo page needs when a file changed,
+  // which job wrote it, a search, and whether the next run reverses a
+  // restore.
+  describe('findPage (#57, #55)', () => {
+    let jobRepo: JobRepository;
+    let runRepo: RunRepository;
+
+    function entry(run: string, path: string, action: 'overwrite' | 'delete' = 'overwrite') {
+      return undoRepo.create({
+        runId: run,
+        originalPath: path,
+        backupPath: `/undo/${path.split('/').pop() ?? 'x'}.bak`,
+        action,
+        size: 10,
+        expiresAt: Date.now() + 86_400_000,
+      });
+    }
+
+    beforeEach(() => {
+      jobRepo = new JobRepository(db);
+      runRepo = new RunRepository(db);
+    });
+
+    it('carries the change time and the owning job', () => {
+      entry(runId, '/dest/Angebot.docx');
+      const [item] = undoRepo.findPage({ limit: 20, offset: 0 });
+      expect(item?.changedAt).toEqual(expect.any(Number));
+      expect(item?.ownerName).toBe('Test Job');
+    });
+
+    it('filters by path, ignoring case, and counts and sums only the matches', () => {
+      entry(runId, '/dest/Angebot.docx');
+      entry(runId, '/dest/Rechnung.pdf');
+      entry(runId, '/dest/sub/angebot-alt.docx');
+      const items = undoRepo.findPage({ limit: 20, offset: 0, q: 'ANGEBOT' });
+      expect(items.map((i) => i.originalPath).sort()).toEqual([
+        '/dest/Angebot.docx',
+        '/dest/sub/angebot-alt.docx',
+      ]);
+      expect(undoRepo.countMatching({ q: 'angebot' })).toBe(2);
+      expect(undoRepo.totalSizeMatching({ q: 'angebot' })).toBe(20);
+      expect(undoRepo.countMatching({})).toBe(3);
+    });
+
+    it('ignores the case of umlauts too, not only of ASCII', () => {
+      entry(runId, 'D:\\Praxisdaten\\Ärzte\\Übersicht.xlsx');
+      entry(runId, 'D:\\Praxisdaten\\Rechnung.pdf');
+      expect(undoRepo.countMatching({ q: 'ärzte' })).toBe(1);
+      expect(
+        undoRepo.findPage({ limit: 20, offset: 0, q: 'übersicht' }).map((i) => i.originalPath),
+      ).toEqual(['D:\\Praxisdaten\\Ärzte\\Übersicht.xlsx']);
+    });
+
+    it('matches % and _ literally', () => {
+      entry(runId, '/dest/100%_final.txt');
+      entry(runId, '/dest/100x-final.txt');
+      expect(
+        undoRepo.findPage({ limit: 20, offset: 0, q: '100%_' }).map((i) => i.originalPath),
+      ).toEqual(['/dest/100%_final.txt']);
+    });
+
+    // Review 2026-11-12 #57 (rest): "which job wrote it" as a filter, not
+    // only as a column — a job's or a workflow's entries, alone.
+    describe('owner filter', () => {
+      let otherRun: string;
+      let workflowRun: string;
+      let workflowId: string;
+      let otherJobId: string;
+
+      beforeEach(() => {
+        const other = jobRepo.create({ ...makeJobInput(), name: 'Anderer Job' });
+        otherJobId = other.id;
+        otherRun = runRepo.create({ jobId: other.id }).id;
+        const wf = new WorkflowRepository(db).create({
+          name: 'Ablauf',
+          description: '',
+          steps: [],
+          edges: [],
+          triggers: [],
+          enabled: true,
+        });
+        workflowId = wf.id;
+        workflowRun = runRepo.create({ workflowId: wf.id }).id;
+        entry(runId, '/dest/Angebot.docx');
+        entry(otherRun, '/other/Angebot.docx');
+        entry(otherRun, '/other/Rechnung.pdf');
+        entry(workflowRun, '/wf/Angebot.docx');
+      });
+
+      it("keeps only one job's entries, and counts and sums only those", () => {
+        const items = undoRepo.findPage({ limit: 20, offset: 0, jobId: otherJobId });
+        expect(items.map((i) => i.originalPath).sort()).toEqual([
+          '/other/Angebot.docx',
+          '/other/Rechnung.pdf',
+        ]);
+        expect(undoRepo.countMatching({ jobId: otherJobId })).toBe(2);
+        expect(undoRepo.totalSizeMatching({ jobId: otherJobId })).toBe(20);
+      });
+
+      it("keeps only a workflow's entries", () => {
+        expect(
+          undoRepo.findPage({ limit: 20, offset: 0, jobId: workflowId }).map((i) => i.originalPath),
+        ).toEqual(['/wf/Angebot.docx']);
+      });
+
+      it('combines the owner with the search', () => {
+        expect(
+          undoRepo
+            .findPage({ limit: 20, offset: 0, q: 'angebot', jobId: otherJobId })
+            .map((i) => i.originalPath),
+        ).toEqual(['/other/Angebot.docx']);
+        expect(undoRepo.countMatching({ q: 'angebot', jobId: otherJobId })).toBe(1);
+      });
+
+      it('lists every owner that has entries, with its count, by name', () => {
+        expect(undoRepo.listOwners()).toEqual([
+          { id: workflowId, name: 'Ablauf', count: 1 },
+          { id: otherJobId, name: 'Anderer Job', count: 2 },
+          { id: expect.any(String), name: 'Test Job', count: 1 },
+        ]);
+      });
+    });
+
+    it('marks entries the next run of a one-way job reverses', () => {
+      const mirror = jobRepo.create({
+        ...makeJobInput(),
+        name: 'Spiegel',
+        type: JobType.SyncOne,
+        options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: true },
+      });
+      const plain = jobRepo.create({
+        ...makeJobInput(),
+        name: 'Einweg',
+        type: JobType.SyncOne,
+        options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      });
+      const twoWay = jobRepo.create({ ...makeJobInput(), name: 'Zweiweg', type: JobType.SyncTwo });
+      const mRun = runRepo.create({ jobId: mirror.id }).id;
+      const pRun = runRepo.create({ jobId: plain.id }).id;
+      const tRun = runRepo.create({ jobId: twoWay.id }).id;
+      entry(mRun, '/m/deleted.txt', 'delete');
+      entry(mRun, '/m/overwritten.txt', 'overwrite');
+      entry(pRun, '/p/deleted.txt', 'delete');
+      entry(pRun, '/p/overwritten.txt', 'overwrite');
+      entry(tRun, '/t/deleted.txt', 'delete');
+      entry(tRun, '/t/overwritten.txt', 'overwrite');
+      const flags = Object.fromEntries(
+        undoRepo
+          .findPage({ limit: 20, offset: 0 })
+          .map((i) => [i.originalPath, i.reversedByNextRun]),
+      );
+      expect(flags).toEqual({
+        '/m/deleted.txt': true,
+        '/m/overwritten.txt': true,
+        '/p/deleted.txt': false,
+        '/p/overwritten.txt': true,
+        '/t/deleted.txt': false,
+        '/t/overwritten.txt': false,
+      });
+    });
+  });
+
+  describe('retention', () => {
+    function runStartedAt(startedAt: number): string {
+      const id = new RunRepository(db).create({
+        jobId: new JobRepository(db).create(makeJobInput()).id,
+      }).id;
+      db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(startedAt, id);
+      return id;
+    }
+
+    function entry(run: string, path: string, size = 1): void {
+      undoRepo.create({
+        runId: run,
+        originalPath: path,
+        backupPath: path,
+        action: 'overwrite',
+        size,
+        expiresAt: 9e12,
+      });
+    }
+
+    /** When the entry was written — the age the retention settings judge. */
+    function writtenAt(path: string, at: number | null): void {
+      db.prepare('UPDATE undo_items SET created_at = ? WHERE backup_path = ?').run(at, path);
+    }
+
+    it('purgeOlderThan removes the entries written before the cutoff', () => {
+      const run = runStartedAt(1_000);
+      entry(run, '/old');
+      entry(run, '/new');
+      writtenAt('/old', 1_500);
+      writtenAt('/new', 5_000);
+
+      expect(undoRepo.purgeOlderThan(2_000)).toEqual(['/old']);
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/new']);
+    });
+
+    // Review: a run resumed after a long pause keeps its first start. The
+    // restore copies its resumed pass writes today are not "8 days old".
+    it('purgeOlderThan keeps what a resumed run wrote today although the run started long ago', () => {
+      const resumed = runStartedAt(1_000);
+      entry(resumed, '/today');
+
+      expect(undoRepo.purgeOlderThan(Date.now() - 7 * 86_400_000)).toEqual([]);
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/today']);
+    });
+
+    // Review 2026-11-12 #14: an entry from before the write time was stored
+    // gets its run start once, in the V15 migration (database.spec.ts). An
+    // entry without any write time is never purged by age, as before.
+    it('an entry without a write time is never purged by age', () => {
+      const run = runStartedAt(1_000);
+      entry(run, '/unknown');
+      writtenAt('/unknown', null);
+
+      expect(undoRepo.purgeOlderThan(2_000)).toEqual([]);
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/unknown']);
+    });
+
+    // Review 2026-11-12 #14: these ran as a full scan of undo_items joined
+    // with runs (plus a temp sort) at every engine start and after every run.
+    it('the age sweep and the newest-first page use the write-time index', () => {
+      const spy = vi.spyOn(db, 'prepare');
+      undoRepo.findAll({ limit: 1, offset: 0 });
+      undoRepo.purgeOlderThan(0);
+      const sqls = spy.mock.calls.map((c) => String(c[0]));
+      spy.mockRestore();
+      for (const sql of sqls.filter((s) => s.startsWith('SELECT'))) {
+        const params = (sql.match(/\?/g) ?? []).map(() => 0);
+        const detail = (
+          db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]
+        )
+          .map((r) => r.detail)
+          .join(' | ');
+        expect(detail, sql).toContain('idx_undo_created');
+        expect(detail, sql).not.toContain('TEMP B-TREE');
+        expect(detail, sql).not.toMatch(/\bruns\b/);
+      }
+    });
+
+    it('purgeOldestUntilUnder drops the oldest entries until the rest fits', () => {
+      const run = runStartedAt(1_000);
+      // Written newest first, so write order alone would pick the wrong ones.
+      entry(run, '/c', 1_000);
+      entry(run, '/a', 1_000);
+      entry(run, '/b', 1_000);
+      writtenAt('/c', 3_000);
+      writtenAt('/a', 1_000);
+      writtenAt('/b', 2_000);
+
+      expect(undoRepo.purgeOldestUntilUnder(5_000)).toEqual([]);
+      expect(undoRepo.purgeOldestUntilUnder(1_500)).toEqual(['/a', '/b']);
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/c']);
+      expect(undoRepo.totalSize()).toBe(1_000);
+    });
+
+    // Review 2026-11-12 #173: the rows went before the files. A file that
+    // could not be removed at that moment stayed in the trash for good —
+    // invisible, outside the size cap. The sweep now lists the candidates,
+    // removes the files, and deletes only the rows whose file is gone.
+    it('retentionCandidates lists what the purges would take, and deletes nothing', () => {
+      const run = runStartedAt(1_000);
+      entry(run, '/expired', 1_000);
+      entry(run, '/old', 1_000);
+      entry(run, '/big', 3_000);
+      entry(run, '/keep', 1_000);
+      db.prepare('UPDATE undo_items SET expires_at = 1 WHERE backup_path = ?').run('/expired');
+      writtenAt('/expired', 9_000);
+      writtenAt('/old', 1_500);
+      writtenAt('/big', 3_000);
+      writtenAt('/keep', 5_000);
+
+      const candidates = undoRepo.retentionCandidates({ olderThan: 2_000, maxBytes: 1_500 });
+
+      expect(candidates.map((c) => c.backupPath).sort()).toEqual(['/big', '/expired', '/old']);
+      expect(new Set(candidates.map((c) => c.id)).size).toBe(3);
+      expect(undoRepo.findAll()).toHaveLength(4);
+    });
+
+    it('deleteByIds removes only the given rows', () => {
+      const run = runStartedAt(1_000);
+      entry(run, '/a');
+      entry(run, '/b');
+      const ids = undoRepo.findAll().map((i) => ({ id: i.id, path: i.backupPath }));
+      undoRepo.deleteByIds(ids.filter((i) => i.path === '/a').map((i) => i.id));
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/b']);
+      undoRepo.deleteByIds([]);
+      expect(undoRepo.findAll()).toHaveLength(1);
+    });
+  });
+
+  describe('sortNewestFirst (#81)', () => {
+    it('orders ids like findAll and keeps unknown ids at the end', () => {
+      const a = undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/a',
+        action: 'overwrite',
+        size: 1,
+        expiresAt: 9e12,
+      });
+      const b = undoRepo.create({
+        runId,
+        originalPath: '/b',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 1,
+        expiresAt: 1,
+      });
+      expect(undoRepo.sortNewestFirst([a.id, 'nope', b.id])).toEqual([b.id, a.id, 'nope']);
+      expect(undoRepo.sortNewestFirst([])).toEqual([]);
+    });
+  });
+
+  describe('totalSize', () => {
+    it('is 0 without entries and the sum over all entries otherwise', () => {
+      expect(undoRepo.totalSize()).toBe(0);
+      for (const size of [100, 250, 4]) {
+        undoRepo.create({
+          runId,
+          originalPath: '/x',
+          backupPath: '/y',
+          action: 'overwrite',
+          size,
+          expiresAt: 1,
+        });
+      }
+      expect(undoRepo.totalSize()).toBe(354);
+    });
   });
 
   describe('findById', () => {
@@ -236,6 +640,26 @@ describe('UndoRepository', () => {
 
       undoRepo.delete(created.id);
       expect(undoRepo.findById(created.id)).toBeNull();
+    });
+  });
+
+  // #46 follow-up: a cross-kind builder save deletes the old owner but keeps
+  // its previous versions — the rows survive the run cascade without a run.
+  describe('detachFromRuns', () => {
+    it('detaches the rows so deleting the run keeps them', () => {
+      const created = undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 100,
+        expiresAt: Date.now() + 86_400_000,
+      });
+
+      expect(undoRepo.detachFromRuns([runId])).toBe(1);
+      db.prepare('DELETE FROM runs WHERE id = ?').run(runId);
+
+      expect(undoRepo.findById(created.id)).toMatchObject({ runId: null, backupPath: '/b' });
     });
   });
 

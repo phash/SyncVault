@@ -81,3 +81,34 @@ describe('useSpeedHistory', () => {
     expect(b.result.current).toHaveLength(3);
   });
 });
+
+// Review 2026-11-12 #96: a hidden window freezes the live view; the curve
+// must not record its quiet time as a stretch of 0 B/s.
+describe('useSpeedHistory — hidden window (#96)', () => {
+  function setVisibility(state: 'visible' | 'hidden'): void {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+  }
+  afterEach(() => setVisibility('visible'));
+
+  it('takes no samples while hidden and resumes when shown', () => {
+    vi.useFakeTimers();
+    const initialProps: { v: number | null } = { v: 1000 };
+    const { result, rerender } = renderHook(({ v }) => useSpeedHistory('k-hidden', v), {
+      initialProps,
+    });
+    tick(3);
+    expect(result.current).toHaveLength(3);
+    setVisibility('hidden');
+    rerender({ v: null });
+    tick(5);
+    expect(result.current).toHaveLength(3);
+    setVisibility('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    rerender({ v: 2000 });
+    tick(1);
+    expect(result.current).toHaveLength(4);
+    expect(result.current[3]).toBe(2000);
+  });
+});

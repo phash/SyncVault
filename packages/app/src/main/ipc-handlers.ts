@@ -3,10 +3,14 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { isTrustedSender } from './renderer-trust.js';
 import type { RendererTrust } from './renderer-trust.js';
 import { JobsRunningError } from './shutdown-drain.js';
-import { mt } from './main-i18n.js';
+import { RestoreStartFailedError } from './restore-config.js';
+import { isMainLocale, mt } from './main-i18n.js';
+import type { MainLocale, MainStringKey } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, createWriteStream } from 'node:fs';
+import { lstat, mkdir, open, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import type { ServiceManager } from './service-manager.js';
 import {
   getServiceLinkState,
@@ -14,31 +18,47 @@ import {
   setServiceLinkState,
   setUnreachableJobFolders,
 } from './auth-state.js';
-import { pairWithService, PairingFailedError } from './service-pairing.js';
+import {
+  pairWithService,
+  PairingFailedError,
+  PAIR_DIR_FOREIGN_EXIT,
+  PAIR_HARDEN_FIRST_EXIT,
+} from './service-pairing.js';
 import { setPairedClient } from './service-identity.js';
+import {
+  RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT,
+  RECONFIGURE_LEFT_STOPPED_EXIT,
+} from './service-hardening.js';
 import {
   createPairingDeps,
   currentHardeningStatus,
+  currentHardeningOffer,
   currentServiceToken,
   runElevatedCli,
   findUnreachableAfterConnect,
   grantServiceAccess,
+  isMappedNetworkDrive,
   UnsafeElevatedArgumentError,
 } from './service-pairing-deps.js';
-import { waitForService } from './service-state.js';
+import { getStartupPhase, waitForService } from './service-state.js';
+import { consumePendingDeepLink } from './deep-links.js';
 import {
   isAutostartEnabled,
   loginItemSettingsFor,
   readStartupPrefs,
-  writeStartupPrefs,
+  relaunchArgs,
+  updateStartupPrefs,
 } from './startup-mode.js';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
-import {
-  getUpdateStatus,
-  triggerUpdateCheck,
-  triggerInstall,
-  triggerUpdateDownload,
-} from './auto-updater.js';
+import { PRODUCTION_RUN_MODE } from './run-mode.js';
+import type { RunMode } from './run-mode.js';
+import { isUpdateInstallInProgress } from './update-state.js';
+
+/** Review 2026-11-12 #123: electron-updater is loaded on first use only. */
+const updater = (): Promise<typeof import('./auto-updater.js')> => import('./auto-updater.js');
+
+/** Review 2026-11-12 #59: an elevated `service reconfigure` is running. */
+let hardenInFlight = false;
 
 // Allowlist for shell.openExternal — only safe URL schemes are permitted.
 //
@@ -72,9 +92,12 @@ const CHANNELS = [
   'service:grant',
   'service:unreachableFolders',
   'service:hardening',
+  'service:hardeningOffer',
   'service:harden',
   'service:waitReady',
+  'service:startupPhase',
   'service:restart',
+  'deep-link:consumePending',
   'app:version',
   'app:getDocsPath',
   'app:openDocs',
@@ -82,21 +105,55 @@ const CHANNELS = [
   'app:getAutostart',
   'app:getStartInTray',
   'app:setStartInTray',
+  'app:setUiLanguage',
   'shell:openExternal',
   'update:getStatus',
   'update:check',
   'update:download',
   'update:install',
+  'update:getAutoCheck',
+  'update:setAutoCheck',
   'dialog:openDirectory',
+  'fs:existsForUser',
   'backup:restore',
 ] as const;
 
 type Channel = (typeof CHANNELS)[number];
 
+/**
+ * How long `service:authToken` waits for the service start before it answers
+ * with whatever there is. Bounded, so a start that hangs ends in the
+ * renderer's error UI instead of an endless spinner.
+ */
+export const AUTH_TOKEN_START_WAIT_MS = 15_000;
+
+/** Resolves when the service start finished — or after `ms`, whichever is first. */
+async function waitForServiceWithin(ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      waitForService().catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface IpcHooks {
   /** Where the "start in tray" choice is stored (see startup-mode.ts). */
   startupPrefsFile: string;
-  restoreConfig: (source: string) => Promise<void>;
+  /** #54: the user applied a UI language (already stored in startup-prefs). */
+  onUiLanguage?: (language: MainLocale) => void;
+  /** `trackingLost`: see `ConfigRestoreOutcome` (archives after the snapshot untracked). */
+  restoreConfig: (source: string) => Promise<{ trackingLost: boolean } | void>;
+  /**
+   * Review 2026-11-12 #147: the folder config backups are listed from
+   * (`<userData>/backups`). A restore source must lie inside it.
+   */
+  backupsRoot: string;
   /** SEC-16: which document may invoke the bridge (see renderer-trust.ts). */
   trust: RendererTrust;
   /**
@@ -104,6 +161,26 @@ export interface IpcHooks {
    * the user declined (e.g. syncs are running and they chose Cancel).
    */
   confirmInstall?: () => Promise<boolean>;
+  /**
+   * Review 2026-11-12 #43: developer flags, resolved once from
+   * `app.isPackaged` (run-mode.ts). Production when left out.
+   */
+  runMode?: RunMode;
+}
+
+/**
+ * Review 2026-11-12 #180: push the window's maximized state, so the
+ * titlebar's middle button can say "Maximieren" or "Fenster
+ * wiederherstellen" (the click toggles, see 'window:maximize'). Call once
+ * per window — unlike registerIpcHandlers it is not re-registered.
+ */
+export function forwardMaximizedState(win: BrowserWindow): void {
+  const send = (maximized: boolean): void => {
+    if (win.isDestroyed()) return;
+    win.webContents.send('window:maximized-changed', maximized);
+  };
+  win.on('maximize', () => send(true));
+  win.on('unmaximize', () => send(false));
 }
 
 export function registerIpcHandlers(
@@ -113,6 +190,7 @@ export function registerIpcHandlers(
 ): void {
   // Remove any stale handlers first so re-registration never throws.
   for (const ch of CHANNELS) ipcMain.removeHandler(ch);
+  const runMode = hooks.runMode ?? PRODUCTION_RUN_MODE;
 
   // SEC-16: every channel is registered through this wrapper, which refuses
   // an invocation whose frame is not the app's own renderer document (a
@@ -161,13 +239,19 @@ export function registerIpcHandlers(
   });
 
   ipcMainHandle('service:authToken', async () => {
+    // The renderer asks for the token with its very first request, while the
+    // embedded server may still be starting (DB migration, cold module load).
+    // Answering `null` then made a healthy app look broken: wait for the
+    // start. Dev and e2e resolve at once. What is returned afterwards is
+    // unchanged — still only `currentServiceToken` (SEC-10).
+    await waitForServiceWithin(AUTH_TOKEN_START_WAIT_MS);
     // Production: embedded server, or a paired Windows Service — the latter
     // only while its identity is verified (SEC-10).
     const current = await currentServiceToken(SERVICE_BASE_URL);
     if (current) return current;
 
-    // Development: read sidecar file written by the external dev service
-    if (process.env['NODE_ENV'] === 'development') {
+    // Development (unpackaged only): sidecar file of the external dev service
+    if (runMode.dev) {
       try {
         const tokenPath = path.join(app.getPath('userData'), 'dev-auth-token');
         return readFileSync(tokenPath, 'utf8').trim();
@@ -195,17 +279,14 @@ export function registerIpcHandlers(
       // ('paired') must already get the token.
       if (link.state === 'paired') {
         setPairedClient({ clientId: link.clientId, token: link.token });
-        void findUnreachableAfterConnect(SERVICE_BASE_URL, link.token)
+        void findUnreachableAfterConnect(SERVICE_BASE_URL)
           .then(setUnreachableJobFolders)
           .catch(() => undefined);
       }
       setServiceLinkState(link.state);
       return { state: link.state };
     } catch (err) {
-      return {
-        state: getServiceLinkState(),
-        error: err instanceof PairingFailedError ? 'cancelled' : 'failed',
-      };
+      return { state: getServiceLinkState(), error: pairingError(err) };
     }
   });
 
@@ -219,6 +300,11 @@ export function registerIpcHandlers(
     ) {
       return { ok: false, error: 'invalid' };
     }
+    // Review 2026-11-12 #80: a drive letter mapped in this session does not
+    // exist for the service — no icacls, no UAC prompt that cannot help.
+    for (const folder of folders as string[]) {
+      if (await isMappedNetworkDrive(folder)) return { ok: false, error: 'mapped-drive' };
+    }
     try {
       const code = await grantServiceAccess(folders as string[]);
       if (code === 0) {
@@ -228,7 +314,11 @@ export function registerIpcHandlers(
         );
         return { ok: true };
       }
-      return { ok: false, error: 'cancelled' };
+      // Review 2026-11-12 #77: 1223 is the declined UAC prompt. Any other
+      // code means the elevated grant ran and refused (a linked path, a
+      // folder other users can replace, a missing or protected folder) —
+      // retrying the prompt cannot change that.
+      return { ok: false, error: code === 1223 ? 'cancelled' : 'refused' };
     } catch (err) {
       return {
         ok: false,
@@ -254,20 +344,50 @@ export function registerIpcHandlers(
     return currentHardeningStatus(SERVICE_BASE_URL);
   });
 
+  // Review 2026-11-12 #15: Settings shows "Dienst härten …" from the offer
+  // alone; the full status runs a PowerShell probe per job folder.
+  ipcMainHandle('service:hardeningOffer', async (): Promise<boolean> => {
+    await waitForService();
+    if (getServiceLinkState() !== 'paired') return false;
+    return currentHardeningOffer(SERVICE_BASE_URL);
+  });
+
   ipcMainHandle('service:harden', async () => {
+    // Review 2026-11-12 #59: one elevated switch at a time — two raced on
+    // sc config / net stop / net start and on each one's rollback baseline.
+    if (hardenInFlight) return { result: 'busy' };
+    hardenInFlight = true;
     try {
       const code = await runElevatedCli(['service', 'reconfigure']);
       if (code === 0) return { result: 'done' };
       if (code === 3) return { result: 'not-ready' };
+      // Only a subfolder with its own permissions blocks (#93 follow-up).
+      if (code === 4) return { result: 'subfolders-not-ready' };
       if (code === 1223) return { result: 'cancelled' };
+      // Review 2026-11-12 #58: never "unchanged" when the rollback was not clean.
+      if (code === RECONFIGURE_LEFT_STOPPED_EXIT) return { result: 'left-stopped' };
+      if (code === RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT) return { result: 'account-unknown' };
       return { result: 'failed' };
     } catch {
       return { result: 'failed' };
+    } finally {
+      hardenInFlight = false;
     }
   });
 
   ipcMainHandle('service:waitReady', async () => {
     return waitForService();
+  });
+
+  // Which start phase is running right now (null: none). Never waits for
+  // the start — it exists to say something while the start takes long.
+  ipcMainHandle('service:startupPhase', () => {
+    return getStartupPhase();
+  });
+
+  // A deep link that arrived before the renderer listened. Exactly once.
+  ipcMainHandle('deep-link:consumePending', () => {
+    return consumePendingDeepLink();
   });
 
   // K2 (audit v0.4.2): relaunch the app. The embedded Fastify service
@@ -280,8 +400,21 @@ export function registerIpcHandlers(
   // the drain (shutdown jobs, engine stop at a file boundary, Fastify close)
   // never ran and a running sync was killed mid-file. relaunch() only
   // schedules the new instance; it starts once this one has really quit.
-  ipcMainHandle('service:restart', () => {
-    app.relaunch();
+  //
+  // The relaunch drops `--autostart`: the user clicked "restart" in a visible
+  // window and expects that window back, not an app hidden in the tray.
+  //
+  // Review 2026-11-12 #16: with a downloaded update every quit runs the
+  // silent installer — a relaunch next to it started the app under the
+  // running installer. Then "restart" installs the update (asked first while
+  // syncs run, like update:install); the installer starts the new version.
+  ipcMainHandle('service:restart', async () => {
+    if (isUpdateInstallInProgress()) {
+      if (hooks.confirmInstall && !(await hooks.confirmInstall())) return;
+      (await updater()).triggerInstall();
+      return;
+    }
+    app.relaunch({ args: relaunchArgs(process.argv) });
     app.quit();
   });
 
@@ -289,16 +422,26 @@ export function registerIpcHandlers(
     return app.getVersion();
   });
 
-  ipcMainHandle('update:getStatus', () => {
-    return getUpdateStatus();
+  ipcMainHandle('update:getStatus', async () => {
+    return (await updater()).getUpdateStatus();
   });
 
   ipcMainHandle('update:check', async () => {
-    await triggerUpdateCheck();
+    await (await updater()).triggerUpdateCheck();
   });
 
   ipcMainHandle('update:download', async () => {
-    await triggerUpdateDownload();
+    await (await updater()).triggerUpdateDownload();
+  });
+
+  // Review 2026-11-12 #153: automatic update checks can be switched off.
+  ipcMainHandle('update:getAutoCheck', async () => {
+    return (await updater()).getAutoUpdateCheck();
+  });
+
+  ipcMainHandle('update:setAutoCheck', async (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('autoCheck must be a boolean');
+    (await updater()).setAutoUpdateCheck(enabled);
   });
 
   ipcMainHandle('update:install', async () => {
@@ -306,7 +449,7 @@ export function registerIpcHandlers(
     if (hooks.confirmInstall && !(await hooks.confirmInstall())) {
       return { installed: false };
     }
-    triggerInstall();
+    (await updater()).triggerInstall();
     return { installed: true };
   });
 
@@ -325,7 +468,19 @@ export function registerIpcHandlers(
 
   ipcMainHandle('app:setStartInTray', (_event, enabled: unknown) => {
     if (typeof enabled !== 'boolean') throw new TypeError('startInTray must be a boolean');
-    writeStartupPrefs(hooks.startupPrefsFile, { startInTray: enabled });
+    updateStartupPrefs(hooks.startupPrefsFile, { startInTray: enabled });
+  });
+
+  // Review 2026-11-12 #54 (owner decision): the UI language is per user. The
+  // renderer reports every language it applies; the tray and the dialogs
+  // follow it also where no embedded server holds a setting (service mode).
+  ipcMainHandle('app:setUiLanguage', (_event, language: unknown): Promise<void> => {
+    if (typeof language !== 'string' || !isMainLocale(language)) {
+      return Promise.reject(new TypeError('unsupported UI language'));
+    }
+    updateStartupPrefs(hooks.startupPrefsFile, { language });
+    hooks.onUiLanguage?.(language);
+    return Promise.resolve();
   });
 
   ipcMainHandle('shell:openExternal', async (_event, url: string) => {
@@ -382,7 +537,7 @@ export function registerIpcHandlers(
   });
 
   ipcMainHandle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
-    if (process.env['SYNCVAULT_SKIP_DIALOGS'] === '1') return null;
+    if (runMode.skipDialogs) return null;
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     const result = await dialog.showOpenDialog(win, {
       properties: ['openDirectory'],
@@ -390,10 +545,27 @@ export function registerIpcHandlers(
     return result.canceled ? null : (result.filePaths[0] ?? null);
   });
 
+  // Review 2026-11-12 #78: in service mode the service cannot see a drive
+  // letter the user mapped (M:). This process runs as the user and answers
+  // only whether such a folder exists for them — a boolean, no listing. A
+  // share or a relative path is never touched (no network logon is tried).
+  ipcMainHandle('fs:existsForUser', async (_event, folder: unknown): Promise<boolean> => {
+    if (typeof folder !== 'string' || folder.length === 0 || folder.length > 4096) return false;
+    if (!isDriveLetterFolder(folder)) return false;
+    try {
+      return (await stat(folder)).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+
   ipcMainHandle('backup:restore', async (_event, source: unknown) => {
     if (typeof source !== 'string' || source.length === 0) {
       return { success: false, error: 'Invalid backup source' };
     }
+    // Review 2026-11-12 #147: never a share (no SMB logon), never a relative
+    // path — before anything else happens.
+    if (source.length > 4096 || !isDriveLetterFolder(source)) return invalidRestoreSource();
     // F3: restore swaps the APP's own database. Linked to the Windows Service
     // that database is not the one in use: the restore changed nothing the
     // service runs and still reported success. Refuse, and say why — after
@@ -402,8 +574,41 @@ export function registerIpcHandlers(
     if (getServiceLinkState() !== 'embedded') {
       return { success: false, code: 'service-mode', error: mt('restore.serviceMode') };
     }
+    // Only an entry of the backups folder, by its canonical path (SEC-M4):
+    // any other SQLite file would become the live configuration.
+    let canonical = await backupEntryWithin(source, hooks.backupsRoot);
+    // Review 2026-11-12 #3: a folder written by "In Ordner exportieren …"
+    // lies elsewhere. It is copied into the backups folder first — the
+    // snapshot and its manifest, nothing else — and restored from there;
+    // core then checks the manifest's hash and the content as for any entry.
+    let imported: string | null = null;
+    if (canonical === null) {
+      imported = await importBackupFolder(source, hooks.backupsRoot);
+      if (imported === null) return invalidRestoreSource();
+      canonical = await backupEntryWithin(imported, hooks.backupsRoot);
+      if (canonical === null) {
+        await removeImported(imported);
+        return invalidRestoreSource();
+      }
+    }
+    const result = await restoreFrom(canonical);
+    // A refused or failed attempt leaves no extra entry in the list — and
+    // neither does a copy without our own manifest: core's delete (#151)
+    // refuses such a folder, so "Löschen" could never remove it.
+    if (imported !== null && (!result.success || !(await hasOwnManifest(imported)))) {
+      await removeImported(imported);
+    }
+    return result;
+  });
+
+  async function restoreFrom(canonical: string): Promise<RestoreAnswer> {
     try {
-      await hooks.restoreConfig(source);
+      const outcome = await hooks.restoreConfig(canonical);
+      // Follow-up of #96: the live ledger could not be read — archives made
+      // after the snapshot are untracked. Said, never only logged.
+      if (outcome?.trackingLost === true) {
+        return { success: true, trackingLost: true, notice: mt('restore.trackingLost') };
+      }
       return { success: true };
     } catch (err) {
       // APP-22: syncs still running at the deadline → stable code so the
@@ -413,12 +618,236 @@ export function registerIpcHandlers(
           success: false,
           code: err.code,
           count: err.count,
-          error: mt('restore.jobsRunning', { count: err.count }),
+          error: mt(err.count === 1 ? 'restore.jobsRunningOne' : 'restore.jobsRunningMany', {
+            count: err.count,
+          }),
         };
+      }
+      // Review 2026-11-12 #73: the service did not start on the restored
+      // database; the previous one is back. A stable code and a localized,
+      // path-free text — the start error itself stays in service-error.log.
+      if (err instanceof RestoreStartFailedError) {
+        return { success: false, code: err.code, error: mt('restore.startFailed') };
+      }
+      // Review 2026-11-12 #97: the source was refused before anything moved.
+      const refusal = restoreRefusal(err);
+      if (refusal) {
+        const { code, key } = RESTORE_REFUSALS[refusal];
+        return { success: false, code, error: mt(key) };
       }
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
-  });
+  }
+}
+
+type RestoreAnswer =
+  | { success: true; trackingLost?: true; notice?: string }
+  | { success: false; code?: string; count?: number; error: string };
+
+const BACKUP_DB_FILE = 'syncvault.db';
+const BACKUP_MANIFEST_FILE = 'manifest.json';
+
+/**
+ * Review 2026-11-12 #3: copies an exported backup folder into
+ * `<root>/imported-<timestamp>` and returns that folder, or null when the
+ * source is no backup folder. Only `syncvault.db` (required) and
+ * `manifest.json` (optional) are copied, each only when it is a plain file —
+ * never a link — and never over an existing file. A folder whose canonical
+ * path leaves its drive (a link to a share) is refused.
+ */
+async function importBackupFolder(source: string, root: string): Promise<string | null> {
+  let canonical: string;
+  try {
+    canonical = await realpath(source);
+    if (!(await stat(canonical)).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  if (!(await staysOnItsDrive(source, canonical))) return null;
+  const files = [BACKUP_DB_FILE];
+  if (await isPlainFile(path.join(canonical, BACKUP_MANIFEST_FILE))) {
+    files.push(BACKUP_MANIFEST_FILE);
+  }
+  if (!(await isPlainFile(path.join(canonical, BACKUP_DB_FILE)))) return null;
+  await mkdir(root, { recursive: true });
+  // `imported-YYYYMMDD-HHMMSS`: the shape of the snapshots SyncVault writes,
+  // so the list's "Löschen" (#151) accepts the copy like any other.
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const dest = path.join(root, `imported-${stamp}`);
+  try {
+    // Not recursive: an existing folder of that name is an error, not a merge.
+    await mkdir(dest);
+  } catch {
+    return null;
+  }
+  try {
+    for (const name of files)
+      await copyPlainFile(path.join(canonical, name), path.join(dest, name));
+    return dest;
+  } catch {
+    await removeImported(dest);
+    return null;
+  }
+}
+
+/**
+ * Whether `folder` carries a manifest of the shape core writes — what its
+ * delete (#151, `isOwnBackup`) requires.
+ */
+async function hasOwnManifest(folder: string): Promise<boolean> {
+  try {
+    const raw: unknown = JSON.parse(
+      await readFile(path.join(folder, BACKUP_MANIFEST_FILE), 'utf-8'),
+    );
+    if (typeof raw !== 'object' || raw === null) return false;
+    const m = raw as Record<string, unknown>;
+    const { KEYRING_NOTE } = await import('@syncvault/core');
+    return (
+      m['dbFileName'] === BACKUP_DB_FILE &&
+      m['keyringNote'] === KEYRING_NOTE &&
+      typeof m['sha256'] === 'string' &&
+      /^[0-9a-f]{64}$/.test(m['sha256']) &&
+      typeof m['createdAt'] === 'string'
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when `canonical` (links resolved) still lies on the drive `source`
+ * names. A mapped network drive resolves to its share; comparing against the
+ * drive root's own canonical form keeps it usable while a link from a local
+ * folder to a share is refused (#147).
+ */
+async function staysOnItsDrive(source: string, canonical: string): Promise<boolean> {
+  if (isDriveLetterFolder(canonical)) return true;
+  try {
+    const driveRoot = await realpath(path.parse(source).root);
+    const rel = path.relative(driveRoot, canonical);
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+async function isPlainFile(p: string): Promise<boolean> {
+  try {
+    return (await lstat(p)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Copies one file through a handle that is checked to be the plain file
+ * `lstat` saw (no link swapped in between); the target must not exist.
+ */
+async function copyPlainFile(from: string, to: string): Promise<void> {
+  const before = await lstat(from);
+  if (!before.isFile()) throw new Error('not a plain file');
+  const handle = await open(from, 'r');
+  try {
+    const now = await handle.stat();
+    if (!now.isFile() || now.ino !== before.ino || now.dev !== before.dev) {
+      throw new Error('the file changed while it was opened');
+    }
+    await pipeline(
+      handle.createReadStream({ autoClose: false }),
+      createWriteStream(to, { flags: 'wx' }),
+    );
+  } finally {
+    await handle.close();
+  }
+}
+
+async function removeImported(folder: string): Promise<void> {
+  try {
+    await rm(folder, { recursive: true, force: true });
+  } catch (err) {
+    console.warn('Could not remove an imported backup copy', err);
+  }
+}
+
+/**
+ * Review 2026-11-12 #81: 1223 is the declined UAC prompt; -1 means no prompt
+ * was shown (no SID). Any other exit code: the administrator approved and
+ * the elevated `service pair` ran and failed — retrying the prompt cannot
+ * change that, so it must not read "cancelled".
+ */
+function pairingError(
+  err: unknown,
+): 'cancelled' | 'refused' | 'failed' | 'harden-first' | 'dir-foreign' {
+  if (!(err instanceof PairingFailedError)) return 'failed';
+  if (err.exitCode === 1223) return 'cancelled';
+  // Review 2026-11-12 #163: the pairing folder belongs to another user.
+  if (err.exitCode === PAIR_DIR_FOREIGN_EXIT) return 'dir-foreign';
+  // Review 2026-11-12 #1: the service still runs as LocalSystem.
+  if (err.exitCode === PAIR_HARDEN_FIRST_EXIT) return 'harden-first';
+  return err.exitCode === -1 ? 'failed' : 'refused';
+}
+
+function invalidRestoreSource(): { success: false; code: 'invalid-source'; error: string } {
+  return { success: false, code: 'invalid-source', error: mt('restore.invalidSource') };
+}
+
+/**
+ * The canonical path of `source` when it lies strictly inside `root` (both
+ * with links resolved), else null — also when either does not exist.
+ */
+async function backupEntryWithin(source: string, root: string): Promise<string | null> {
+  try {
+    const [canonicalRoot, canonicalSource] = await Promise.all([realpath(root), realpath(source)]);
+    const rel = path.relative(canonicalRoot, canonicalSource);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return null;
+    }
+    return canonicalSource;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Review 2026-11-12 #119: true only for a plain absolute folder path the
+ * user's own process may stat without touching the network. On Windows that
+ * is `X:\…` and nothing else: a prefix test let `\/host/share` (a UNC path
+ * once the separators are normalised), device paths (`\\?\`, `\??\`,
+ * GLOBALROOT) and alternate data streams through, and `stat()` then opened an
+ * SMB session as the user.
+ */
+export function isDriveLetterFolder(
+  folder: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') {
+    return !folder.startsWith('//') && !folder.startsWith('\\') && path.isAbsolute(folder);
+  }
+  const raw = folder.replace(/\//g, '\\');
+  if (!/^[A-Za-z]:\\/.test(raw)) return false;
+  if (raw.slice(2).includes(':')) return false;
+  if (/\\globalroot(\\|$)/i.test(raw)) return false;
+  const resolved = path.win32.resolve(raw);
+  return /^[A-Za-z]:\\/.test(resolved) && !resolved.startsWith('\\\\');
+}
+
+/**
+ * Codes and texts for core's ConfigRestoreRefusedError reasons. Recognised
+ * by its `code` field: core is loaded lazily in the main process and is not
+ * imported here.
+ */
+const RESTORE_REFUSALS = {
+  'not-a-syncvault-db': { code: 'restore-not-syncvault', key: 'restore.notSyncVault' },
+  'schema-too-new': { code: 'restore-schema-too-new', key: 'restore.schemaTooNew' },
+  'manifest-mismatch': { code: 'restore-manifest-mismatch', key: 'restore.manifestMismatch' },
+} as const satisfies Record<string, { code: string; key: MainStringKey }>;
+
+function restoreRefusal(err: unknown): keyof typeof RESTORE_REFUSALS | null {
+  if (typeof err !== 'object' || err === null) return null;
+  const { code, reason } = err as { code?: unknown; reason?: unknown };
+  if (code !== 'CONFIG_RESTORE_REFUSED' || typeof reason !== 'string') return null;
+  // The cast is checked by the hasOwn test right before it.
+  return Object.hasOwn(RESTORE_REFUSALS, reason) ? (reason as keyof typeof RESTORE_REFUSALS) : null;
 }
 
 export function removeIpcHandlers(): void {

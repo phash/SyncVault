@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ServiceManager } from './service-manager.js';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
+import { PAUSE_AUTO_LIFT_MS as CORE_PAUSE_AUTO_LIFT_MS } from '@syncvault/core';
+import { PAUSE_AUTO_LIFT_MS, ServiceManager } from './service-manager.js';
 
 // Mock electron
 vi.mock('electron', () => ({
@@ -327,6 +328,20 @@ describe('ServiceManager', () => {
       expect(lost).toHaveBeenCalledTimes(1);
     });
 
+    // Review of fix run 4: the install-time pre-update snapshot runs after the
+    // drain's disconnect(). That socket's close marked the identity
+    // unverified mid-verification, and the snapshot failed for "service not
+    // reachable". A socket WE closed says nothing about the listener.
+    it('does not report the close of a socket disconnect() closed itself', () => {
+      const lost = vi.fn();
+      tokenManager.setDisconnectListener(lost);
+      tokenManager.connectWebSocket();
+      mockWs.emit('open');
+      tokenManager.disconnect();
+      mockWs.emit('close');
+      expect(lost).not.toHaveBeenCalled();
+    });
+
     it('waits for an async (verified) token before connecting', async () => {
       const asyncManager = new ServiceManager('http://127.0.0.1:7432', async () => 'verified-tok');
       asyncManager.connectWebSocket();
@@ -343,6 +358,47 @@ describe('ServiceManager', () => {
       // 100, 200, 400 … capped at 5 s: about 16 attempts a minute, not 600.
       expect(noToken.mock.calls.length).toBeLessThan(25);
       idle.disconnect();
+    });
+
+    // Review 2026-11-12 #93: the embedded service became ready while the
+    // socket sat in a token backoff — connect now, not seconds later.
+    it('reconnectNow connects at once from a token backoff', async () => {
+      let ready = false;
+      const provider = vi.fn(() => (ready ? 'tok' : null));
+      const waiting = new ServiceManager('http://127.0.0.1:7432', provider);
+      WsSpy.mockClear();
+      waiting.connectWebSocket();
+      await vi.advanceTimersByTimeAsync(6_400);
+      expect(WsSpy).not.toHaveBeenCalled();
+      // The next backoff attempt is due at about 11.3 s.
+      ready = true;
+      waiting.reconnectNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+      expect(WsSpy).toHaveBeenCalledWith('ws://127.0.0.1:7432/ws?token=tok');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+      waiting.disconnect();
+    });
+
+    it('reconnectNow leaves an existing socket alone', () => {
+      const lost = vi.fn();
+      tokenManager.setDisconnectListener(lost);
+      tokenManager.connectWebSocket();
+      mockWs.emit('open');
+      WsSpy.mockClear();
+      tokenManager.reconnectNow();
+      expect(WsSpy).not.toHaveBeenCalled();
+      expect(mockWs.close).not.toHaveBeenCalled();
+      expect(lost).not.toHaveBeenCalled();
+    });
+
+    it('reconnectNow does nothing after disconnect (quit)', async () => {
+      tokenManager.disconnect();
+      WsSpy.mockClear();
+      tokenManager.reconnectNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(WsSpy).not.toHaveBeenCalled();
     });
 
     it('schedules reconnect after close', async () => {
@@ -405,6 +461,32 @@ describe('ServiceManager', () => {
       });
       expect(activity).toHaveBeenCalledWith('error');
     });
+    // Review 2026-11-12 #165: the tray stayed red after the failed job was
+    // deleted or switched off.
+    it.each([
+      [{ change: 'deleted' }, 'idle'],
+      [{ change: 'updated', enabled: false }, 'idle'],
+      [{ change: 'updated', enabled: true }, 'error'],
+    ] as const)('owners:changed %j leaves the tray %s', (change, expected) => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'r1', jobId: 'j1', status: 'error' },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'owners:changed',
+          payload: { ownerId: 'j1', kind: 'job', ...change },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith(expected);
+    });
+
     // 0.10.4: a Sicherung sends no job:* events. Its steps carry the run id —
     // the first one makes the tray busy, `workflow:finished` ends it.
     it('drives the activity listener from a Sicherung run (step:started → workflow:finished)', () => {
@@ -437,6 +519,30 @@ describe('ServiceManager', () => {
       expect(tokenManager.getActiveRunCount()).toBe(0);
     });
 
+    // Review 2026-11-12 #12: busy from the moment the run is registered,
+    // not only from its first step (the drive probe can take 30 s).
+    it('workflow:started makes the tray busy before any step runs', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'workflow:started',
+          payload: { workflowId: 'wf1', runId: 'wr1', origin: 'manual' },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      expect(tokenManager.getActiveRunCount()).toBe(1);
+
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'workflow:finished',
+          payload: { workflowId: 'wf1', runId: 'wr1', status: 'success', cancelled: false },
+        }),
+      });
+      expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
+
     it('a cancelled Sicherung leaves the tray idle', () => {
       const activity = vi.fn();
       tokenManager.setActivityListener(activity);
@@ -464,7 +570,9 @@ describe('ServiceManager', () => {
     });
     // APP-30: paused / skipped were ignored — a paused run left the tray on
     // "running" until the next unrelated event.
-    it('returns to "idle" when the only running job is paused', () => {
+    // Review 2026-11-12 #127: no longer copying, but not "Bereit" either —
+    // automatic runs of that job wait for up to 24 h.
+    it('reports "paused" when the only running job is paused', () => {
       const activity = vi.fn();
       tokenManager.setActivityListener(activity);
       tokenManager.connectWebSocket();
@@ -475,7 +583,7 @@ describe('ServiceManager', () => {
       mockWs.emit('message', {
         data: JSON.stringify({ type: 'job:paused', payload: { runId: 'r1', jobId: 'j1' } }),
       });
-      expect(activity).toHaveBeenLastCalledWith('idle');
+      expect(activity).toHaveBeenLastCalledWith('paused');
       expect(tokenManager.getActiveRunCount()).toBe(0);
     });
 
@@ -511,6 +619,37 @@ describe('ServiceManager', () => {
       expect(activity).toHaveBeenLastCalledWith('idle');
     });
 
+    // Review 2026-11-12 #7: a late progress frame of a cancelled run must not
+    // turn the tray back to "running" (and count as an active sync at quit).
+    it('ignores job:progress of a run that already finished', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      send('job:finished', { runId: 'r1', jobId: 'j1', status: 'cancelled' });
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+      expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
+
+    it('counts a resumed run as running again', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('job:error', { runId: 'r1', jobId: 'j1', error: 'x' });
+      send('job:started', { runId: 'r1', jobId: 'j1' });
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(tokenManager.getActiveRunCount()).toBe(1);
+      send('job:paused', { runId: 'r1', jobId: 'j1' });
+      send('job:resumed', { runId: 'r1', jobId: 'j1' });
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(activity).toHaveBeenLastCalledWith('running');
+    });
+
     it('treats a cancelled run as idle, not as an error', () => {
       const activity = vi.fn();
       tokenManager.setActivityListener(activity);
@@ -522,6 +661,438 @@ describe('ServiceManager', () => {
         }),
       });
       expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    // Review 2026-11-12 #74: every progress frame rebuilt the tray (icon read
+    // from disk, tooltip, context menu) although nothing changed.
+    it('reports the activity only when it changes', () => {
+      const win = { isDestroyed: vi.fn().mockReturnValue(false), webContents: { send: vi.fn() } };
+      tokenManager.setMainWindow(win as never);
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('job:started', { runId: 'r1', jobId: 'j1' });
+      for (let i = 0; i < 50; i++) send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(activity).toHaveBeenCalledTimes(1);
+      expect(activity).toHaveBeenLastCalledWith('running');
+      // The renderer still gets every frame.
+      const progressFrames = win.webContents.send.mock.calls.filter((c) => c[0] === 'job:progress');
+      expect(progressFrames).toHaveLength(50);
+      send('job:finished', { runId: 'r1', jobId: 'j1', status: 'success' });
+      expect(activity).toHaveBeenCalledTimes(2);
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('a newly registered listener gets the current activity at the next event', () => {
+      const first = vi.fn();
+      tokenManager.setActivityListener(first);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('job:started', { runId: 'r1', jobId: 'j1' });
+      const second = vi.fn();
+      tokenManager.setActivityListener(second);
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(second).toHaveBeenCalledWith('running');
+    });
+
+    it('leaves "running" when the connection to the service is lost', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:started', payload: { runId: 'r1', jobId: 'j1' } }),
+      });
+      mockWs.emit('close');
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('a late frame after workflow:finished does not make the tray busy again', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('step:started', { runId: 'w1', stepId: 's1' });
+      send('workflow:finished', { runId: 'w1', workflowId: 'wf1', status: 'cancelled' });
+      send('step:started', { runId: 'w1', stepId: 's2' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+      expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
+  });
+
+  // Review 2026-11-12 #82: a failed backup kept the tray red only until the
+  // next run of ANY job started, and never after a restart.
+  describe('failed runs stay visible per owner', () => {
+    let mockWs: MockWs;
+    let tokenManager: ServiceManager;
+    let fetchMock: Mock<(url: string, init?: RequestInit) => Promise<Response>>;
+    let activity: Mock<(status: string) => void>;
+
+    const send = (type: string, payload: Record<string, unknown>): void =>
+      mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+
+    function respond(body: unknown): Response {
+      return new Response(JSON.stringify(body), { status: 200 });
+    }
+
+    function seed(
+      latest: Array<{ jobId: string; status: string; pausedAt?: number }>,
+      jobs: Array<{ id: string; enabled: boolean; name?: string }> = [],
+      workflows: Array<{ id: string; enabled: boolean; name?: string }> = [],
+    ): void {
+      fetchMock.mockImplementation((url: string) => {
+        if (url.endsWith('/api/runs/latest')) return Promise.resolve(respond({ data: latest }));
+        if (url.endsWith('/api/jobs')) return Promise.resolve(respond({ data: jobs }));
+        if (url.endsWith('/api/workflows')) return Promise.resolve(respond({ data: workflows }));
+        return Promise.reject(new Error('unexpected ' + url));
+      });
+    }
+
+    beforeEach(() => {
+      mockWs = createMockWs();
+      vi.stubGlobal(
+        'WebSocket',
+        vi.fn(function MockWS(this: object) {
+          Object.assign(this, mockWs);
+        }),
+      );
+      fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
+      fetchMock.mockRejectedValue(new Error('offline'));
+      vi.stubGlobal('fetch', fetchMock);
+      tokenManager = new ServiceManager('http://127.0.0.1:7432', () => 'test-token');
+      activity = vi.fn<(status: string) => void>();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+    });
+
+    afterEach(() => {
+      tokenManager.disconnect();
+      vi.unstubAllGlobals();
+    });
+
+    it('another job starting and succeeding does not clear a failed job', () => {
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      send('job:started', { runId: 'r2', jobId: 'B' });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      send('job:finished', { runId: 'r2', jobId: 'B', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      // Only a success of the failed job itself clears it.
+      send('job:started', { runId: 'r3', jobId: 'A' });
+      send('job:finished', { runId: 'r3', jobId: 'A', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('works the same for a Sicherung', () => {
+      send('workflow:finished', { runId: 'w1', workflowId: 'wf1', status: 'error' });
+      send('step:started', { runId: 'w2', stepId: 's1' });
+      send('workflow:finished', { runId: 'w2', workflowId: 'wf2', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      send('step:started', { runId: 'w3', stepId: 's1' });
+      send('workflow:finished', { runId: 'w3', workflowId: 'wf1', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('a cancel neither sets nor clears a failure', () => {
+      send('job:finished', { runId: 'r1', jobId: 'A', status: 'error' });
+      send('job:finished', { runId: 'r2', jobId: 'A', status: 'cancelled' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      send('job:finished', { runId: 'r3', jobId: 'A', status: 'success' });
+      send('job:finished', { runId: 'r4', jobId: 'B', status: 'cancelled' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('takes the last result of every enabled job from the service when connected', async () => {
+      seed(
+        [
+          { jobId: 'A', status: 'error' },
+          { jobId: 'B', status: 'success' },
+        ],
+        [
+          { id: 'A', enabled: true },
+          { id: 'B', enabled: true },
+        ],
+      );
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('error'));
+      const [url, init] = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/latest'))!;
+      expect(url).toBe('http://127.0.0.1:7432/api/runs/latest');
+      expect(init?.headers).toEqual({ Authorization: 'Bearer test-token' });
+    });
+
+    it('ignores the old failure of a disabled job and a warning-free history', async () => {
+      seed(
+        [
+          { jobId: 'A', status: 'error' },
+          { jobId: 'wf1', status: 'success' },
+        ],
+        [{ id: 'A', enabled: false }],
+        [{ id: 'wf1', enabled: true }],
+      );
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      // A reconnect reconciles what ended while disconnected.
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('idle'));
+    });
+
+    it('keeps its state when the service cannot be asked', async () => {
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      mockWs.emit('open');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(activity).toHaveBeenLastCalledWith('error');
+    });
+
+    // Review 2026-11-12 #165: the tray names the job that had problems.
+    it('names the failed job from the connect snapshot (#165)', async () => {
+      seed([{ jobId: 'A', status: 'error' }], [{ id: 'A', enabled: true, name: 'Praxisdaten' }]);
+      mockWs.emit('open');
+      await vi.waitFor(() =>
+        expect(tokenManager.failedSummary()).toEqual({ name: 'Praxisdaten', count: 1 }),
+      );
+    });
+
+    it('asks the service for the name of a job that fails later, newest first (#165)', async () => {
+      seed([], [{ id: 'A', enabled: true, name: 'Praxisdaten' }]);
+      mockWs.emit('open');
+      // The snapshot has landed: it reports the (idle) state once.
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('idle'));
+      const seeded = fetchMock.getMockImplementation();
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        if (url.endsWith('/api/workflows/wf9')) {
+          return Promise.resolve(respond({ data: { id: 'wf9', name: 'Fotos sichern' } }));
+        }
+        return seeded ? seeded(url, init) : Promise.reject(new Error('unexpected'));
+      });
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      expect(tokenManager.failedSummary()).toEqual({ name: 'Praxisdaten', count: 1 });
+      activity.mockClear();
+      send('workflow:finished', { runId: 'w1', workflowId: 'wf9', status: 'error' });
+      await vi.waitFor(() =>
+        expect(tokenManager.failedSummary()).toEqual({ name: 'Fotos sichern', count: 2 }),
+      );
+      // The listener heard of the new name, so the tray can rebuild its text.
+      expect(activity).toHaveBeenLastCalledWith('error');
+    });
+
+    it('a success of the named job drops its name (#165)', async () => {
+      seed([{ jobId: 'A', status: 'error' }], [{ id: 'A', enabled: true, name: 'Praxisdaten' }]);
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(tokenManager.failedSummary().count).toBe(1));
+      send('job:finished', { runId: 'r2', jobId: 'A', status: 'success' });
+      expect(tokenManager.failedSummary()).toEqual({ name: null, count: 0 });
+    });
+
+    // Review of #82: the snapshot is taken when the socket opens; an end
+    // event that arrives while it is in flight is newer than the snapshot.
+    function slowSeed(latest: Array<{ jobId: string; status: string }>): () => void {
+      let release: () => void = () => {};
+      fetchMock.mockImplementation((url: string) => {
+        if (url.endsWith('/api/runs/latest')) {
+          return new Promise<Response>((resolve) => {
+            release = () => resolve(respond({ data: latest }));
+          });
+        }
+        return Promise.resolve(
+          respond({
+            data: [
+              { id: 'A', enabled: true },
+              { id: 'B', enabled: true },
+            ],
+          }),
+        );
+      });
+      return () => release();
+    }
+
+    it('a failure reported while the snapshot is loading is not lost', async () => {
+      const release = slowSeed([{ jobId: 'A', status: 'running' }]);
+      mockWs.emit('open');
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(activity).toHaveBeenLastCalledWith('error');
+    });
+
+    it('a success reported while the snapshot is loading is not undone', async () => {
+      const release = slowSeed([{ jobId: 'A', status: 'error' }]);
+      mockWs.emit('open');
+      send('job:finished', { runId: 'r1', jobId: 'A', status: 'success' });
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    // Review 2026-11-12 #41 (owner decision R3 #41): a desktop notification
+    // for a failed or warned run, once per owner until it succeeds again,
+    // never for failures read from the history at connect.
+    describe('run-failed listener (#41)', () => {
+      let failed: Mock<(info: unknown) => void>;
+      beforeEach(() => {
+        failed = vi.fn<(info: unknown) => void>();
+        tokenManager.setRunFailedListener(failed);
+      });
+
+      it('fires once per owner until that owner succeeds again', async () => {
+        send('workflow:finished', { runId: 'w1', workflowId: 'wf1', status: 'error' });
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+        expect(failed).toHaveBeenLastCalledWith({
+          ownerId: 'wf1',
+          ownerName: null,
+          kind: 'workflow',
+          status: 'error',
+        });
+        send('workflow:finished', { runId: 'w2', workflowId: 'wf1', status: 'error' });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(failed).toHaveBeenCalledTimes(1);
+        send('workflow:finished', { runId: 'w3', workflowId: 'wf1', status: 'success' });
+        send('workflow:finished', { runId: 'w4', workflowId: 'wf1', status: 'error' });
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(2));
+      });
+
+      it('fires for job:error and for a warning, not for a cancel', async () => {
+        send('job:finished', { runId: 'r1', jobId: 'A', status: 'cancelled' });
+        send('job:error', { runId: 'r2', jobId: 'B', error: 'x' });
+        send('job:finished', { runId: 'r3', jobId: 'C', status: 'warning' });
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(2));
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({ ownerId: 'B', kind: 'job', status: 'error' }),
+        );
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({ ownerId: 'C', kind: 'job', status: 'warning' }),
+        );
+      });
+
+      it('names the owner it looked up', async () => {
+        fetchMock.mockImplementation((url: string) =>
+          url.endsWith('/api/jobs/A')
+            ? Promise.resolve(respond({ data: { id: 'A', name: 'Praxisdaten' } }))
+            : Promise.reject(new Error('offline')),
+        );
+        mockWs.emit('open');
+        send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+        await vi.waitFor(() =>
+          expect(failed).toHaveBeenCalledWith(
+            expect.objectContaining({ ownerId: 'A', ownerName: 'Praxisdaten' }),
+          ),
+        );
+      });
+
+      it('replays nothing from the history at connect', async () => {
+        seed([{ jobId: 'A', status: 'error' }], [{ id: 'A', enabled: true }]);
+        mockWs.emit('open');
+        await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('error'));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(failed).not.toHaveBeenCalled();
+      });
+    });
+
+    // Review 2026-11-12 #127: a paused job shows in the tray until it runs again.
+    it('paused → resumed → finished goes paused, running, idle', () => {
+      send('job:started', { runId: 'r1', jobId: 'A' });
+      send('job:paused', { runId: 'r1', jobId: 'A' });
+      expect(activity).toHaveBeenLastCalledWith('paused');
+      send('job:resumed', { runId: 'r1', jobId: 'A' });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      send('job:finished', { runId: 'r1', jobId: 'A', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('an error of another owner ranks above a pause', () => {
+      send('job:started', { runId: 'r1', jobId: 'A' });
+      send('job:paused', { runId: 'r1', jobId: 'A' });
+      send('job:error', { runId: 'r2', jobId: 'B', error: 'x' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      send('job:finished', { runId: 'r3', jobId: 'B', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('paused');
+    });
+
+    it('a deleted paused job no longer keeps the tray at "paused"', () => {
+      send('job:paused', { runId: 'r1', jobId: 'A' });
+      expect(activity).toHaveBeenLastCalledWith('paused');
+      send('owners:changed', { ownerId: 'A', change: 'deleted' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('a cancelled paused run is no longer paused', () => {
+      send('job:paused', { runId: 'r1', jobId: 'A' });
+      send('job:finished', { runId: 'r1', jobId: 'A', status: 'cancelled' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('takes a paused run from the service when connected', async () => {
+      seed(
+        [{ jobId: 'A', status: 'paused', pausedAt: Date.now() - 60_000 }],
+        [{ id: 'A', enabled: true, name: 'Praxisdaten' }],
+      );
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('paused'));
+      expect(tokenManager.pausedSummary()).toEqual({ name: 'Praxisdaten', count: 1 });
+    });
+
+    // Review of fix run 4: a pause lifts itself after 24 h (#15), but the
+    // paused run is ended only at the next automatic start. The tray said
+    // "automatic runs wait" although nothing was held back any more.
+    it('does not seed a pause that has already lifted itself', async () => {
+      seed(
+        [{ jobId: 'A', status: 'paused', pausedAt: Date.now() - PAUSE_AUTO_LIFT_MS - 60_000 }],
+        [{ id: 'A', enabled: true, name: 'Praxisdaten' }],
+      );
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('idle'));
+      expect(tokenManager.pausedSummary()).toEqual({ name: null, count: 0 });
+    });
+
+    it('a seeded pause leaves the tray when it lifts itself', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        seed(
+          [{ jobId: 'A', status: 'paused', pausedAt: Date.now() - PAUSE_AUTO_LIFT_MS + 5_000 }],
+          [{ id: 'A', enabled: true, name: 'Praxisdaten' }],
+        );
+        mockWs.emit('open');
+        await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('paused'));
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(activity).toHaveBeenLastCalledWith('idle');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('uses the same pause length as the service', () => {
+      expect(PAUSE_AUTO_LIFT_MS).toBe(CORE_PAUSE_AUTO_LIFT_MS);
+    });
+
+    // Review 2026-11-12 #26: a closed socket's token is not reused for a
+    // name lookup before the reconnect verified the listener again.
+    it('sends no request with the token of a closed connection', async () => {
+      seed([], [{ id: 'A', enabled: true }]);
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('idle'));
+      fetchMock.mockClear();
+      mockWs.emit('close');
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('drops an answer that arrives after disconnect', async () => {
+      let release: (r: Response) => void = () => {};
+      fetchMock.mockImplementation(
+        (url: string) =>
+          new Promise<Response>((resolve) => {
+            if (url.endsWith('/latest')) release = resolve;
+            else resolve(respond({ data: [{ id: 'A', enabled: true }] }));
+          }),
+      );
+      mockWs.emit('open');
+      tokenManager.disconnect();
+      release(respond({ data: [{ jobId: 'A', status: 'error' }] }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(activity).not.toHaveBeenCalledWith('error');
     });
   });
 });

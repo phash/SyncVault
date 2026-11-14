@@ -2,6 +2,7 @@
 // SyncVault — Fastify Server Factory
 // ---------------------------------------------------------------------------
 
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyServerOptions } from 'fastify';
@@ -11,7 +12,10 @@ import websocket from '@fastify/websocket';
 import { scrubTokenFromUrl, withRedactDefaults } from './logger-config.js';
 import { RATE_LIMIT_GLOBAL_MAX, RATE_LIMIT_WINDOW_MS, SERVICE_BASE_URL } from './constants.js';
 import {
+  ConfigBackupService,
+  DatabaseAccessError,
   createDatabase,
+  markCleanShutdown,
   JobRepository,
   RunRepository,
   LogRepository,
@@ -21,7 +25,8 @@ import {
   KnownHostsRepository,
   BackupArtifactRepository,
 } from '@syncvault/core';
-import type { Database } from '@syncvault/core';
+import type { Database, DamagedRowInfo, StructuredLogger } from '@syncvault/core';
+import { sweepStagingLeftovers } from './scrubbed-backup.js';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import { migrateLegacyEmailSettings } from './settings-keys.js';
 import { attachEmailNotifications } from './services/email-notifier.js';
@@ -31,12 +36,8 @@ import jobRoutes from './routes/job-routes.js';
 import runRoutes from './routes/run-routes.js';
 import settingsRoutes from './routes/settings-routes.js';
 import emailRoutes from './routes/email-routes.js';
-import verificationRoutes from './routes/verification-routes.js';
-import mobileRoutes from './routes/mobile-routes.js';
 import photoRoutes from './routes/photo-routes.js';
-import companionRoutes from './routes/companion-routes.js';
-import relayRoutes from './routes/relay-routes.js';
-import wsRoutes from './routes/ws-routes.js';
+import wsRoutes, { WS_CLOSE_TIMEOUT_MS, WS_MAX_PAYLOAD } from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
 import aiRoutes, { migrateAiKeysToKeytar } from './routes/ai-routes.js';
 import pathPolicyRoutes from './routes/path-policy-routes.js';
@@ -96,7 +97,7 @@ export interface ServerOptions {
    * desktop app can offer the switch to the virtual account ("Dienst
    * härten") while it still runs as LocalSystem.
    */
-  serviceAccount?: 'localsystem' | 'virtual';
+  serviceAccount?: 'localsystem' | 'virtual' | 'other';
   /**
    * Fastify logger configuration. Pass `false` to disable (default for the
    * embedded Electron server) or a Pino config object to customize serializers
@@ -126,23 +127,6 @@ export interface ServerOptions {
    * packages in packaged builds.
    */
   enableDocs?: boolean;
-  /**
-   * C1 (audit v0.4.2): gate the Companion PWA behind an explicit opt-in.
-   * The companion HTML currently ships without auth while its fetch targets
-   * (`/api/mobile/*`) do require auth — which means the page is either
-   * silently broken in production or a DNS-rebinding-friendly open door
-   * depending on how a future fix lands. Until the signed-pairing flow
-   * (SEC-L09 backlog) ships, the feature must be opt-in. Default: false.
-   */
-  enableCompanion?: boolean;
-  /**
-   * C2 (audit v0.4.2): gate the relay WebSocket behind an explicit opt-in.
-   * The current relay protocol trusts client-supplied `peerId` with no
-   * identity binding, which allows a peer-impersonation attack by anyone
-   * who has the service bearer token. Until ed25519 peer identities land
-   * (SEC-L09 backlog), the relay must be opt-in. Default: false.
-   */
-  enableRelay?: boolean;
   appVersion?: string;
 }
 
@@ -152,6 +136,12 @@ export interface ServerOptions {
 
 /** Hostnames the loopback-only service answers to, whatever the port. */
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Review 2026-11-12 #18: how long `close()` waits for aborted runs to let go
+ * before it closes the database. Short: every caller bounds `close()` itself.
+ */
+export const SHUTDOWN_DRAIN_MS = 2_000;
 
 /**
  * Whether a `Host` header names this machine's loopback interface. The port
@@ -180,8 +170,17 @@ export function rateLimitKey(
   authorization: string | undefined,
   ip: string,
   identify: (token: string) => TokenIdentity | null,
+  queryToken?: string,
 ): string {
-  if (!authorization) return ip;
+  // Review 2026-11-12 #44: the WebSocket upgrade carries its token in the
+  // query (browsers cannot set a header there). Same rule: only a VALID
+  // token names a bucket; the header, when present, wins.
+  if (!authorization) {
+    if (queryToken === undefined || queryToken === '') return ip;
+    const identity = identify(queryToken);
+    if (identity === null) return ip;
+    return identity.kind === 'master' ? 'auth:master' : `auth:client:${identity.clientId}`;
+  }
   const [scheme, provided] = authorization.split(' ');
   if (scheme !== 'Bearer' || provided === undefined || provided === '') return ip;
   // M-1 (review 2026-10-04): the same `authenticateToken` the auth hook uses,
@@ -201,17 +200,19 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     logger: withRedactDefaults(options?.logger),
   });
 
-  // Tolerate empty body with Content-Type: application/json (e.g. DELETE requests)
-  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+  // Tolerate empty body with Content-Type: application/json (e.g. DELETE
+  // requests). Every other body goes to Fastify's own parser (review
+  // 2026-11-12 #152): a malformed body is a 400 with a generic message —
+  // the raw SyntaxError was a 500 whose log line quoted part of the body —
+  // and `__proto__` / `constructor` keys are refused.
+  const defaultJsonParser = app.getDefaultJsonParser('error', 'error');
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     if (typeof body === 'string' && body.length === 0) {
       done(null, undefined);
       return;
     }
-    try {
-      done(null, JSON.parse(body as string));
-    } catch (err) {
-      done(err as Error, undefined);
-    }
+    // With a `done` callback the parser returns nothing; the type also allows a promise.
+    void defaultJsonParser(req, typeof body === 'string' ? body : body.toString('utf8'), done);
   });
 
   // Initialise file logger (when logDir is provided)
@@ -245,8 +246,14 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // `repos` is decorated further down; by the time a request arrives it is
     // there (and a test server without auth simply has no token row → IP).
     keyGenerator: (request) =>
-      rateLimitKey(request.headers.authorization, request.ip, (token) =>
-        app.hasDecorator('repos') ? authenticateToken(app.repos, token) : null,
+      rateLimitKey(
+        request.headers.authorization,
+        request.ip,
+        (token) => (app.hasDecorator('repos') ? authenticateToken(app.repos, token) : null),
+        // #44: the MATCHED route decides (SEC-1), never the raw URL.
+        request.routeOptions.url === '/ws'
+          ? (new URL(request.url, SERVICE_BASE_URL).searchParams.get('token') ?? undefined)
+          : undefined,
       ),
     errorResponseBuilder: (_req, context) => ({
       statusCode: 429,
@@ -275,11 +282,19 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     docsExplicit !== undefined
       ? docsExplicit
       : process.env['NODE_ENV'] !== 'production' && docsEnvAllow;
-  if (docsEnabled) {
-    const [{ default: swagger }, { default: swaggerUi }] = await Promise.all([
-      import('@fastify/swagger'),
-      import('@fastify/swagger-ui'),
-    ]);
+  // Review 2026-11-12 #205: the swagger packages are devDependencies, so a
+  // packaged build does not carry them. Enabling docs there must not stop the
+  // service from starting.
+  const docs = docsEnabled
+    ? await Promise.all([import('@fastify/swagger'), import('@fastify/swagger-ui')]).catch(
+        (err: unknown) => {
+          app.log.warn({ err }, 'API docs requested, but the swagger packages are not installed');
+          return undefined;
+        },
+      )
+    : undefined;
+  if (docs) {
+    const [{ default: swagger }, { default: swaggerUi }] = docs;
     await app.register(swagger, {
       openapi: {
         info: {
@@ -293,19 +308,89 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // covers the swagger UI. Fetching /api/docs without a token → 401.
     await app.register(swaggerUi, { routePrefix: '/api/docs' });
   }
-  await app.register(websocket);
+  // Review 2026-11-12 #28: ws defaults to 100 MiB per frame and waits 30 s
+  // for a peer to answer a close — any local process could pin GBs in this
+  // process. The only frame a client sends is `{type:'ping'}`; a larger one is
+  // closed with 1009, and a peer that never answers a close is dropped.
+  // `closeTimeout` is a ws 8.22 option @types/ws does not know yet; ws reads
+  // it from the server options (websocket-server.js), hence the variable.
+  const wsServerOptions = { maxPayload: WS_MAX_PAYLOAD, closeTimeout: WS_CLOSE_TIMEOUT_MS };
+  await app.register(websocket, { options: wsServerOptions });
 
   // Initialize database
-  const db = createDatabase(options?.dbPath ?? ':memory:');
+  // Follow-up of #99: the start check's duration goes to the field log, so a
+  // slow start can be told apart; it is skipped after a clean shutdown.
+  const dbPath = options?.dbPath ?? ':memory:';
+  const startLogger: StructuredLogger = {
+    info: (msg, meta) => getFileLogger().info(msg, meta),
+    warn: (msg, meta) => getFileLogger().warn(msg, meta),
+    error: (msg, meta) => getFileLogger().error(msg, meta),
+  };
+  // Review 2026-11-12 #72: a restore killed after it moved the live database
+  // aside left no syncvault.db; without this the open below would create an
+  // empty one. Only acts on the restore's own journal.
+  if (dbPath !== ':memory:') {
+    const recovery = await ConfigBackupService.recoverInterruptedRestore(dbPath, startLogger);
+    // The previous database is still moved aside (or the journal unreadable):
+    // opening now would create an EMPTY database, and the next start would
+    // take the journal for a finished restore. Refuse; the next start retries.
+    if (recovery === 'pending' && !existsSync(dbPath)) {
+      throw new DatabaseAccessError(
+        dbPath,
+        'DB_UNAVAILABLE',
+        'an interrupted configuration restore could not put the previous database back yet',
+      );
+    }
+  }
+  const db = createDatabase(dbPath, {
+    onHealthCheck: ({ ran, ms }) => {
+      getFileLogger().info('Database start check', { ran, ms: Math.round(ms) });
+    },
+    // Review 2026-11-12 #74: an older file is switched to incremental
+    // auto-vacuum once; what it cost (or why not) goes to the field log.
+    onAutoVacuum: (result) => {
+      if (result.converted) {
+        getFileLogger().info('Database switched to incremental auto-vacuum', {
+          ms: Math.round(result.ms),
+          bytesBefore: result.bytesBefore,
+          bytesAfter: result.bytesAfter,
+        });
+      } else {
+        getFileLogger().warn('Database not switched to incremental auto-vacuum', { ...result });
+      }
+    },
+  });
+  // Review 2026-11-12 #166: copies earlier restores and killed snapshots left
+  // beside the database. After the open, so #73's undo still finds this
+  // start's restore copy (always the newest, and kept). Best effort.
+  if (dbPath !== ':memory:') {
+    try {
+      await ConfigBackupService.sweepRestoreLeftovers(dbPath, startLogger);
+      await sweepStagingLeftovers(path.dirname(dbPath), startLogger);
+    } catch (err) {
+      startLogger.warn('Could not sweep the leftovers of earlier config restores', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  // Review 2026-11-12 #195: a job or Sicherung whose JSON cannot be read is
+  // left out of every list (the others still run) and named here, in the
+  // file log support reads and in the console log.
+  const onDamagedRow = (info: DamagedRowInfo): void => {
+    const msg = `Damaged ${info.table === 'jobs' ? 'job' : 'Sicherung'} "${info.name}" (${info.id}) skipped: column ${info.column} could not be read`;
+    getFileLogger().error(msg, { ...info });
+    app.log.error({ ...info }, msg);
+  };
 
   // Create repositories
   const repos: Repositories = {
-    jobs: new JobRepository(db),
+    jobs: new JobRepository(db, { onDamagedRow }),
     runs: new RunRepository(db),
     logs: new LogRepository(db),
     undo: new UndoRepository(db),
     settings: new SettingsRepository(db),
-    workflows: new WorkflowRepository(db),
+    workflows: new WorkflowRepository(db, { onDamagedRow }),
     knownHosts: new KnownHostsRepository(db),
     backupArtifacts: new BackupArtifactRepository(db),
   };
@@ -341,8 +426,11 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // caller then calls `app.listen()` and by that point everything's
     // consistent.
     try {
-      await migrateAiKeysToKeytar(repos, fileLogger);
-      repos.settings.set('ai_keys_migrated', 'true');
+      // Only a migration that moved every pending key is final. Without a
+      // usable keyring the rows stay as they are and the next start retries.
+      if (await migrateAiKeysToKeytar(repos, fileLogger)) {
+        repos.settings.set('ai_keys_migrated', 'true');
+      }
     } catch (err: unknown) {
       fileLogger.warn('AI key migration failed (non-fatal)', {
         error: err instanceof Error ? err.message : String(err),
@@ -370,14 +458,10 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // Register auth plugin (optional, enabled by default)
   if (options?.enableAuth !== false) {
-    await app.register(authPlugin);
+    await app.register(authPlugin, {
+      ...(options?.serviceAccount === undefined ? {} : { serviceAccount: options.serviceAccount }),
+    });
   }
-
-  // C1/C2 (audit v0.4.2): companion + relay default OFF. See ServerOptions
-  // doc blocks above. Callers that genuinely need them (explicit user
-  // opt-in, an internal staging environment, etc.) pass `true`.
-  const enableCompanion = options?.enableCompanion === true;
-  const enableRelay = options?.enableRelay === true;
 
   // Register routes in parallel — order within this batch is not significant
   // (auth plugin is already registered above, so all hooks are in place).
@@ -389,9 +473,10 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(runRoutes, { prefix: '/api' }),
     app.register(settingsRoutes, { prefix: '/api' }),
     app.register(emailRoutes, { prefix: '/api' }),
-    app.register(verificationRoutes, { prefix: '/api' }),
     app.register(photoRoutes, { prefix: '/api' }),
-    app.register(wsRoutes),
+    app.register(wsRoutes, {
+      ...(options?.serviceAccount === undefined ? {} : { serviceAccount: options.serviceAccount }),
+    }),
     app.register(workflowRoutes, { prefix: '/api' }),
     app.register(aiRoutes, { prefix: '/api' }),
     app.register(pathPolicyRoutes, { prefix: '/api' }),
@@ -399,15 +484,8 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(backupRoutes, { prefix: '/api' }),
     app.register(backupStagingRoutes, { prefix: '/api' }),
   ];
-  if (enableCompanion) {
-    registrations.push(
-      app.register(companionRoutes),
-      app.register(mobileRoutes, { prefix: '/api' }),
-    );
-  }
-  if (enableRelay) {
-    registrations.push(app.register(relayRoutes));
-  }
+  // Review 2026-11-12 #203: the companion PWA, /api/mobile/* and the relay
+  // WebSocket were removed; no shipped entry point ever mounted them.
   await Promise.all(registrations);
 
   // SEC-B3 + A-3 (audit v0.4.2 re-review): global error handler. Fastify's
@@ -453,14 +531,26 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
       return reply.status(status).send({ error: msg });
     }
     const code = typeof typedErr.code === 'string' ? typedErr.code : 'INTERNAL';
+    // With `logger: false` (the desktop app) the line above goes nowhere:
+    // also write it to the log file. The matched route pattern, never the raw
+    // URL (SVC-19); 4xx stay out — they are answers, not failures.
+    getFileLogger().error('Unhandled request error', {
+      route: request.routeOptions.url,
+      method: request.method,
+      code,
+      err,
+    });
     return reply.status(500).send({
       error: 'Internal server error',
       code,
     });
   });
 
-  // Health check endpoint
-  app.get('/health', () => {
+  // Health check endpoint. Review 2026-11-12 #44: no rate limit — a
+  // constant-cost read with no secrets. In the shared IP bucket any local
+  // process could drain it, and the app then showed the service as
+  // unreachable and `service reconfigure` rolled its hardening back.
+  app.get('/health', { config: { rateLimit: false } }, () => {
     return {
       status: 'ok',
       version: app.appVersion,
@@ -471,10 +561,15 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   });
 
   // Graceful shutdown
-  app.addHook('onClose', () => {
+  app.addHook('onClose', async () => {
     getFileLogger().info('SyncVault service shutting down');
     syncEngine.stop();
+    // Review 2026-11-12 #18: a file already in flight still lands and needs
+    // the database for its undo / ledger row — wait (briefly) for the runs.
+    await syncEngine.drain(SHUTDOWN_DRAIN_MS);
     db.close();
+    // The next start of this unchanged file may skip the full page check.
+    markCleanShutdown(dbPath);
   });
 
   return app;

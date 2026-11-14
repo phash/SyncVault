@@ -10,13 +10,13 @@ pre-merge gate.
 
 ## Files
 
-| File          | Mirrors                    | What it does                                                                                    |
-| ------------- | -------------------------- | ----------------------------------------------------------------------------------------------- |
-| `lib.sh`      | —                          | Shared helpers: colour output, `run_step`, `run_step_fatal`, `run_step_optional`, `ci_summary`  |
-| `ci.sh`       | `.github/workflows/ci.yml` | typecheck → lint → vitest → build → Vite renderer build → bundle-size guard                     |
-| `security.sh` | `security.yml`             | `npm audit --audit-level=high` (blocking) + Semgrep (optional) + ESLint security (non-blocking) |
-| `e2e.sh`      | `e2e.yml`                  | Build workspaces → Vite → Playwright Electron e2e (53 tests)                                    |
-| `all.sh`      | all three                  | Runs ci → security → e2e sequentially with a final aggregated summary                           |
+| File          | Mirrors                    | What it does                                                                                        |
+| ------------- | -------------------------- | --------------------------------------------------------------------------------------------------- |
+| `lib.sh`      | —                          | Shared helpers: colour output, `run_step`, `run_step_fatal`, `run_step_optional`, `ci_summary`      |
+| `ci.sh`       | `.github/workflows/ci.yml` | typecheck → lint → vitest → build → Vite renderer build → bundle-size guard                         |
+| `security.sh` | `security.yml`             | `check-npm-audit.mjs`: HIGH+ in all deps, MODERATE+ in shipped deps (blocking) + Semgrep (optional) |
+| `e2e.sh`      | `e2e.yml`                  | Build workspaces → Vite → Playwright Electron e2e (53 tests)                                        |
+| `all.sh`      | all three                  | Runs ci → security → e2e sequentially with a final aggregated summary                               |
 
 ## Quick reference
 
@@ -37,7 +37,7 @@ Environment overrides:
 | `CI_SKIP_SECURITY=1` | Run ci + e2e only. Useful if `npm audit` registry lookups are slow.                                             |
 | `CI_SKIP_BUILD=1`    | (e2e.sh only) skip the workspace build. Use when `ci.sh` already ran and the build is fresh.                    |
 | `USE_XVFB=1`         | (e2e.sh only) wrap Playwright in `xvfb-run`. Required on headless hosts. Install: `pacman -S xorg-server-xvfb`. |
-| `SECURITY_STRICT=1`  | (security.sh) make Semgrep + ESLint blocking instead of warnings.                                               |
+| `SECURITY_STRICT=1`  | (security.sh) make Semgrep blocking instead of a warning.                                                       |
 | `NO_COLOR=1`         | Disable ANSI colours.                                                                                           |
 
 ## Optional tools

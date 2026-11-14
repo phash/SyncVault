@@ -2,9 +2,11 @@
 // SyncVault — Job Routes Tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
+import { RunStatus } from '@syncvault/core';
+import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 
 describe('Job Routes', () => {
   let app: FastifyInstance;
@@ -112,6 +114,54 @@ describe('Job Routes', () => {
       });
 
       expect(res.statusCode).toBe(400);
+    });
+
+    // Review 2026-11-12 #50: any non-empty string was saved; the scheduler
+    // then refused it when arming and the job never ran on its schedule.
+    it.each(['0 2 * *', '0 25 * * *', 'NaN 0 * * *'])(
+      'refuses a schedule the scheduler cannot arm (%s) and saves nothing',
+      async (cron) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/jobs',
+          payload: makeJobPayload({ triggers: [{ type: 'schedule', cron }] }),
+        });
+
+        expect(res.statusCode).toBe(400);
+        const list = await app.inject({ method: 'GET', url: '/api/jobs' });
+        expect(list.json<{ data: unknown[] }>().data).toEqual([]);
+      },
+    );
+
+    it('accepts a valid schedule', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload({ triggers: [{ type: 'schedule', cron: '30 18 * * 1-5' }] }),
+      });
+
+      expect(res.statusCode).toBe(201);
+    });
+
+    it('refuses such a schedule on an update and keeps the stored one', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload({ triggers: [{ type: 'schedule', cron: '0 3 * * *' }] }),
+      });
+      const id = created.json<{ data: { id: string } }>().data.id;
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/jobs/${id}`,
+        payload: { triggers: [{ type: 'schedule', cron: '0 2 * *' }] },
+      });
+
+      expect(res.statusCode).toBe(400);
+      const stored = await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
+      expect(stored.json<{ data: { triggers: unknown[] } }>().data.triggers).toEqual([
+        { type: 'schedule', cron: '0 3 * * *' },
+      ]);
     });
   });
 
@@ -319,6 +369,57 @@ describe('Job Routes', () => {
       });
 
       expect(res.statusCode).toBe(404);
+    });
+
+    // Review 2026-11-12 #47: Start right after Stop. The cancelled run has
+    // not let go yet; the answer says so with its own code and the history
+    // gets no "Übersprungen" row. A real duplicate start keeps both.
+    it('answers 409 JOB_STOPPING while the cancelled run lets go, 409 JOB_ALREADY_RUNNING for a duplicate', async () => {
+      const created = (
+        await app.inject({ method: 'POST', url: '/api/jobs', payload: makeJobPayload() })
+      ).json<{ data: { id: string } }>().data;
+      // Hold the run at its drive probe.
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      app.syncEngine.useRootProber(async () => {
+        await gate;
+        return { unreachable: [], isReachable: () => true };
+      });
+      const run = (url: string): Promise<{ statusCode: number; json<T>(): T }> =>
+        app.inject({ method: 'POST', url });
+      const skippedRows = (): number =>
+        app.repos.runs.findByJobId(created.id).filter((r) => r.status === RunStatus.Skipped).length;
+
+      expect((await run(`/api/jobs/${created.id}/run`)).statusCode).toBe(202);
+
+      const duplicate = await run(`/api/jobs/${created.id}/run`);
+      expect(duplicate.statusCode).toBe(409);
+      expect(duplicate.json<{ code?: string }>().code).toBe('JOB_ALREADY_RUNNING');
+      expect(skippedRows()).toBe(1);
+
+      // A cancel during the drive probe frees the job at once (a984c8f), so
+      // over HTTP the "still stopping" window cannot be held open. The engine
+      // side of that window is covered in sync-engine-service.run-control.spec
+      // (#47); this checks how the route answers it.
+      expect((await run(`/api/jobs/${created.id}/cancel`)).statusCode).toBe(200);
+      const realRunJob = app.syncEngine.runJob.bind(app.syncEngine);
+      const spy = vi.spyOn(app.syncEngine, 'runJob').mockImplementationOnce(() => {
+        throw new JobStateError(
+          `Job "${created.id}" is still stopping — try again in a moment`,
+          JobStateErrorCode.Stopping,
+        );
+      });
+      const stopping = await run(`/api/jobs/${created.id}/run`);
+      expect(stopping.statusCode).toBe(409);
+      expect(stopping.json<{ code?: string }>().code).toBe('JOB_STOPPING');
+      expect(skippedRows()).toBe(1);
+      spy.mockImplementation(realRunJob);
+
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect((await run(`/api/jobs/${created.id}/run`)).statusCode).toBe(202);
     });
 
     it('should return 409 when the same job is already running', async () => {

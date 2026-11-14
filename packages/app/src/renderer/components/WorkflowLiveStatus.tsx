@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
 // SyncVault — live status of a running Sicherung (0.10.4 §B.2)
 // ---------------------------------------------------------------------------
-//   Läuft seit 02:14 · Schritt 3 von 4: Archiv packen (7z)
+//   Laufzeit 02:14 · Schritt 3 von 4: Archiv packen (7z)
 //   [████████████░░░░░░░░░░░]  52 %   daten/rechnung.pdf
 //   Letzte Aktivität vor 1 s
 //   ~~~~ speed curve ~~~~  Jetzt 48.2 MB/s · Ø 41.7 MB/s
 //   Kopieren aufs Ziel · 18.6 GB von 30.0 GB
-//   Packen: fertig in 08:12, Ø 61.0 MB/s
+//   Packen: fertig nach 8 min 12 s, Ø 61.0 MB/s
 //
 // The bar is determinate from the step's percent (7-Zip), else from files x
 // of y, else a calm indeterminate sweep (transform only, never blinking). The
@@ -22,7 +22,7 @@ import { formatPhaseSummary } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import type { FinishedPhase, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 import { useSpeedHistory } from '../hooks/useSpeedHistory.js';
-import { formatBytes } from '../utils/format.js';
+import { formatBytes, formatRunDuration } from '../utils/format.js';
 import { QUIET_AFTER_MS, curveSpeed, deriveWorkflowLive, useNow } from '../utils/live-transfer.js';
 import { isSevenZipStep, stepLabel } from '../utils/step-label.js';
 import { SpeedCurve } from './SpeedCurve.js';
@@ -62,7 +62,8 @@ function phaseDoneText(t: TFunction, phase: FinishedPhase): string {
   const { bytesPerSecond } = formatPhaseSummary(phase.bytes, phase.durationMs);
   return t('liveCard.phaseDone', {
     phase: t(`liveCard.phase.${phase.phase}`),
-    duration: formatElapsed(phase.durationMs),
+    // A duration, not a clock reading (Review 2026-11-12 #137).
+    duration: formatRunDuration(phase.durationMs),
     speed: bytesPerSecond === null ? '—' : `${formatBytes(bytesPerSecond)}/s`,
   });
 }
@@ -89,17 +90,23 @@ export function WorkflowLiveStatus({
   const stepId = run.currentStepId;
   const step = stepId === null ? undefined : run.steps.get(stepId);
   const definition = stepId === null ? undefined : workflow?.steps.find((s) => s.id === stepId);
-  const label = step === undefined ? null : stepLabel(t, definition, step.stepType);
+  // A step known only by id (no definition, no type yet) has no name: no label.
+  const rawLabel = step === undefined ? '' : stepLabel(t, definition, step.stepType);
+  const label = rawLabel === '' ? null : rawLabel;
   const position =
     label !== null && run.currentStepIndex !== null && run.totalSteps !== null
       ? { index: run.currentStepIndex + 1, total: run.totalSteps, step: label }
       : null;
 
+  // Review 2026-11-12 #44: a run joined mid-step knows its step but not the
+  // step's position in the workflow — name the step without "x of y".
   const elapsed = formatElapsed(now - startedAt);
   const line =
-    position === null
-      ? t('liveCard.elapsed', { elapsed })
-      : t('liveCard.elapsedStep', { elapsed, ...position });
+    position !== null
+      ? t('liveCard.elapsedStep', { elapsed, ...position })
+      : label !== null
+        ? t('liveCard.elapsedStepNoIndex', { elapsed, step: label })
+        : t('liveCard.elapsed', { elapsed });
 
   const live = deriveWorkflowLive(run, startedAt, now);
   const samples = useSpeedHistory(run.runId, curveSpeed(live));
@@ -126,12 +133,17 @@ export function WorkflowLiveStatus({
         })
       : t('liveCard.lastActivity', { seconds: Math.floor(quietMs / 1000) });
 
+  const tenths = percent === undefined ? undefined : Math.floor(percent / 10) * 10;
   const announcement = useThrottledText(
-    position === null
-      ? ''
-      : percent === undefined
+    position !== null
+      ? tenths === undefined
         ? t('liveCard.announce', position)
-        : t('liveCard.announcePercent', { ...position, percent: Math.floor(percent / 10) * 10 }),
+        : t('liveCard.announcePercent', { ...position, percent: tenths })
+      : label !== null
+        ? tenths === undefined
+          ? t('liveCard.announceNoIndex', { step: label })
+          : t('liveCard.announcePercentNoIndex', { step: label, percent: tenths })
+        : '',
     ANNOUNCE_INTERVAL_MS,
   );
   const progressLabel = t('liveCard.progressLabel', { name: jobName });

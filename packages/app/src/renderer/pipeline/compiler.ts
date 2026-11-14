@@ -6,7 +6,7 @@
 
 import type { Node, Edge } from '@xyflow/react';
 import type { Job, Location, FileFilter, JobOptions, Trigger, Workflow } from '@syncvault/core';
-import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
+import { JobType, TriggerType, ConflictStrategy, CONFLICT_RESOLUTIONS } from '@syncvault/core';
 import type {
   ActionType,
   PipelineNodeData,
@@ -14,8 +14,9 @@ import type {
   PipelineError,
   EdgeCondition,
 } from './types.js';
+import { DEFAULT_SCHEDULE_CRON } from './types.js';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
-import { getNodeDefinition } from './node-registry.js';
+import { getNodeDefinition, LEGACY_NODE_TYPES, RETRY_DEFAULTS } from './node-registry.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -61,7 +62,12 @@ function triggerToMetaTrigger(t: Trigger): { type: string; cron?: string; deboun
 function metaTriggerToTrigger(t: { type: string; cron?: string; debounceMs?: number }): Trigger {
   switch (t.type as TriggerType) {
     case TriggerType.Schedule:
-      return { type: TriggerType.Schedule, cron: t.cron ?? '' };
+      // Review 2026-11-12 #33: a schedule with no cron yet is the one the
+      // picker shows, never '' (which the service refuses).
+      return {
+        type: TriggerType.Schedule,
+        cron: t.cron !== undefined && t.cron.trim() !== '' ? t.cron : DEFAULT_SCHEDULE_CRON,
+      };
     case TriggerType.FileWatcher:
       return { type: TriggerType.FileWatcher, debounceMs: t.debounceMs };
     case TriggerType.FileAdded:
@@ -72,6 +78,10 @@ function metaTriggerToTrigger(t: { type: string; cron?: string; debounceMs?: num
     // one falls through to the manual trigger it effectively always was.
     case TriggerType.SystemStart:
       return { type: TriggerType.SystemStart };
+    // Review 2026-11-12 (3) #78: not offered in the editor, but a stored one
+    // (API, CLI, import) is kept — it used to become manual on every save.
+    case TriggerType.SystemShutdown:
+      return { type: TriggerType.SystemShutdown };
     default:
       return { type: TriggerType.Manual };
   }
@@ -195,7 +205,15 @@ export const WORKFLOW_ONLY_NODE_TYPES: ReadonlySet<string> = new Set(WORKFLOW_ON
  */
 export function requiresWorkflowApi(nodes: Node<PipelineNodeData>[]): boolean {
   const realNodes = nodes.filter((n) => n.type !== 'addNode');
-  if (realNodes.some((n) => WORKFLOW_ONLY_NODE_TYPES.has(n.data.nodeType))) return true;
+  // A loaded Job's own action node stands for the job's sync, not for a
+  // workflow copy step (review 2026-11-12 #6): an untouched job saves as a job.
+  if (
+    realNodes.some(
+      (n) => n.data.jobPrimary !== true && WORKFLOW_ONLY_NODE_TYPES.has(n.data.nodeType),
+    )
+  ) {
+    return true;
+  }
   const sourceCount = realNodes.filter((n) => n.data.category === 'source').length;
   const destCount = realNodes.filter((n) => n.data.category === 'destination').length;
   return sourceCount > 1 || destCount > 1;
@@ -239,6 +257,19 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
     errors.push({ type: 'no-destination', messageKey: 'pipeline.validation.noDestination' });
   }
 
+  // A removed FTP / SFTP adapter: the service refuses it as a job, and as a
+  // workflow step its connection keys are dropped by the step-config
+  // allowlist — the remote folder would quietly become a local one.
+  for (const node of realNodes) {
+    if (LEGACY_NODE_TYPES.has(node.data.nodeType)) {
+      errors.push({
+        type: 'legacy-adapter',
+        nodeId: node.id,
+        messageKey: 'pipeline.errorAdapterNotWired',
+      });
+    }
+  }
+
   // Check all real nodes are configured (skip add-node buttons)
   for (const node of realNodes) {
     if (!node.data.isConfigured) {
@@ -268,10 +299,224 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
     }
   }
 
+  // Review 2026-11-12 #37: a loop passed every check above and was refused
+  // by the service with only "try again". A pure graph check — the
+  // service still decides everything about the folders.
+  const loopNode = findNodeInCycle(realNodes, edges);
+  if (loopNode !== undefined) {
+    errors.push({ type: 'cycle', nodeId: loopNode, messageKey: 'pipeline.validation.cycle' });
+  }
+
+  errors.push(...writingStepsWithoutDestination(realNodes, edges));
+  errors.push(...deletesOfStepOutput(realNodes, edges));
+  errors.push(...valuesOutOfRange(realNodes));
+
   return errors;
 }
 
+/**
+ * Review 2026-11-12 (3) #80: a number outside the range the step schema
+ * accepts (keep 1000, wait 2880 minutes, 1.5 days) was refused by the service
+ * with only "try again". The node is marked before the save instead. An empty
+ * field is "not set" and passes.
+ */
+function valuesOutOfRange(nodes: Node<PipelineNodeData>[]): PipelineError[] {
+  const errors: PipelineError[] = [];
+  for (const node of nodes) {
+    const fields = getNodeDefinition(node.data.nodeType)?.configFields ?? [];
+    const bad = fields.some((field) => {
+      if (field.type !== 'number') return false;
+      const value = finiteNumber(node.data.config[field.key]);
+      if (value === undefined) return false;
+      return (
+        (field.integer === true && !Number.isInteger(value)) ||
+        (field.min !== undefined && value < field.min) ||
+        (field.max !== undefined && value > field.max)
+      );
+    });
+    if (bad) {
+      errors.push({
+        type: 'invalid-value',
+        nodeId: node.id,
+        messageKey: 'pipeline.validation.invalidValue',
+      });
+    }
+  }
+  return errors;
+}
+
+/** Steps that write into the destination that DIRECTLY follows them. */
+const NEEDS_NEXT_DESTINATION: ReadonlySet<string> = new Set<ActionType>([
+  'copy-action',
+  'move-action',
+  'pack-action',
+]);
+
+/**
+ * Review 2026-11-12 #11: Kopieren, Verschieben and Packen write into the
+ * destination connected right after them. With a filter or a wait in
+ * between, the step had no target, silently did nothing, and the run went
+ * green — a "Packen" without an archive. The engine now fails such a step;
+ * the editor says it before the save. A loaded job's own action is not a
+ * workflow step (it is saved as the job's sync), so it is left alone.
+ */
+function writingStepsWithoutDestination(
+  nodes: Node<PipelineNodeData>[],
+  edges: Edge[],
+): PipelineError[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const errors: PipelineError[] = [];
+  for (const node of nodes) {
+    if (node.data.jobPrimary === true || !NEEDS_NEXT_DESTINATION.has(node.data.nodeType)) continue;
+    const own = node.data.config['destPath'] ?? node.data.config['destDir'];
+    if (typeof own === 'string' && own.trim() !== '') continue;
+    const hasNext = edges.some(
+      (e) => e.source === node.id && byId.get(e.target)?.data.category === 'destination',
+    );
+    if (hasNext) continue;
+    errors.push({
+      type: 'needs-destination',
+      nodeId: node.id,
+      messageKey: 'pipeline.validation.needsDestination',
+    });
+  }
+  return errors;
+}
+
+/** Steps whose output is files they just wrote (copies, an archive, a Sicherung). */
+const OUTPUT_PRODUCERS: ReadonlySet<string> = new Set<ActionType>([
+  'copy-action',
+  'move-action',
+  'pack-action',
+  'backup-action',
+]);
+
+const DELETE_NODE_TYPES: ReadonlySet<string> = new Set<ActionType>([
+  'delete-action',
+  'delete-condition-action',
+]);
+
+/**
+ * Review 2026-11-12 #69: a delete step receives what the step before it
+ * delivers. After Kopieren, Packen or Sichern that is the fresh copies or
+ * the archive — "back up, then clear the folder" deleted the backup in a
+ * green run. Any such step upstream of a delete is refused.
+ */
+function deletesOfStepOutput(nodes: Node<PipelineNodeData>[], edges: Edge[]): PipelineError[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const errors: PipelineError[] = [];
+  for (const node of nodes) {
+    if (!DELETE_NODE_TYPES.has(node.data.nodeType)) continue;
+    const seen = new Set<string>([node.id]);
+    const queue = [node.id];
+    let producer = false;
+    while (queue.length > 0 && !producer) {
+      const current = queue.shift();
+      for (const e of edges) {
+        if (e.target !== current || seen.has(e.source)) continue;
+        seen.add(e.source);
+        queue.push(e.source);
+        const up = byId.get(e.source);
+        if (
+          up !== undefined &&
+          (OUTPUT_PRODUCERS.has(up.data.nodeType) || up.data.category === 'destination')
+        ) {
+          producer = true;
+        }
+      }
+    }
+    if (producer) {
+      errors.push({
+        type: 'deletes-output',
+        nodeId: node.id,
+        messageKey: 'pipeline.validation.deletesOutput',
+      });
+    }
+  }
+  return errors;
+}
+
+/** A node that lies on a directed cycle, or undefined (Kahn's algorithm). */
+function findNodeInCycle(nodes: Node<PipelineNodeData>[], edges: Edge[]): string | undefined {
+  const ids = new Set(nodes.map((n) => n.id));
+  const inDegree = new Map<string, number>();
+  const out = new Map<string, string[]>();
+  for (const id of ids) {
+    inDegree.set(id, 0);
+    out.set(id, []);
+  }
+  for (const e of edges) {
+    if (!ids.has(e.source) || !ids.has(e.target)) continue;
+    out.get(e.source)?.push(e.target);
+    inDegree.set(e.target, (inDegree.get(e.target) ?? 0) + 1);
+  }
+  const ready = [...ids].filter((id) => inDegree.get(id) === 0);
+  while (ready.length > 0) {
+    const id = ready.pop();
+    if (id === undefined) break;
+    for (const next of out.get(id) ?? []) {
+      const left = (inDegree.get(next) ?? 0) - 1;
+      inDegree.set(next, left);
+      if (left === 0) ready.push(next);
+    }
+  }
+  // What is left with incoming edges sits on a cycle or below one; walk
+  // backwards inside that rest until a node repeats — that one is on it.
+  const rest = new Set([...ids].filter((id) => (inDegree.get(id) ?? 0) > 0));
+  const start = rest.values().next().value;
+  if (start === undefined) return undefined;
+  const seen = new Set<string>();
+  let current: string = start;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const prev = edges.find((e) => e.target === current && rest.has(e.source))?.source;
+    if (prev === undefined) return current;
+    current = prev;
+  }
+  return current;
+}
+
 // ── Compile: Pipeline → Job ────────────────────────────────────────────────
+
+/**
+ * Review 2026-11-12 (3) #10: whether a job of this type includes dot-files
+ * when nothing says otherwise — the simple builder's rule
+ * (`dotFilesDefaultForMode`): a copy includes them; a mirror and a two-way
+ * sync leave them out, so a NAS's .@__thumb or .snapshot is never deleted as
+ * an orphan or copied back.
+ */
+export function dotFilesDefaultForJobType(type: JobType): boolean {
+  return type === JobType.Backup;
+}
+
+/**
+ * The config a node starts with when it is added to the canvas. Empty, except
+ * a filter node in a loaded mirror or two-way job: its box starts unticked, as
+ * that job's mode wants, instead of the registry's "include" default.
+ */
+export function initialNodeConfig(
+  nodeType: string,
+  metadata: PipelineMetadata,
+): Record<string, unknown> {
+  const type = metadata.jobSettings?.type;
+  if (nodeType === 'filter' && type !== undefined && !dotFilesDefaultForJobType(type)) {
+    return { includeHidden: false };
+  }
+  return {};
+}
+
+/**
+ * A conflict choice a Job has no strategy for (review 2026-11-12 (2) #47):
+ * "Nichts tun" exists only for workflow steps. The editor shows the reason
+ * instead of saving a job that would overwrite.
+ */
+export class JobConflictUnsupportedError extends Error {
+  readonly i18nKey = 'pipeline.errorConflictSkipJob';
+  constructor(readonly value: string) {
+    super(`A job cannot carry out the conflict choice "${value}"`);
+    this.name = 'JobConflictUnsupportedError';
+  }
+}
 
 /**
  * Convert a visual pipeline (React Flow nodes + edges) into a CreateJobPayload
@@ -287,7 +532,18 @@ export function compilePipeline(
   let source: Location = { type: 'local', path: '' };
   let destination: Location = { type: 'local', path: '' };
   const filters: FileFilter = {};
-  const jobType: JobType = JobType.Backup;
+  // Review 2026-11-12 #4: the loaded job's mode and options, which the graph
+  // does not show. A new pipeline is a plain copy job.
+  const base = metadata.jobSettings;
+  const jobType: JobType = base?.type ?? JobType.Backup;
+  // Review 2026-11-12 (3) #10: a new pipeline is a copy job, and a copy
+  // includes dot-files (owner decision #50). A loaded job keeps what it was
+  // saved with — decompile shows a stored `true` as a filter node.
+  // Without a filter node the graph shows the mode's default: written for a
+  // new pipeline and for a loaded job that stored a value (a stored value
+  // other than the default came with a filter node — removing it resets).
+  // An old job that never stored one stays as it was.
+  const writeDotFileDefault = base === undefined || base.includeHidden !== undefined;
 
   for (const node of ordered) {
     const { category, nodeType, config } = node.data;
@@ -330,13 +586,19 @@ export function compilePipeline(
         if (config['maxSize'] !== undefined && config['maxSize'] !== '') {
           filters.maxSize = Number(config['maxSize']);
         }
-        if (config['includeHidden']) {
-          filters.includeHidden = true;
-        }
+        // An untouched box means the default it shows: written out, so an
+        // unticked box is `false` and never "not set".
+        const hidden = config['includeHidden'];
+        filters.includeHidden =
+          typeof hidden === 'boolean' ? hidden : dotFilesDefaultForJobType(jobType);
       }
       // B4 (audit v0.4.2): `version-backup`, `encrypt` branches removed —
       // those node types no longer exist in the registry.
     }
+  }
+
+  if (filters.includeHidden === undefined && writeDotFileDefault) {
+    filters.includeHidden = dotFilesDefaultForJobType(jobType);
   }
 
   const triggers: Trigger[] = metadata.triggers.map(metaTriggerToTrigger);
@@ -347,29 +609,38 @@ export function compilePipeline(
   }
 
   // Read conflictResolution from any action/destination node that carries it,
-  // falling back to NewerWins when no node specifies it.
-  let conflictStrategy: ConflictStrategy = ConflictStrategy.NewerWins;
+  // falling back to the loaded job's strategy, then NewerWins.
+  let conflictStrategy: ConflictStrategy =
+    base?.options.conflictStrategy ?? ConflictStrategy.NewerWins;
   for (const node of ordered) {
     const cr = node.data.config['conflictResolution'];
     if (typeof cr === 'string' && cr !== '') {
       // Map UI values (from node-registry CONFLICT_FIELDS) to ConflictStrategy enum
+      // Review 2026-11-12 (2) #47: a value a job cannot carry out ('skip',
+      // a removed 'copy-with-timestamp') is refused, never replaced by
+      // NewerWins — that overwrites what the user asked to leave alone.
       const uiToEnum: Record<string, ConflictStrategy> = {
         overwrite: ConflictStrategy.SourceWins,
         'source-wins': ConflictStrategy.SourceWins,
         'overwrite-if-newer': ConflictStrategy.NewerWins,
         'newer-wins': ConflictStrategy.NewerWins,
-        skip: ConflictStrategy.NewerWins, // closest match — skip has no enum equivalent
-        'copy-with-timestamp': ConflictStrategy.NewerWins, // closest match
         manual: ConflictStrategy.Manual,
       };
-      conflictStrategy = uiToEnum[cr] ?? ConflictStrategy.NewerWins;
+      const mapped = uiToEnum[cr];
+      if (mapped === undefined) throw new JobConflictUnsupportedError(cr);
+      conflictStrategy = mapped;
       break;
     }
   }
 
+  // Only the options a Job has today: a row stored by an older version may
+  // still carry removed ones (retry, versionBackup), which must not go back.
   const options: JobOptions = {
     conflictStrategy,
-    deleteOrphans: false,
+    deleteOrphans: base?.options.deleteOrphans ?? false,
+    ...(base?.options.verifyIntegrity !== undefined
+      ? { verifyIntegrity: base.options.verifyIntegrity }
+      : {}),
   };
 
   return {
@@ -381,11 +652,20 @@ export function compilePipeline(
     triggers,
     filters,
     options,
-    enabled: true,
+    enabled: metadata.enabled ?? true,
   };
 }
 
 // ── Decompile: Job → Pipeline ──────────────────────────────────────────────
+
+/**
+ * A job conflict strategy as the conflict select shows it, where the two mean
+ * the same; `compilePipeline` maps it back. `manual` has no select value.
+ */
+const JOB_STRATEGY_TO_CONFLICT: Partial<Record<ConflictStrategy, string>> = {
+  [ConflictStrategy.SourceWins]: 'overwrite',
+  [ConflictStrategy.NewerWins]: 'overwrite-if-newer',
+};
 
 /**
  * Convert an existing Job into a visual pipeline graph (nodes + edges).
@@ -425,10 +705,11 @@ export function decompilePipeline(job: Job): {
 
   // Create primary action node based on job type
   {
-    // TODO: When sync-one-action / sync-two-action node types are added to the
-    // registry, map JobType.SyncOne and JobType.SyncTwo to the corresponding
-    // node types here. For now, all job types decompile to 'copy-action'.
+    // Every job type decompiles to a 'copy-action' marked `jobPrimary`: it
+    // stands for the job's own sync. The mode (mirror, two-way) and options
+    // travel in `metadata.jobSettings` (review 2026-11-12 #4 / #6).
     const actionNodeType = 'copy-action';
+    const conflictResolution = JOB_STRATEGY_TO_CONFLICT[job.options.conflictStrategy];
     const actionDef = getNodeDefinition(actionNodeType);
     const actionId = `node-${nodeIndex++}`;
     const actionLabelByType: Record<string, string> = {
@@ -445,11 +726,11 @@ export function decompilePipeline(job: Job): {
         nodeType: actionNodeType,
         label: actionLabelByType[job.type] ?? actionDef?.labelKey ?? 'pipeline.nodes.copyAction',
         icon: actionDef?.icon ?? 'copy',
-        config: {
-          conflictStrategy: job.options.conflictStrategy,
-          deleteOrphans: job.options.deleteOrphans,
-        },
+        // The conflict select shows the job's strategy where it has an exact
+        // equivalent; `manual` has none and is carried in jobSettings.
+        config: conflictResolution !== undefined ? { conflictResolution } : {},
         isConfigured: true,
+        jobPrimary: true,
       },
     });
     edges.push({
@@ -468,7 +749,9 @@ export function decompilePipeline(job: Job): {
     (job.filters.exclude && job.filters.exclude.length > 0) ||
     job.filters.minSize !== undefined ||
     job.filters.maxSize !== undefined ||
-    job.filters.includeHidden === true;
+    // Only a stored choice OTHER than the mode's default needs a node to show it.
+    (job.filters.includeHidden !== undefined &&
+      job.filters.includeHidden !== dotFilesDefaultForJobType(job.type));
 
   if (hasFilters) {
     const filterId = `node-${nodeIndex++}`;
@@ -481,11 +764,13 @@ export function decompilePipeline(job: Job): {
         nodeType: 'filter',
         label: 'pipeline.nodes.filter',
         icon: 'filter',
+        // An unset size stays unset: '' is not a number, and the workflow
+        // schema refuses it should the job ever be converted (#6).
         config: {
           include: job.filters.include?.join(', ') ?? '',
           exclude: job.filters.exclude?.join(', ') ?? '',
-          minSize: job.filters.minSize ?? '',
-          maxSize: job.filters.maxSize ?? '',
+          ...(job.filters.minSize !== undefined ? { minSize: job.filters.minSize } : {}),
+          ...(job.filters.maxSize !== undefined ? { maxSize: job.filters.maxSize } : {}),
           includeHidden: job.filters.includeHidden ?? false,
         },
         isConfigured: true,
@@ -533,6 +818,14 @@ export function decompilePipeline(job: Job): {
     name: job.name,
     description: job.description,
     triggers: job.triggers.map(triggerToMetaTrigger),
+    enabled: job.enabled,
+    jobSettings: {
+      type: job.type,
+      options: job.options,
+      ...(job.filters.includeHidden !== undefined
+        ? { includeHidden: job.filters.includeHidden }
+        : {}),
+    },
   };
 
   return { nodes, edges, metadata };
@@ -582,6 +875,20 @@ function stepTypeToCategory(stepType: string): 'source' | 'action' | 'destinatio
 }
 
 /**
+ * Review 2026-11-12 (3) #10: a stored filter step without `includeHidden`
+ * leaves dot-files out (the executor reads it as false). Shown and saved as
+ * that, so opening and saving it never switches them on behind the user's back
+ * — the box's "include" default is for new filter nodes only.
+ */
+function hiddenFormOf(step: {
+  type: string;
+  config: Record<string, unknown>;
+}): Record<string, unknown> {
+  if (step.type !== 'filter' || typeof step.config['includeHidden'] === 'boolean') return {};
+  return { includeHidden: false };
+}
+
+/**
  * Convert a Workflow into a visual pipeline graph (nodes + edges).
  * Used when editing an existing workflow in the pipeline editor.
  */
@@ -627,7 +934,7 @@ export function decompileWorkflow(workflow: Workflow): {
         nodeType,
         label: def?.labelKey ?? `pipeline.nodes.${step.type}`,
         icon: def?.icon ?? 'folder',
-        config: step.config,
+        config: { ...step.config, ...hiddenFormOf(step), ...retryFormOf(step) },
         isConfigured: true,
       },
     });
@@ -648,6 +955,7 @@ export function decompileWorkflow(workflow: Workflow): {
     name: workflow.name,
     description: workflow.description,
     triggers: workflow.triggers.map(triggerToMetaTrigger),
+    enabled: workflow.enabled,
   };
 
   return { nodes, edges, metadata };
@@ -667,17 +975,16 @@ export function compileWorkflow(
 ): CreateWorkflowPayload {
   const realNodes = nodes.filter((n) => n.type !== 'addNode');
 
-  const steps = realNodes.map((node) => ({
-    id: node.id,
-    type: mapNodeTypeToStepType(node.data.nodeType),
-    config: toStepConfig(node.data.config),
-    retryCount:
-      typeof node.data.config['retryCount'] === 'number' ? node.data.config['retryCount'] : 0,
-    retryDelayMs:
-      typeof node.data.config['retryDelayMs'] === 'number'
-        ? node.data.config['retryDelayMs']
-        : 5000,
-  }));
+  const steps = realNodes.map((node) => {
+    const type = mapNodeTypeToStepType(node.data.nodeType);
+    const config = toStepConfig(node.data.config, type);
+    // Review 2026-11-12 (3) #10: a filter box left alone means the "include"
+    // default it shows; the executor reads a missing value as "leave out".
+    if (type === 'filter' && typeof config['includeHidden'] !== 'boolean') {
+      config['includeHidden'] = true;
+    }
+    return { id: node.id, type, config, ...stepRetry(node.data.config) };
+  });
 
   const workflowEdges = edges
     .filter((e) => !e.target.startsWith('add-node') && !e.source.startsWith('add-node'))
@@ -686,32 +993,13 @@ export function compileWorkflow(
         typeof e.data?.['condition'] === 'string' ? e.data['condition'] : 'always'
       ) as EdgeCondition;
 
-      const edgeTrigger = e.data?.['trigger'] as Record<string, unknown> | undefined;
-      const trigger =
-        edgeTrigger && typeof edgeTrigger === 'object' && edgeTrigger['type']
-          ? (edgeTrigger as { type: string; cron?: string; debounceMs?: number })
-          : undefined;
-
-      return { id: e.id, from: e.source, to: e.target, condition, ...(trigger ? { trigger } : {}) };
+      return { id: e.id, from: e.source, to: e.target, condition };
     });
 
-  // Collect triggers: from metadata (global) + edge triggers
+  // Review 2026-11-12 (3) #79: the workflow's own triggers only. An edge
+  // trigger an older editor left on a graph is ignored — the engine has none
+  // per edge, and folding it in made the whole workflow run on it.
   const triggers: Trigger[] = metadata.triggers.map(metaTriggerToTrigger);
-
-  // Also include edge triggers in the workflow-level triggers list
-  for (const e of edges) {
-    const edgeTrigger = e.data?.['trigger'] as Record<string, unknown> | undefined;
-    if (edgeTrigger && typeof edgeTrigger === 'object' && typeof edgeTrigger['type'] === 'string') {
-      triggers.push(
-        metaTriggerToTrigger({
-          type: edgeTrigger['type'],
-          cron: typeof edgeTrigger['cron'] === 'string' ? edgeTrigger['cron'] : undefined,
-          debounceMs:
-            typeof edgeTrigger['debounceMs'] === 'number' ? edgeTrigger['debounceMs'] : undefined,
-        }),
-      );
-    }
-  }
 
   if (triggers.length === 0) {
     triggers.push({ type: TriggerType.Manual });
@@ -723,7 +1011,7 @@ export function compileWorkflow(
     steps,
     edges: workflowEdges,
     triggers,
-    enabled: true,
+    enabled: metadata.enabled ?? true,
   };
 }
 
@@ -745,6 +1033,45 @@ const EDITOR_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'retryDelayMs',
 ]);
 
+/** Bounds of the step-level retry fields in `WorkflowStepSchema`. */
+const MAX_RETRY_COUNT = 10;
+const MAX_RETRY_DELAY_MS = 10 * 60 * 1000;
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function clampInt(value: number, max: number): number {
+  return Math.min(max, Math.max(0, Math.round(value)));
+}
+
+/**
+ * The step's retry fields as the editor's form holds them (review 2026-11-12
+ * #36). A step that retries ticks the box and shows its numbers; one that
+ * does not leaves the count unset, so ticking the box shows the default.
+ */
+function retryFormOf(step: { retryCount: number; retryDelayMs: number }): Record<string, unknown> {
+  if (step.retryCount > 0) {
+    return { retry: true, retryCount: step.retryCount, retryDelayMs: step.retryDelayMs };
+  }
+  return step.retryDelayMs !== RETRY_DEFAULTS.delayMs
+    ? { retry: false, retryDelayMs: step.retryDelayMs }
+    : { retry: false };
+}
+
+/**
+ * The step-level retry fields from the form: the checkbox decides, a number
+ * left alone or cleared means the default the form showed, and the result
+ * stays inside what the service accepts (review 2026-11-12 #36).
+ */
+function stepRetry(config: Record<string, unknown>): { retryCount: number; retryDelayMs: number } {
+  const delay = finiteNumber(config['retryDelayMs']) ?? RETRY_DEFAULTS.delayMs;
+  const retryDelayMs = clampInt(delay, MAX_RETRY_DELAY_MS);
+  if (config['retry'] !== true) return { retryCount: 0, retryDelayMs };
+  const count = finiteNumber(config['retryCount']) ?? RETRY_DEFAULTS.count;
+  return { retryCount: clampInt(count, MAX_RETRY_COUNT), retryDelayMs };
+}
+
 const NO_HIDDEN_CONFIG_KEYS: ReadonlySet<string> = new Set();
 
 /**
@@ -764,11 +1091,68 @@ export function hiddenConfigKeysForGraph(
   return EDITOR_ONLY_CONFIG_KEYS;
 }
 
-/** A node's config minus the keys that belong on the step, not in it. */
-function toStepConfig(config: Record<string, unknown>): Record<string, unknown> {
+/** Step types whose config carries a `conflictResolution` (review 2026-11-12 #69). */
+const CONFLICT_STEP_TYPES: ReadonlySet<string> = new Set(['copy', 'move', 'destination']);
+
+/**
+ * The config keys each step type's `.strict()` schema accepts
+ * (core `workflow-schemas.ts`). Review 2026-11-12 #34: the editor kept keys
+ * of its own in a node's config (a wait mode, an FTP host, a job's conflict
+ * strategy) and forwarded them, so the service refused the whole workflow.
+ * A step type not listed here (a removed legacy one) is forwarded as it is
+ * and refused loudly, as the legacy-steps banner says.
+ */
+const STEP_CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
+  source: ['path', 'localPath'],
+  destination: ['path', 'conflictResolution'],
+  copy: ['destPath', 'conflictResolution'],
+  move: ['destPath', 'conflictResolution'],
+  delete: [],
+  'delete-condition': ['olderThanDays', 'largerThanKb', 'nameRegex'],
+  pack: ['destDir', 'archiveName', 'format', 'outputName'],
+  backup: ['destDir', 'nameTemplate', 'packed', 'format'],
+  retention: ['destDir', 'keepCount'],
+  wait: ['waitMinutes'],
+  filter: ['include', 'exclude', 'minSize', 'maxSize', 'includeHidden'],
+};
+
+/** Keys whose schema is a number: an empty or cleared field means "not set". */
+const NUMERIC_STEP_KEYS: ReadonlySet<string> = new Set([
+  'olderThanDays',
+  'largerThanKb',
+  'keepCount',
+  'waitMinutes',
+  'minSize',
+  'maxSize',
+]);
+
+function isConflictResolution(value: unknown): boolean {
+  return CONFLICT_RESOLUTIONS.some((r) => r === value);
+}
+
+/**
+ * A node's config minus the keys that belong on the step, not in it.
+ *
+ * `conflictResolution` goes to a copy / move / destination step only, and only
+ * with a value the engine carries out. Anything else (a legacy
+ * "copy-with-timestamp", an empty select) is left out — the step's
+ * `.strict()` schema would otherwise refuse the whole workflow, and the
+ * engine's default (`overwrite-if-newer`) applies.
+ */
+function toStepConfig(config: Record<string, unknown>, stepType: string): Record<string, unknown> {
+  const allowed = STEP_CONFIG_KEYS[stepType];
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
     if (EDITOR_ONLY_CONFIG_KEYS.has(key)) continue;
+    if (allowed !== undefined && !allowed.includes(key)) continue;
+    if (value === undefined) continue;
+    if (NUMERIC_STEP_KEYS.has(key) && finiteNumber(value) === undefined) continue;
+    if (
+      key === 'conflictResolution' &&
+      (!CONFLICT_STEP_TYPES.has(stepType) || !isConflictResolution(value))
+    ) {
+      continue;
+    }
     out[key] = value;
   }
   return out;

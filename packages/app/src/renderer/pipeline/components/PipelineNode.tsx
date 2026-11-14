@@ -308,8 +308,27 @@ function InlineNodeConfig({
     onCancel(nodeId);
   }, [nodeId, onCancel]);
 
+  // Review 2026-11-12 (2) #69: opened from the keyboard, the form is where
+  // the focus goes; Escape closes it and gives the focus back to the node.
+  const formRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    formRef.current?.querySelector<HTMLElement>('input, select, textarea')?.focus();
+  }, []);
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      const wrapper = formRef.current?.closest<HTMLElement>('.react-flow__node');
+      handleCancel();
+      wrapper?.focus();
+    },
+    [handleCancel],
+  );
+
   return (
-    <div className="sv-pipeline-node__inline-config">
+    // Keys only bubble here from the fields inside; the div is no control.
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions
+    <div className="sv-pipeline-node__inline-config" ref={formRef} onKeyDown={handleKeyDown}>
       <NodeConfigFields
         nodeId={nodeId}
         nodeType={nodeData.nodeType}
@@ -342,20 +361,24 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
 
   const isTerminal = category === 'action' && ALWAYS_TERMINAL.has(nodeData.nodeType);
 
-  // Focus the DOM element when selected so focus-visible outline appears
+  // Focus the node when selected so the focus-visible outline appears — on
+  // React Flow's wrapper, the one focusable element of a node (#69).
   useEffect(() => {
-    if (selected) {
-      nodeRef.current?.focus();
-    }
+    if (!selected) return;
+    const wrapper = nodeRef.current?.closest<HTMLElement>('.react-flow__node');
+    // Not away from a field of this node's own form.
+    if (wrapper && !wrapper.contains(document.activeElement)) wrapper.focus();
   }, [selected]);
 
   return (
     <div
       ref={nodeRef}
       className={`sv-pipeline-node ${categoryClass(category)}${selected ? ' sv-pipeline-node--selected' : ''}${isUnconnected ? ' sv-pipeline-node--unconnected' : ''}${isExpanded ? ' sv-pipeline-node--expanded' : ''}${runStatus ? ` sv-pipeline-node--${runStatus}` : ''}`}
-      role="button"
-      tabIndex={0}
-      aria-label={`${t(label)} — ${category}`}
+      // Review 2026-11-12 (2) #69: a named group, not a button — it holds
+      // the delete button and the config form. The wrapper React Flow puts
+      // around it is the focusable element; Enter on it opens the form.
+      role="group"
+      aria-label={`${t(label)} — ${t(`pipeline.category.${category}`)}`}
     >
       {/* Input handle (not on source nodes) */}
       {category !== 'source' && (

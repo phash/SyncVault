@@ -6,14 +6,14 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
-import { readFile, writeFile, unlink, rm } from 'node:fs/promises';
+import { readFile, writeFile, unlink, rm, stat, realpath } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
 import { parseWhoamiSid, readAdminOwnedHandover } from './service-pairing.js';
 import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
 import { verifiedServiceToken } from './service-identity.js';
-import { hardeningStatus, type HardeningStatus } from './service-hardening.js';
+import { hardeningOffer, hardeningStatus, type HardeningStatus } from './service-hardening.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
@@ -22,21 +22,33 @@ function system32(name: string): string {
   return path.win32.join(root, 'System32', name);
 }
 
+/** A UAC prompt or a recursive grant waits for a person or a large tree. */
+const LONG_COMMAND_TIMEOUT_MS = 10 * 60_000;
+/** sc.exe / whoami.exe answer at once; the app's start waits for them. */
+export const QUICK_COMMAND_TIMEOUT_MS = 15_000;
+/** A read-only PowerShell call (cold start on a busy server included). */
+const POWERSHELL_READ_TIMEOUT_MS = 30_000;
+/** One request to the service on 127.0.0.1. */
+const SERVICE_REQUEST_TIMEOUT_MS = 10_000;
+
 function run(
   file: string,
   args: string[],
   extraEnv: Record<string, string> = {},
-): Promise<{ code: number; stdout: string }> {
+  timeoutMs: number = LONG_COMMAND_TIMEOUT_MS,
+): Promise<{ code: number; stdout: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const env = { ...process.env, ...extraEnv };
-    execFile(file, args, { windowsHide: true, timeout: 10 * 60_000, env }, (err, stdout) => {
+    execFile(file, args, { windowsHide: true, timeout: timeoutMs, env }, (err, stdout) => {
       const code =
         err === null
           ? 0
           : typeof (err as { code?: unknown }).code === 'number'
             ? Number((err as { code: number }).code)
             : 1;
-      resolve({ code, stdout: String(stdout) });
+      // execFile kills the child when its timeout expires and says so.
+      const timedOut = err !== null && (err as { killed?: unknown }).killed === true;
+      resolve({ code, stdout: String(stdout), timedOut });
     });
   });
 }
@@ -46,8 +58,26 @@ function storePath(): string {
   return path.join(app.getPath('userData'), 'service-client.bin');
 }
 
+/**
+ * Review 2026-11-12 #21: the user's SID does not change while the process
+ * lives. Cached across connects (createPairingDeps runs on every one); only
+ * a real answer is kept, so a whoami that failed once is asked again.
+ */
+let cachedUserSid: string | null = null;
+
+/** True only when `file` certainly does not exist (a denied stat is unknown). */
+async function certainlyMissing(file: string): Promise<boolean> {
+  try {
+    await stat(file);
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
 export async function createPairingDeps(): Promise<PairingDeps> {
-  const service = await import('@syncvault/service');
+  const service = await import('@syncvault/service/client');
   return {
     fetch,
     verify: (baseUrl, clientId, token) => service.verifyServiceIdentity(baseUrl, clientId, token),
@@ -81,8 +111,16 @@ export async function createPairingDeps(): Promise<PairingDeps> {
 
     currentUserSid: async () => {
       if (process.platform !== 'win32') return null;
-      const { code, stdout } = await run(system32('whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
-      return code === 0 ? parseWhoamiSid(stdout) : null;
+      if (cachedUserSid !== null) return cachedUserSid;
+      const { code, stdout } = await run(
+        system32('whoami.exe'),
+        ['/user', '/fo', 'csv', '/nh'],
+        {},
+        QUICK_COMMAND_TIMEOUT_MS,
+      );
+      const sid = code === 0 ? parseWhoamiSid(stdout) : null;
+      if (sid !== null) cachedUserSid = sid;
+      return sid;
     },
     // F-app: trusted only when an administrator (or the service) wrote it.
     readHandover: async (sid) => {
@@ -92,6 +130,10 @@ export async function createPairingDeps(): Promise<PairingDeps> {
       } catch {
         return null;
       }
+      // #21: no PowerShell for a file that is not there. Only a gate — the
+      // owner and content are still read through ONE handle below; a denied
+      // stat (admin-only folder) falls through to that read.
+      if (await certainlyMissing(file)) return null;
       return readAdminOwnedHandover(file, {
         readOwnedFile: async (target) => {
           // The path travels as an environment variable, never as script text.
@@ -99,6 +141,7 @@ export async function createPairingDeps(): Promise<PairingDeps> {
             system32('WindowsPowerShell\\v1.0\\powershell.exe'),
             ['-NoProfile', '-NonInteractive', '-Command', service.ownedFileReadScript()],
             { [service.ACL_TARGET_ENV]: target },
+            POWERSHELL_READ_TIMEOUT_MS,
           );
           return code === 0 ? service.parseOwnedFileRead(stdout) : null;
         },
@@ -133,15 +176,26 @@ export async function runElevatedCli(args: readonly string[]): Promise<number> {
   // A declined UAC prompt makes Start-Process throw a NON-terminating error:
   // without Stop + catch the script went on to `exit $p.ExitCode` with
   // $p = $null — exit 0, so a refused grant or pairing read as success.
+  // Review 2026-11-12 #149: through cmd.exe /d — the elevated cmd.exe would
+  // otherwise run the user's Command Processor AutoRun with admin rights.
+  // /s strips exactly the outer quote pair, so the line cmd hands the shim
+  // is `"<shim>" <args>` as before. The quote is [char]34: a literal `"` in
+  // the -Command argument would depend on how powershell.exe re-parses its
+  // command line.
   const script =
-    "$ErrorActionPreference = 'Stop'; try { " +
-    '$p = Start-Process -FilePath $env:SV_SHIM -ArgumentList $env:SV_ARGS ' +
+    "$ErrorActionPreference = 'Stop'; $q = [char]34; try { " +
+    "$p = Start-Process -FilePath $env:SV_CMD -ArgumentList ('/d /s /c ' + $q + $q + $env:SV_SHIM + $q + ' ' + $env:SV_ARGS + $q) " +
     '-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode ' +
     '} catch { exit 1223 }';
+  // Review 2026-11-12 #59: no timeout (0). Killing this unelevated waiter
+  // never stops the elevated child — after 10 minutes the app reported a
+  // failure while `service reconfigure` went on switching the service. The
+  // person at the UAC prompt and the elevated process own the duration.
   const { code } = await run(
     system32('WindowsPowerShell\\v1.0\\powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', script],
-    { SV_SHIM: shim, SV_ARGS: argumentLine },
+    { SV_CMD: system32('cmd.exe'), SV_SHIM: shim, SV_ARGS: argumentLine },
+    0,
   );
   return code;
 }
@@ -170,6 +224,25 @@ export function elevatedArgumentLine(args: readonly string[]): string {
       return out + '\\'.repeat(backslashes * 2) + '"';
     })
     .join(' ');
+}
+
+/**
+ * Review 2026-11-12 #80: true when `folder` lies on a drive letter mapped to
+ * a share in this user's session (`net use M: \\nas\x`). Such a drive does
+ * not exist for the service. The drive root's real path is the share then —
+ * asked asynchronously, so a sleeping NAS never blocks the main thread.
+ */
+export async function isMappedNetworkDrive(
+  folder: string,
+  resolve: (p: string) => Promise<string> = realpath,
+): Promise<boolean> {
+  const drive = /^([A-Za-z]):[\\/]/.exec(folder)?.[1];
+  if (drive === undefined) return false;
+  try {
+    return /^(\\\\|\/\/)/.test(await resolve(`${drive}:\\`));
+  } catch {
+    return false;
+  }
 }
 
 /** Thrown for an argument the elevated cmd.exe hop cannot carry safely. */
@@ -207,7 +280,7 @@ async function runCode(file: string, args: string[]): Promise<number> {
  * refuses user-owned trees itself, so nothing falls through unsafely.
  */
 export async function grantServiceAccess(folders: readonly string[]): Promise<number> {
-  const service = await import('@syncvault/service');
+  const service = await import('@syncvault/service/client');
   const remaining = await grantAsOwner(folders, {
     icacls: system32('icacls.exe'),
     run: runCode,
@@ -220,40 +293,78 @@ export async function grantServiceAccess(folders: readonly string[]): Promise<nu
  * After connecting to the service: the job folders it cannot reach, for the
  * renderer to show and the user to grant explicitly (see
  * findUnreachableJobFolders for why nothing is granted silently).
+ *
+ * Review 2026-11-12 #26: the token is asked for on EVERY request, never
+ * captured once. A scan over many slow folders outlives the verification;
+ * after a lost connection the token is released again only on `verified`,
+ * and a withheld token ends the scan instead of going on to the next folder.
  */
-export async function findUnreachableAfterConnect(
-  baseUrl: string,
-  token: string,
-): Promise<string[]> {
+/**
+ * Only a scan that ran to completion has an answer: a withheld token ends it
+ * with this error, and the callers (`.catch`) keep the list they have — a
+ * partial (or empty) one would clear or shrink the notice.
+ */
+export class FolderScanWithheldError extends Error {
+  constructor() {
+    super('The folder scan stopped: the service token was withheld');
+    this.name = 'FolderScanWithheldError';
+  }
+}
+
+export async function findUnreachableAfterConnect(baseUrl: string): Promise<string[]> {
   if (process.platform !== 'win32') return [];
-  const service = await import('@syncvault/service');
-  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-  return findUnreachableJobFolders({
+  const service = await import('@syncvault/service/client');
+  let withheld = false;
+  const authHeaders = async (): Promise<Record<string, string> | null> => {
+    const token = await currentServiceToken(baseUrl);
+    if (token === null) {
+      withheld = true;
+      return null;
+    }
+    return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  };
+  const found = await findUnreachableJobFolders({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
+    shouldContinue: () => !withheld,
     getJson: async (p) => {
+      const headers = await authHeaders();
+      if (headers === null) return null;
       try {
-        const res = await fetch(`${baseUrl}${p}`, { headers, redirect: 'error' });
+        const res = await fetch(`${baseUrl}${p}`, {
+          headers,
+          redirect: 'error',
+          signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
+        });
         return res.ok ? ((await res.json()) as unknown) : null;
       } catch {
         return null;
       }
     },
     checkAccess: async (folder) => {
+      const headers = await authHeaders();
+      if (headers === null) return null;
       try {
         const res = await fetch(`${baseUrl}/api/settings/allowed-roots/check`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ path: folder }),
           redirect: 'error',
+          signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
         });
         if (!res.ok) return null;
-        const body = (await res.json()) as { data?: { access?: unknown } };
-        return typeof body.data?.access === 'string' ? body.data.access : null;
+        const body = (await res.json()) as { data?: { access?: unknown; readable?: unknown } };
+        const access = typeof body.data?.access === 'string' ? body.data.access : null;
+        // #149: the read half, for a folder every job only reads.
+        return typeof body.data?.readable === 'boolean'
+          ? { access, readable: body.data.readable }
+          : { access };
       } catch {
         return null;
       }
     },
   });
+  if (withheld) throw new FolderScanWithheldError();
+  return found;
 }
 
 /**
@@ -264,22 +375,64 @@ export async function findUnreachableAfterConnect(
  */
 export async function currentServiceToken(baseUrl: string): Promise<string | null> {
   const verified = await verifiedServiceToken(async (clientId, token) => {
-    const service = await import('@syncvault/service');
+    const service = await import('@syncvault/service/client');
     return service.verifyServiceIdentity(baseUrl, clientId, token);
   });
   return verified === undefined ? getEmbeddedAuthToken() : verified;
 }
 
-/** Whether the SyncVault Windows Service is registered (any state). */
+/** sc.exe did not answer in time, twice: nobody knows whether the service exists. */
+export class ServiceCheckUndecidedError extends Error {
+  constructor() {
+    super('sc.exe did not answer whether the SyncVault service is registered');
+    this.name = 'ServiceCheckUndecidedError';
+  }
+}
+
+/**
+ * Whether the SyncVault Windows Service is registered (any state).
+ *
+ * Bounded: the app's start waits for this. A timeout is retried once and then
+ * THROWS — it must never read as "not registered", or the app would start its
+ * own server next to a registered service (M14).
+ */
 export async function isServiceRegistered(): Promise<boolean> {
   if (process.platform !== 'win32') return false;
-  return (await runCode(system32('sc.exe'), ['query', 'syncvault.exe'])) === 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await run(
+      system32('sc.exe'),
+      ['query', 'syncvault.exe'],
+      {},
+      QUICK_COMMAND_TIMEOUT_MS,
+    );
+    if (!result.timedOut) return result.code === 0;
+  }
+  throw new ServiceCheckUndecidedError();
 }
 
 /** "Dienst härten": which job folders the virtual account could not reach yet. */
+/**
+ * Review 2026-11-12 #15: the offer alone — one unauthenticated /health call
+ * (a credential never goes to /health), no folder probes.
+ */
+export async function currentHardeningOffer(baseUrl: string): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  return hardeningOffer(async (p) => {
+    try {
+      const res = await fetch(`${baseUrl}${p}`, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
+      });
+      return res.ok ? ((await res.json()) as unknown) : null;
+    } catch {
+      return null;
+    }
+  });
+}
+
 export async function currentHardeningStatus(baseUrl: string): Promise<HardeningStatus> {
   if (process.platform !== 'win32') return { offer: false, folders: [] };
-  const service = await import('@syncvault/service');
+  const service = await import('@syncvault/service/client');
   const sid = service.serviceSid();
   const token = await currentServiceToken(baseUrl);
   return hardeningStatus({
@@ -287,14 +440,19 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
     getJson: async (p) => {
       try {
         const res = await fetch(`${baseUrl}${p}`, {
-          headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+          // Review 2026-11-12 #114: a credential only for the API, never
+          // for /health (hard rule; /health answers unauthenticated).
+          headers:
+            token === null || !p.startsWith('/api/') ? {} : { Authorization: `Bearer ${token}` },
           redirect: 'error',
+          signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
         });
         return res.ok ? ((await res.json()) as unknown) : null;
       } catch {
         return null;
       }
     },
+    isMappedDrive: (folder) => isMappedNetworkDrive(folder),
     // Read with the user's own rights — no elevation needed to look.
     hasServiceAce: async (folder) => {
       const { existsSync } = await import('node:fs');
@@ -305,6 +463,7 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
         system32('WindowsPowerShell\\v1.0\\powershell.exe'),
         ['-NoProfile', '-NonInteractive', '-Command', service.aclReportScript()],
         { [service.ACL_TARGET_ENV]: folder },
+        POWERSHELL_READ_TIMEOUT_MS,
       );
       const report = code === 0 ? service.parseAclReport(stdout) : null;
       // Modify inherited by files and subfolders, like the service's own

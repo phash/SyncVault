@@ -38,7 +38,9 @@ else
 fi
 
 if [[ -z "${CI_SKIP_BUILD:-}" ]]; then
-  run_step_fatal "Build workspaces" bash -c 'npm run build --workspaces --if-present'
+  # clean first: copy-workspace-deps refuses a dist with files whose source
+  # is gone (review 2026-11-12 #208).
+  run_step_fatal "Build workspaces" bash -c 'npm run clean --workspaces --if-present && npm run build --workspaces --if-present'
   run_step_fatal "Build renderer (Vite)" bash -c 'cd packages/app && npx vite build'
 else
   skip "Build workspaces (CI_SKIP_BUILD)"
@@ -68,7 +70,7 @@ run_step "Electron ABI rebuild — root node_modules" bash -c 'npx @electron/reb
 #
 # `@electron/rebuild` only walks the dependency graph from the project
 # root package.json, so it rebuilds root/node_modules/{better-sqlite3,
-# keytar,cpu-features,...} but NOT the PHYSICAL COPIES under
+# keytar,...} but NOT the PHYSICAL COPIES under
 # packages/app/node_modules/* created by `copy-workspace-deps.mjs`
 # during `predist`. When vitest's pre-step (`npm rebuild better-sqlite3
 # keytar`) drops the physical copies down to host Node ABI as a side

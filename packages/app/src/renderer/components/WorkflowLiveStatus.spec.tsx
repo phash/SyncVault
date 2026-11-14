@@ -4,6 +4,7 @@ import type { Workflow, WorkflowStep } from '@syncvault/core';
 import { TriggerType } from '@syncvault/core';
 import { ANNOUNCE_INTERVAL_MS, WorkflowLiveStatus, formatElapsed } from './WorkflowLiveStatus.js';
 import type { StepProgress, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+import { reduceWorkflowEvent } from '../hooks/useWorkflowProgress.js';
 
 // Key + interpolation values, so a test sees exactly what reaches `t`.
 vi.mock('react-i18next', () => ({
@@ -74,6 +75,8 @@ function run(
     currentStepId: s.stepId,
     currentStepIndex: workflow.steps.findIndex((w) => w.id === s.stepId),
     totalSteps: workflow.steps.length,
+    finalStatus: null,
+    cancelled: false,
     ...over,
   };
 }
@@ -290,8 +293,10 @@ describe('WorkflowLiveStatus — transfer speed (card B)', () => {
       />,
     );
     expect(container.textContent).toMatch(
-      /liveCard\.phaseDone\(liveCard\.phase\.pack\|08:12\|.* MB\/s\)/,
+      /liveCard\.phaseDone\(liveCard\.phase\.pack\|8 min 12 s\|.* MB\/s\)/,
     );
+    // Review 2026-11-12 #137: a clock-style "08:12" read as "finished at 8:12".
+    expect(container.textContent).not.toContain('08:12');
   });
 
   it('the curve plots no frozen speed while a file is in flight', () => {
@@ -339,7 +344,69 @@ describe('WorkflowLiveStatus — transfer speed (card B)', () => {
         })}
       />,
     );
-    expect(container.textContent).toContain('liveCard.bytesOf(1.0 KB|4.0 KB)');
+    expect(container.textContent).toContain('liveCard.bytesOf(1,0 KB|4,0 KB)');
     expect(container.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+  });
+});
+
+// Review 2026-11-12 #44: the app opened while a Sicherung was inside a long
+// step. Only step:progress arrives; the card showed no step, no percent.
+describe('WorkflowLiveStatus — a run joined mid-step (#44)', () => {
+  function joinedRun(): WorkflowRunProgress {
+    const runs = reduceWorkflowEvent(
+      new Map(),
+      {
+        type: 'step:progress',
+        payload: {
+          runId: 'r1',
+          workflowId: 'w1',
+          stepId: 'backup-1',
+          filesCopied: 3,
+          filesTotal: 10,
+          currentFile: 'a.txt',
+          percent: 40,
+          phase: 'pack',
+          bytesDone: 400,
+          bytesTotal: 1000,
+        },
+      },
+      undefined,
+      T0,
+    );
+    const r = runs.get('r1');
+    if (r === undefined) throw new Error('run missing');
+    return r;
+  }
+
+  it('shows the step, its percent and its phase without "step x of y"', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 5_000);
+    render(<WorkflowLiveStatus {...PROPS} run={joinedRun()} />);
+    expect(screen.getByTestId('workflow-live-bar-w1')).toHaveAttribute('aria-valuenow', '40');
+    expect(screen.getByTestId('workflow-live-percent-w1')).toBeInTheDocument();
+    expect(screen.getByTestId('workflow-live-step-w1')).toHaveTextContent(
+      'liveCard.elapsedStepNoIndex(00:05|liveCard.step.backupPacked(7z))',
+    );
+    expect(screen.getByTestId('workflow-live-phase-w1')).toBeInTheDocument();
+  });
+
+  it('announces the step without a position', () => {
+    render(<WorkflowLiveStatus {...PROPS} run={joinedRun()} />);
+    expect(screen.getByTestId('workflow-live-announce-w1')).toHaveTextContent(
+      'liveCard.announcePercentNoIndex(liveCard.step.backupPacked(7z)|40)',
+    );
+  });
+
+  it('a step of unknown type without a definition reads as no step', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 5_000);
+    render(<WorkflowLiveStatus {...PROPS} workflow={undefined} run={joinedRun()} />);
+    // `stepLabel` knows a backup step without its definition; a blank type is no label.
+    const blank = { ...joinedRun() };
+    blank.steps = new Map([['backup-1', { ...blank.steps.get('backup-1')!, stepType: '' }]]);
+    render(<WorkflowLiveStatus {...PROPS} jobId="w2" workflow={undefined} run={blank} />);
+    expect(screen.getByTestId('workflow-live-step-w2')).toHaveTextContent(
+      'liveCard.elapsed(00:05)',
+    );
   });
 });

@@ -36,12 +36,23 @@ export interface DeleteConditionError {
 }
 
 export interface DeleteConditionOptions {
-  /** Delete files older than this many days. */
+  /** Delete files older than this many days. 0 or less = not set. */
   olderThanDays?: number;
-  /** Delete files larger than this many kilobytes. */
+  /** Delete files larger than this many kilobytes. 0 or less = not set. */
   largerThanKb?: number;
-  /** Delete files whose name matches this regex. */
+  /** Delete files whose name matches this regex. Empty = not set. */
   nameRegex?: string;
+  /**
+   * Match `nameRegex` without regard to letter case. Defaults to `true` on
+   * Windows, where `X.TMP` and `x.tmp` name the same kind of file.
+   */
+  ignoreCase?: boolean;
+  /**
+   * What happens to a matched file. Defaults to `unlink`; the workflow
+   * executor moves it into the undo trash instead (owner decision R3 #6).
+   * A rejection counts as a failed deletion (`onError`).
+   */
+  remove?: (filePath: string) => Promise<void>;
   /**
    * FUNC-L-11: called for each file that MATCHED a delete condition but whose
    * `unlink` failed (EACCES, read-only, etc.). Previously a single broad
@@ -57,7 +68,14 @@ export interface DeleteConditionOptions {
 
 /**
  * Delete files from `sourcePaths` that match the given conditions.
- * A file is deleted if it matches ANY of the specified conditions.
+ *
+ * Review 2026-11-12 #6 (owner decision R3 #6): a file is deleted only if it
+ * matches ALL of the conditions that are set. The step used to OR them, so
+ * "older than 30 days" plus the name pattern `\.tmp$` deleted every old PDF
+ * as well. A number of 0 or less is "not set" — before, `largerThanKb: 0`
+ * meant "every non-empty file" and `olderThanDays: 0` "every file". With no
+ * condition set, nothing is deleted.
+ *
  * Returns the list of paths that were deleted.
  */
 export async function deleteFilesConditionally(
@@ -65,17 +83,25 @@ export async function deleteFilesConditionally(
   options: DeleteConditionOptions,
 ): Promise<string[]> {
   const now = Date.now();
-  const olderThanMs =
-    options.olderThanDays !== undefined ? options.olderThanDays * 24 * 60 * 60 * 1000 : undefined;
-  const largerThanBytes =
-    options.largerThanKb !== undefined ? options.largerThanKb * 1024 : undefined;
+  const olderThanMs = isSet(options.olderThanDays)
+    ? options.olderThanDays * 24 * 60 * 60 * 1000
+    : undefined;
+  const largerThanBytes = isSet(options.largerThanKb) ? options.largerThanKb * 1024 : undefined;
   // SEC-C6: Reject potentially catastrophic regexes before compiling
   if (options.nameRegex && !safeRegex(options.nameRegex)) {
     throw new SyncVaultError('Unsafe regex pattern (possible ReDoS)', 'UNSAFE_REGEX', {
       nameRegex: options.nameRegex,
     });
   }
-  const regex = options.nameRegex ? new RegExp(options.nameRegex) : undefined;
+  const ignoreCase = options.ignoreCase ?? process.platform === 'win32';
+  const regex = options.nameRegex
+    ? new RegExp(options.nameRegex, ignoreCase ? 'i' : '')
+    : undefined;
+  const remove = options.remove ?? ((p: string): Promise<void> => fs.unlink(p));
+  if (olderThanMs === undefined && largerThanBytes === undefined && regex === undefined) {
+    if (options.signal?.aborted === true) throw new WorkflowAbortedError(0, sourcePaths.length);
+    return [];
+  }
 
   const deleted: string[] = [];
 
@@ -86,18 +112,18 @@ export async function deleteFilesConditionally(
     // Phase 1: evaluate the condition. A stat failure here means "couldn't
     // evaluate" (file vanished, permission denied) — that is NOT a failed
     // deletion, so it is skipped quietly as before.
-    let matches = false;
+    let matches = true;
     try {
       const stat = await fs.stat(filePath);
 
-      if (olderThanMs !== undefined && now - stat.mtimeMs > olderThanMs) {
-        matches = true;
+      if (olderThanMs !== undefined && !(now - stat.mtimeMs > olderThanMs)) {
+        matches = false;
       }
-      if (largerThanBytes !== undefined && stat.size > largerThanBytes) {
-        matches = true;
+      if (largerThanBytes !== undefined && !(stat.size > largerThanBytes)) {
+        matches = false;
       }
-      if (regex && regex.test(path.basename(filePath))) {
-        matches = true;
+      if (regex && !regex.test(path.basename(filePath))) {
+        matches = false;
       }
     } catch {
       // Could not evaluate the condition for this file — skip.
@@ -110,7 +136,7 @@ export async function deleteFilesConditionally(
     // failure here is a real failed deletion and must be surfaced, not folded
     // into the "did not match" bucket.
     try {
-      await fs.unlink(filePath);
+      await remove(filePath);
       deleted.push(filePath);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -119,4 +145,9 @@ export async function deleteFilesConditionally(
   }
 
   return deleted;
+}
+
+/** A positive, finite number — 0, a negative number or nothing is "not set". */
+function isSet(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value > 0;
 }

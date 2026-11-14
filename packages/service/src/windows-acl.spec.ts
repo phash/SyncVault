@@ -10,6 +10,7 @@ import {
   parseOwnedFileRead,
   createProtectedDirectoryScript,
   grantServiceAccessArgs,
+  revokeServiceAccessArgs,
   grantsModify,
   isLockedDown,
   parseAclReport,
@@ -93,6 +94,20 @@ describe('grantServiceAccessArgs', () => {
       '/L',
       '/Q',
     ]);
+  });
+});
+
+// Review 2026-11-12 #190: a real uninstall left the service SID's inheritable
+// Modify ACE on every granted job folder.
+describe('revokeServiceAccessArgs', () => {
+  it('removes the service SID grant, never walking with /T, never through a link', () => {
+    const args = revokeServiceAccessArgs('D:\\Daten', 'S-1-5-80-1-2-3-4-5');
+    expect(args).toEqual(['D:\\Daten', '/remove:g', '*S-1-5-80-1-2-3-4-5', '/C', '/L', '/Q']);
+    expect(args).not.toContain('/T');
+  });
+
+  it('refuses anything that is not a SID', () => {
+    expect(() => revokeServiceAccessArgs('D:\\Daten', 'Everyone')).toThrow();
   });
 });
 

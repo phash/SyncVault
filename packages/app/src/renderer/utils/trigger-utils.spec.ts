@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { TriggerType, type Trigger } from '@syncvault/core';
-import { getScheduleCron, findScheduleTrigger } from './trigger-utils.js';
+import { getScheduleCron, findScheduleTrigger, runsUnattended } from './trigger-utils.js';
 
 describe('getScheduleCron', () => {
   it('returns the cron string for a Schedule trigger', () => {
@@ -64,5 +64,16 @@ describe('findScheduleTrigger', () => {
     // TypeScript should narrow to ScheduleTrigger — access .cron directly
     expect(result).not.toBeNull();
     expect(result!.cron).toBe('0 2 * * *');
+  });
+});
+
+// Review 2026-11-12 #78: which jobs stop running when the login item goes.
+describe('runsUnattended', () => {
+  it('is true for schedule, folder watch and system start, false for manual and shutdown', () => {
+    expect(runsUnattended([{ type: TriggerType.Schedule, cron: '0 2 * * *' }])).toBe(true);
+    expect(runsUnattended([{ type: TriggerType.SystemStart }] as Trigger[])).toBe(true);
+    expect(runsUnattended([{ type: TriggerType.Manual }] as Trigger[])).toBe(false);
+    expect(runsUnattended([{ type: TriggerType.SystemShutdown }] as Trigger[])).toBe(false);
+    expect(runsUnattended([])).toBe(false);
   });
 });

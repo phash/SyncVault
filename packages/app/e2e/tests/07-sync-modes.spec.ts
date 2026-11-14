@@ -270,4 +270,63 @@ test.describe('Sync variants — JobType × ConflictStrategy', () => {
       await app.close();
     }
   });
+
+  // ── E1.7 — a mirror saved from the advanced editor stays a mirror ──────
+  // Review 2026-11-12 #4 / #6: saving an existing job from the advanced
+  // editor either failed (it was routed into a job-to-workflow conversion the
+  // service refused) or — on the job path — stored it as a plain copy job
+  // with deleteOrphans false. Both are checked here on disk: after a rename in
+  // the advanced editor the mirror still removes the destination-only file.
+  test('sync-one: a rename in the advanced editor keeps the mirror deleting orphans', async () => {
+    const dirs = (currentDirs = makeRealSyncDirs('sv-e1-advanced-mirror'));
+
+    writeFileRel(dirs.sourceDir, 'a.txt', 'source-a');
+    writeFileRel(dirs.destDir, 'orphan.txt', 'only-in-dest');
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, { SYNCVAULT_SKIP_DIALOGS: '1' });
+    try {
+      const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
+        name: 'E1.7 mirror',
+        type: 'sync-one',
+        conflictStrategy: 'source-wins',
+        deleteOrphans: true,
+      });
+
+      await page.keyboard.press('Control+2');
+      const card = page.getByRole('listitem', { name: 'E1.7 mirror' });
+      await expect(card).toBeVisible({ timeout: 10_000 });
+      await card.getByRole('button', { name: 'Bearbeiten' }).click();
+      await page.waitForSelector('[data-testid="simple-advanced-link"]', { timeout: 10_000 });
+      await page.getByTestId('simple-advanced-link').click();
+      await page.waitForSelector('[data-testid="pipeline-editor"]', { timeout: 10_000 });
+
+      await page.getByTestId('pipeline-name-input').fill('E1.7 mirror renamed');
+      await page.getByTestId('pipeline-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const stored = await page.evaluate(async (id) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch(`http://127.0.0.1:7432/api/jobs/${id}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as {
+          data: { name: string; type: string; options: { deleteOrphans: boolean } };
+        };
+        return json.data;
+      }, jobId);
+      expect(stored.name).toBe('E1.7 mirror renamed');
+      expect(stored.type).toBe('sync-one');
+      expect(stored.options.deleteOrphans).toBe(true);
+
+      await clickStartInUi(page, jobId);
+      const final = await waitForDest(
+        dirs.destDir,
+        (paths) => paths.includes('a.txt') && !paths.includes('orphan.txt'),
+      );
+      expect(final.sort()).toEqual(['a.txt']);
+      expect(existsRel(dirs.destDir, 'orphan.txt')).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
 });

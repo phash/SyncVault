@@ -38,15 +38,16 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1088 keys per locale).
+i18n: German (default), English, Italian, French, Spanish (1365 keys per locale;
+it/fr/es add a `_many` plural form next to each of the 21 `_other` keys).
 
 ## Monorepo Structure
 
 ```
 packages/
-  core/      — Sync engine, database, models, FTP adapter (test-ftp only),
-               photo-sync, backup verification, structured-logger
-  service/   — Fastify REST/WS API, CLI, email service, mobile routes,
+  core/      — Sync engine, database, models, photo-sync,
+               structured-logger
+  service/   — Fastify REST/WS API, CLI, email service,
                Windows Service host + pairing, shared Pino redact config
                (`logger-config.ts`)
   app/       — Electron main process + React UI
@@ -56,10 +57,10 @@ packages/
 ## Commands
 
 ```bash
-npm install --legacy-peer-deps   # Install all deps (flag required — see below)
+npm install              # Install all deps (no peer-deps flag needed — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 4239 tests
+npm test                 # Run all tests (vitest) — 7266 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -75,12 +76,12 @@ npm run check:bundle-size  # Gzip budget check against scripts/check-bundle-size
 npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
-npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (87 Electron tests)
+npm run ci:local:security  # npm audit (MODERATE+ in shipped deps) + (optional) semgrep
+npm run ci:local:e2e       # Playwright e2e (128 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 87 Electron e2e tests
+npm run e2e              # Run all 128 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -127,9 +128,19 @@ AppImage without `better_sqlite3.node`. Now a failed `node-gyp rebuild` exits
 `predist` non-zero, and the electron-builder `afterPack` hook refuses a package
 whose `.node` files are missing, built for the other OS, or registered for the
 build host's ABI instead of Electron's. Never turn either into a warning.
+The same hook (`verifyPackedContents`) refuses any other `.node` file, C
+sources / node-gyp intermediates, node-windows' `sudowin`/`elevate`, source
+maps, `zod/src` and the renderer-only or dev-only packages in
+`FORBIDDEN_PACKAGES` (review 2026-11-12: the asar shrank from 58.7 to 23.7 MB).
+Renderer libraries (react, i18next, xyflow, cron-parser …) are app
+`devDependencies` — Vite bundles them; a runtime `dependencies` entry must be
+imported by main, service or core (`repo-tooling.spec.ts` checks it).
 
-`--legacy-peer-deps` on `npm install` is required (Storybook peer
-conflict). See `planung/audit-v0.1.9/INSTALL-NOTES.md`.
+A plain `npm install` resolves (review 2026-11-12 #110). The one peer conflict
+left, eslint-plugin-jsx-a11y 6.10.2 capping ESLint at ^9, is settled by the
+root `overrides` entry `"eslint-plugin-jsx-a11y": { "eslint": "$eslint" }`;
+`repo-tooling.spec.ts` checks every root eslint plugin against the installed
+ESLint. History: `planung/audit-v0.1.9/INSTALL-NOTES.md`.
 
 ## Release build
 
@@ -138,12 +149,13 @@ Short form:
 ```bash
 taskkill //F //IM SyncVault.exe && taskkill //F //IM electron.exe
 node packages/app/scripts/prep-wincodesign.mjs
+npm run clean --workspaces --if-present
 npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```
 
-Outputs `SyncVault Setup <version>.exe` + portable +
-`.AppImage` + `.deb`. Windows builds MUST run on Windows — cross-
+Outputs `SyncVault Setup <version>.exe` (+ `.blockmap`) + `.AppImage` +
+`.deb` — no portable exe (owner decision, review 2026-11-12 #12/#113/#114). Windows builds MUST run on Windows — cross-
 building from Linux ships ELF `.node` files and breaks at load. To
 build (and **sign**) a Windows installer from a Linux host without a
 Windows machine, use the `.win-build/` dockur harness (real Windows 11
@@ -201,7 +213,9 @@ prose, the SHA-256 and the size in MB. A version-string `sed` leaves the
 hashes pointing at the previous release. Deploy order: back up
 `/opt/syncvault/site` → binaries + `SHA256SUMS.txt` → `sha256sum -c` on the
 server → pages (links, prose, hashes, sizes, version badges on all five) →
-`latest*.yml` LAST (they trigger auto-update).
+`latest*.yml` LAST (they trigger auto-update). The binaries include
+`SyncVault Setup <ver>.exe.blockmap`; keep every older `.blockmap` on the
+server (differential updates diff against the installed version's).
 
 Full runbook, verification commands, `gh release upload` gotchas:
 **see [`docs/release-build.md`](./docs/release-build.md)** and
@@ -287,7 +301,7 @@ the user first. The re-enable commands are documented in
 - `planung/audit-v0.1.9/phase-3-backlog.md` — deferred items for v0.2.1+
 - `planung/audit-v0.1.9/E2E-SETUP.md` — Playwright runbook
 - `planung/audit-v0.1.9/CODE-SIGNING.md` — signing / release runbook
-- `planung/audit-v0.1.9/INSTALL-NOTES.md` — `--legacy-peer-deps` rationale
+- `planung/audit-v0.1.9/INSTALL-NOTES.md` — why installs once needed a peer-deps flag
 
 ## Development Conventions
 
@@ -341,7 +355,7 @@ the user first. The re-enable commands are documented in
 
 ### Logging
 
-- Winston for production logging to `%APPDATA%\SyncVault\logs\`
+- Winston for production logging to `%APPDATA%\@syncvault\app\logs\` (embedded) or `%ProgramData%\SyncVault\logs\` (service)
 - Structured logs with context (jobId, runId, filePath)
 - Log levels: debug, info, warn, error
 - Pino in the Fastify dev service (`packages/service/src/start.ts`) with
@@ -355,7 +369,11 @@ the user first. The re-enable commands are documented in
   (no FK; deleted only via `WorkflowRepository.delete`). Workflows send no
   `job:*` events and end with `workflow:finished`, emitted after the row is
   final. Regression guards: `workflow runs in the run history (0.10.4)` and
-  `20-backup-run-history.spec.ts`.
+  `20-backup-run-history.spec.ts`. A copy / move / destination step that
+  replaces a file moves the old one to the undo trash first (executor option
+  `undoDir`, same `undo-backup-moved` / `-restored` events as the sync engine,
+  rows on the workflow's run; deleting the workflow removes its trash files).
+  Guards: `workflow-executor.hardening.spec.ts` "#46", `undo-wiring.spec.ts`.
 - **Mirror safety (review 2026-10-04, all reproduced as green runs that
   lost data).** A job whose source and destination are equal or nested is
   refused at save time (400 `nested-sync-roots`) AND at run time
@@ -427,6 +445,9 @@ the user first. The re-enable commands are documented in
   before rename for `action='delete'` undos — if the user recreated
   a file there since the deletion, we return
   `{ error, code: 'target-exists' }` instead of silently clobbering.
+  The check is only the fast path: the write itself is exclusive (`link`,
+  else `copyFile` with `COPYFILE_EXCL`), so a file that appears after the
+  check is a 409 too (review 2026-11-12 #154).
   `action='overwrite'` undos DO overwrite (rolling back the sync
   overwrite is the entire point). EXDEV fallback: `copyFile` success
   is considered a successful restore; `unlink` of the backup is
@@ -439,6 +460,16 @@ the user first. The re-enable commands are documented in
   shows a ghost active job and `GET /api/runs` returns non-
   terminating runs. When adding new terminal statuses or changing
   `RunStatus`, update the sweep SQL.
+- **Database lifecycle (review 2026-11-12 #99/#194/#96/#37/#15).**
+  `createDatabase` runs `quick_check` on a file DB before any migration and
+  throws `DatabaseCorruptError` (DB_CORRUPT) or, for a schema above
+  `LATEST_SCHEMA_VERSION`, `DatabaseTooNewError` — never writing, moving or
+  deleting the file; the app then offers the newest snapshot through the
+  ordinary restore. A config restore takes `backup_artifacts` and
+  `undo_items` from the LIVE database, never the snapshot. The history prune
+  (`pruneHistoryChunk`, setting `historyRetentionDays`) names the finished
+  statuses explicitly: a new `RunStatus` is decided there too, like the
+  orphan sweep. A pause lifts itself 24 h after `runs.paused_at`.
 - **A workflow step with several incoming edges runs ONCE, after all
   of them resolve.** `WorkflowExecutor` counts each step's incoming
   edges (`buildJoinState`) and `resolveOutgoingEdges` decrements that
@@ -466,9 +497,11 @@ the user first. The re-enable commands are documented in
   removed only AFTER the deletion succeeded. Without a
   `BackupArtifactRepository` the step deletes nothing and warns —
   deleting without bookkeeping is the one failure mode a backup tool
-  must not have. Regression guards: `retention.spec.ts` (one test per
-  guard) and `17-backup-action.spec.ts` ("never touches a stranger
-  file").
+  must not have. "Newest" is the RECORDING order (ledger `rowid`, `seq`),
+  never wall-clock `created_at`: after a clock set back, every run deleted
+  the previous run's backup (review 2026-11-12 #65). Regression guards:
+  `retention.spec.ts` (one test per guard) and `17-backup-action.spec.ts`
+  ("never touches a stranger file").
 - **`retention` must never fail its step.** `WorkflowExecutor.execute`
   computes success as `results.every(r => r.success)`, so a blocked
   deletion would report a _successful backup_ as a failed run. Guard
@@ -577,6 +610,16 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   its data dir (`verifyPreparedDataDir`). winsw logs go to the data dir
   (`logs\winsw`) — the account must never be able to write the wrapper
   folder an administrator executes from.
+- **The data dir's ancestors are vetted before any privileged ACL write**
+  (review 2026-11-12 #62): `vetDataDirAncestors` (the `vetFolderForGrant`
+  chain rule, from the parent up) runs in `reconfigure` before the dir is
+  created or locked, in `service install` for an explicit
+  `SYNCVAULT_DATA_DIR`, and in service-main (LocalSystem, explicit dir only;
+  `SYNCVAULT_TRUST_DATA_DIR=1` skips it). A MISSING ancestor is refused
+  (`missing`) unless the nearest existing one lets no unprivileged SID create
+  entries (0x2/0x4, container-inheriting ACEs included); every existing
+  ancestor must be its own realpath. `reconfigure` re-vets the chain
+  (`requireExisting`) before each privileged write on the data dir.
 - **icacls:** never `/T` on a command that grants `(OI)(CI)` — on a file the
   grant fails after `/inheritance:r` already stripped it (the empty DACL that
   killed 0.10.0). Every walk and grant carries `/L`. A data dir that is, sits
@@ -590,6 +633,12 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   from API-written jobs, so the app lists them and grants what the user
   ticks. The access probe (`probeAccess`) lists the folder and creates a
   probe file — `fs.access` ignores ACLs on Windows.
+- **The uninstall backup never touches the Desktop (#115).** A real uninstall
+  runs `syncvault service uninstall-backup` (`uninstall-backup.ts`): every DB
+  is copied, scrubbed like a config snapshot, into the admin-only
+  `%ProgramData%\SyncVault-backup\<timestamp>` (both folders through
+  `prepareAdminOnlyDir`), and the dialog names it. No raw `CopyFiles` of a DB
+  in `installer.nsh`. A failed backup makes the purge ask (silent: keep).
 - **PowerShell run with privileges:** values go in as environment variables
   or through `psSingleQuoted` (five quote characters, not one). Never
   `replace(/'/g, "''")`.
@@ -604,6 +653,18 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `authenticateToken`; revoking a client closes its open sockets. Pairing
   delegates control of the WHOLE service — the UI and CLI say so. With the
   service registered, the app never starts its own embedded server.
+  **No pairing while the service runs as LocalSystem** (review 2026-11-12
+  #1): a paired client would hold SYSTEM rights (an allowlisted
+  `C:\Users\<Admin>` suffices). `POST /api/auth/clients` answers 409
+  `harden-first`, `service pair` exits 7 (also on an unreadable account: 1),
+  and the app offers "Jetzt härten" right in the pairing notice. An
+  EXISTING client token does not authenticate either (`clientTokensSuspended`):
+  REST and the `/ws` upgrade answer 401 `harden-first`; only the master token
+  works, so revoking stays allowed. The app reads `serviceAccount` from
+  `/health` and stays `needs-pairing` (stored token kept) until the service is
+  hardened. The photo copy writes an exclusive temp file and places only that
+  temp NAME, after lstat proves it is still the file its handle wrote — never
+  a realpath-derived path (`routes/verified-copy.ts`).
   The hand-over file is trusted only when owned by SYSTEM/Administrators —
   owner and content read through ONE handle (`ownedFileReadScript`), never a
   check followed by a read by path. `verifiedServiceToken` runs one
@@ -672,7 +733,10 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `sync-executor-root-form.spec.ts`.
 
 - **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
-  (2026-10-03)** — no sync path used them. `KnownHostsRepository` and its
+  (2026-10-03)** — no sync path used them. The FTP adapter, `basic-ftp` and
+  `POST /settings/test-ftp` followed (review 2026-11-12 #145); a declared
+  core/service dependency nothing imports fails `dependency-hygiene.spec.ts`.
+  `KnownHostsRepository` and its
   routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
   remote adapter means a real-sync e2e test first, per the stability rules.
 - **AI API keys live in the OS keyring** via `keytar`, NOT in the settings DB.
@@ -696,25 +760,28 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   headers, `index.html` meta) and the CORS allowlist list only 127.0.0.1.
   `src/shared/service-endpoint.spec.ts` fails on any `localhost:7432`.
   `file://` is not in the CORS allowlist.
-- **CSP prohibits inline styles at the element level — in PRODUCTION.**
-  The prod header CSP in `packages/app/src/main/electron-main.ts` is
-  `style-src 'self'; style-src-attr 'unsafe-inline'`. React runtime
-  `style={{…}}` attribute styling works via the narrower
-  `style-src-attr`. **Dev mode needs `'unsafe-inline'` on `style-src`**
-  because Vite's HMR client dynamically creates `<style>` elements via
-  `document.createElement('style') + style.textContent = ...` to patch
-  CSS during hot reload — element-level inline styles are governed by
-  `style-src`, so without the dev allowance HMR silently fails. The
-  dev header, the meta CSP in `packages/app/index.html`, and the prod
-  header are intentionally different: prod is the intersection of
-  (loose meta) AND (strict header) = strict. Do NOT remove
-  `'unsafe-inline'` from the dev header or the meta tag without a
-  verified HMR replacement such as CSP nonces.
+- **CSP prohibits inline script and `<style>` elements — in PRODUCTION.**
+  The packaged renderer is a `file://` document and Electron adds NO
+  response header to it: its only policy is the meta tag of the BUILT
+  `index.html`. `vite build` rewrites that meta to `PROD_CSP`
+  (`packages/app/src/shared/csp.ts`, `prodCspPlugin`; the build fails
+  when the tag is missing). Until review 2026-11-12 #42 the loose dev meta
+  shipped and the "strict header" never applied. `PROD_CSP` is
+  `script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'`;
+  React `style={{…}}` attributes work via `style-src-attr`. **Dev mode
+  needs `'unsafe-inline'` on `style-src`** (and inline/eval script)
+  because Vite's HMR client creates `<style>` elements at runtime —
+  `DEV_CSP` in the same module is the electron-main header for the dev
+  server, and the SOURCE `index.html` meta keeps the dev policy for
+  `vite serve`. Do NOT remove `'unsafe-inline'` from `DEV_CSP` or the
+  source meta without a verified HMR replacement such as CSP nonces.
+  Regression guards: `src/shared/csp.spec.ts`,
+  `e2e/tests/30-renderer-lockdown.spec.ts`.
 - **Workflow step configs** are validated via a discriminated Zod union
   in `packages/core/src/models/workflow-schemas.ts`. `nameRegex` max 100
   chars + `safe-regex2` runtime check (ReDoS prevention).
 - **Rate limiting** is global at 100/min via `@fastify/rate-limit`. Sensitive
-  routes override with stricter limits (AI chat 10/min, test-ftp 5/min,
+  routes override with stricter limits (AI chat 10/min, test-email 5/min,
   job run 20/min). Pagination handlers clamp `limit` to `MAX_PAGE_LIMIT = 200`.
 - **`autoDownload` is intentionally `false`** even with code signing — the
   renderer gates downloads behind a user button as defense-in-depth.
@@ -750,12 +817,12 @@ code: <errno> }` — raw `err.message` leaks absolute filesystem
     `shell.openExternal`. Default allowlist is `https:` + `mailto:`
     only (SEC-H5). Renderer's API fetch is a direct `fetch()` and
     does not go through this IPC channel.
-  - `enableCompanion` / `enableRelay` `createServer` options —
-    default `false` (SEC-C1/C2). Companion PWA and relay WebSocket
-    remain in-tree but are not mounted unless explicitly opted in.
-    `test-helpers.ts` enables them for `createTestServer`; the
-    dedicated `createTestServerWithoutOptionalRoutes` asserts the
-    404 gate.
+  - The companion PWA (`/companion`, `/api/mobile/*`) and the relay
+    WebSocket (`/relay`, `/api/relay/*`, core `RelayServer`) were
+    REMOVED (review 2026-11-12 #203), with their `enableCompanion` /
+    `enableRelay` options: no shipped entry point ever mounted them.
+    `server-gate.spec.ts` asserts every path answers 404 even on the
+    test server.
 - **Auto-update signature verification is strict (the 0.8.0 lesson).**
   `verifyUpdateCodeSignature: true` (`electron-builder.yml`) makes
   electron-updater reject a downloaded installer unless its Authenticode
@@ -815,8 +882,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.10.8** on `master`. **4239 vitest tests** +
-**87 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.11.0** on `master`. **7266 vitest tests** +
+**128 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the

@@ -15,6 +15,8 @@ export interface SyncVaultAPI {
     maximize: () => Promise<void>;
     close: () => Promise<void>;
     isMaximized: () => Promise<boolean>;
+    /** The window was maximized (true) or restored (false). Returns the unsubscribe. */
+    onMaximizedChange: (callback: (maximized: boolean) => void) => () => void;
   };
   service: {
     getStatus: () => Promise<'running' | 'stopped' | 'error'>;
@@ -22,21 +24,47 @@ export interface SyncVaultAPI {
     /** SVC-6: how the app is connected to port 7432. */
     getLink: () => Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'>;
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
-    pair: () => Promise<{ state: string; error?: 'cancelled' | 'failed' }>;
+    pair: () => Promise<{
+      state: string;
+      error?: 'cancelled' | 'refused' | 'failed' | 'harden-first' | 'dir-foreign';
+    }>;
     /** SEC-6: let the service account reach these folders (UAC). */
-    grant: (
-      folders: string[],
-    ) => Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }>;
+    grant: (folders: string[]) => Promise<{
+      ok: boolean;
+      error?: 'invalid' | 'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive';
+    }>;
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: () => Promise<string[]>;
     /** "Dienst härten": status of every job folder for the virtual account. */
     getHardening: () => Promise<{
       offer: boolean;
-      folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
+      folders: Array<{
+        path: string;
+        state: 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
+      }>;
     }>;
+    /** Review 2026-11-12 #15: only whether "Dienst härten" is offered. */
+    getHardeningOffer: () => Promise<boolean>;
     /** Switch the service to its virtual account (UAC). */
-    harden: () => Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }>;
+    harden: () => Promise<{
+      result:
+        | 'done'
+        | 'not-ready'
+        | 'subfolders-not-ready'
+        | 'cancelled'
+        | 'failed'
+        | 'left-stopped'
+        | 'account-unknown'
+        | 'busy';
+    }>;
+    /**
+     * Resolves when the service start finished. `getAuthToken()` waits for the
+     * same start itself (bounded), so a request made earlier is held, not
+     * answered without a token.
+     */
     waitReady: () => Promise<{ success: boolean; error?: string }>;
+    /** The start phase running right now (null: none); never waits. */
+    getStartupPhase: () => Promise<string | null>;
     restart: () => Promise<void>;
     /** H-2 / F4: the link changed after startup. Returns the unsubscribe. */
     onLinkChanged: (
@@ -46,11 +74,25 @@ export interface SyncVaultAPI {
     ) => () => void;
     /** F8: a background unreachable-folder scan finished. Returns the unsubscribe. */
     onUnreachableFoldersChanged: (callback: (folders: string[]) => void) => () => void;
+    /**
+     * Pushed when a service start finished (first start, and after a config
+     * restore). A listener attached later misses it — ask `waitReady()` too.
+     */
+    onReady: (callback: (result: { success: boolean; error?: string }) => void) => () => void;
+  };
+  deepLink: {
+    /** The link that arrived before anyone listened, or null. Exactly once. */
+    consumePending: () => Promise<{ action: string; params: Record<string, string> } | null>;
+    /** A link arrived — fetch it with `consumePending`. Returns the unsubscribe. */
+    onNavigate: (callback: () => void) => () => void;
   };
   update: {
     getStatus: () => Promise<UpdateStatusResult>;
     checkForUpdates: () => Promise<void>;
     downloadUpdate: () => Promise<void>;
+    /** Review 2026-11-12 #153: whether the app looks for updates by itself. */
+    getAutoCheck: () => Promise<boolean>;
+    setAutoCheck: (enabled: boolean) => Promise<void>;
     /** Resolves `{ installed: false }` when the user declined the confirmation (APP-30). */
     installAndRestart: () => Promise<{ installed: boolean }>;
     /** APP-21: returns an unsubscribe that removes only this listener. */
@@ -71,6 +113,8 @@ export interface SyncVaultAPI {
     getAutostart: () => Promise<boolean>;
     getStartInTray: () => Promise<boolean>;
     setStartInTray: (enabled: boolean) => Promise<void>;
+    /** Review 2026-11-12 #54: the UI language this user applied (per user). */
+    setUiLanguage: (language: string) => Promise<void>;
   };
   shell: {
     openExternal: (url: string) => Promise<void>;
@@ -78,14 +122,28 @@ export interface SyncVaultAPI {
   dialog: {
     openDirectory: () => Promise<string | null>;
   };
+  /** Review 2026-11-12 #78: whether the user (not the service) sees a folder. */
+  fs: {
+    existsForUser: (path: string) => Promise<boolean>;
+  };
   backup: {
     /** APP-22: `code: 'jobs-running'` when syncs were still running at the deadline. */
     restore: (source: string) => Promise<{
       success: boolean;
       error?: string;
-      /** F3: `service-mode` — linked to the Windows Service, nothing was changed. */
-      code?: 'jobs-running' | 'service-mode';
+      /**
+       * F3: `service-mode` — linked to the Windows Service, nothing was changed.
+       * #73: `restore-start-failed` — the service did not start on the restored
+       * database; the previous one is back in place.
+       */
+      code?: 'jobs-running' | 'service-mode' | 'restore-start-failed';
       count?: number;
+      /**
+       * Success, but the live backup ledger could not be read: archives made
+       * after the snapshot are untracked. `notice` says so, localized.
+       */
+      trackingLost?: boolean;
+      notice?: string;
     }>;
   };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;

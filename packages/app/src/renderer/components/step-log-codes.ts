@@ -1,17 +1,17 @@
 // ---------------------------------------------------------------------------
 // SyncVault — translated explanations for workflow step-log error codes
 // ---------------------------------------------------------------------------
-// Workflow runs have NO `runs` row (see `SyncEngineService.runWorkflow`), so a
-// step failure never reaches `LogsPage`'s run detail. The live log in
-// `JobCard` and the daily file log are the only surfaces it has — and the
-// message on a `step:log` event is deliberately English and diagnostic (it is
-// what lands in `app-*.log`).
+// The message on a `step:log` event is deliberately English and diagnostic
+// (it is what lands in `app-*.log`). `StepLogEvent.code` carries the
+// `SyncVaultError.code` for the failures a user can act on. This map turns
+// that code into a locale key so a sentence in the user's own language can
+// stand next to the diagnostic line.
 //
-// `StepLogEvent.code` carries the `SyncVaultError.code` for the handful of
-// failures a user can act on. This map turns that code into a locale key so
-// the live log can add one sentence in the user's own language next to the
-// diagnostic line — without threading an error code through the runs table,
-// the repository and the REST API, which is what the full fix would need.
+// Review 2026-11-12 #53: since schema V13 the code is also stored — on the
+// log row (`LogEntry.code`) and as the run's reason (`Run.errorCode`) — so the
+// run log modal and the Verlauf detail explain it too, not only the live log.
+// The `RUN_*` codes are the reasons the service writes itself
+// (`RUN_REASON_CODES` in sync-engine-service.ts).
 //
 // Adding a code here is only half the work: the key must exist in all five
 // locales (LiveLog.spec.ts sweeps for that). The executor side needs nothing —
@@ -33,6 +33,10 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   SOURCE_NOT_FOUND: 'simpleJob.error.sourceUnavailable',
   SOURCE_UNREADABLE: 'simpleJob.error.sourceUnavailable',
   SOURCE_NOT_A_DIRECTORY: 'simpleJob.error.sourceUnavailable',
+  // Review 2026-11-12 #0: the drive behind a folder did not answer when the
+  // run started (a network drive that is asleep or switched off). The code
+  // is lower-case because job runs carry it in their stored message too.
+  'root-unreachable': 'simpleJob.error.rootUnreachable',
   // R38: the backup step refused because a step feeding it failed. The line
   // above it names the failing step; this one says why that is fatal rather
   // than something the tool could have worked around.
@@ -96,10 +100,16 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // would copy the previous output again one level deeper. Refused, nothing
   // written; the saved layout has to change.
   COPY_DEST_INSIDE_SOURCE: 'simpleJob.error.copyDestInsideSource',
+  // Review 2026-11-12 #11 / #69: a saved graph the editor now refuses —
+  // the same sentence as the editor's own check.
+  STEP_NO_DESTINATION: 'pipeline.validation.needsDestination',
+  DELETE_STEP_OUTPUT: 'pipeline.validation.deletesOutput',
   // Cancelled (or the time limit hit) in a non-Sicherung step.
   WORKFLOW_ABORTED: 'simpleJob.error.workflowAborted',
   // A stored workflow whose connections loop back on themselves.
   WORKFLOW_CYCLE: 'simpleJob.error.workflowCycle',
+  // A stored workflow without any step: the run fails instead of going green.
+  WORKFLOW_EMPTY: 'simpleJob.error.workflowEmpty',
   // More than 65,535 files for the classic ZIP format.
   PACK_TOO_MANY_ENTRIES: 'simpleJob.error.tooManyEntries',
 
@@ -114,6 +124,38 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // The private per-run folder could not be restricted to this account.
   BACKUP_STAGING_NOT_PRIVATE: 'simpleJob.error.stagingNotPrivate',
 
+  // ── Review 2026-11-12 #53: reasons the service writes on the run row ────
+  RUN_CANCELLED: 'runReason.cancelled',
+  RUN_PARTIAL: 'runReason.partial',
+  RUN_ALREADY_RUNNING: 'runReason.alreadyRunning',
+  RUN_MISSED_SCHEDULE: 'runReason.missedSchedule',
+  // Review 2026-11-12 #58: the reasons of a plain sync job's run, and the
+  // coded rows of its run log (scan errors, conflicts, withheld deletions).
+  RUN_FILE_ERRORS: 'runReason.fileErrors',
+  RUN_SCAN_ERRORS: 'runReason.scanErrors',
+  RUN_CONFLICTS: 'runReason.conflicts',
+  RUN_WITHHELD_DELETES: 'runReason.withheldDeletes',
+  RUN_NOTHING_DONE: 'runReason.nothingDone',
+  RUN_SERVICE_STOPPED: 'runReason.serviceStopped',
+  RUN_DESTINATION_UNREACHABLE: 'runReason.destinationUnreachable',
+  // Review 2026-11-12 #15: a pause that lifted itself after 24 h.
+  RUN_PAUSE_LIFTED: 'runReason.pauseLifted',
+  // Review 2026-11-12 #169: closed by a config restore (snapshot mid-run).
+  RUN_RESTORED_SNAPSHOT: 'runReason.restoredSnapshot',
+  // Review 2026-11-12 #172: the destination refused modification times.
+  RUN_TIMESTAMPS_NOT_KEPT: 'runReason.timestampsNotKept',
+  // Review 2026-11-12 #40: a plain job's per-file errors, from the errno.
+  FILE_ACCESS_DENIED: 'fileError.accessDenied',
+  FILE_IN_USE: 'fileError.inUse',
+  FILE_DISK_FULL: 'fileError.diskFull',
+  FILE_VANISHED: 'fileError.vanished',
+  FILE_PATH_TOO_LONG: 'fileError.pathTooLong',
+  FILE_CASE_TWIN: 'fileError.caseTwin',
+  // ENG-3: a link or junction in the source is not followed.
+  SOURCE_LINK_SKIPPED: 'fileError.linkSkipped',
+  // Source and destination nested (ENG-1), refused when the run starts.
+  'nested-sync-roots': 'runReason.nestedRoots',
+
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a
   //                             warning; it never fails the step.
@@ -126,7 +168,7 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
 };
 
 /** The locale key explaining `code`, or `null` when there is nothing to add. */
-export function stepLogCodeKey(code: string | undefined): string | null {
-  if (code === undefined) return null;
+export function stepLogCodeKey(code: string | null | undefined): string | null {
+  if (code === undefined || code === null) return null;
   return STEP_LOG_CODE_KEYS[code] ?? null;
 }

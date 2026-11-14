@@ -16,6 +16,7 @@ import { useEffect, useState } from 'react';
 import { BYTE_MOVING_PHASES, SPEED_WINDOW_MS, averageBytesPerSecond } from '@syncvault/core';
 import type { SyncProgress, TransferPhaseLabel } from '@syncvault/core';
 import type { StepProgress, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+import { isDocumentHidden } from './visibility.js';
 
 /**
  * No completed file for this long: a completion-counted stream stops naming
@@ -265,11 +266,22 @@ export function nextSyncTrack(
 }
 
 /**
+ * Files a sync run is done with: copied plus deleted. `filesTotal` counts
+ * both, so the copies alone left a run that only deletes at "0 / N" until it
+ * ended (review 2026-11-12 #105). A sample of an older service has no
+ * deleted count.
+ */
+export function syncFilesDone(progress: SyncProgress): number {
+  return progress.filesCopied + (progress.filesDeleted ?? 0);
+}
+
+/**
  * Live figures of a running sync job. Its bytes count when a file is done,
  * so it never shows "0 B/s": quiet past the speed window names the file in
  * flight, quiet past {@link QUIET_AFTER_MS} says no file finished. Nothing
- * of that while a large file of known size is in flight, or once every
- * planned byte is copied (the run then deletes, which moves none).
+ * of that while a large file of known size is in flight, once every planned
+ * byte is copied (the run then deletes, which moves none), or in a run that
+ * has no bytes to copy at all.
  */
 export function deriveSyncLive(
   progress: SyncProgress,
@@ -278,7 +290,7 @@ export function deriveSyncLive(
 ): LiveTransfer {
   const bigFile =
     track.bigFile === null ? null : { name: track.bigFile.name, bytes: track.bigFile.bytes };
-  const bytesLeft = progress.bytesTotal <= 0 || progress.bytesCopied < progress.bytesTotal;
+  const bytesLeft = progress.bytesTotal > 0 && progress.bytesCopied < progress.bytesTotal;
   const quiet: Quiet =
     bigFile === null && bytesLeft
       ? quietState(now - track.lastBytesAt, true, progress.currentFile)
@@ -287,7 +299,7 @@ export function deriveSyncLive(
     progress.bytesTotal > 0
       ? percentOf(progress.bytesCopied, progress.bytesTotal)
       : progress.filesTotal > 0
-        ? percentOf(progress.filesCopied, progress.filesTotal)
+        ? percentOf(syncFilesDone(progress), progress.filesTotal)
         : 0;
   const engineSpeed = progress.bytesPerSecond > 0 ? progress.bytesPerSecond : null;
   return {
@@ -314,22 +326,55 @@ export function deriveSyncLive(
 export function useNow(intervalMs: number): number {
   const [now, setNow] = useState<number>(Date.now);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return (): void => clearInterval(timer);
+    // Review 2026-11-12 #96: while the window is hidden the live progress is
+    // not committed, so a ticking clock turned every card "stalled" and
+    // re-rendered a page nobody saw. The clock stops with it and catches up
+    // the moment the window is shown.
+    const timer = setInterval(() => {
+      if (!isDocumentHidden()) setNow(Date.now());
+    }, intervalMs);
+    const onShown = (): void => {
+      if (!isDocumentHidden()) setNow(Date.now());
+    };
+    document.addEventListener('visibilitychange', onShown);
+    window.addEventListener('focus', onShown);
+    return (): void => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onShown);
+      window.removeEventListener('focus', onShown);
+    };
   }, [intervalMs]);
   return now;
+}
+
+interface SyncTrackState {
+  progress: SyncProgress | undefined;
+  track: SyncTrack | null;
+}
+
+function foldSample(prev: SyncTrack | null, progress: SyncProgress | undefined): SyncTrack | null {
+  return progress === undefined ? null : nextSyncTrack(prev, progress, Date.now());
 }
 
 /**
  * The track of a live sync sample stream, folded on every new sample.
  * `undefined` progress (not running) clears it.
+ *
+ * Review 2026-11-12 #132: folded while rendering the new sample (React's
+ * "adjust state when a prop changes"), not in an effect followed by setState.
+ * That committed every running row twice per sample, and the first commit
+ * paired the new sample with the previous sample's track. The arrival time
+ * is still the renderer clock when the sample is first rendered.
  */
 export function useSyncTrack(progress: SyncProgress | undefined): SyncTrack | null {
-  const [track, setTrack] = useState<SyncTrack | null>(null);
-  useEffect(() => {
-    // Folding needs the arrival time, so it runs after render, not in it.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTrack((prev) => (progress === undefined ? null : nextSyncTrack(prev, progress, Date.now())));
-  }, [progress]);
-  return track;
+  const [state, setState] = useState<SyncTrackState>(() => ({
+    progress,
+    track: foldSample(null, progress),
+  }));
+  if (progress !== state.progress) {
+    const track = foldSample(state.track, progress);
+    setState({ progress, track });
+    return track;
+  }
+  return state.track;
 }

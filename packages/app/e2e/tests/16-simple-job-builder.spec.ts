@@ -26,6 +26,9 @@ import {
   clickStartInUi,
   waitForDest,
   readRel,
+  existsRel,
+  createJobViaApi,
+  waitForTerminalRuns,
   cleanupRealSync,
   type RealSyncDirs,
 } from '../helpers/real-sync-helper.js';
@@ -97,6 +100,115 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
     }
   });
 
+  // Review 2026-11-12 #50: a copy job made in the builder skipped every name
+  // starting with a dot (.git, .ssh, .env) on a green run. A new copy job now
+  // copies them; the option to leave them out says so in its own words.
+  test('a new copy job copies files and folders whose name starts with a dot', async () => {
+    const JOB_NAME = 'Builder Dotfiles';
+    writeFileRel(dirs.sourceDir, 'visible.txt', 'v\n');
+    writeFileRel(dirs.sourceDir, '.env', 'SECRET=1\n');
+    writeFileRel(dirs.sourceDir, '.config/a.txt', 'a\n');
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      await setAllowedRootsViaApi(page, [dirs.sourceDir, dirs.destDir]);
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-copy-schedule').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+      await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
+      await page.getByTestId('simple-destination').fill(dirs.destDir);
+      // The option is offered (under "Erweiterte Optionen"), and off for a
+      // new copy job.
+      await page.locator('details.sv-simple-job__advanced > summary').click();
+      await expect(
+        page.getByRole('checkbox', { name: /Punkt am Anfang|mit einem Punkt beginnt/ }),
+      ).not.toBeChecked();
+      // Started by a click here; the schedule is not what is under test.
+      await page.getByTestId('simple-when-manual').check();
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      await clickStartInUi(page, jobId);
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs[0]?.status).toBe('success');
+      expect(readRel(dirs.destDir, 'visible.txt')).toBe('v\n');
+      expect(readRel(dirs.destDir, '.env')).toBe('SECRET=1\n');
+      expect(readRel(dirs.destDir, '.config/a.txt')).toBe('a\n');
+    } finally {
+      await app.close();
+    }
+  });
+
+  // Review 2026-11-12 #8: include `*.jpg` skipped a camera's `IMG_1.JPG`, and
+  // the run ended green with an empty destination. Patterns ignore case now,
+  // as they do in a Sicherung.
+  test('an include pattern copies files whose extension is in capitals', async () => {
+    const JOB_NAME = 'Builder Case Include';
+    writeFileRel(dirs.sourceDir, 'IMG_1.JPG', 'jpeg\n');
+    writeFileRel(dirs.sourceDir, 'fotos/img_2.jpg', 'jpeg2\n');
+    writeFileRel(dirs.sourceDir, 'notes.txt', 'n\n');
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      await setAllowedRootsViaApi(page, [dirs.sourceDir, dirs.destDir]);
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-copy-schedule').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+      await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
+      await page.getByTestId('simple-destination').fill(dirs.destDir);
+      await page.locator('details.sv-simple-job__advanced > summary').click();
+      await page.locator('#simple-include').fill('*.jpg');
+      await page.getByTestId('simple-when-manual').check();
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      await clickStartInUi(page, jobId);
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs[0]?.status).toBe('success');
+      expect(readRel(dirs.destDir, 'IMG_1.JPG')).toBe('jpeg\n');
+      expect(readRel(dirs.destDir, 'fotos/img_2.jpg')).toBe('jpeg2\n');
+      expect(existsRel(dirs.destDir, 'notes.txt')).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+
   test('the job card says in plain words what the saved job does and when', async () => {
     // The card used to show only the name and "Einweg-Sync"/"Workflow". It
     // now reads back the saved job — real paths, real schedule — as
@@ -124,6 +236,10 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
       await page.getByTestId('schedule-time').fill('03:00');
 
       await page.getByTestId('simple-save').click();
+      // Review 2026-11-12 (2) #49: a new mirror asks before it is saved.
+      const question = page.getByRole('alertdialog');
+      await expect(question).toContainText(dirs.destDir);
+      await question.getByRole('button', { name: 'Spiegeln speichern' }).click();
       await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
 
       const card = page.getByRole('listitem', { name: JOB_NAME });
@@ -162,6 +278,82 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
       await page.waitForSelector('[data-testid="pipeline-editor"]', { timeout: 10_000 });
       // The drag-source sidebar renders → editor mounted without crashing.
       await expect(page.getByTestId('pipeline-canvas')).toBeVisible();
+    } finally {
+      await app.close();
+    }
+  });
+
+  // Review 2026-11-12 #35: the leave question was the native window.confirm —
+  // Playwright dismisses that on its own, so no test ever saw it, and on
+  // Windows the form's fields could stay without a caret after "Abbrechen".
+  test('leaving with unsaved input asks in the app dialog, and the form still types', async () => {
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+    const nativeDialogs: string[] = [];
+    page.on('dialog', (d) => {
+      nativeDialogs.push(d.message());
+      void d.dismiss();
+    });
+    try {
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.getByTestId('simple-template-custom').click();
+      await page.getByTestId('simple-name').fill('Halb fertig');
+
+      await page.keyboard.press('Control+3');
+      const dialog = page.getByRole('alertdialog');
+      await expect(dialog).toBeVisible({ timeout: 10_000 });
+      await dialog.getByRole('button', { name: 'Abbrechen' }).click();
+      await expect(dialog).toBeHidden();
+
+      await expect(page.getByTestId('simple-job-builder')).toBeVisible();
+      await page.getByTestId('simple-name').click();
+      await page.keyboard.type(' – weiter');
+      await expect(page.getByTestId('simple-name')).toHaveValue('Halb fertig – weiter');
+      expect(nativeDialogs).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  // Review 2026-11-12 #2: a one-way job that never deleted opened as "Spiegeln";
+  // a rename + Save stored deleteOrphans: true and the next run deleted every
+  // file that only the destination had.
+  test('renaming a non-deleting one-way job keeps the files only the destination has', async () => {
+    writeFileRel(dirs.sourceDir, 'new.txt', 'from the source\n');
+    writeFileRel(dirs.destDir, 'keep-me.txt', 'only in the destination\n');
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
+        name: 'Einweg ohne Loeschen',
+        type: 'sync-one',
+        deleteOrphans: false,
+      });
+
+      await page.keyboard.press('Control+2');
+      const card = page.getByRole('listitem', { name: 'Einweg ohne Loeschen' });
+      await expect(card).toBeVisible({ timeout: 10_000 });
+      await card.getByRole('button', { name: 'Bearbeiten' }).click();
+
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+      await expect(page.getByTestId('simple-mode-copy')).toBeChecked();
+      await page.getByTestId('simple-name').fill('Einweg umbenannt');
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      await clickStartInUi(page, jobId);
+      const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes('new.txt'));
+      expect(finalPaths).toContain('new.txt');
+      // Judge only after the run has ended: a delete comes after the copies.
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs.map((r) => r.status)).toContain('success');
+      expect(existsRel(dirs.destDir, 'keep-me.txt')).toBe(true);
     } finally {
       await app.close();
     }

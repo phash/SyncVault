@@ -41,7 +41,8 @@ describe('BackupArtifactRepository', () => {
 
   it('round-trips an artifact', () => {
     repo.insert(artifact());
-    expect(repo.listByWorkflow('wf1')).toEqual([artifact()]);
+    // `seq` is the recording order the repository adds (#65).
+    expect(repo.listByWorkflow('wf1')).toEqual([{ ...artifact(), seq: 1 }]);
   });
 
   it('round-trips the archive hash, and stores NULL when none is given (V11)', () => {
@@ -75,16 +76,33 @@ describe('BackupArtifactRepository', () => {
   });
 
   it('honours limit and offset', () => {
-    repo.insert(artifact({ id: 'a', path: 'pa', createdAt: 300 }));
-    repo.insert(artifact({ id: 'b', path: 'pb', createdAt: 200 }));
     repo.insert(artifact({ id: 'c', path: 'pc', createdAt: 100 }));
+    repo.insert(artifact({ id: 'b', path: 'pb', createdAt: 200 }));
+    repo.insert(artifact({ id: 'a', path: 'pa', createdAt: 300 }));
     expect(repo.listByWorkflow('wf1', 2, 1).map((a) => a.id)).toEqual(['b', 'c']);
+  });
+
+  // Review 2026-11-12 #65: rows written while the clock ran ahead must not
+  // stay "newest" once it is corrected.
+  it('lists in recording order, whatever the clock said', () => {
+    repo.insert(artifact({ id: 'first', path: 'p1', createdAt: 3000 }));
+    repo.insert(artifact({ id: 'second', path: 'p2', createdAt: 2000 }));
+    repo.insert(artifact({ id: 'third', path: 'p3', createdAt: 1000 }));
+    const rows = repo.listByWorkflow('wf1');
+    expect(rows.map((a) => a.id)).toEqual(['third', 'second', 'first']);
+    expect(rows.map((a) => a.seq)).toEqual([3, 2, 1]);
   });
 
   it('finds by path', () => {
     repo.insert(artifact());
     expect(repo.findByPath(artifact().path)?.id).toBe('a1');
     expect(repo.findByPath('nope')).toBeNull();
+  });
+
+  it('finds one row by id (#98: the verify route looks a row up by it)', () => {
+    repo.insert(artifact({ id: 'a1' }));
+    expect(repo.findById('a1')?.path).toBe(artifact().path);
+    expect(repo.findById('nope')).toBeNull();
   });
 
   it('rejects two rows for the same path', () => {

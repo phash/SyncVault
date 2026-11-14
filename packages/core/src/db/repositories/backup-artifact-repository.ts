@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import type Database from 'better-sqlite3';
+import { durableWrite } from '../database.js';
 
 export interface BackupArtifact {
   id: string;
@@ -26,10 +27,21 @@ export interface BackupArtifact {
    * 0.10.4 §C). NULL for rows written before V11 and for unpacked backups.
    */
   sha256: string | null;
+  /**
+   * Review 2026-11-12 #65: the order the row was RECORDED in (SQLite's
+   * rowid, max + 1 on every insert). Retention and the history order by it,
+   * not by `createdAt`: after the clock was set back, wall-clock order put
+   * stale future-dated rows above every new backup, and each run deleted the
+   * previous run's. Set on every row read from the repository; absent on
+   * rows a caller builds itself.
+   */
+  seq?: number;
 }
 
 /** What `insert` takes: the hash is optional, everything else required. */
-export type NewBackupArtifact = Omit<BackupArtifact, 'sha256'> & { sha256?: string | null };
+export type NewBackupArtifact = Omit<BackupArtifact, 'sha256' | 'seq'> & {
+  sha256?: string | null;
+};
 
 interface BackupArtifactRow {
   id: string;
@@ -42,6 +54,7 @@ interface BackupArtifactRow {
   size: number;
   created_at: number;
   sha256: string | null;
+  seq: number;
 }
 
 function rowToArtifact(row: BackupArtifactRow): BackupArtifact {
@@ -58,20 +71,22 @@ function rowToArtifact(row: BackupArtifactRow): BackupArtifact {
     size: row.size,
     createdAt: row.created_at,
     sha256: row.sha256,
+    seq: row.seq,
   };
 }
 
 export class BackupArtifactRepository {
   constructor(private readonly db: Database.Database) {}
 
+  /** #191: durable — the archive this row describes is already on disk. */
   insert(a: NewBackupArtifact): void {
-    this.db
-      .prepare(
-        `INSERT INTO backup_artifacts
+    const stmt = this.db.prepare(
+      `INSERT INTO backup_artifacts
            (id, workflow_id, run_id, path, kind, name_prefix, dest_dir, size, created_at, sha256)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+    );
+    durableWrite(this.db, () =>
+      stmt.run(
         a.id,
         a.workflowId,
         a.runId,
@@ -82,13 +97,17 @@ export class BackupArtifactRepository {
         a.size,
         a.createdAt,
         a.sha256 ?? null,
-      );
+      ),
+    );
   }
 
-  /** Newest first — the order the retention planner expects. */
+  /**
+   * Newest RECORDED first — the order the retention planner expects (#65:
+   * insertion order, so a clock set back cannot reorder the history).
+   */
   listByWorkflow(workflowId: string, limit?: number, offset = 0): BackupArtifact[] {
     const sql =
-      `SELECT * FROM backup_artifacts WHERE workflow_id = ? ORDER BY created_at DESC, id ASC` +
+      `SELECT *, rowid AS seq FROM backup_artifacts WHERE workflow_id = ? ORDER BY rowid DESC` +
       (limit === undefined ? '' : ' LIMIT ? OFFSET ?');
     const rows = (
       limit === undefined
@@ -98,15 +117,24 @@ export class BackupArtifactRepository {
     return rows.map(rowToArtifact);
   }
 
-  findByPath(p: string): BackupArtifact | null {
-    const row = this.db.prepare('SELECT * FROM backup_artifacts WHERE path = ?').get(p) as
-      | BackupArtifactRow
-      | undefined;
+  findById(id: string): BackupArtifact | null {
+    const row = this.db
+      .prepare('SELECT *, rowid AS seq FROM backup_artifacts WHERE id = ?')
+      .get(id) as BackupArtifactRow | undefined;
     return row ? rowToArtifact(row) : null;
   }
 
+  findByPath(p: string): BackupArtifact | null {
+    const row = this.db
+      .prepare('SELECT *, rowid AS seq FROM backup_artifacts WHERE path = ?')
+      .get(p) as BackupArtifactRow | undefined;
+    return row ? rowToArtifact(row) : null;
+  }
+
+  /** #191: durable — retention calls this after the archive was deleted. */
   deleteById(id: string): void {
-    this.db.prepare('DELETE FROM backup_artifacts WHERE id = ?').run(id);
+    const stmt = this.db.prepare('DELETE FROM backup_artifacts WHERE id = ?');
+    durableWrite(this.db, () => stmt.run(id));
   }
 
   /** Not called by the job-delete path on purpose — see the V9 migration note. */

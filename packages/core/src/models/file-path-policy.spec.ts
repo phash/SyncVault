@@ -14,6 +14,8 @@ import {
   PathTraversalError,
   PathNotAllowedError,
   isPathWithinRoot,
+  isNetworkSharePath,
+  resolveSafeReadPath,
 } from './file-path-policy.js';
 
 // Use a directory inside the actual USERPROFILE so tests work on any Windows machine.
@@ -398,5 +400,113 @@ describe('isPathWithinRoot', () => {
 
   it('resolves a relative child against the working directory before comparing', () => {
     expect(isPathWithinRoot('some-relative-dir', process.cwd())).toBe(true);
+  });
+});
+
+// Review 2026-11-12 #52: the UI names the real way out for a share (connect it
+// as a drive letter) instead of calling it "protected by the system". The
+// predicate only names the reason; the policy still refuses every UNC path.
+describe('isNetworkSharePath', () => {
+  it.each(['\\\\nas\\share', '\\\\nas\\share\\sub', '//nas/share'])('is true for %s', (p) => {
+    expect(isNetworkSharePath(p)).toBe(true);
+  });
+
+  it.each(['\\\\?\\C:\\x', '\\\\.\\pipe\\x', '//?/C:/x', '//./pipe/x', 'M:\\data', '/tmp/x', ''])(
+    'is false for %s',
+    (p) => {
+      expect(isNetworkSharePath(p)).toBe(false);
+    },
+  );
+
+  it('does not relax the policy: a share is still refused', () => {
+    expect(() => resolveSafePath('\\\\nas\\share')).toThrow(PathTraversalError);
+  });
+});
+
+// Review 2026-11-12 #2: the sync copy read its source through whatever link
+// was planted after the scan. The read side gets the write side's rules.
+describe('resolveSafeReadPath (review 2026-11-12 #2)', () => {
+  const itIfPosix = process.platform !== 'win32' ? it : it.skip;
+  let tmpRoot: string;
+  let srcRoot: string;
+  let outside: string;
+
+  beforeEach(() => {
+    tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-read-policy-')));
+    srcRoot = path.join(tmpRoot, 'src');
+    outside = path.join(tmpRoot, 'outside');
+    fs.mkdirSync(path.join(srcRoot, 'sub'), { recursive: true });
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'secret');
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('returns the canonical path of a plain file inside the root', () => {
+    const f = path.join(srcRoot, 'sub', 'a.txt');
+    fs.writeFileSync(f, 'a');
+    expect(resolveSafeReadPath(f, { root: srcRoot })).toBe(f);
+  });
+
+  itIfPosix('refuses a leaf that is a link', () => {
+    const f = path.join(srcRoot, 'a.txt');
+    fs.symlinkSync(path.join(outside, 'secret.txt'), f);
+    expect(() => resolveSafeReadPath(f, { root: srcRoot })).toThrow(/read through a symbolic link/);
+  });
+
+  itIfPosix('refuses a folder link that leads out of the root', () => {
+    fs.symlinkSync(outside, path.join(srcRoot, 'x'));
+    expect(() =>
+      resolveSafeReadPath(path.join(srcRoot, 'x', 'secret.txt'), { root: srcRoot }),
+    ).toThrow(/leaves the folder it is read from/);
+  });
+
+  it('applies the allowlist', () => {
+    const f = path.join(srcRoot, 'a.txt');
+    fs.writeFileSync(f, 'a');
+    expect(() => resolveSafeReadPath(f, { root: srcRoot, allowedRoots: [outside] })).toThrow(
+      PathNotAllowedError,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The defaults must be grantable. Under the Windows service's virtual account
+// the home is `C:\Windows\ServiceProfiles\syncvault.exe`, whose Documents &
+// co. exist but sit inside the OS denylist. GET /settings/allowed-roots
+// returned them, the app sent them back with the folder it wanted to grant,
+// and PUT refused the whole list (`root-not-usable`): on a fresh hardened
+// install no folder could be granted from the UI (VM gate 0.11.0).
+// ---------------------------------------------------------------------------
+
+describe('getDefaultAllowedRoots — only roots the policy accepts', () => {
+  const itPosix = process.platform !== 'win32' ? it : it.skip;
+  let home: string;
+  let homeSpy: MockInstance<typeof os.homedir>;
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-default-roots-'));
+    homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
+  });
+
+  afterEach(() => {
+    homeSpy.mockRestore();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  itPosix('keeps an existing default folder the policy accepts', () => {
+    fs.mkdirSync(path.join(home, 'Documents'));
+    expect(getDefaultAllowedRoots()).toEqual([path.join(home, 'Documents')]);
+  });
+
+  itPosix('leaves out a default folder that resolves into a denied location', () => {
+    fs.mkdirSync(path.join(home, 'Pictures'));
+    fs.symlinkSync('/etc', path.join(home, 'Documents'));
+    const roots = getDefaultAllowedRoots();
+    expect(roots).toEqual([path.join(home, 'Pictures')]);
+    // Every default passes the same check PUT /settings/allowed-roots runs.
+    for (const root of roots) expect(() => resolveSafePath(root)).not.toThrow();
   });
 });

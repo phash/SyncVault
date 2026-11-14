@@ -10,6 +10,7 @@ import i18n from '../../i18n/index.js';
 import { PipelineNode, PipelineEditorContext } from './PipelineNode.js';
 import type { PipelineEditorContextValue } from './PipelineNode.js';
 import type { NodeProps } from '@xyflow/react';
+import { axe } from 'jest-axe';
 
 // ---------------------------------------------------------------------------
 // Mock @xyflow/react
@@ -90,9 +91,22 @@ function makeExpandedContext(
 describe('PipelineNode', () => {
   // ── Rendering ────────────────────────────────────────────────────────────
 
-  it('renders button role elements (node + delete button)', () => {
+  it('renders the delete button', () => {
     render(<PipelineNode {...makeProps()} />, { wrapper: Wrapper });
     expect(screen.getAllByRole('button').length).toBeGreaterThanOrEqual(1);
+  });
+
+  // Review 2026-11-12 (2) #69: the node was a role=button that did nothing on
+  // Enter, named with the English category id, and held the delete button
+  // and the config form (nested interactive content).
+  it('is a named group, not a button, with the translated category', () => {
+    render(<PipelineNode {...makeProps({ category: 'source' })} />, { wrapper: Wrapper });
+    const node = screen.getByRole('group');
+    expect(node).toHaveAccessibleName(/Quelle/);
+    expect(node).not.toHaveAttribute('tabindex');
+    for (const button of screen.getAllByRole('button')) {
+      expect(button.getAttribute('aria-label') ?? '').not.toMatch(/source|action|destination/);
+    }
   });
 
   it('renders configured badge when isConfigured=true', () => {
@@ -200,6 +214,19 @@ describe('PipelineNode', () => {
       return ctx;
     }
 
+    it('puts the focus on the first field when it opens', async () => {
+      renderExpanded();
+      await waitFor(() => expect(document.getElementById('cfg-node-1-path')).toHaveFocus());
+    });
+
+    it('Escape closes the form like Abbrechen', () => {
+      const ctx = renderExpanded();
+      const input = document.getElementById('cfg-node-1-path');
+      if (!input) throw new Error('no path input');
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(ctx.onNodeConfigCancel).toHaveBeenCalledWith('node-1');
+    });
+
     it('reflects typed path in the input value (state is bound, not read-only)', () => {
       renderExpanded();
       const input = document.getElementById('cfg-node-1-path') as HTMLInputElement;
@@ -280,6 +307,16 @@ describe('PipelineNode', () => {
         { wrapper: Wrapper },
       );
     }
+
+    it('has no nested-interactive axe violation while open', async () => {
+      const { container } = render(
+        <PipelineEditorContext.Provider value={makeExpandedContext()}>
+          <PipelineNode {...makeProps({ isConfigured: false, config: {} })} />
+        </PipelineEditorContext.Provider>,
+        { wrapper: Wrapper },
+      );
+      expect(await axe(container)).toHaveNoViolations();
+    });
 
     it('hides the fields the context marks as hidden', () => {
       renderFilter({ hiddenConfigKeys: new Set(['retry']) });

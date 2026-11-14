@@ -4,7 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useWebSocket } from './useWebSocket.js';
+import { useWebSocket, WS_COMMIT_INTERVAL_MS } from './useWebSocket.js';
 import type { ServiceEvent } from './useWebSocket.js';
 
 /** Render the hook and record every event delivered to a subscriber. */
@@ -44,6 +44,21 @@ function createMockWs(): MockWs {
     },
   };
 }
+
+/**
+ * Review 2026-11-12 #24: progress and log frames render within
+ * WS_COMMIT_INTERVAL_MS, not per frame. Advance past it before asserting.
+ */
+function flushFrames(): void {
+  act(() => {
+    vi.advanceTimersByTime(WS_COMMIT_INTERVAL_MS);
+  });
+}
+
+/** What the service sends right after it accepted the token. */
+const STATUS_MESSAGE = {
+  data: JSON.stringify({ type: 'service:status', payload: { running: true, activeJobs: [] } }),
+};
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -86,7 +101,9 @@ describe('useWebSocket', () => {
     expect(result.current.isConnected).toBe(false);
   });
 
-  it('sets isConnected=true when the open event fires', async () => {
+  // Review 2026-11-12 #28/#101: the server accepts the upgrade first and only
+  // then checks the token (close 4401). "Connected" is the first message.
+  it('does not report connected before the first message of the server', async () => {
     const { result } = renderHook(() => useWebSocket());
     await act(() => vi.runAllTimersAsync());
 
@@ -94,7 +111,9 @@ describe('useWebSocket', () => {
       mockWs.readyState = 1;
       mockWs.emit('open');
     });
+    expect(result.current.isConnected).toBe(false);
 
+    act(() => mockWs.emit('message', STATUS_MESSAGE));
     expect(result.current.isConnected).toBe(true);
   });
 
@@ -105,6 +124,7 @@ describe('useWebSocket', () => {
     act(() => {
       mockWs.readyState = 1;
       mockWs.emit('open');
+      mockWs.emit('message', STATUS_MESSAGE);
     });
     expect(result.current.isConnected).toBe(true);
 
@@ -139,6 +159,7 @@ describe('useWebSocket', () => {
     });
 
     expect(events.at(-1)?.type).toBe('job:progress');
+    flushFrames();
     expect(result.current.jobProgress.has('run-1')).toBe(true);
   });
 
@@ -166,6 +187,7 @@ describe('useWebSocket', () => {
         }),
       });
     });
+    flushFrames();
     expect(result.current.jobProgress.has('run-1')).toBe(true);
 
     act(() => {
@@ -266,9 +288,194 @@ describe('useWebSocket', () => {
       mockWs.emit('close');
     });
 
-    // Advance past reconnect delay (5000 ms default)
-    await act(() => vi.advanceTimersByTimeAsync(6000));
+    // The first retry comes after one second, not five (#28).
+    await act(() => vi.advanceTimersByTimeAsync(900));
+    expect(WsSpy).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(200));
     expect(WsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  describe('reconnect (Review 2026-11-12 #28/#101)', () => {
+    it('a socket the server rejects (open, then close 4401) never reports connected', async () => {
+      const seen: boolean[] = [];
+      renderHook(() => {
+        const value = useWebSocket();
+        seen.push(value.isConnected);
+        return value;
+      });
+      await act(() => vi.runAllTimersAsync());
+
+      act(() => {
+        mockWs.emit('open');
+        mockWs.emit('close', { code: 4401 });
+      });
+
+      expect(seen).not.toContain(true);
+    });
+
+    it('backs off while connects are rejected', async () => {
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      const reject = (): void => {
+        act(() => {
+          mockWs.emit('open');
+          mockWs.emit('close', { code: 4401 });
+        });
+      };
+
+      reject();
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(WsSpy).toHaveBeenCalledTimes(2);
+
+      // Second rejection: the wait has doubled.
+      reject();
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(WsSpy).toHaveBeenCalledTimes(2);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(WsSpy).toHaveBeenCalledTimes(3);
+    });
+
+    it('never waits longer than 30 seconds', async () => {
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      for (let i = 0; i < 12; i++) {
+        act(() => mockWs.emit('close'));
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+      }
+      expect(WsSpy).toHaveBeenCalledTimes(13);
+    });
+
+    it('starts again at one second after a real connection', async () => {
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      // Two rejected connects push the wait up to four seconds …
+      for (let i = 0; i < 2; i++) {
+        act(() => mockWs.emit('close'));
+        await act(() => vi.advanceTimersByTimeAsync(2_000));
+      }
+      expect(WsSpy).toHaveBeenCalledTimes(3);
+
+      // … a connection that carries a message resets it.
+      act(() => {
+        mockWs.emit('open');
+        mockWs.emit('message', STATUS_MESSAGE);
+        mockWs.emit('close');
+      });
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(WsSpy).toHaveBeenCalledTimes(4);
+    });
+
+    it('reconnects at once when the service reports that it started', async () => {
+      let ready: (result: { success: boolean }) => void = () => undefined;
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue(null),
+          onReady: (cb: (result: { success: boolean }) => void) => {
+            ready = cb;
+            return (): void => undefined;
+          },
+        },
+      });
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      // Push the wait up so that "at once" cannot be the timer.
+      for (let i = 0; i < 3; i++) {
+        act(() => mockWs.emit('close'));
+        await act(() => vi.advanceTimersByTimeAsync(4_000));
+      }
+      expect(WsSpy).toHaveBeenCalledTimes(4);
+      act(() => mockWs.emit('close'));
+
+      await act(async () => {
+        ready({ success: true });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(5);
+
+      // The pending timer is gone: no second socket for the same wait.
+      await act(() => vi.advanceTimersByTimeAsync(8_000));
+      expect(WsSpy).toHaveBeenCalledTimes(5);
+    });
+
+    it('does not reconnect when the start failed', async () => {
+      let ready: (result: { success: boolean }) => void = () => undefined;
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue(null),
+          onReady: (cb: (result: { success: boolean }) => void) => {
+            ready = cb;
+            return (): void => undefined;
+          },
+        },
+      });
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      act(() => mockWs.emit('close'));
+
+      await act(async () => {
+        ready({ success: false });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('reconnects at once when the link to the service is back', async () => {
+      let linkChanged: (state: string) => void = () => undefined;
+      const off = vi.fn();
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue('tok'),
+          onLinkChanged: (cb: (state: string) => void) => {
+            linkChanged = cb;
+            return off;
+          },
+        },
+      });
+      const { unmount } = renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      act(() => mockWs.emit('close'));
+
+      // Still unusable: nothing to connect to.
+      await act(async () => {
+        linkChanged('needs-pairing');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        linkChanged('paired');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(2);
+
+      unmount();
+      expect(off).toHaveBeenCalled();
+    });
+
+    it('opens no second socket while one is connected or connecting', async () => {
+      let linkChanged: (state: string) => void = () => undefined;
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue('tok'),
+          onLinkChanged: (cb: (state: string) => void) => {
+            linkChanged = cb;
+            return (): void => undefined;
+          },
+        },
+      });
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      act(() => {
+        mockWs.emit('open');
+        mockWs.emit('message', STATUS_MESSAGE);
+      });
+
+      await act(async () => {
+        linkChanged('paired');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('closes the WebSocket on unmount', async () => {
@@ -367,10 +574,45 @@ describe('useWebSocket', () => {
     const { result } = renderHook(() => useWebSocket());
     await act(() => vi.runAllTimersAsync());
     act(() => mockWs.emit('message', progressMessage('run-1')));
+    flushFrames();
     expect(result.current.jobProgress.has('run-1')).toBe(true);
 
     act(() => mockWs.emit('message', { data: JSON.stringify({ type, payload }) }));
     expect(result.current.jobProgress.has('run-1')).toBe(false);
+  });
+
+  // Review 2026-11-12 #7: a progress frame that arrives after the run ended
+  // (a copy in flight at the cancel) brought the run back as "running".
+  it('ignores job:progress of a run that already finished', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    act(() =>
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'run-1', jobId: 'job-1', status: 'cancelled' },
+        }),
+      }),
+    );
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    flushFrames();
+    expect(result.current.jobProgress.size).toBe(0);
+  });
+
+  it('shows progress again for a run that was paused and resumed', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    const send = (type: string): void =>
+      mockWs.emit('message', {
+        data: JSON.stringify({ type, payload: { runId: 'run-1', jobId: 'job-1' } }),
+      });
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    act(() => send('job:paused'));
+    act(() => send('job:resumed'));
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    flushFrames();
+    expect(result.current.jobProgress.has('run-1')).toBe(true);
   });
 
   it('clears stale progress when the connection drops (APP-5)', async () => {
@@ -381,6 +623,7 @@ describe('useWebSocket', () => {
       mockWs.emit('open');
     });
     act(() => mockWs.emit('message', progressMessage('run-1')));
+    flushFrames();
     expect(result.current.jobProgress.size).toBe(1);
 
     // A run that finished while we were disconnected never sends its
@@ -438,8 +681,71 @@ describe('useWebSocket', () => {
         }),
       });
     });
+    flushFrames();
     expect(result.current.workflowRuns.get('wr')?.workflowId).toBe('wf-1');
     expect(result.current.workflowRuns.get('wr')?.isRunning).toBe(true);
+  });
+
+  // Review 2026-11-12 #46: an executor that threw sends only workflow:finished.
+  it('ends a workflow run on workflow:finished without run:summary', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    const msg = (type: string, payload: unknown): { data: string } => ({
+      data: JSON.stringify({ type, payload }),
+    });
+    const summary = {
+      runId: 'wr',
+      workflowId: 'wf-1',
+      success: false,
+      durationMs: 1,
+      filesScanned: 0,
+      filesCopied: 0,
+      bytesTransferred: 0,
+      throughputBytes: 0,
+      errors: 1,
+      skipped: 0,
+      stepResults: [],
+    };
+    act(() => {
+      mockWs.emit('open');
+      mockWs.emit('message', msg('service:status', { running: true, activeJobs: ['wf-1'] }));
+      mockWs.emit(
+        'message',
+        msg('step:started', {
+          runId: 'wr',
+          workflowId: 'wf-1',
+          stepId: 's1',
+          stepType: 'source',
+          stepIndex: 0,
+          totalSteps: 1,
+        }),
+      );
+      mockWs.emit(
+        'message',
+        msg('workflow:finished', {
+          workflowId: 'wf-1',
+          runId: 'wr',
+          status: 'error',
+          cancelled: false,
+          summary,
+        }),
+      );
+      // An orphan step event afterwards is no longer attributed to wf-1.
+      mockWs.emit(
+        'message',
+        msg('step:progress', {
+          runId: 'other',
+          stepId: 'x',
+          filesCopied: 0,
+          filesTotal: 1,
+          currentFile: '',
+        }),
+      );
+    });
+    flushFrames();
+    expect(result.current.workflowRuns.get('wr')?.isRunning).toBe(false);
+    expect(result.current.workflowRuns.get('wr')?.summary).toEqual(summary);
+    expect(result.current.workflowRuns.get('other')?.workflowId).toBe('');
   });
 
   // A workflow whose run:summary was lost while disconnected must not show

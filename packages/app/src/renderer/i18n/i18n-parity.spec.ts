@@ -78,9 +78,21 @@ const locales = {
 
 const enKeys = collectKeys(locales.en);
 
+/**
+ * Italian, French and Spanish have a CLDR „many“ plural category, so they
+ * carry a `_many` form next to every `_other` form (review 2026-11-12 #139;
+ * i18n-plural.spec.ts checks that). German and English have none — those
+ * extra keys are not drift.
+ */
+function hasManyCategory(lang: string): boolean {
+  return new Intl.PluralRules(lang).resolvedOptions().pluralCategories.includes('many');
+}
+
 describe('i18n locale parity', () => {
   describe.each(['de', 'it', 'fr', 'es'] as const)('%s', (lang) => {
-    const langKeys = collectKeys(locales[lang]);
+    const langKeys = collectKeys(locales[lang]).filter(
+      (k) => !(hasManyCategory(lang) && k.endsWith('_many')),
+    );
 
     it(`has the same set of keys as en.json (${enKeys.length} keys)`, () => {
       // Using toEqual with sorted arrays gives a clean diff in the failure output
@@ -300,6 +312,17 @@ describe('i18n locale parity', () => {
         const extreme = offenders.filter((o) => o.ratio >= 5);
         expect(extreme).toEqual([]);
       },
+    );
+  });
+});
+
+// Review 2026-11-12 #182: the "drive connected" trigger was removed from the
+// UI; the advanced-trigger toggle must not promise it any more.
+describe('advanced trigger description', () => {
+  it.each(Object.entries(locales))('%s names no drive-connected trigger', (_lang, tree) => {
+    const text = getLeaf(tree, 'settings.showAdvancedTriggersDesc') ?? '';
+    expect(text).not.toMatch(
+      /Laufwerk verbunden|drive connected|unità collegata|connexion d.un lecteur|unidad conectada/i,
     );
   });
 });

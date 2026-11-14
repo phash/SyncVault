@@ -95,30 +95,39 @@ describe('DiffCalculator', () => {
 
 ## 2. Test Coverage
 
-### Minimale Coverage-Schwellwerte (erzwungen in CI)
+### Minimale Coverage-Schwellwerte
 
-```json
-// vitest.config.ts
-{
-  "coverage": {
-    "provider": "v8",
-    "thresholds": {
-      "branches": 70,
-      "functions": 75,
-      "lines": 70,
-      "statements": 70
-    },
-    "exclude": [
-      "**/*.spec.ts",
-      "**/*.spec.tsx",
-      "**/index.ts",
-      "**/*.d.ts",
-      "**/types/**",
-      "**/mocks/**"
-    ]
-  }
+Die Schwellwerte stehen an genau einer Stelle: im `coverage`-Block der
+**Root**-`vitest.config.ts`. Im Projekt-Modus liest Vitest nur diesen Block;
+die `packages/*/vitest.config.ts` definieren nur das Projekt (Name, Umgebung,
+Setup, `include`). Bis Review 2026-11-12 #107 standen die Schwellwerte in den
+Paket-Configs und galten nie.
+
+```ts
+// vitest.config.ts (Root)
+coverage: {
+  provider: 'v8',
+  include: ['packages/*/src/**/*.{ts,tsx}'],
+  exclude: ['**/*.spec.{ts,tsx}', '**/*.test.{ts,tsx}', '**/*.stories.{ts,tsx}',
+            'packages/*/src/index.ts', '**/*.d.ts', '**/types/**', '**/mocks/**'],
+  // dieselben Böden für die Summe UND für jedes Paket einzeln
+  thresholds: {
+    ...PACKAGE_FLOORS,                       // { branches: 70, functions: 75, lines: 70, statements: 70 }
+    'packages/core/src/**': PACKAGE_FLOORS,
+    'packages/service/src/**': PACKAGE_FLOORS,
+    'packages/app/src/**': PACKAGE_FLOORS,
+  },
 }
 ```
+
+Durchgesetzt von `npm run coverage` (Exit ≠ 0 unter einem Schwellwert) — je
+Paket, nicht nur über die Summe: ein kleines Paket kann nicht unter den Boden
+sinken, während die großen die Summe halten.
+`npm run ci:local` misst Coverage **nicht** (ein zweiter voller Testlauf);
+`npm run coverage` gehört vor jeden Release. Stand 2026-11-13 (Zeilen /
+Zweige / Funktionen): core 95/85/93, service 89/81/89, app 89/85/84 %.
+`repo-tooling.spec.ts` („vitest coverage thresholds (#107)") hält die
+Konfiguration an dieser Stelle.
 
 ### Was zu testen ist
 
@@ -732,7 +741,7 @@ Beispiele:
 ```
 Code:
 □ Alle neuen Funktionen haben Specs
-□ Coverage ist nicht gesunken (CI zeigt Delta)
+□ Coverage ist nicht gesunken (`npm run coverage`)
 □ Keine TypeScript-Fehler (tsc --noEmit)
 □ ESLint: keine Fehler
 □ Kein console.log (außer debug-Mode hinter Flag)

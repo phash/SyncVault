@@ -105,7 +105,7 @@ export const FETCH_MOCK_SCRIPT = /* js */ `
     }
 
     // ── AI: status ───────────────────────────────────────────────────────
-    if (pathname === '/api/ai/ollama/status' || pathname === '/api/ai/status') {
+    if (pathname === '/api/ai/ollama/status') {
       return json({
         running: true, models: ['phi3:mini'],
         backend: 'ollama', ollamaModel: 'phi3:mini',
@@ -116,7 +116,7 @@ export const FETCH_MOCK_SCRIPT = /* js */ `
     }
 
     // ── AI: chat ─────────────────────────────────────────────────────────
-    if (pathname === '/api/ai/provider/chat' || pathname === '/api/ai/chat') {
+    if (pathname === '/api/ai/provider/chat') {
       var reply = (db.aiReplies.length > 0)
         ? db.aiReplies.shift()
         : 'Ich kann dir helfen, einen Backup-Job zu erstellen.';

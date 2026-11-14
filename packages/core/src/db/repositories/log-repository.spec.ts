@@ -303,3 +303,120 @@ describe('LogRepository', () => {
     });
   });
 });
+
+// Review 2026-11-12 #53: a workflow log line's stable code (SEVENZIP_NOT_FOUND
+// …) was dropped on persist, so the history could not translate it.
+describe('LogRepository — line code (#53)', () => {
+  let db: Database.Database;
+  let logRepo: LogRepository;
+  let runId: string;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+    logRepo = new LogRepository(db);
+    const job = new JobRepository(db).create(makeJobInput());
+    runId = new RunRepository(db).create({ jobId: job.id }).id;
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('round-trips the code through create and createMany', () => {
+    logRepo.create({
+      runId,
+      level: LogLevel.Error,
+      message: '7-Zip binary not found',
+      filePath: null,
+      timestamp: 1,
+      code: 'SEVENZIP_NOT_FOUND',
+    });
+    logRepo.createMany([
+      { runId, level: LogLevel.Info, message: 'plain', filePath: null, timestamp: 2 },
+      {
+        runId,
+        level: LogLevel.Warn,
+        message: 'w',
+        filePath: null,
+        timestamp: 3,
+        code: 'BACKUP_PARTIAL',
+      },
+    ]);
+    const rows = logRepo.findByRunId(runId);
+    expect(rows.map((r) => r.code)).toEqual(['SEVENZIP_NOT_FOUND', null, 'BACKUP_PARTIAL']);
+  });
+
+  // Review 2026-11-12 #58: the values a coded line is told with in the
+  // user's language ("Schritt 2/3 fertig") are stored beside the code.
+  it('round-trips params through create and createMany', () => {
+    logRepo.create({
+      runId,
+      level: LogLevel.Info,
+      message: 'Step 1/2 started: source',
+      filePath: null,
+      timestamp: 1,
+      code: 'WF_STEP_STARTED',
+      params: { position: 1, total: 2, type: 'source' },
+    });
+    logRepo.createMany([
+      { runId, level: LogLevel.Info, message: 'plain', filePath: null, timestamp: 2 },
+      {
+        runId,
+        level: LogLevel.Info,
+        message: 'Step 2/2 finished',
+        filePath: null,
+        timestamp: 3,
+        code: 'WF_STEP_FINISHED',
+        params: { position: 2, total: 2, type: 'backup', packed: false, durationMs: 1200 },
+      },
+    ]);
+    expect(logRepo.findByRunId(runId).map((r) => r.params)).toEqual([
+      { position: 1, total: 2, type: 'source' },
+      null,
+      { position: 2, total: 2, type: 'backup', packed: false, durationMs: 1200 },
+    ]);
+  });
+
+  it('reads damaged or foreign params as none', () => {
+    const insert = db.prepare(
+      'INSERT INTO logs (run_id, level, message, file_path, timestamp, params) VALUES (?, ?, ?, NULL, ?, ?)',
+    );
+    insert.run(runId, 'info', 'a', 1, '{not json');
+    insert.run(runId, 'info', 'b', 2, '[1,2]');
+    insert.run(runId, 'info', 'c', 3, '{"nested":{"x":1}}');
+    expect(logRepo.findByRunId(runId).map((r) => r.params)).toEqual([null, null, null]);
+  });
+
+  // Review 2026-11-12 #59: the run log can show only its problems — the 4
+  // error rows of a 6,000-file run sat behind 30 pages of info rows.
+  describe('level filter (#59)', () => {
+    beforeEach(() => {
+      const rows: Array<Omit<LogEntry, 'id'>> = [];
+      for (let i = 0; i < 300; i++) {
+        rows.push({ runId, level: LogLevel.Info, message: `i${i}`, filePath: null, timestamp: i });
+      }
+      rows.push({ runId, level: LogLevel.Warn, message: 'w1', filePath: null, timestamp: 400 });
+      rows.push({ runId, level: LogLevel.Error, message: 'e1', filePath: null, timestamp: 401 });
+      rows.push({ runId, level: LogLevel.Warn, message: 'w2', filePath: null, timestamp: 402 });
+      rows.push({ runId, level: LogLevel.Error, message: 'e2', filePath: null, timestamp: 403 });
+      rows.push({ runId, level: LogLevel.Error, message: 'e3', filePath: null, timestamp: 404 });
+      for (const r of rows) logRepo.create(r);
+    });
+
+    it('finds and counts only the given levels, oldest first', () => {
+      const levels = [LogLevel.Warn, LogLevel.Error];
+      const found = logRepo.findByRunId(runId, { levels, limit: 200 });
+      expect(found.map((r) => r.message)).toEqual(['w1', 'e1', 'w2', 'e2', 'e3']);
+      expect(logRepo.countByRunId(runId, levels)).toBe(5);
+      expect(
+        logRepo.findByRunId(runId, { levels, limit: 2, offset: 2 }).map((r) => r.message),
+      ).toEqual(['w2', 'e2']);
+    });
+
+    it('without levels counts and pages everything as before', () => {
+      expect(logRepo.countByRunId(runId)).toBe(305);
+      expect(logRepo.findByRunId(runId, { limit: 200 })).toHaveLength(200);
+      expect(logRepo.countByRunId(runId, [])).toBe(305);
+    });
+  });
+});

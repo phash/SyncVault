@@ -131,12 +131,12 @@ test.describe('Run status + error flows', () => {
 
       const run = onlyExecutedRun(await waitForTerminalRuns(page, jobId));
       // The backup copied nothing. Reporting `success` here is the silent
-      // misbehaviour the product intent forbids. The engine treats a failed
-      // COPY as a per-file error (the job is not aborted), so the run ends as
-      // `warning` with the error count — not `error`, which is reserved for a
-      // run that could not run at all (E3.1). Either is loud; success is not.
-      expect(['warning', 'error']).toContain(run.status);
-      expect(run.errorMessage ?? '').toMatch(/error/i);
+      // misbehaviour the product intent forbids. Since review 2026-11-12 #19
+      // a destination that cannot be reached is refused before anything is
+      // planned: the run ends as `error` and names the destination, instead
+      // of `warning` with one failed copy per source file.
+      expect(run.status).toBe('error');
+      expect(run.errorMessage ?? '').toMatch(/Destination is not reachable/);
       expect(run.filesCopied).toBe(0);
       expect(readFileSync(blocker, 'utf-8')).toBe('i am a file, not a folder');
 

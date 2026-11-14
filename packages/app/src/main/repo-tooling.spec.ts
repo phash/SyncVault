@@ -33,12 +33,15 @@ import {
   mkdtempSync,
   rmSync,
   existsSync,
+  readdirSync,
 } from 'node:fs';
+import { glob as fsGlob } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
+import { parse as parseYaml } from 'yaml';
 
 const APP_DIR = path.resolve(__dirname, '..', '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
@@ -73,9 +76,52 @@ describe('dist scripts all run predist', () => {
     expect(predist).toContain('fetch-7zip.mjs');
     expect(predist).toContain('copy-workspace-deps.mjs');
 
-    for (const name of ['dist:nsis', 'dist:portable']) {
+    for (const name of ['dist:nsis']) {
       expect(all[`pre${name}`]).toContain('predist');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// No portable build (review 2026-11-12 #12/#113/#114, owner decision)
+// ---------------------------------------------------------------------------
+// The portable exe ran from a %TEMP% folder its wrapper deletes on exit:
+// autostart, the syncvault:// handler and relaunch pointed into it, a second
+// double-click deleted files from under the running instance, auto-update
+// ran the per-machine setup, and elevation started scripts from a
+// user-writable folder. The owner dropped the target instead of patching
+// each path; nothing may bring it back by accident.
+describe('no portable build (#12/#113/#114)', () => {
+  it('electron-builder.yml builds no portable target and has no portable block', () => {
+    const cfg = parseYaml(readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8')) as {
+      win?: { target?: Array<string | { target?: string }> };
+      portable?: unknown;
+    };
+    const targets = (cfg.win?.target ?? []).map((t) => (typeof t === 'string' ? t : t.target));
+    expect(targets).toContain('nsis');
+    expect(targets).not.toContain('portable');
+    expect(cfg.portable).toBeUndefined();
+  });
+
+  it('has no dist:portable script', () => {
+    const all = scripts();
+    expect(Object.keys(all).filter((k) => /portable/i.test(k))).toEqual([]);
+  });
+
+  it('leaves no portable detection in the main process', () => {
+    const mainDir = path.join(APP_DIR, 'src', 'main');
+    expect(existsSync(path.join(mainDir, 'portable.ts'))).toBe(false);
+    const offenders = readdirSync(mainDir)
+      .filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts'))
+      .filter((f) =>
+        /PORTABLE_EXECUTABLE|isPortableBuild/.test(readFileSync(path.join(mainDir, f), 'utf8')),
+      );
+    expect(offenders).toEqual([]);
+  });
+
+  it('the Windows build harness collects no portable artifact', () => {
+    const bat = readFileSync(path.join(REPO_ROOT, '.win-build', 'build.bat'), 'utf8');
+    expect(bat).not.toMatch(/portable/i);
   });
 });
 
@@ -238,6 +284,27 @@ describe('native modules: rebuild and packaged check', () => {
     );
   });
 
+  // Review 2026-11-12 #145: cpu-features left with the SFTP stack, yet every
+  // predist still printed "cpu-features not found" among exactly the native
+  // module messages that must never be ignored.
+  it('copy-workspace-deps.mjs lists only native modules a workspace package declares', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    const list = /const NATIVE_MODULES = \[([^\]]*)\]/.exec(src)?.[1];
+    expect(list).toBeDefined();
+    const mods = [...(list ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(mods.length).toBeGreaterThan(0);
+    const declared = new Set<string>();
+    for (const pkg of ['core', 'service', 'app']) {
+      const json = JSON.parse(
+        readFileSync(path.join(REPO_ROOT, 'packages', pkg, 'package.json'), 'utf8'),
+      ) as Record<string, Record<string, string> | undefined>;
+      for (const field of ['dependencies', 'optionalDependencies', 'devDependencies']) {
+        for (const name of Object.keys(json[field] ?? {})) declared.add(name);
+      }
+    }
+    expect(mods.filter((m) => m === undefined || !declared.has(m))).toEqual([]);
+  });
+
   it('takes the reference ABI from the Electron it packed, named as electron-builder names it', async () => {
     const { packedExecutable } = await load();
     // electron-builder's own rule (platformPackager.js): only the Linux
@@ -372,6 +439,20 @@ describe('electron-builder.yml electronVersion', () => {
       }
     ).version;
     expect(pinned).toBe(installed);
+  });
+
+  // Review 2026-11-12 #111: the dependency docs said Electron 42.4.1 long
+  // after the pin moved, listed ssh2 (removed) as a native module and sent
+  // bundle work to manualChunks (replaced by Rolldown codeSplitting).
+  it('the dependency docs name the pinned Electron and no removed tooling', () => {
+    const yml = readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8');
+    const pinned = /^electronVersion: '([^']+)'$/m.exec(yml)?.[1] ?? '';
+    for (const rel of ['docs/tech-stack.md', 'docs/native-modules.md']) {
+      const doc = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      const named = [...doc.matchAll(/Electron (\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+      for (const version of named) expect(version, rel).toBe(pinned);
+      expect(doc, rel).not.toMatch(/manualChunks|\bssh2\b/);
+    }
   });
 });
 
@@ -644,6 +725,14 @@ describe('.win-build/build.bat', () => {
     expect(buildBat).toMatch(/if not exist "%SHARE%\\out\\%%~A".*goto :fail/);
   });
 
+  // Review 2026-11-12 #116: without the blockmap on the feed, electron-updater
+  // falls back to downloading the whole ~120 MB installer on every update.
+  it('collects the installer blockmap for differential updates', () => {
+    expect(buildBat).toMatch(
+      /for %%A in \([^)]*"SyncVault Setup %VER%\.exe\.blockmap"[^)]*\) do \(/,
+    );
+  });
+
   it('fails the build when the installer is unsigned or signed by the wrong CN', () => {
     expect(buildBat).toMatch(/CN=SyncVault/);
     expect(buildBat).toMatch(/ERROR: installer is unsigned or the signer CN is not SyncVault/);
@@ -729,6 +818,20 @@ describe('Windows Service mode packaging (defects 2 + 3)', () => {
     // A batch file with LF endings is a well-known way to lose the last line
     // of a command; keep it CRLF.
     expect(readFileSync(path.join(APP_DIR, 'build', 'syncvault.cmd')).includes('\r\n')).toBe(true);
+  });
+
+  // Review 2026-11-12 #149: the shim is what runs ELEVATED (Dienst härten,
+  // pairing, grants). With a split token its environment is the user's, and
+  // NODE_OPTIONS=--require … would load the user's script with admin rights.
+  it('clears NODE_OPTIONS and NODE_PATH before SyncVault.exe runs in Node mode', () => {
+    const shim = readFileSync(path.join(APP_DIR, 'build', 'syncvault.cmd'), 'utf8');
+    const run = shim.indexOf('"%SYNCVAULT_HOME%SyncVault.exe" "%SYNCVAULT_CLI%"');
+    expect(run).toBeGreaterThan(-1);
+    for (const name of ['NODE_OPTIONS', 'NODE_PATH']) {
+      const clear = shim.indexOf(`set "${name}="`);
+      expect(clear, name).toBeGreaterThan(-1);
+      expect(clear, name).toBeLessThan(run);
+    }
   });
 });
 
@@ -1214,16 +1317,100 @@ describe('build/installer.nsh service-mode update', () => {
     );
   });
 
-  it('snapshots the database to the Desktop on a real uninstall only', () => {
-    // An update leaves every data dir alone; a backup folder per update (and
-    // per silent auto-update) only litters the Desktop.
-    const body = macroBody('customUnInstall');
-    const guard = body.indexOf('${IfNot} ${isUpdated}', body.indexOf('sc.exe" delete'));
-    expect(guard, 'no isUpdated guard around the Desktop backup').toBeGreaterThan(-1);
-    expect(body.indexOf('$DESKTOP\\SyncVault-Backup')).toBeGreaterThan(guard);
-    // No empty folder when there is nothing to back up.
-    const firstCreate = body.indexOf('CreateDirectory "$R0"');
-    expect(firstCreate).toBeGreaterThan(body.indexOf('${If} ${FileExists} "$APPDATA'));
+  // Review 2026-11-12 #115 (owner decision): the per-user database went to
+  // the Desktop unchanged — SMTP password and service token in plain text,
+  // often in a OneDrive folder that outlives the program.
+  describe('uninstall backup goes to an admin-only ProgramData folder, scrubbed (#115)', () => {
+    const backupCall = (body: string): number => body.indexOf('service uninstall-backup`');
+
+    it('never puts a database copy on the Desktop', () => {
+      const body = macroBody('customUnInstall');
+      expect(body).not.toMatch(/\$DESKTOP/);
+      // Every copy goes through the CLI's scrub — no raw CopyFiles of a DB.
+      expect(body).not.toMatch(/CopyFiles[^\n]*syncvault\.db/);
+      expect(body).not.toMatch(/svCreateLockedBackupDir/);
+    });
+
+    it('runs the scrubbing CLI on a real uninstall only, before the files are gone', () => {
+      const body = macroBody('customUnInstall');
+      const call = backupCall(body);
+      expect(call, 'no service uninstall-backup call').toBeGreaterThan(-1);
+      const guard = body.lastIndexOf('${IfNot} ${isUpdated}', call);
+      expect(guard).toBeGreaterThan(-1);
+      expect(body.indexOf('${EndIf}', guard)).toBeGreaterThan(call);
+      expect(body).toMatch(
+        /nsExec::Exec `"\$INSTDIR\\SyncVault\.exe" "\$INSTDIR\\resources\\app\.asar\\node_modules\\@syncvault\\service\\dist\\cli\\cli\.js" service uninstall-backup`/,
+      );
+    });
+
+    it('names the folder below the known-folder ProgramData and hands every input over as env vars', () => {
+      const body = macroBody('customUnInstall');
+      const call = backupCall(body);
+      expect(body).toMatch(/StrCpy \$R0 "\$R8\\SyncVault-backup\\\$R3-\$R2-\$R1_\$R5-\$R6-\$R7"/);
+      expect(body.indexOf('!insertmacro svMachineDataDir $R8')).toBeLessThan(call);
+      const set = (name: string, value: string): string =>
+        `System::Call 'kernel32::SetEnvironmentVariable(t "${name}", t "${value}")i'`;
+      const clear = (name: string): string =>
+        `System::Call 'kernel32::SetEnvironmentVariable(t "${name}", p 0)i'`;
+      for (const [name, value] of [
+        ['SV_UNINSTALL_BACKUP_DIR', '$R0'],
+        ['SV_UNINSTALL_APP_DIR', '$APPDATA\\@syncvault\\app'],
+        ['SV_UNINSTALL_LEGACY_DIR', '$APPDATA\\SyncVault'],
+        ['SV_UNINSTALL_MACHINE_DIR', '$R8'],
+        ['SV_UNINSTALL_VERSION', '${VERSION}'],
+        ['ELECTRON_RUN_AS_NODE', '1'],
+      ] as const) {
+        const at = body.indexOf(set(name, value));
+        expect(at, `${name} is not set`).toBeGreaterThan(-1);
+        expect(at).toBeLessThan(call);
+        expect(body.indexOf(clear(name), call), `${name} is not cleared`).toBeGreaterThan(call);
+      }
+      // No NODE_OPTIONS from the user in a process run elevated (#149).
+      expect(body.lastIndexOf(clear('NODE_OPTIONS'), call)).toBeGreaterThan(-1);
+    });
+
+    it('judges the CLI by its exit code and tells the user where the copy is', () => {
+      const body = macroBody('customUnInstall');
+      const after = body.slice(backupCall(body));
+      expect(after).toMatch(/^service uninstall-backup`\s*\n\s*Pop \$0/);
+      expect(after).not.toMatch(/ExecToStack/);
+      // 0 copied, 4 nothing to copy, 5 partly copied (see cli.ts).
+      expect(after).toMatch(/\$\{If\} \$0 == 0/);
+      expect(after).toMatch(/\$\{ElseIf\} \$0 == 4/);
+      expect(after).toMatch(/\$\{ElseIf\} \$0 == 5/);
+      const ok = after.slice(after.indexOf('${If} $0 == 0'), after.indexOf('${ElseIf} $0 == 4'));
+      expect(ok).toMatch(/MessageBox MB_OK\|MB_ICONINFORMATION "[^\n]*\$R0[^\n]*" \/SD IDOK/);
+      expect(ok).toMatch(/DetailPrint "[^"]*\$R0/);
+    });
+
+    // Follow-up of #115: the snapshot is not in $R0 itself but two levels
+    // down (<label>\uninstall-<ver>-<stamp>), and the folder is admin-only —
+    // "the syncvault.db file from this folder" failed when followed literally.
+    it('names the real subfolder and the administrator step, in German and English', () => {
+      const body = macroBody('customUnInstall');
+      const after = body.slice(backupCall(body));
+      const ok = after.slice(after.indexOf('${If} $0 == 0'), after.indexOf('${ElseIf} $0 == 4'));
+      const box = /MessageBox MB_OK\|MB_ICONINFORMATION "([^\n]*)" \/SD IDOK/.exec(ok)?.[1] ?? '';
+      expect(box).not.toMatch(/syncvault\.db (aus diesem Ordner|file from this folder)/);
+      expect(box.match(/uninstall-<Version>-<Zeit>|uninstall-<version>-<time>/g)).toHaveLength(2);
+      expect(box).toMatch(/als Administrator/);
+      expect(box).toMatch(/as an administrator/);
+      expect(box.match(/syncvault restore <(Ordner|folder)>/g)).toHaveLength(2);
+      expect(box).toMatch(/--service/);
+      // NSIS_MAX_STRLEN is 1024 in a stock build: the box must fit with two paths.
+      expect(box.length).toBeLessThan(900);
+    });
+
+    it('keeps the data when the backup failed unless the user confirms the purge', () => {
+      expect(macroBody('customUnInstall')).toMatch(/StrCpy \$SvUninstallBackup "failed"/);
+      const purge = macroBody('customUnInstallSection');
+      const ask = purge.indexOf('${If} $SvUninstallBackup == "failed"');
+      expect(ask, 'the purge does not look at the backup outcome').toBeGreaterThan(-1);
+      expect(purge.slice(ask)).toMatch(/MessageBox MB_YESNO[^\n]*\/SD IDNO IDYES/);
+      expect(ask).toBeLessThan(purge.indexOf('RMDir /r'));
+      // Declared for the uninstaller only: an unused Var is a -WX error.
+      expect(code).toMatch(/!ifdef BUILD_UNINSTALLER\s*\nVar SvUninstallBackup/);
+    });
   });
 
   it('parks the daemon folder somewhere only administrators can write (SEC-9)', () => {
@@ -1257,19 +1444,6 @@ describe('build/installer.nsh service-mode update', () => {
     const stop = body.indexOf('net.exe" stop');
     expect(query, 'no Get-Service status query').toBeGreaterThan(-1);
     expect(stop).toBeGreaterThan(query);
-  });
-
-  it('never copies the service database (token, SMTP secret) to the Desktop (SEC-22)', () => {
-    const body = macroBody('customUnInstall');
-    expect(body).not.toMatch(/\$R0\\programdata/);
-    // The folder comes from the locking helper; nothing is copied unless it
-    // returned one.
-    const lock = body.indexOf('!insertmacro svCreateLockedBackupDir "$R8" "$R9"');
-    const guard = body.indexOf('${If} $R9 != ""', lock);
-    const copy = body.indexOf('CopyFiles /SILENT "$R8\\SyncVault\\syncvault.db" "$R9"');
-    expect(lock, 'the backup folder is not locked down').toBeGreaterThan(-1);
-    expect(guard).toBeGreaterThan(lock);
-    expect(copy).toBeGreaterThan(guard);
   });
 
   // Owner decision 2026-10-03: an UPDATE does not switch the service account
@@ -1349,11 +1523,6 @@ describe('build/installer.nsh service-mode update', () => {
         .map((l) => l.slice(3))
         .join('\n');
       expect(encoded()).toBe(source);
-    });
-
-    it('skips the copy, out loud, when no folder could be created', () => {
-      const body = macroBody('customUnInstall');
-      expect(body).toMatch(/NOT backed up/);
     });
   });
 
@@ -1549,6 +1718,216 @@ describe('build/installer.nsh service-mode update', () => {
     // A backup service that silently stays down after an update is exactly
     // the silent misbehaviour CLAUDE.md forbids.
     expect(macroBody('svRestoreDaemonAndService')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
+  });
+
+  // Review 2026-11-12 #190: a real uninstall left the deleted service's
+  // inheritable Modify ACE on every granted folder, and a failed `sc delete`
+  // went unnoticed until the next `service install` said "already exists".
+  describe('real uninstall cleans up after the service (#190)', () => {
+    it('removes the folder grants through the CLI before deleting the service', () => {
+      const body = macroBody('customUnInstall');
+      const revoke = body.indexOf('service revoke-grants`');
+      const del = body.indexOf('sc.exe" delete');
+      expect(revoke, 'no service revoke-grants call').toBeGreaterThan(-1);
+      expect(revoke).toBeLessThan(del);
+      expect(body.lastIndexOf('${IfNot} ${isUpdated}', revoke)).toBeGreaterThan(-1);
+      // Node mode for that call only, and no NODE_OPTIONS from the user (#149).
+      expect(body.indexOf('SetEnvironmentVariable(t "NODE_OPTIONS", p 0)')).toBeLessThan(revoke);
+      expect(body.indexOf('SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)')).toBeGreaterThan(
+        revoke,
+      );
+    });
+
+    it('judges sc delete by its exit code and says when it failed', () => {
+      const body = macroBody('customUnInstall');
+      const del = body.indexOf('sc.exe" delete');
+      const after = body.slice(del);
+      expect(after).toMatch(/Pop \$0\s*\n\s*\$\{If\} \$0 != 0\s*\n\s*\$\{AndIf\} \$0 != 1060/);
+      expect(after).toMatch(/svLog[^\n]*sc delete/);
+    });
+  });
+
+  // Review 2026-11-12 #100: Electron's userData is named after package.json's
+  // `name` — %APPDATA%\@syncvault\app — so the uninstall backup and the purge
+  // looked at %APPDATA%\SyncVault and missed the app's real database.
+  describe('per-user app data folder (#100)', () => {
+    it('backs up the database Electron really uses, and the legacy one apart from it', () => {
+      // The CLI copies each into its own subfolder (app, legacy-SyncVault).
+      const body = macroBody('customUnInstall');
+      expect(body).toContain(
+        'SetEnvironmentVariable(t "SV_UNINSTALL_APP_DIR", t "$APPDATA\\@syncvault\\app")',
+      );
+      expect(body).toContain(
+        'SetEnvironmentVariable(t "SV_UNINSTALL_LEGACY_DIR", t "$APPDATA\\SyncVault")',
+      );
+    });
+
+    it('removes the app data folder on purge', () => {
+      const body = macroBody('customUnInstallSection');
+      expect(body).toContain('RMDir /r "$APPDATA\\@syncvault\\app"');
+      // The scope folder only when it is empty — never /r.
+      expect(body).toMatch(/RMDir "\$APPDATA\\@syncvault"\s*\n/);
+      expect(body).toContain('RMDir /r "$APPDATA\\SyncVault"');
+    });
+
+    it('names the folder the app package really gets', () => {
+      const pkg = JSON.parse(readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')) as {
+        name?: string;
+        productName?: string;
+      };
+      expect(pkg.name).toBe('@syncvault/app');
+      expect(pkg.productName).toBeUndefined();
+    });
+  });
+
+  // Review 2026-11-12 #207: the elevated (un)installer inherits the user's
+  // environment — HKCU\Environment can set ProgramData to a folder the user
+  // chose, and the purge then deleted THAT while the real data dir stayed.
+  describe('machine data dir from the known folder, not the environment (#207)', () => {
+    it('reads ProgramData nowhere from the environment', () => {
+      expect(code).not.toMatch(/ReadEnvStr\s+\S+\s+"ProgramData"/i);
+    });
+
+    it('takes CSIDL_COMMON_APPDATA through SetShellVarContext all, then goes back to current', () => {
+      const body = macroBody('svMachineDataDir');
+      const all = body.indexOf('SetShellVarContext all');
+      const copy = body.indexOf('StrCpy ${OUT} $APPDATA');
+      const current = body.indexOf('SetShellVarContext current');
+      expect(all).toBeGreaterThan(-1);
+      expect(copy).toBeGreaterThan(all);
+      expect(current).toBeGreaterThan(copy);
+    });
+
+    // Review 2026-11-12 #60: svMachineDataDir leaves the context at
+    // `current`. electron-builder's uninstall deletes its registry keys with
+    // SHELL_CONTEXT afterwards — on HKCU, so the HKLM "Apps & Features" entry
+    // of a per-machine install stayed behind.
+    it('restores the install mode shell context after the per-user paths are used', () => {
+      const restore = macroBody('svRestoreShellContext');
+      // perMachine: true. Decided at compile time: $installMode is not yet
+      // declared where installer.nsh is compiled.
+      expect(restore).not.toMatch(/\$installMode/);
+      expect(restore).toMatch(/!ifdef INSTALL_MODE_PER_ALL_USERS\s+SetShellVarContext all/);
+      expect(restore).toMatch(/SetShellVarContext current/);
+      for (const name of [
+        'customUnInstall',
+        'customUnInstallSection',
+        'svRelocateDesktopServiceBackups',
+      ]) {
+        const body = macroBody(name);
+        const lastData = body.lastIndexOf('svMachineDataDir');
+        const lastRestore = body.lastIndexOf('!insertmacro svRestoreShellContext');
+        expect(lastRestore, name).toBeGreaterThan(lastData);
+        // Nothing after the restore uses the per-user folders again.
+        expect(body.slice(lastRestore), name).not.toMatch(/\$APPDATA|\$DESKTOP/);
+      }
+    });
+
+    // Review 2026-11-12 #161: `service start` and `service revoke-grants`
+    // read the default data dir — from the inherited ProgramData, until the
+    // installer handed over the known-folder value.
+    it('hands the known-folder data root to the CLI calls as SV_MACHINE_DATA_DIR', () => {
+      for (const [name, call] of [
+        ['svRestoreDaemonAndService', 'service start`'],
+        ['customUnInstall', 'service revoke-grants`'],
+      ] as const) {
+        const body = macroBody(name);
+        const at = body.indexOf(call);
+        const known = body.lastIndexOf('!insertmacro svMachineDataDir $SvMachineDir', at);
+        const set = body.lastIndexOf(
+          'SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")',
+          at,
+        );
+        const restore = body.indexOf('!insertmacro svRestoreShellContext', known);
+        const clear = body.indexOf('SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)', at);
+        expect(at, name).toBeGreaterThan(-1);
+        expect(known, name).toBeGreaterThan(-1);
+        expect(set, name).toBeGreaterThan(known);
+        expect(restore, name).toBeGreaterThan(known);
+        expect(restore, name).toBeLessThan(at);
+        expect(clear, name).toBeGreaterThan(at);
+      }
+    });
+
+    // Review 2026-11-12 #163: a backup root another user created made every
+    // uninstall say "could not be backed up (Code 1)" with no reason.
+    it('names a backup root another user created (exit 6)', () => {
+      const body = macroBody('customUnInstall');
+      const branch = body.indexOf('${ElseIf} $0 == 6');
+      expect(branch).toBeGreaterThan(-1);
+      const next = body.indexOf('${ElseIf}', branch + 1);
+      const text = body.slice(branch, next);
+      expect(text).toMatch(/MessageBox[^\n]*SyncVault-backup[^\n]*rmdir[^\n]*\/SD IDOK/);
+      expect(text).toMatch(/svLog/);
+    });
+
+    // Review 2026-11-12 #160: the installer's `net stop` ran every
+    // "beim Herunterfahren" job. The installed CLI marks the stop as planned
+    // first (judged by nothing: an old CLI without the action is harmless).
+    it('marks its own service stop as planned before net stop', () => {
+      const body = macroBody('customCheckAppRunning');
+      const mark = body.indexOf('service planned-stop`');
+      const stop = body.indexOf('net.exe" stop');
+      expect(mark).toBeGreaterThan(-1);
+      expect(mark).toBeLessThan(stop);
+      const set = body.lastIndexOf(
+        'SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")',
+        mark,
+      );
+      expect(set).toBeGreaterThan(-1);
+      expect(
+        body.indexOf('SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)', mark),
+      ).toBeLessThan(stop);
+      expect(
+        body.indexOf('SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)', mark),
+      ).toBeLessThan(stop);
+    });
+
+    it('is used wherever the service data dir is needed', () => {
+      for (const name of [
+        'customUnInstall',
+        'customUnInstallSection',
+        'svRelocateDesktopServiceBackups',
+      ]) {
+        expect(macroBody(name), name).toMatch(/!insertmacro svMachineDataDir /);
+      }
+    });
+  });
+
+  // Review 2026-11-12 #91: `net start` exits 0 as soon as the winsw WRAPPER
+  // runs, so a new service-main that crashed on start went unnoticed after an
+  // update. The restart goes through the CLI's `service start`, which creates
+  // the log folder and waits for the service itself to answer.
+  describe('service restart after an update is confirmed (#91)', () => {
+    const restore = (): string => macroBody('svRestoreDaemonAndService');
+
+    it('starts the service through the installed CLI, judged by its exit code', () => {
+      expect(restore()).toMatch(
+        /nsExec::Exec `"\$INSTDIR\\SyncVault\.exe" "\$INSTDIR\\resources\\app\.asar\\node_modules\\@syncvault\\service\\dist\\cli\\cli\.js" service start`/,
+      );
+      expect(restore()).not.toMatch(/ExecToStack/);
+    });
+
+    it('runs the CLI in Node mode without the caller environment hooks, then clears the flag', () => {
+      const body = restore();
+      const cli = body.indexOf('service start`');
+      const setNode = body.indexOf('SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")');
+      const clearOptions = body.indexOf('SetEnvironmentVariable(t "NODE_OPTIONS", p 0)');
+      const unsetNode = body.indexOf('SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)');
+      expect(setNode).toBeGreaterThan(-1);
+      expect(setNode).toBeLessThan(cli);
+      expect(clearOptions).toBeGreaterThan(-1);
+      expect(clearOptions).toBeLessThan(cli);
+      // The finish page may launch the GUI: it must not inherit Node mode.
+      expect(unsetNode).toBeGreaterThan(cli);
+    });
+
+    it('still tries net start when the CLI is missing or fails, and says so', () => {
+      const body = restore();
+      expect(body).toMatch(/net\.exe" start/);
+      expect(body.indexOf('net.exe" start')).toBeGreaterThan(body.indexOf('service start`'));
+      expect(body).toMatch(/MessageBox[^\n]*logs\\winsw[^\n]*\/SD IDOK/);
+    });
   });
 
   // A real user hit "SyncVault kann nicht geschlossen werden" on a 0.10.0 →
@@ -1780,12 +2159,18 @@ describe('build/installer.nsh compiles with makensis', () => {
     '  StrCmp "" "" `${_t}` `${_f}`',
     '!macroend',
     '!define isUpdated `"" isUpdated ""`',
+    // electron-builder includes build/installer.nsh BEFORE its template, so
+    // multiUser.nsh declares $installMode only AFTER our file: a Function in
+    // installer.nsh that reads it fails the -WX compile (0.11.0's first
+    // Windows build: "unknown variable/constant installMode").
     '!include "${INSTALLER_NSH}"',
+    'Var installMode',
     '!include "allowOnlyOneInstallerInstance.nsh"',
     'OutFile "${OUTFILE}"',
     'RequestExecutionLevel admin',
     '!ifdef BUILD_UNINSTALLER',
     'Section "un.x"',
+    '  StrCpy $installMode all',
     '  !insertmacro CHECK_APP_RUNNING',
     '  !insertmacro customUnInstall',
     'SectionEnd',
@@ -1801,6 +2186,7 @@ describe('build/installer.nsh compiles with makensis', () => {
     '  !insertmacro customUnInstallCheckCurrentUser',
     'FunctionEnd',
     'Section "x"',
+    '  StrCpy $installMode all',
     '  InitPluginsDir',
     '  !insertmacro CHECK_APP_RUNNING',
     '  Call stubHandleUninstallResult',
@@ -1870,5 +2256,1066 @@ describe('scripts/ci/lib.sh run_step_fatal', () => {
     const passed = runFatal('true');
     expect(passed.status).toBe(0);
     expect(String(passed.stdout)).toContain('reached');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// scripts/ci/check-npm-audit.mjs — the shipped tree blocks from MODERATE up
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #40: a moderate minimatch DoS and a basic-ftp process
+// crash sat in the shipped tree while the gate printed green, because it only
+// ever blocked HIGH/CRITICAL.
+describe('scripts/ci/check-npm-audit.mjs', () => {
+  const load = () => import('../../../../scripts/ci/check-npm-audit.mjs');
+  const moderate = {
+    vulnerabilities: {
+      minimatch: {
+        severity: 'moderate',
+        via: [
+          {
+            severity: 'moderate',
+            title: 'globparts amplification',
+            url: 'https://github.com/advisories/GHSA-g3hv-75wg-m249',
+          },
+        ],
+      },
+    },
+  };
+
+  it('blocks a moderate advisory in the shipped tree', async () => {
+    const { evaluateAudit, BLOCKING_SHIPPED, SHIPPED_ALLOWLIST } = await load();
+    const result = evaluateAudit(moderate, {
+      blocking: BLOCKING_SHIPPED,
+      allowlist: SHIPPED_ALLOWLIST,
+    });
+    expect(result.offending.map((o) => o.id)).toEqual(['GHSA-g3hv-75wg-m249']);
+  });
+
+  it('accepts it once allowlisted, and the full-tree audit still ignores moderates', async () => {
+    const { evaluateAudit, BLOCKING_SHIPPED, BLOCKING_ALL } = await load();
+    const listed = evaluateAudit(moderate, {
+      blocking: BLOCKING_SHIPPED,
+      allowlist: new Map([['GHSA-g3hv-75wg-m249', 'unreachable']]),
+    });
+    expect(listed.offending).toEqual([]);
+    expect([...listed.accepted]).toEqual(['GHSA-g3hv-75wg-m249']);
+    const full = evaluateAudit(moderate, { blocking: BLOCKING_ALL, allowlist: new Map() });
+    expect(full.offending).toEqual([]);
+  });
+
+  // #112 moved the renderer libraries to devDependencies: `--omit=dev` no
+  // longer sees them, though Vite bundles them into every installer.
+  it('blocks a moderate advisory in a bundled renderer library and below it', async () => {
+    const { evaluateBundledAudit, RENDERER_BUNDLED, BLOCKING_SHIPPED, SHIPPED_ALLOWLIST } =
+      await load();
+    const report = {
+      vulnerabilities: {
+        'react-dom': {
+          severity: 'moderate',
+          via: [
+            'scheduler',
+            {
+              severity: 'moderate',
+              title: 'xss',
+              url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc',
+            },
+          ],
+          nodes: ['node_modules/react-dom'],
+        },
+        scheduler: {
+          severity: 'moderate',
+          via: [
+            {
+              severity: 'moderate',
+              title: 'dos',
+              url: 'https://github.com/advisories/GHSA-dddd-eeee-ffff',
+            },
+          ],
+          nodes: ['node_modules/scheduler'],
+        },
+        storybook: {
+          severity: 'moderate',
+          via: [
+            {
+              severity: 'moderate',
+              title: 'dev',
+              url: 'https://github.com/advisories/GHSA-gggg-hhhh-iiii',
+            },
+          ],
+          nodes: ['node_modules/storybook'],
+        },
+      },
+    };
+    const result = evaluateBundledAudit(report, {
+      bundled: RENDERER_BUNDLED,
+      blocking: BLOCKING_SHIPPED,
+      allowlist: SHIPPED_ALLOWLIST,
+    });
+    expect(result.offending.map((o) => o.id).sort()).toEqual([
+      'GHSA-aaaa-bbbb-cccc',
+      'GHSA-dddd-eeee-ffff',
+    ]);
+  });
+
+  it('lists every package the renderer imports as bundled', async () => {
+    const { RENDERER_BUNDLED } = await load();
+    const rendererDir = path.join(REPO_ROOT, 'packages', 'app', 'src', 'renderer');
+    const imported = new Set<string>();
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== 'test-utils' && entry.name !== '__tests__') walk(full);
+          continue;
+        }
+        if (
+          !/\.tsx?$/.test(entry.name) ||
+          /\.(spec|test|stories)\.tsx?$/.test(entry.name) ||
+          entry.name === 'test-setup.ts'
+        ) {
+          continue;
+        }
+        for (const m of readFileSync(full, 'utf8').matchAll(/from '([^.'][^']*)'/g)) {
+          const spec = m[1] ?? '';
+          if (spec.startsWith('node:') || spec.startsWith('@syncvault/')) continue;
+          const parts = spec.split('/');
+          imported.add(spec.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? ''));
+        }
+      }
+    };
+    walk(rendererDir);
+    const missing = [...imported].filter((name) => !RENDERER_BUNDLED.has(name));
+    expect(missing).toEqual([]);
+  });
+
+  it('runs the shipped audit with --omit=dev', () => {
+    const src = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'check-npm-audit.mjs'), 'utf8');
+    expect(src).toContain("runAudit(['--omit=dev'])");
+  });
+
+  // Review 2026-11-12 #109: `shell: true` plus an args array is Node's
+  // DEP0190, printed on every security run and a future hard error.
+  it('never spawns npm with a shell AND an args array (DEP0190)', async () => {
+    const { auditCommand } = await load();
+    const viaNpm = auditCommand(['--omit=dev'], { npm_execpath: '/x/npm-cli.js' });
+    expect(viaNpm).toEqual({
+      file: process.execPath,
+      args: ['/x/npm-cli.js', 'audit', '--omit=dev', '--json'],
+      shell: false,
+    });
+    const bare = auditCommand(['--omit=dev'], {});
+    expect(bare).toEqual({ file: 'npm audit --omit=dev --json', args: [], shell: true });
+    for (const spec of [viaNpm, bare]) {
+      expect(spec.shell && spec.args.length > 0).toBe(false);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// copy-workspace-deps.mjs — the packaged minimatch is the one core resolves
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #141: the override copy was taken from glob/ or
+// app-builder-lib/ by major version, so a core bump (e.g. minimatch ^11 for an
+// advisory) was tested in dev but the installer shipped whatever glob carried
+// — and a missing copy was only a warning.
+describe('workspace-overrides.mjs', () => {
+  const load = () => import('../../scripts/workspace-overrides.mjs');
+
+  function pkg(dir: string, body: Record<string, unknown>): void {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify(body));
+  }
+
+  function fixture(coreRange: string, coreNested: string | undefined): string {
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-overrides-'));
+    pkg(path.join(root, 'node_modules', 'minimatch'), {
+      name: 'minimatch',
+      version: '3.1.5',
+      dependencies: { 'brace-expansion': '^1.1.7' },
+    });
+    pkg(path.join(root, 'node_modules', 'brace-expansion'), {
+      name: 'brace-expansion',
+      version: '1.1.12',
+    });
+    pkg(path.join(root, 'node_modules', 'glob', 'node_modules', 'minimatch'), {
+      name: 'minimatch',
+      version: '10.2.5',
+    });
+    pkg(path.join(root, 'node_modules', 'balanced-match'), {
+      name: 'balanced-match',
+      version: '4.0.4',
+    });
+    pkg(path.join(root, 'packages', 'core'), {
+      name: '@syncvault/core',
+      dependencies: { minimatch: coreRange },
+    });
+    if (coreNested) {
+      pkg(path.join(root, 'packages', 'core', 'node_modules', 'minimatch'), {
+        name: 'minimatch',
+        version: coreNested,
+        dependencies: { 'brace-expansion': '^5.0.0' },
+      });
+      pkg(path.join(root, 'packages', 'core', 'node_modules', 'brace-expansion'), {
+        name: 'brace-expansion',
+        version: '5.0.12',
+        dependencies: { 'balanced-match': '^4.0.2' },
+      });
+    }
+    return root;
+  }
+
+  it('copies core’s own minimatch and its nested dependencies, not glob’s', async () => {
+    const { resolveWorkspaceOverrides } = await load();
+    const root = fixture('^11.0.0', '11.0.8');
+    try {
+      const plan = resolveWorkspaceOverrides({
+        rootDir: root,
+        workspaceDir: path.join(root, 'packages', 'core'),
+        names: ['minimatch'],
+      });
+      expect(plan.map((p) => `${p.name}@${p.version}`)).toEqual([
+        'minimatch@11.0.8',
+        'brace-expansion@5.0.12',
+      ]);
+      expect(plan[0]?.dir).toBe(path.join(root, 'packages', 'core', 'node_modules', 'minimatch'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a resolved copy outside core’s declared range instead of warning', async () => {
+    const { resolveWorkspaceOverrides } = await load();
+    const root = fixture('^10.3.0', undefined);
+    try {
+      expect(() =>
+        resolveWorkspaceOverrides({
+          rootDir: root,
+          workspaceDir: path.join(root, 'packages', 'core'),
+          names: ['minimatch'],
+        }),
+      ).toThrow(/minimatch@3\.1\.5.*\^10\.3\.0/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses when the dependency cannot be found at all', async () => {
+    const { resolveWorkspaceOverrides } = await load();
+    const root = fixture('^11.0.0', undefined);
+    rmSync(path.join(root, 'node_modules', 'minimatch'), { recursive: true });
+    try {
+      expect(() =>
+        resolveWorkspaceOverrides({
+          rootDir: root,
+          workspaceDir: path.join(root, 'packages', 'core'),
+          names: ['minimatch'],
+        }),
+      ).toThrow(/minimatch.*not found/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the real tree to the minimatch core itself uses', async () => {
+    const { resolveWorkspaceOverrides } = await load();
+    const coreDir = path.join(REPO_ROOT, 'packages', 'core');
+    const plan = resolveWorkspaceOverrides({
+      rootDir: REPO_ROOT,
+      workspaceDir: coreDir,
+      names: ['minimatch'],
+    });
+    const requireFromCore = createRequire(path.join(coreDir, 'package.json'));
+    // Test-only cast: minimatch's own package.json.
+    const used = (
+      JSON.parse(readFileSync(requireFromCore.resolve('minimatch/package.json'), 'utf8')) as {
+        version: string;
+      }
+    ).version;
+    const minimatch = plan.find((p) => p.name === 'minimatch');
+    expect(minimatch?.version ?? 'hoisted').toBe(minimatch ? used : 'hoisted');
+  });
+
+  it('is what copy-workspace-deps.mjs uses, with no glob/app-builder-lib search left', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toContain("from './workspace-overrides.mjs'");
+    expect(src).not.toContain("'app-builder-lib', 'node_modules'");
+    expect(src).not.toContain('console.warn(`  ⚠ Could not find');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Every packaged workspace dependency is the declared version (#103)
+// ---------------------------------------------------------------------------
+// Only core's minimatch used to be copied. The 0.10.8 service declares chalk
+// ^5.6.2 and fastify-plugin ^6.0.0 but shipped the dev-only root chalk 4.1.2
+// and fastify-plugin 5.1.0, which electron-builder picked up on its own.
+describe('packaged workspace dependencies (#103)', () => {
+  const overrides = () => import('../../scripts/workspace-overrides.mjs');
+  const natives = () => import('../../scripts/native-modules.mjs');
+
+  it('plans the service’s own chalk and fastify-plugin under @syncvault/service', async () => {
+    const { planWorkspaceCopies, findPackageDir } = await overrides();
+    const appNm = path.join(APP_DIR, 'node_modules');
+    const copies = planWorkspaceCopies({
+      rootDir: REPO_ROOT,
+      appNodeModules: appNm,
+      workspaceDirs: [path.join(REPO_ROOT, 'packages', 'service')],
+      exclude: ['keytar', 'better-sqlite3'],
+    });
+    const serviceDir = path.join(REPO_ROOT, 'packages', 'service');
+    const version = (dir: string | undefined): string | undefined =>
+      dir === undefined
+        ? undefined
+        : (JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version: string })
+            .version;
+    for (const name of ['chalk', 'fastify-plugin']) {
+      const used = version(findPackageDir(serviceDir, name, REPO_ROOT));
+      const hoisted = version(path.join(REPO_ROOT, 'node_modules', name));
+      const copy = copies.find((c) => c.name === name);
+      // When the root copy is the one the service uses, nothing is copied.
+      if (used === hoisted) {
+        expect(copy).toBeUndefined();
+        continue;
+      }
+      expect(copy?.version).toBe(used);
+      expect(copy?.workspace).toBe('@syncvault/service');
+      expect(copy?.dir.startsWith(path.join(serviceDir, 'node_modules') + path.sep)).toBe(true);
+      expect(copy?.to).toBe(path.join(appNm, '@syncvault', 'service', 'node_modules', name));
+    }
+    expect(copies.map((c) => c.name)).not.toContain('keytar');
+  });
+
+  it('lets two workspaces carry different majors of one package', async () => {
+    const { planWorkspaceCopies } = await overrides();
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-ws-copies-'));
+    const pkg = (dir: string, body: Record<string, unknown>): void => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify(body));
+    };
+    try {
+      pkg(path.join(root, 'node_modules', 'chalk'), { name: 'chalk', version: '4.1.2' });
+      pkg(path.join(root, 'packages', 'core'), {
+        name: '@syncvault/core',
+        dependencies: { chalk: '^3.0.0' },
+      });
+      pkg(path.join(root, 'packages', 'core', 'node_modules', 'chalk'), {
+        name: 'chalk',
+        version: '3.0.0',
+      });
+      pkg(path.join(root, 'packages', 'service'), {
+        name: '@syncvault/service',
+        dependencies: { chalk: '^5.6.2', '@syncvault/core': '*', keytar: '^7.9.0' },
+      });
+      pkg(path.join(root, 'packages', 'service', 'node_modules', 'chalk'), {
+        name: 'chalk',
+        version: '5.6.2',
+      });
+      const appNm = path.join(root, 'packages', 'app', 'node_modules');
+      const copies = planWorkspaceCopies({
+        rootDir: root,
+        appNodeModules: appNm,
+        workspaceDirs: [
+          path.join(root, 'packages', 'core'),
+          path.join(root, 'packages', 'service'),
+        ],
+        exclude: ['keytar'],
+      });
+      expect(copies.map((c) => [c.workspace, `${c.name}@${c.version}`, c.to])).toEqual([
+        [
+          '@syncvault/core',
+          'chalk@3.0.0',
+          path.join(appNm, '@syncvault', 'core', 'node_modules', 'chalk'),
+        ],
+        [
+          '@syncvault/service',
+          'chalk@5.6.2',
+          path.join(appNm, '@syncvault', 'service', 'node_modules', 'chalk'),
+        ],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('copy-workspace-deps.mjs plans every workspace dependency, not a hand-kept list', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toContain('planWorkspaceCopies(');
+    expect(src).not.toMatch(/OVERRIDE_DEPS\s*=/);
+  });
+
+  type Json = { version?: string; dependencies?: Record<string, string> };
+  function reader(files: Record<string, Json>): (p: string) => Json | undefined {
+    return (p) => files[p];
+  }
+  const GOOD: Record<string, Json> = {
+    '/node_modules/@syncvault/core/package.json': {
+      version: '0.10.8',
+      dependencies: { minimatch: '^11.0.8' },
+    },
+    '/node_modules/@syncvault/core/node_modules/minimatch/package.json': { version: '11.0.8' },
+    '/node_modules/minimatch/package.json': { version: '3.1.5' },
+    '/node_modules/@syncvault/service/package.json': {
+      version: '0.10.8',
+      dependencies: { '@syncvault/core': '*', chalk: '^5.6.2', fastify: '^5.12.7' },
+    },
+    '/node_modules/@syncvault/service/node_modules/chalk/package.json': { version: '5.6.2' },
+    '/node_modules/fastify/package.json': { version: '5.12.7' },
+  };
+
+  it('afterPack accepts a package whose workspace dependencies resolve in range', async () => {
+    const { verifyPackedDependencies } = await natives();
+    expect(verifyPackedDependencies({ readJson: reader(GOOD) })).toEqual([]);
+  });
+
+  it('afterPack refuses the 0.10.8 package: service on chalk 4.1.2', async () => {
+    const { verifyPackedDependencies } = await natives();
+    const files = { ...GOOD };
+    files['/node_modules/@syncvault/service/node_modules/chalk/package.json'] = {
+      version: '4.1.2',
+    };
+    const problems = verifyPackedDependencies({ readJson: reader(files) }).join('\n');
+    expect(problems).toMatch(/@syncvault\/service.*chalk@4\.1\.2.*\^5\.6\.2/);
+  });
+
+  it('afterPack refuses a dependency that falls back to a wrong hoisted copy or is missing', async () => {
+    const { verifyPackedDependencies } = await natives();
+    const files = { ...GOOD };
+    delete files['/node_modules/@syncvault/core/node_modules/minimatch/package.json'];
+    delete files['/node_modules/fastify/package.json'];
+    const problems = verifyPackedDependencies({ readJson: reader(files) }).join('\n');
+    expect(problems).toMatch(/@syncvault\/core.*minimatch@3\.1\.5.*\^11\.0\.8/);
+    expect(problems).toMatch(/@syncvault\/service needs fastify@\^5\.12\.7/);
+  });
+
+  it('runs from afterPack', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'native-modules.mjs'), 'utf8');
+    expect(src).toMatch(/\.\.\.verifyPackedDependencies\(/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Production dependencies are what the packaged main process / service load
+// ---------------------------------------------------------------------------
+// electron-builder packs every `dependencies` tree into app.asar.
+// Review 2026-11-12 #112: react, react-dom, @xyflow/react, dagre, i18next and
+// cron-parser+luxon shipped a second time as node_modules (about 17 MB) although
+// Vite had already bundled them into dist/renderer. #205: @fastify/swagger(-ui)
+// and node-llama-cpp were excluded by name, but their transitive trees (ipull,
+// cmake-js, tar, @fastify/static, glob, @reflink natives) still shipped.
+describe('production dependencies', () => {
+  function readPkg(rel: string): {
+    dependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+  } {
+    // Test-only cast: the repo's own package.json files.
+    return JSON.parse(readFileSync(path.join(REPO_ROOT, rel), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+    };
+  }
+
+  function sourcesUnder(dir: string): string[] {
+    const out: string[] = [];
+    const walk = (d: string): void => {
+      for (const entry of readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, entry.name);
+        if (entry.isDirectory()) walk(p);
+        else if (/\.tsx?$/.test(entry.name) && !/\.(spec|test|stories)\.tsx?$/.test(entry.name)) {
+          out.push(readFileSync(p, 'utf8'));
+        }
+      }
+    };
+    walk(dir);
+    return out;
+  }
+
+  // Review 2026-11-12 #105: nodemailer sat on '~10.2.1' for weeks after a
+  // one-day quarantine nobody lifted, so its minor releases (and any security
+  // fix in them) could never arrive. A tilde range in shipped dependencies
+  // now needs an entry here, with the reason and the day it must be lifted.
+  const PINNED: Record<string, { reason: string; until: string }> = {};
+
+  it('holds no shipped dependency on a tilde pin without a reason and an expiry', () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const offenders: string[] = [];
+    for (const rel of [
+      'package.json',
+      'packages/core/package.json',
+      'packages/service/package.json',
+      'packages/app/package.json',
+    ]) {
+      for (const [name, range] of Object.entries(readPkg(rel).dependencies ?? {})) {
+        if (!range.startsWith('~')) continue;
+        const pin = PINNED[name];
+        if (pin === undefined) offenders.push(`${rel}: ${name}@${range} (no reason recorded)`);
+        else if (pin.until < today)
+          offenders.push(`${rel}: ${name}@${range} (expired ${pin.until})`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('lists in the app only packages the main process, service or core import', () => {
+    const runtime = [
+      ...sourcesUnder(path.join(APP_DIR, 'src', 'main')),
+      ...sourcesUnder(path.join(APP_DIR, 'src', 'shared')),
+      ...sourcesUnder(path.join(REPO_ROOT, 'packages', 'service', 'src')),
+      ...sourcesUnder(path.join(REPO_ROOT, 'packages', 'core', 'src')),
+    ].join('\n');
+    const deps = Object.keys(readPkg('packages/app/package.json').dependencies ?? {}).filter(
+      (name) => !name.startsWith('@syncvault/'),
+    );
+    const unused = deps.filter(
+      (name) =>
+        !runtime.includes(`from '${name}'`) &&
+        !runtime.includes(`import('${name}')`) &&
+        !runtime.includes(`from '${name}/`),
+    );
+    expect(unused, 'renderer-only packages belong in devDependencies').toEqual([]);
+  });
+
+  it('does not ship swagger or node-llama-cpp with the service', () => {
+    const service = readPkg('packages/service/package.json');
+    const shipped = { ...service.dependencies, ...service.optionalDependencies };
+    for (const name of ['@fastify/swagger', '@fastify/swagger-ui', 'node-llama-cpp']) {
+      expect(shipped, name).not.toHaveProperty(name);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// electron-builder.yml — what goes into the package (review 2026-11-12)
+// ---------------------------------------------------------------------------
+describe('electron-builder.yml package content', () => {
+  interface BuilderConfig {
+    files: string[];
+    asarUnpack: string[];
+    extraResources?: unknown;
+    electronFuses?: Record<string, boolean>;
+    win: { extraResources: Array<{ from: string; to: string }> };
+    linux: { synopsis: string; description: string };
+  }
+  // Test-only cast: the repo's own builder config, parsed from disk.
+  const config = parseYaml(
+    readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8'),
+  ) as BuilderConfig;
+
+  it('describes on Linux only features that ship (#146)', () => {
+    const text = `${config.linux.synopsis}\n${config.linux.description}`;
+    expect(text).not.toMatch(/SFTP|\bS3\b|OneDrive|AES|encrypt|shell integration/i);
+  });
+
+  it('leaves out better-sqlite3’s C sources, build intermediates and test extension (#206)', () => {
+    for (const pattern of [
+      '!node_modules/better-sqlite3/{deps,src,docs}/**',
+      '!node_modules/better-sqlite3/build/Release/{obj,obj.target,.deps}/**',
+      '!node_modules/better-sqlite3/build/Release/test_extension.node',
+      '!node_modules/keytar/src/**',
+      // The Windows build (MSBuild) leaves obj/**/*.tlog and *.recipe next to
+      // keytar.node; afterPack refused 0.11.0's first VM build for them.
+      '!node_modules/keytar/build/Release/{obj,obj.target,.deps}/**',
+      '!node_modules/keytar/build/{deps,Makefile,config.gypi,*.mk,*.sln,*.vcxproj*}',
+    ]) {
+      expect(config.files).toContain(pattern);
+    }
+  });
+
+  it('leaves out source maps and zod’s TypeScript sources, but keeps the manual (#209)', () => {
+    expect(config.files).toContain('!**/*.map');
+    expect(config.files).toContain('!node_modules/zod/src/**');
+    expect(config.files.filter((p) => p.startsWith('!') && /docs/.test(p))).toEqual([
+      '!node_modules/better-sqlite3/{deps,src,docs}/**',
+    ]);
+    expect(config.files).toContain('docs/**/*');
+  });
+
+  it('ships the 7-Zip licence next to 7za.exe, on Windows only (#210)', () => {
+    const entry = config.win.extraResources.find((e) => /License\.txt$/.test(e.from));
+    expect(entry).toBeDefined();
+    const licence = readFileSync(path.join(APP_DIR, entry?.from ?? ''), 'utf8');
+    expect(licence).toContain('7-Zip');
+    expect(config.extraResources).toBeUndefined();
+  });
+
+  it('enforces the asar integrity hash and loads the app only from app.asar (#211)', () => {
+    expect(config.electronFuses?.['enableEmbeddedAsarIntegrityValidation']).toBe(true);
+    expect(config.electronFuses?.['onlyLoadAppFromAsar']).toBe(true);
+    // syncvault.cmd, the Windows service and the afterPack ABI probe all run
+    // SyncVault.exe with ELECTRON_RUN_AS_NODE=1.
+    expect(config.electronFuses?.['runAsNode']).not.toBe(false);
+    expect(config.electronFuses?.['enableNodeOptionsEnvironmentVariable']).not.toBe(false);
+  });
+
+  it('leaves out node-windows’ unused sudowin and elevate helpers, keeps winsw (#212)', () => {
+    expect(config.files).toContain('!node_modules/node-windows/bin/sudowin{,/**}');
+    expect(config.files).toContain('!node_modules/node-windows/bin/elevate{,/**}');
+    expect(config.files.join('\n')).not.toMatch(/winsw/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// afterPack: nothing in the package that nobody runs (review 2026-11-12)
+// ---------------------------------------------------------------------------
+// #205 stray native addons (@reflink from node-llama-cpp's tree), #206
+// better-sqlite3's C sources and test_extension.node, #209 source maps and
+// zod's TypeScript sources, #212 node-windows' sudowin/sudo.exe — each slipped
+// in through a dependency, so the check looks at the packed output itself.
+describe('afterPack: packed content', () => {
+  const load = () => import('../../scripts/native-modules.mjs');
+  const GOOD_ASAR = [
+    '/package.json',
+    '/dist/main/electron-main.js',
+    '/node_modules/zod/index.js',
+    '/docs/manual/index.html',
+  ];
+
+  function unpacked(appOutDir: string, rels: string[]): void {
+    for (const rel of rels) {
+      const p = path.join(appOutDir, 'resources', 'app.asar.unpacked', rel);
+      mkdirSync(path.dirname(p), { recursive: true });
+      writeFileSync(p, 'x');
+    }
+  }
+
+  function withOut(fn: (out: string) => void): void {
+    const out = mkdtempSync(path.join(tmpdir(), 'sv-content-'));
+    try {
+      fn(out);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }
+
+  const BASE = [
+    'node_modules/better-sqlite3/build/Release/better_sqlite3.node',
+    'node_modules/keytar/build/Release/keytar.node',
+    'node_modules/node-windows/bin/winsw/winsw.exe',
+    'docs/manual/index.html',
+  ];
+
+  it('accepts a package with only the expected natives, winsw and the manual', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, BASE);
+      expect(verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR })).toEqual([]);
+    });
+  });
+
+  it('names a stray native addon and the SQLite test extension', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, [
+        ...BASE,
+        'node_modules/@reflink/reflink-linux-x64-musl/reflink.linux-x64-musl.node',
+        'node_modules/better-sqlite3/build/Release/test_extension.node',
+      ]);
+      const problems = verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR }).join('\n');
+      expect(problems).toMatch(/reflink\.linux-x64-musl\.node/);
+      expect(problems).toMatch(/test_extension\.node/);
+    });
+  });
+
+  it('names C sources and node-gyp intermediates', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, [
+        ...BASE,
+        'node_modules/better-sqlite3/deps/sqlite3/sqlite3.c',
+        'node_modules/better-sqlite3/build/Release/obj/gen/sqlite3/sqlite3.h',
+      ]);
+      const problems = verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR }).join('\n');
+      expect(problems).toMatch(/deps\/sqlite3\/sqlite3\.c/);
+      expect(problems).toMatch(/obj\/gen\/sqlite3\/sqlite3\.h/);
+    });
+  });
+
+  it('names node-windows’ sudowin and elevate helpers', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, [
+        ...BASE,
+        'node_modules/node-windows/bin/sudowin/sudo.exe',
+        'node_modules/node-windows/bin/elevate/elevate.cmd',
+      ]);
+      const problems = verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR }).join('\n');
+      expect(problems).toMatch(/sudowin/);
+      expect(problems).toMatch(/elevate/);
+    });
+  });
+
+  it('names source maps, zod sources and packages that must not ship', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, BASE);
+      const problems = verifyPackedContents({
+        appOutDir: out,
+        asarEntries: [
+          ...GOOD_ASAR,
+          '/dist/main/electron-main.js.map',
+          '/node_modules/zod/src/v4/core/core.ts',
+          '/node_modules/ipull/package.json',
+          '/node_modules/react-dom/package.json',
+          '/node_modules/@fastify/static/package.json',
+        ],
+      }).join('\n');
+      expect(problems).toMatch(/source map.*electron-main\.js\.map/);
+      expect(problems).toMatch(/zod\/src/);
+      expect(problems).toMatch(/ipull/);
+      expect(problems).toMatch(/react-dom/);
+      expect(problems).toMatch(/@fastify\/static/);
+    });
+  });
+
+  // Review 2026-11-12 #174: the service's dev server and its test helpers
+  // shipped in every installer, unreferenced.
+  it('names the service dev entry point and test helpers in app.asar', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(out, BASE);
+      const problems = verifyPackedContents({
+        appOutDir: out,
+        asarEntries: [
+          ...GOOD_ASAR,
+          '/node_modules/@syncvault/service/dist/test-helpers.js',
+          '/node_modules/@syncvault/service/dist/start.js',
+        ],
+      }).join('\n');
+      expect(problems).toMatch(/test-helpers\.js/);
+      expect(problems).toMatch(/dist\/start\.js/);
+    });
+  });
+
+  it('copy-workspace-deps leaves the service dev-only files out of the copy (#174)', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toMatch(/DEV_ONLY_DIST/);
+    expect(src).toMatch(/test-helpers/);
+    expect(src).toMatch(/filter:/);
+  });
+
+  it('names a package without the offline manual', async () => {
+    const { verifyPackedContents } = await load();
+    withOut((out) => {
+      unpacked(
+        out,
+        BASE.filter((p) => !p.startsWith('docs/')),
+      );
+      const problems = verifyPackedContents({ appOutDir: out, asarEntries: GOOD_ASAR }).join('\n');
+      expect(problems).toMatch(/docs\/manual\/index\.html/);
+    });
+  });
+
+  it('runs from afterPack', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'native-modules.mjs'), 'utf8');
+    expect(src).toMatch(/\.\.\.verifyPackedContents\(/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Release builds pack a clean dist (review 2026-11-12 #208)
+// ---------------------------------------------------------------------------
+// The Linux .deb/AppImage were packed from the host's incremental dist/, which
+// still held compiled SFTP/S3/OneDrive adapters, VSS and CryptoProvider —
+// removed for security reasons and gone from src/ for weeks.
+describe('stale dist files', () => {
+  const load = () => import('../../scripts/workspace-overrides.mjs');
+
+  it('names a compiled file whose source is gone', async () => {
+    const { findStaleDist } = await load();
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-stale-'));
+    try {
+      for (const rel of ['src/a.ts', 'src/ui/b.tsx', 'dist/a.js', 'dist/a.d.ts', 'dist/a.js.map']) {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), '');
+      }
+      expect(findStaleDist(root)).toEqual([]);
+      for (const rel of ['dist/ui/b.js', 'dist/vss/index.js', 'dist/gone.js']) {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), '');
+      }
+      expect(findStaleDist(root)).toEqual(['dist/gone.js', 'dist/vss/index.js']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to copy a stale workspace dist into the package', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toMatch(/findStaleDist\(pkg\.src\)/);
+  });
+
+  it('cleans dist AND the build info before the release build', () => {
+    // Test-only cast: the repo's own package.json files.
+    const read = (rel: string): { scripts: Record<string, string> } =>
+      JSON.parse(readFileSync(path.join(REPO_ROOT, rel), 'utf8')) as {
+        scripts: Record<string, string>;
+      };
+    expect(read('package.json').scripts['dist']).toMatch(
+      /^npm run clean --workspaces --if-present && npm run build && /,
+    );
+    for (const pkg of ['core', 'service']) {
+      const clean = read(`packages/${pkg}/package.json`).scripts['clean'] ?? '';
+      // Without the tsbuildinfo, tsc -b thinks the outputs are current and
+      // emits nothing — a silently empty package.
+      expect(clean, pkg).toContain("'dist'");
+      expect(clean, pkg).toContain("'tsconfig.build.tsbuildinfo'");
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// scripts/check-bundle-size.mjs — a budget that matches nothing is a failure
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #143: if the vendor chunk config stops applying (a
+// deprecated Vite/Rolldown option dropped), react/i18n/xyflow fold into other
+// chunks and the gate only printed a yellow MISSING.
+describe('scripts/check-bundle-size.mjs', () => {
+  const load = () => import('../../../../scripts/check-bundle-size.mjs');
+  const asset = (file: string, gzipBytes = 1024) => ({
+    file,
+    normalised: file,
+    rawBytes: gzipBytes * 3,
+    gzipBytes,
+  });
+
+  it('fails when a required chunk is missing', async () => {
+    const { evaluateBudgets, BUDGETS } = await load();
+    const assets = BUDGETS.map((b) => asset(b.sample)).filter((a) => a.file !== 'xyflow.js');
+    const { violations } = evaluateBudgets(assets, BUDGETS);
+    expect(violations.map((v) => `${v.budget.name}:${v.kind}`)).toEqual(['xyflow:missing']);
+  });
+
+  it('passes when every budget is matched and under its limit', async () => {
+    const { evaluateBudgets, BUDGETS } = await load();
+    const { violations } = evaluateBudgets(
+      BUDGETS.map((b) => asset(b.sample)),
+      BUDGETS,
+    );
+    expect(violations).toEqual([]);
+  });
+
+  it('builds the vendor chunks with Rolldown’s codeSplitting, not deprecated options', () => {
+    const vite = readFileSync(path.join(APP_DIR, 'vite.config.ts'), 'utf8');
+    expect(vite).toContain('rolldownOptions');
+    expect(vite).toContain('codeSplitting');
+    expect(vite).not.toMatch(/^\s*(rollupOptions|manualChunks)\s*[:(]/m);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lint flags deprecated APIs; the security gate claims only what it runs
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #144 (and #142): z.nativeEnum and z.string().email()
+// piled up unnoticed, and `ci:local:security` printed PASS for an "ESLint
+// security" step that only re-ran the ordinary lint.
+// ---------------------------------------------------------------------------
+// Coverage thresholds live where `npm run coverage` reads them (#107)
+// ---------------------------------------------------------------------------
+// The root config defined its projects inline and had no coverage block, so
+// the thresholds in packages/*/vitest.config.ts never applied: `npm run
+// coverage` enforced nothing while code-quality.md said "erzwungen".
+describe('vitest coverage thresholds (#107)', () => {
+  type Floors = Record<string, number>;
+  type Coverage = {
+    provider?: string;
+    include?: string[];
+    thresholds?: Record<string, number | Floors>;
+  };
+  type VitestConfig = { test?: { projects?: unknown[]; coverage?: Coverage } };
+
+  // A computed path: tsc does not compile the root config into this program.
+  const loadRoot = async (): Promise<VitestConfig> => {
+    const mod: unknown = await import(path.join(REPO_ROOT, 'vitest.config.ts'));
+    // Test-only cast: the default export of our own vitest.config.ts.
+    return (mod as { default: VitestConfig }).default;
+  };
+
+  it('the root config carries the coverage block with the documented thresholds', async () => {
+    const root = await loadRoot();
+    const coverage = root.test?.coverage;
+    expect(coverage?.provider).toBe('v8');
+    expect(coverage?.include).toContain('packages/*/src/**/*.{ts,tsx}');
+    expect(coverage?.thresholds?.['lines']).toBeGreaterThanOrEqual(70);
+    expect(coverage?.thresholds?.['statements']).toBeGreaterThanOrEqual(70);
+    expect(coverage?.thresholds?.['branches']).toBeGreaterThanOrEqual(70);
+    expect(coverage?.thresholds?.['functions']).toBeGreaterThanOrEqual(75);
+  });
+
+  // Review of fix run 4: the aggregate let one package sink far below 70 %
+  // while the larger ones held the sum up — code-quality.md promises the
+  // floors per package.
+  it('every package has its own floor, not only the aggregate', async () => {
+    const thresholds = (await loadRoot()).test?.coverage?.thresholds ?? {};
+    for (const pkg of ['core', 'service', 'app']) {
+      const floors = thresholds[`packages/${pkg}/src/**`];
+      expect(floors, `${pkg} has its own thresholds`).toBeTypeOf('object');
+      const f = floors as Floors;
+      expect(f['lines']).toBeGreaterThanOrEqual(70);
+      expect(f['statements']).toBeGreaterThanOrEqual(70);
+      expect(f['branches']).toBeGreaterThanOrEqual(70);
+      expect(f['functions']).toBeGreaterThanOrEqual(75);
+    }
+  });
+
+  it('runs every package config as a root project and keeps no coverage block there', async () => {
+    const root = await loadRoot();
+    const projects = root.test?.projects ?? [];
+    for (const pkg of ['core', 'service', 'app']) {
+      const rel = `packages/${pkg}/vitest.config.ts`;
+      expect(projects, `${rel} is a root project`).toContain(rel);
+      const src = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      expect(src, `${rel} has no dead coverage block`).not.toMatch(/\bcoverage\s*:/);
+    }
+  });
+});
+
+describe('eslint.config.mjs and scripts/ci/security.sh', () => {
+  it('errors on deprecated APIs in source files', async () => {
+    const { ESLint } = await import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+    // Test-only cast: calculateConfigForFile is typed as Promise<any>.
+    const config = (await eslint.calculateConfigForFile('packages/core/src/models/schemas.ts')) as {
+      rules: Record<string, unknown>;
+    };
+    const rule = config.rules['@typescript-eslint/no-deprecated'];
+    const level = Array.isArray(rule) ? (rule[0] as unknown) : rule;
+    expect([2, 'error']).toContain(level);
+  }, 60_000);
+
+  // Review 2026-11-12 #106: the global ignore list removed vite.config.ts —
+  // the file #143 moved off the deprecated rollupOptions/manualChunks — so a
+  // regression there was never linted, and its allowDefaultProject entry was
+  // dead config.
+  it('lints vite.config.ts with no-deprecated as an error', async () => {
+    const { ESLint } = await import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+    const file = 'packages/app/vite.config.ts';
+    expect(await eslint.isPathIgnored(file)).toBe(false);
+    const [result] = await eslint.lintText(
+      // no-deprecated sees deprecated accesses and calls, not keys of an
+      // object literal; the rollupOptions/manualChunks keys themselves are
+      // guarded by the #143 text check above.
+      "import type { BuildOptions } from 'vite';\nconst b: BuildOptions = {};\nexport const r = b.rollupOptions;\n",
+      { filePath: path.join(REPO_ROOT, file) },
+    );
+    expect(result?.messages.map((m) => m.ruleId)).toContain('@typescript-eslint/no-deprecated');
+  }, 60_000);
+
+  it('lists in allowDefaultProject only files that are actually linted', async () => {
+    const { ESLint } = await import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+    const src = readFileSync(path.join(REPO_ROOT, 'eslint.config.mjs'), 'utf8');
+    const block = /allowDefaultProject:\s*\[([^\]]*)\]/.exec(src)?.[1] ?? '';
+    const globs = [...block.matchAll(/'([^']+)'/g)].map((m) => m[1] ?? '');
+    expect(globs.length).toBeGreaterThan(0);
+    const dead: string[] = [];
+    for (const glob of globs) {
+      let linted = false;
+      for await (const match of fsGlob(glob, { cwd: REPO_ROOT })) {
+        if (!(await eslint.isPathIgnored(match))) linted = true;
+      }
+      if (!linted) dead.push(glob);
+    }
+    expect(dead).toEqual([]);
+  }, 60_000);
+
+  // Review 2026-11-12 #110: eslint-plugin-jsx-a11y 6.10.2 declares eslint
+  // up to ^9 while the repo runs ESLint 10 — the one peer conflict that made
+  // every plain `npm install` fail with ERESOLVE. A root `overrides` entry
+  // `{ "<plugin>": { "eslint": "$eslint" } }` resolves it explicitly.
+  it('every root eslint plugin accepts the installed ESLint, or is overridden to', () => {
+    const rootPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
+      devDependencies?: Record<string, string>;
+      overrides?: Record<string, unknown>;
+    };
+    const requireFromRoot = createRequire(path.join(REPO_ROOT, 'package.json'));
+    const semver = requireFromRoot('semver') as {
+      satisfies: (v: string, r: string, o?: object) => boolean;
+    };
+    const eslintVersion = (
+      JSON.parse(
+        readFileSync(path.join(REPO_ROOT, 'node_modules', 'eslint', 'package.json'), 'utf8'),
+      ) as { version: string }
+    ).version;
+    const plugins = Object.keys(rootPkg.devDependencies ?? {}).filter((n) =>
+      n.startsWith('eslint-plugin-'),
+    );
+    expect(plugins.length).toBeGreaterThan(0);
+    const conflicts: string[] = [];
+    for (const name of plugins) {
+      const meta = JSON.parse(
+        readFileSync(path.join(REPO_ROOT, 'node_modules', name, 'package.json'), 'utf8'),
+      ) as { version: string; peerDependencies?: Record<string, string> };
+      const range = meta.peerDependencies?.['eslint'];
+      if (range === undefined || semver.satisfies(eslintVersion, range)) continue;
+      const override = rootPkg.overrides?.[name];
+      const pinned =
+        typeof override === 'object' && override !== null
+          ? (override as Record<string, unknown>)['eslint']
+          : undefined;
+      if (pinned === '$eslint') continue;
+      conflicts.push(`${name}@${meta.version} wants eslint ${range}, installed ${eslintVersion}`);
+    }
+    expect(conflicts).toEqual([]);
+  });
+
+  it('documents no --legacy-peer-deps requirement once no peer conflict is left', () => {
+    for (const rel of ['CLAUDE.md', 'scripts/ci/ci.sh', 'docs/native-modules.md']) {
+      const src = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      expect(src, rel).not.toMatch(/legacy-peer-deps/);
+    }
+  });
+
+  it('uses eslint’s own defineConfig, not the deprecated tseslint.config', () => {
+    const src = readFileSync(path.join(REPO_ROOT, 'eslint.config.mjs'), 'utf8');
+    expect(src).not.toContain('tseslint.config(');
+    expect(src).toContain("from 'eslint/config'");
+  });
+
+  it('does not report a security lint that does not exist', () => {
+    const sh = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'security.sh'), 'utf8');
+    expect(sh).not.toMatch(/ESLint security|eslint-plugin-security/);
+  });
+});
+
+// Review of fix run 4: asar 3.4.1 splits an entry by `path.sep`. On win32 a
+// forward-slash entry ('node_modules/@syncvault/core/package.json') became
+// ONE segment, every lookup "was not found", the bare catch turned that into
+// undefined — and afterPack reported @syncvault/core missing on every
+// Windows build. The entry goes in with the platform separator; only "not
+// found" reads as missing, any other failure is reported as itself.
+describe('afterPack: reading package.json from app.asar', () => {
+  const load = () => import('../../scripts/native-modules.mjs');
+
+  it('names the entry with the platform separator', async () => {
+    const { asarEntryPath } = await load();
+    expect(asarEntryPath('/node_modules/@syncvault/core/package.json', '\\')).toBe(
+      'node_modules\\@syncvault\\core\\package.json',
+    );
+    expect(asarEntryPath('/node_modules/@syncvault/core/package.json', '/')).toBe(
+      'node_modules/@syncvault/core/package.json',
+    );
+  });
+
+  it('reads a real archive; missing is undefined, broken JSON throws', async () => {
+    const { asarJsonReader } = await load();
+    const { createPackage } = await import('@electron/asar');
+    const work = mkdtempSync(path.join(tmpdir(), 'sv-asar-read-'));
+    try {
+      const src = path.join(work, 'src');
+      mkdirSync(path.join(src, 'node_modules', '@syncvault', 'core'), { recursive: true });
+      writeFileSync(
+        path.join(src, 'node_modules', '@syncvault', 'core', 'package.json'),
+        '{"version":"1.2.3"}',
+      );
+      writeFileSync(path.join(src, 'broken.json'), '{not json');
+      mkdirSync(path.join(work, 'out', 'resources'), { recursive: true });
+      await createPackage(src, path.join(work, 'out', 'resources', 'app.asar'));
+      const read = await asarJsonReader(path.join(work, 'out'));
+      expect(read('/node_modules/@syncvault/core/package.json')).toEqual({ version: '1.2.3' });
+      expect(read('/node_modules/nope/package.json')).toBeUndefined();
+      expect(() => read('/broken.json')).toThrow();
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   });
 });

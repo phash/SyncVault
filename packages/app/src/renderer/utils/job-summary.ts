@@ -18,7 +18,7 @@
 
 import type { TFunction } from 'i18next';
 import type { Job, Trigger, Workflow } from '@syncvault/core';
-import { JobType, TriggerType } from '@syncvault/core';
+import { TriggerType } from '@syncvault/core';
 import {
   jobToSimpleForm,
   workflowToSimpleForm,
@@ -82,7 +82,7 @@ function describeWhat(form: SimpleJobForm | null, t: TFunction): string | undefi
  * line, its first letter is upper-cased — correct for every shipped locale
  * (de, en, it, fr, es all capitalise the start of a line).
  */
-function describeWhen(triggers: readonly Trigger[], t: TFunction): string {
+export function describeWhen(triggers: readonly Trigger[], t: TFunction): string {
   const parts = new Set<string>();
   for (const trigger of triggers) {
     // `unknown` on purpose: a row of an older shape has no `cron` string.
@@ -159,20 +159,6 @@ function readBack(read: () => SimpleJobForm | null, id: string): SimpleJobForm |
 }
 
 /**
- * The builder reads every one-way sync job back as a mirror. One that never
- * deletes (older wizards and the REST API write it) leaves the destination's
- * extra files alone: the card calls that copying, which is what the engine
- * does.
- */
-function jobForm(job: Job): SimpleJobForm | null {
-  const form = jobToSimpleForm(job);
-  if (form && job.type === JobType.SyncOne && job.options.deleteOrphans === false) {
-    return { ...form, mode: 'copy' };
-  }
-  return form;
-}
-
-/**
  * Plain-language summary of a job or workflow for its card.
  * Returns `null` only when there is nothing to describe.
  */
@@ -189,7 +175,7 @@ export function describeJob(
     triggers = workflow.triggers;
     replaced = replacesEachRun(workflow);
   } else if (job) {
-    form = readBack(() => jobForm(job), job.id);
+    form = readBack(() => jobToSimpleForm(job), job.id);
     triggers = job.triggers;
   } else {
     return null;

@@ -16,11 +16,14 @@
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import {
   makeRealSyncDirs,
   writeFileRel,
   launchRealApp,
   setAllowedRootsViaApi,
+  createJobViaApi,
   clickStartInUi,
   waitForDest,
   readRel,
@@ -37,6 +40,28 @@ async function allowedRootsViaApi(page: import('@playwright/test').Page): Promis
     });
     return ((await res.json()) as { data: string[] }).data;
   });
+}
+
+/**
+ * Replaces the whole allowlist (the PUT semantics). `setAllowedRootsViaApi`
+ * MERGES into the stored list, so it can never take a folder away again.
+ */
+async function replaceAllowedRootsViaApi(
+  page: import('@playwright/test').Page,
+  roots: string[],
+): Promise<void> {
+  await page.evaluate(async (next) => {
+    const token = await window.syncvault.service.getAuthToken();
+    const res = await fetch('http://127.0.0.1:7432/api/settings/allowed-roots', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ roots: next }),
+    });
+    if (!res.ok) throw new Error(`PUT /api/settings/allowed-roots: ${res.status}`);
+  }, roots);
 }
 
 test.describe('Folder access — granting a folder from the UI', () => {
@@ -184,6 +209,65 @@ test.describe('Folder access — granting a folder from the UI', () => {
     }
   });
 
+  // Review 2026-11-12 #75: a Save clicked before the picked folder's notice
+  // had granted it saved a job that failed every run with PATH_NOT_ALLOWED.
+  test('Save right after picking still grants the folders, and the job really copies', async () => {
+    const JOB_NAME = 'Schnell gespeichert';
+    const REL = 'praxis/schnell.txt';
+    const CONTENT = 'saved at once\n';
+    writeFileRel(dirs.sourceDir, REL, CONTENT);
+
+    const { app, page } = await launchRealApp(dirs.userDataDir);
+
+    try {
+      await app.evaluate(
+        ({ dialog }, picks) => {
+          const queue = [...picks];
+          Object.assign(dialog, {
+            showOpenDialog: async () => ({ canceled: false, filePaths: [queue.shift() ?? ''] }),
+          });
+        },
+        [dirs.sourceDir, dirs.destDir],
+      );
+
+      await page.getByTestId('nav-jobs').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.getByTestId('simple-template-custom').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+      await page.getByTestId('simple-when-manual').check();
+      await page.getByTestId('simple-browse-source-0').click();
+      await expect(page.getByTestId('simple-source-0')).toHaveValue(dirs.sourceDir);
+      await page.getByTestId('simple-browse-destination').click();
+      await expect(page.getByTestId('simple-destination')).toHaveValue(dirs.destDir);
+      // No waiting for the notices: Save at once.
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const roots = await allowedRootsViaApi(page);
+      expect(roots).toContain(dirs.sourceDir);
+      expect(roots).toContain(dirs.destDir);
+
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      await clickStartInUi(page, jobId);
+      const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes(REL));
+      expect(finalPaths).toContain(REL);
+      expect(readRel(dirs.destDir, REL)).toBe(CONTENT);
+    } finally {
+      await app.close();
+    }
+  });
+
   test('says nothing about a folder that is already allowed', async () => {
     const { app, page } = await launchRealApp(dirs.userDataDir, {
       SYNCVAULT_SKIP_DIALOGS: '1',
@@ -264,5 +348,77 @@ test.describe('Folder access — the settings tab', () => {
     } finally {
       await app.close();
     }
+  });
+  // Review 2026-11-12 (3) #13: the advanced editor saved folders that were
+  // never granted (no check at save, and confirming the step cancelled the
+  // pending grant of a picked folder). Every run then failed.
+  test.describe('advanced editor', () => {
+    async function openInEditor(
+      page: import('@playwright/test').Page,
+      name: string,
+    ): Promise<void> {
+      await page.keyboard.press('Control+2');
+      const card = page.getByRole('listitem', { name });
+      await expect(card).toBeVisible({ timeout: 10_000 });
+      await card.getByRole('button', { name: 'Bearbeiten' }).click();
+      await page.waitForSelector('[data-testid="simple-advanced-link"]', { timeout: 10_000 });
+      await page.getByTestId('simple-advanced-link').click();
+      await page.waitForSelector('[data-testid="pipeline-editor"]', { timeout: 10_000 });
+    }
+
+    test('a folder picked in a step and confirmed at once is granted on Save, and the job copies', async () => {
+      const REL = 'praxis/editor.txt';
+      writeFileRel(dirs.sourceDir, REL, 'from the editor\n');
+      const { app, page } = await launchRealApp(dirs.userDataDir);
+      try {
+        // The job starts on another source; the real one is picked below.
+        const oldSource = path.join(dirs.root, 'old-source');
+        mkdirSync(oldSource, { recursive: true });
+        const jobId = await createJobViaApi(page, oldSource, dirs.destDir, {
+          name: 'Editor-Job',
+        });
+        // Only the destination stays granted; the new source is picked below.
+        await setAllowedRootsViaApi(page, [dirs.destDir]);
+        await app.evaluate(({ dialog }, pick) => {
+          Object.assign(dialog, {
+            showOpenDialog: async () => ({ canceled: false, filePaths: [pick] }),
+          });
+        }, dirs.sourceDir);
+
+        await openInEditor(page, 'Editor-Job');
+        await page.locator('.react-flow__node[data-id="node-0"]').click();
+        await page.getByRole('button', { name: /Durchsuchen/ }).click();
+        await expect(page.locator('#cfg-node-0-path')).toHaveValue(dirs.sourceDir);
+        // At once — before the notice under the field could grant it.
+        await page.getByRole('button', { name: 'Übernehmen' }).click();
+        await page.getByTestId('pipeline-save').click();
+        await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+        expect(await allowedRootsViaApi(page)).toContain(dirs.sourceDir);
+        await clickStartInUi(page, jobId);
+        const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes(REL));
+        expect(finalPaths).toContain(REL);
+      } finally {
+        await app.close();
+      }
+    });
+
+    test('a typed folder that is not granted stops the Save with the reason', async () => {
+      const { app, page } = await launchRealApp(dirs.userDataDir);
+      try {
+        // createJobViaApi grants both folders; take the destination away
+        // again (a merge via setAllowedRootsViaApi would keep it granted).
+        await createJobViaApi(page, dirs.sourceDir, dirs.destDir, { name: 'Ungranted' });
+        await replaceAllowedRootsViaApi(page, [dirs.sourceDir]);
+        expect(await allowedRootsViaApi(page)).not.toContain(dirs.destDir);
+        await openInEditor(page, 'Ungranted');
+        await page.getByTestId('pipeline-name-input').fill('Ungranted renamed');
+        await page.getByTestId('pipeline-save').click();
+        await expect(page.getByText(/darf einen Ordner dieser Pipeline/)).toBeVisible();
+        await expect(page.getByTestId('pipeline-editor')).toBeVisible();
+      } finally {
+        await app.close();
+      }
+    });
   });
 });

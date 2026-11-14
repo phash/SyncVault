@@ -263,6 +263,8 @@ describe('SyncExecutor', () => {
     expect(result.filesCopied).toBe(1);
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]?.path).toBe('missing-source.txt');
+    // Review 2026-11-12 #40: the cause as a code, for the UI to explain.
+    expect(result.errors[0]?.code).toBe('ENOENT');
 
     // file-error event should have been emitted.
     expect(errorEvents).toHaveLength(1);
@@ -271,6 +273,50 @@ describe('SyncExecutor', () => {
     // Verify the good file made it.
     const goodContent = await readFile(join(destDir, 'good.txt'), 'utf-8');
     expect(goodContent).toBe('good content');
+  });
+
+  // Review 2026-11-12 #105: a run that only deletes showed "0 / N" and 0 %
+  // until it ended — the progress sample had no count of deleted files.
+  it('counts deleted files in the progress sample (delete-only run)', async () => {
+    await createDestFile('x.txt', 'x');
+    await createDestFile('y.txt', 'y');
+    await createDestFile('z.txt', 'z');
+    const plan: SyncPlan = {
+      toCopy: [],
+      toDelete: [makeDeleteAction('x.txt'), makeDeleteAction('y.txt'), makeDeleteAction('z.txt')],
+      toSkip: [],
+      conflicts: [],
+    };
+    const executor = new SyncExecutor({ concurrency: 1 });
+    const samples: SyncProgress[] = [];
+    executor.on('progress', (p: SyncProgress) => samples.push(p));
+
+    await executor.execute(plan, sourceDir, destDir, 'run-delete-only');
+
+    expect(samples.map((p) => p.filesDeleted)).toEqual([1, 2, 3]);
+    expect(samples.at(-1)).toMatchObject({ filesTotal: 3, filesCopied: 0, filesDeleted: 3 });
+    expect(await readdir(destDir)).toEqual([]);
+  });
+
+  it('carries the deleted count on copy samples too (0 until deletes start)', async () => {
+    await createSourceFile('a.txt', 'aaa');
+    await createDestFile('c.txt', 'ccc');
+    const plan: SyncPlan = {
+      toCopy: [makeCopyAction('a.txt', 3)],
+      toDelete: [makeDeleteAction('c.txt')],
+      toSkip: [],
+      conflicts: [],
+    };
+    const executor = new SyncExecutor();
+    const samples: SyncProgress[] = [];
+    executor.on('progress', (p: SyncProgress) => samples.push(p));
+
+    await executor.execute(plan, sourceDir, destDir, 'run-mixed');
+
+    expect(samples.map((p) => [p.filesCopied, p.filesDeleted])).toEqual([
+      [1, 0],
+      [1, 1],
+    ]);
   });
 
   it('should emit the correct number of progress events', async () => {
@@ -1078,17 +1124,22 @@ describe('SyncExecutor', () => {
   });
 
   describe('REL-03 — verify-after-write', () => {
-    it('flags a per-file error when the written size does not match the planned size', async () => {
+    it('flags a per-file error when the staged copy is shorter than the source', async () => {
       await createSourceFile('a.txt', 'hello'); // 5 bytes on disk
 
       const plan: SyncPlan = {
-        toCopy: [makeCopyAction('a.txt', 999)], // planned size deliberately wrong
+        toCopy: [makeCopyAction('a.txt', 5)],
         toDelete: [],
         toSkip: [],
         conflicts: [],
       };
 
-      const executor = new SyncExecutor({ verifyAfterWrite: true });
+      // Review 2026-11-12 #103: the reference is the source at copy time, so
+      // a short write is injected instead of a wrong planned size.
+      const executor = new SyncExecutor({
+        verifyAfterWrite: true,
+        fsOps: { copyFile: (_from, to) => writeFile(to, 'he', { flag: 'wx' }) },
+      });
       const result = await executor.execute(plan, sourceDir, destDir, 'run-rel03');
 
       expect(result.filesCopied).toBe(0);
@@ -1422,11 +1473,16 @@ describe('SyncExecutor', () => {
       await createSourceFile('a.txt', 'hello'); // 5 bytes
       await createDestFile('a.txt', 'previous good version');
       const events: unknown[] = [];
-      const exec = new SyncExecutor({ undoDir, verifyAfterWrite: true });
+      // Review 2026-11-12 #103: a real short write, not a wrong planned size.
+      const exec = new SyncExecutor({
+        undoDir,
+        verifyAfterWrite: true,
+        fsOps: { copyFile: (_from, to) => writeFile(to, 'he', { flag: 'wx' }) },
+      });
       exec.on('undo-backup-created', (e) => events.push(e));
 
       const result = await exec.execute(
-        { ...emptyPlan(), toCopy: [makeCopyAction('a.txt', 999)] as SyncPlan['toCopy'] },
+        { ...emptyPlan(), toCopy: [makeCopyAction('a.txt', 5)] as SyncPlan['toCopy'] },
         sourceDir,
         destDir,
         'run-tst26',

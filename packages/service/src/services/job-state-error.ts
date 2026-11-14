@@ -30,6 +30,12 @@ export const JobStateErrorCode = {
    * would ever finish a run started now. → HTTP 409
    */
   EngineStopped: 'ENGINE_STOPPED',
+  /**
+   * run: the previous run was cancelled but has not let go yet — it finishes
+   * the file in hand first. Not "already running" (the user stopped it) and
+   * not a failure: the same start works a moment later. → HTTP 409
+   */
+  Stopping: 'JOB_STOPPING',
 } as const;
 
 export type JobStateErrorCode = (typeof JobStateErrorCode)[keyof typeof JobStateErrorCode];

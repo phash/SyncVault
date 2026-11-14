@@ -5,6 +5,156 @@ All notable changes to SyncVault are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] — 2026-11-13
+
+Three full reviews of the app, the sync engine and the Windows service, and
+everything they turned up fixed: about 500 changes, most of them small, some
+of them runs that ended green while a file was missing. The portable build,
+the FTP target and the unused companion/relay code are gone. Some behaviour
+changes on purpose: read **Changed** before updating.
+
+### Fixed
+
+- **Runs that reported success without the data.** A Sicherung over two
+  folders with the same file name, names that differ only in case on a NAS,
+  read-only source files, files grown since the scan, very long names, one
+  protected file failing a whole Sicherung, a pack step that dropped the
+  folder paths, copy/move/pack steps that did nothing when their destination
+  was not the next step, and an unpacked Sicherung that could leave a half
+  folder after a crash (now built as `.tmp` and renamed when complete).
+- **Large folders.** Sources with 120 000+ files no longer crash the run or
+  freeze the process in the filter step; scans skip excluded folders instead
+  of walking them; tar.gz takes files of 8 GB and more.
+- **Triggers and scheduling.** Every automatic trigger fires, a change during
+  a run gets one follow-up run instead of being dropped, a 02:00 schedule runs
+  on the spring-forward night, and Pause holds against automatic starts.
+- **Stop and cancel** reach the scan, the drive probe, the packing step and a
+  move's verify phase; a cancelled job no longer comes back as "running".
+- **Network drives.** A drive that wakes up slowly is asked again instead of
+  failing the run, a silent share no longer freezes the window, and checks of
+  a sleeping NAS no longer block the main thread.
+- **The job builder and the advanced editor** no longer turn a copy job into a
+  deleting mirror, drop fields the form does not show, or refuse to save an
+  existing job. A second filter pattern can be typed, folders are checked
+  before a save, and the editor says why a save was refused.
+- **Photo-Sync** handles libraries of thousands of photos, no longer copies
+  the whole library again as `-1` files on a re-run, and never copies into its
+  own folder.
+- **Undo.** The cleanup settings on the Wiederherstellen page are applied, the
+  newest entries are listed first, and a restore never replaces a file
+  written since the deletion.
+- **The Windows service.** Install, update, reconfigure, start and uninstall
+  report only what really happened, roll back cleanly, keep a custom service
+  account, check subfolders with their own permissions and remove the folder
+  grants on uninstall. An update no longer runs the shutdown jobs, and the
+  shutdown drive probe takes at most 5 s.
+- **Granting a folder to a freshly installed, hardened service.** With nothing
+  stored yet the service offered its own profile folders under `C:\Windows`
+  as defaults; the app sent them back with every grant and the service
+  refused the whole list. Defaults the folder policy refuses are left out.
+- **Restoring an exported backup from a folder** works, and a config restore
+  the service cannot start on is taken back.
+- **App start and recovery.** The app reconnects quickly, recovers a crashed
+  or hung window, keeps a page usable when it fails to render, and shows the
+  saved language and theme reliably.
+- **Mails and notifications.** A warned run is mailed as a warning with its
+  reason, mails speak the UI language, SMTP trusts the Windows certificate
+  store, and the tray names the job that failed until it succeeds again.
+- **Texts and accessibility.** German texts say "Sie" throughout, counts have
+  a singular, sizes use the decimal comma, the focus ring and muted text reach
+  WCAG contrast in both themes, and dialogs, the run log and the pipeline
+  canvas work by keyboard and screen reader. The Verlauf table and the
+  Settings tabs fit the default 1200x800 window again.
+- **Speed.** Live progress no longer re-renders the whole app, a hidden window
+  does no live work, and every page but Dashboard and Jobs loads on demand.
+
+### Added
+
+- **Switch a job or Sicherung off and on** from its card.
+- **"Prüfen" in Letzte Sicherungen** re-checks an archive against the hash
+  recorded when it was written; the list flags an archive whose size changed.
+- **A desktop notification for a failed or warned run,** at most one per job
+  until it succeeds again.
+- **The Undo page filters by job or workflow.**
+- **The run log tells a Sicherung's steps in your language** and opens a
+  warned run on its problems.
+- **Update checks back off on an offline machine** and can be switched off.
+
+### Changed
+
+- **A pause lifts itself after 24 hours.** "Pausieren" no longer stops every
+  automatic run for good when it is forgotten; the job card says when a pause
+  has already run out, and the tray drops it.
+- **The history is pruned after 90 days by default.** Runs and their log rows
+  older than that are removed, and the database file shrinks afterwards. Set
+  the period under Einstellungen › "Verlauf aufbewahren".
+- **New copy jobs include files and folders whose name starts with a dot**
+  (`.git`, `.ssh`, `.env`). The option now says exactly that ("Dateien und
+  Ordner auslassen, deren Name mit einem Punkt beginnt") instead of suggesting
+  Windows' hidden attribute. New mirror and two-way jobs keep leaving them out
+  (a NAS's `.@__thumb` or `.snapshot` folders), and existing jobs keep their
+  setting.
+- **No pairing while the Windows service runs as LocalSystem.** A paired
+  standard user would have controlled a service with SYSTEM rights. Pairing
+  answers "harden first", and the pairing notice offers "Jetzt härten".
+  Existing client tokens stop working until the service is hardened.
+- **The uninstaller backs up to `%ProgramData%\SyncVault-backup`**, readable
+  by administrators only, with passwords and tokens removed — never to the
+  Desktop. The uninstall dialog names the folder.
+- **No in-app update install on Linux.** The `.deb` and AppImage builds report
+  a new version and open the download page.
+- **SyncVault refuses to start on a damaged database or one written by a
+  newer version,** without touching the file, and offers the newest snapshot
+  through the ordinary restore. A locked, full or read-only database is named
+  as such, not as damaged.
+- **A config restore keeps the live backup list and Undo entries,** and
+  refuses snapshots from other programs or newer versions.
+- **"Bedingtes Löschen" deletes only files that meet every condition you set**
+  (a value of 0 means "not set", name patterns ignore case on Windows), and
+  every deleted file goes to the Undo page first.
+- **A workflow step that replaces or deletes a file keeps the old version on
+  the Undo page,** like a sync job does.
+- **The compare view is a read-only preview** that names each action. Its
+  checkboxes did not change what the run did.
+- **Service mode says plainly that your own network drives do not work
+  there** and recommends app mode for a NAS destination. Language and theme
+  belong to each user; mails have their own language setting.
+- **Include and exclude patterns of copy, mirror and two-way jobs ignore
+  letter case** (`*.pdf` matches `SCAN0001.PDF`), as a Sicherung's filter
+  already did. On an existing mirror, a wider pattern can make a file that
+  exists only in the destination an orphan; it goes to the Undo page.
+
+### Removed
+
+- **The portable `.exe` build.** Only the installer is published for Windows.
+- **The FTP target** and the "Verbindung testen" endpoint for it
+  (`POST /settings/test-ftp`), with the `basic-ftp` dependency. A job or
+  workflow that still names an FTP/SFTP folder is refused before save.
+- **The companion web page, the mobile API and the relay WebSocket** —
+  nothing in the shipped app ever started them.
+- **`zod-to-json-schema`**, the local GGUF AI backend (`node-llama-cpp`), the
+  job verify route nothing could reach and the unused workflow wizard.
+
+### Security
+
+- **Pairing and client tokens are refused while the service runs as
+  LocalSystem** (see above); a photo copy or undo restore can no longer be
+  turned into a file write as SYSTEM through a junction.
+- **The packaged app enforces its strict Content Security Policy** (the loose
+  development policy had shipped), ignores `NODE_ENV` and the test flags, and
+  grants the window no browser permission.
+- **Privileged steps no longer trust the user's environment:** `service
+install` ignores `SYNCVAULT_SERVICE_MAIN` and takes 7-Zip and `ProgramData`
+  from the installation and the known folder; the parents of the data folder
+  are vetted before any elevated permission change.
+- **The service token goes only to a verified service,** never while the
+  embedded server is down; the WebSocket refuses a bad token before the
+  upgrade and caps frames at 64 KiB; a local flood can no longer cut the app
+  off `/health`.
+- **Auto-update refuses a signed but older installer.**
+- **minimatch 11** (GHSA-g3hv-75wg-m249), and moderate advisories in shipped
+  code now fail the security gate.
+
 ## [0.10.8] — 2026-11-01
 
 SyncVault looks for updates on its own again while it runs, and a slow

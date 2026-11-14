@@ -16,6 +16,7 @@
 import path from 'node:path';
 import {
   grantsModify,
+  grantsCreateChild,
   grantsReplace,
   grantServiceAccessArgs,
   protectedDirectoryAclScript,
@@ -24,6 +25,7 @@ import {
   serviceSid,
   SID_ADMINISTRATORS,
   type AclReport,
+  type SubfolderReport,
 } from './windows-acl.js';
 
 /** One process to spawn: absolute executable + arguments (+ extra env). */
@@ -34,12 +36,82 @@ export type PlannedCommand = {
   env?: Record<string, string>;
 };
 
+/**
+ * Written into the data directory once the recursive icacls walk succeeded
+ * (by the LocalSystem service), so its later runs touch only
+ * the directory itself. Trusted only when SYSTEM / Administrators own it and
+ * it is not a link.
+ */
+export const TREE_HARDENED_MARKER = '.syncvault-acl-v2';
+
+/**
+ * Written ONLY by `reconfigure` after its own re-own + reset walks for the
+ * virtual account. Distinct from {@link TREE_HARDENED_MARKER}: the LocalSystem
+ * service writes that one after hardening for SYSTEM / Administrators, which
+ * does not make the existing contents inherit the virtual account's grant
+ * (undo trash renamed in from job folders, locked staging folders).
+ */
+export const VIRTUAL_TREE_RESET_MARKER = '.syncvault-acl-v3-virtual';
+
+export interface TreeMarkerDeps {
+  lstat: (p: string) => { isFile(): boolean; isSymbolicLink(): boolean; nlink: number } | null;
+  /** Owner SID of `p`, or null when it cannot be read. */
+  ownerSid: (p: string) => string | null;
+  readdir: (dir: string) => string[];
+}
+
+/** Owners a marker may have: SYSTEM, Administrators. */
+const MARKER_OWNERS: ReadonlySet<string> = new Set(['S-1-5-18', 'S-1-5-32-544']);
+
+/**
+ * Whether the tree marker `name` in `dataDir` proves the re-own + reset walk
+ * already ran (fix run 5, R3 #64 follow-up). Ask only AFTER the data dir was
+ * locked down — from then on nobody else can add, link or rename entries.
+ *
+ * - a regular file, never a link, with exactly ONE link: a user who could
+ *   write into the directory before the lock-down can hard-link any admin-
+ *   owned file there under the marker's name, and its owner reads as
+ *   Administrators;
+ * - owned by SYSTEM / Administrators;
+ * - no top-level entry owned by anyone but SYSTEM, Administrators,
+ *   TrustedInstaller or the service account itself (what the service
+ *   creates) — an entry a user planted needs the walk that re-owns it.
+ *
+ * Any doubt — an unreadable owner, a listing that fails — is "not proven",
+ * so the full walk runs.
+ */
+export function treeMarkerTrusted(dataDir: string, name: string, deps: TreeMarkerDeps): boolean {
+  const p = pathFlavor(dataDir);
+  const marker = p.join(dataDir, name);
+  try {
+    const stat = deps.lstat(marker);
+    if (stat === null || stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) return false;
+    const owner = deps.ownerSid(marker);
+    if (owner === null || !MARKER_OWNERS.has(owner)) return false;
+    const service = serviceSid();
+    for (const entry of deps.readdir(dataDir)) {
+      if (entry === name) continue;
+      const sid = deps.ownerSid(p.join(dataDir, entry));
+      if (sid === null || (!PRIVILEGED_OWNERS.has(sid) && sid !== service)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface ReconfigurePlanInput {
   dataDir: string;
   /** Existing job/workflow/allowlist folders the service must keep reaching. */
   folders: readonly string[];
   /** Whether the data dir already has entries (the icacls glob needs one). */
   dataDirHasChildren: boolean;
+  /**
+   * Review 2026-11-12 #64: the tree below already carries an administrator-
+   * owned hardening marker (see service-main's TREE_HARDENED_MARKER) — the
+   * re-own and reset walks are not repeated; the data dir's own ACL is.
+   */
+  treeHardened?: boolean;
   sc: string;
   icacls: string;
   powershell: string;
@@ -68,7 +140,7 @@ export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
       ],
     },
   ];
-  if (input.dataDirHasChildren) {
+  if (input.dataDirHasChildren && input.treeHardened !== true) {
     const glob = `${input.dataDir}\\*`;
     plan.push(
       {
@@ -161,6 +233,21 @@ export interface FolderReadiness {
    * too rather than failing at the next run.
    */
   missing: string[];
+  /**
+   * Review 2026-11-12 #93: subfolders with inheritance turned off that the
+   * account could not read after the switch (filled in by the caller's
+   * walk, {@link assessSubfolders}).
+   */
+  protectedChildren: string[];
+  /** Subfolders whose permissions could not be read (#93) — they block. */
+  unchecked: string[];
+  /**
+   * Follow-up of #93: folders whose walk stopped at its limit or time, or
+   * whose subfolders could not be listed. A warning, not a block: a large
+   * tree could otherwise never be hardened, and an unreadable subfolder
+   * found after the switch still ends its run as a Warning that names it.
+   */
+  notFullyChecked: string[];
 }
 
 export function classifyFolders(
@@ -174,6 +261,9 @@ export function classifyFolders(
     needsUserGrant: [],
     network: [],
     missing: [],
+    protectedChildren: [],
+    unchecked: [],
+    notFullyChecked: [],
   };
   for (const folder of uniqueFolders(folders.filter(isAbsoluteWindowsPath))) {
     const security = deps.securityOf(folder);
@@ -193,6 +283,82 @@ export function classifyFolders(
     if (/^(\\\\|\/\/)/.test(folder)) out.network.push(folder);
   }
   return out;
+}
+
+/**
+ * Groups in the token of `NT SERVICE\syncvault.exe` besides its own SID:
+ * Everyone, Authenticated Users, Users, SERVICE (review 2026-11-12 #93).
+ */
+const VIRTUAL_ACCOUNT_GROUP_SIDS: readonly string[] = [
+  'S-1-1-0',
+  'S-1-5-11',
+  'S-1-5-32-545',
+  'S-1-5-6',
+];
+
+/** ReadData/ListDirectory — the least a scan of the folder needs. */
+const LIST_DIRECTORY = 0x1;
+/** ReadAttributes — the scan stats every entry. */
+const READ_ATTRIBUTES = 0x80;
+/**
+ * What a scan needs: list the folder and read attributes. Traverse/Execute
+ * (0x20) is NOT required — the service account holds the bypass-traverse
+ * privilege, and icacls (R) (FileSystemRights.Read, 0x120089) has no 0x20
+ * (follow-up of #93: such a folder was reported unreachable).
+ */
+const READ_FOR_SCAN = LIST_DIRECTORY | READ_ATTRIBUTES;
+const GENERIC_READ = 0x80000000;
+const GENERIC_ALL_RIGHTS = 0x10000000;
+
+function grantsRead(ace: AclReport['aces'][number]): boolean {
+  if (ace.type !== 'Allow' || ace.inheritOnly === true) return false;
+  const rights = ace.rights ?? 0;
+  return (
+    (rights & GENERIC_ALL_RIGHTS) !== 0 ||
+    (rights & GENERIC_READ) !== 0 ||
+    (rights & READ_FOR_SCAN) === READ_FOR_SCAN
+  );
+}
+
+/** Whether `prefix` is `p` or one of its parent folders (Windows, any case). */
+function isSameOrBelow(p: string, prefix: string): boolean {
+  const a = path.win32.resolve(p).toLowerCase();
+  const b = path.win32.resolve(prefix).toLowerCase();
+  return a === b || a.startsWith(b.endsWith('\\') ? b : `${b}\\`);
+}
+
+/**
+ * Review 2026-11-12 #93: the subfolders the virtual account could not read
+ * after the switch. A folder with inheritance turned off does not get the
+ * job folder's `(OI)(CI)` grant; it is reachable only when one of its own
+ * entries lets the service SID or a group in its token read it (a deny
+ * entry for them on listing wins). Each unreachable subtree is named once,
+ * at its top. Read access is checked, not Modify: a protected subfolder of a
+ * DESTINATION that grants Users read only still fails its writes per file.
+ */
+export function assessSubfolders(
+  report: SubfolderReport,
+  sid: string = serviceSid(),
+): { unreachable: string[]; unchecked: string[]; unlisted: string[]; incomplete: boolean } {
+  const ours = new Set([sid, ...VIRTUAL_ACCOUNT_GROUP_SIDS]);
+  const unreachable: string[] = [];
+  const sorted = [...report.protectedDirs].sort((a, b) => a.path.length - b.path.length);
+  for (const dir of sorted) {
+    if (unreachable.some((top) => isSameOrBelow(dir.path, top))) continue;
+    const denied = dir.aces.some(
+      (ace) =>
+        ace.type === 'Deny' &&
+        ours.has(ace.sid) &&
+        ace.inheritOnly !== true &&
+        ((ace.rights ?? 0) & (LIST_DIRECTORY | GENERIC_READ | GENERIC_ALL_RIGHTS)) !== 0,
+    );
+    const allowed = dir.aces.some((ace) => ours.has(ace.sid) && grantsRead(ace));
+    if (denied || !allowed) unreachable.push(dir.path);
+  }
+  const outside = (p: string): boolean => !unreachable.some((top) => isSameOrBelow(p, top));
+  const unchecked = report.unchecked.filter(outside);
+  const unlisted = report.unlisted.filter(outside);
+  return { unreachable, unchecked, unlisted, incomplete: report.incomplete };
 }
 
 /** Case-insensitive de-duplication (Windows paths), first spelling kept. */
@@ -352,6 +518,83 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
     current = parent;
   }
   return null;
+}
+
+/** CREATOR OWNER: becomes the creating (privileged) account on a new child. */
+const SID_CREATOR_OWNER = 'S-1-3-0';
+
+export interface DataDirVetOptions {
+  /**
+   * The re-vet right before a privileged write (fix run 5): the chain was
+   * created by then, so a missing ancestor is a refusal on its own.
+   */
+  requireExisting?: boolean;
+}
+
+/**
+ * Review 2026-11-12 #62 (owner decision R3 #62): whether the data dir's
+ * ANCESTORS may carry a privileged ACL write. Preparing the data dir runs
+ * Set-Acl and `icacls … /setowner /T` + `/reset /T` as an administrator (or
+ * as LocalSystem); an ancestor a standard user can rename — owned by them, or
+ * Administrators-owned with an inherited `Authenticated Users: Modify` like
+ * a data volume's root — lets them swap in a junction between the checks and
+ * the writes and re-own `C:\Program Files\SyncVault`. The chain rule of
+ * {@link vetFolderForGrant}, from the parent up; the data dir itself is
+ * excluded (it is about to be hardened). Every existing ancestor must also
+ * be its own canonical path (no junction anywhere above).
+ *
+ * Fix run 5: an ancestor that does not exist yet is created by the elevated
+ * caller — unless a standard user creates it first, as a junction. So it
+ * passes only when the nearest EXISTING ancestor gives no one but the
+ * privileged principals the right to create a file or folder there (or, via
+ * an inheriting ACE, in the new folder); otherwise it is `missing`. With
+ * `requireExisting` (the re-vet before each privileged write) any missing
+ * ancestor is `missing`.
+ */
+export function vetDataDirAncestors(
+  dataDir: string,
+  deps: GrantVetDeps,
+  options: DataDirVetOptions = {},
+): GrantRefusal | null {
+  const p = pathFlavor(dataDir);
+  const fold = (s: string): string => (p === path.win32 ? s.toLowerCase() : s);
+  const target = p.resolve(dataDir);
+  let missingBelow = false;
+  for (let current = p.dirname(target); ; ) {
+    const stat = deps.lstat(current);
+    if (stat === null) {
+      if (options.requireExisting === true) return 'missing';
+      missingBelow = true;
+    } else {
+      if (stat.isSymbolicLink()) return 'link';
+      const real = deps.realpath(current);
+      if (real === null || fold(p.resolve(real)) !== fold(current)) return 'link-in-path';
+      const security = deps.securityOf(current);
+      if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
+      if (security.aces.some((ace) => grantsReplace(ace) && !PRIVILEGED_OWNERS.has(ace.sid))) {
+        return 'user-owned';
+      }
+      // The nearest existing ancestor of a missing one: nobody else may
+      // create entries in it (or in the folder the caller creates there).
+      if (
+        missingBelow &&
+        security.aces.some(
+          (ace) =>
+            grantsCreateChild(ace) &&
+            !PRIVILEGED_OWNERS.has(ace.sid) &&
+            ace.sid !== SID_CREATOR_OWNER,
+        )
+      ) {
+        return 'missing';
+      }
+      missingBelow = false;
+    }
+    const parent = p.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  // No existing ancestor at all (a drive that is not there): nothing vetted.
+  return missingBelow ? 'missing' : null;
 }
 
 /**

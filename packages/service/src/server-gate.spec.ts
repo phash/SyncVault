@@ -1,42 +1,44 @@
 // ---------------------------------------------------------------------------
-// SyncVault — Companion + Relay route-gating tests (C1/C2 audit v0.4.2)
+// SyncVault — Companion, mobile and relay routes are removed (review 2026-11-12 #203)
 // ---------------------------------------------------------------------------
-// The companion PWA and the relay WebSocket are both protocol-level
-// security liabilities in their current form (see audit v0.4.2 findings
-// C1 + C2). They stay in the tree because the pairing/identity redesign
-// is non-trivial, but they must NOT be mounted in production builds
-// unless an operator explicitly opts in. The server factory therefore
-// gates their registration behind `enableCompanion` / `enableRelay`,
-// which default to `false`.
-//
-// These tests lock in that default: a bare `createServer()` must return
-// 404 on every companion/mobile/relay route. Flipping either flag to
-// `true` is an explicit, auditable decision a future contributor has to
-// make — it is not possible to silently ship them enabled by accident.
+// The companion PWA, its /api/mobile/* API and the relay WebSocket were
+// gated behind `enableCompanion` / `enableRelay` since audit v0.4.2 (C1/C2)
+// and no shipped entry point (service-main, the embedded Electron server,
+// the dev start) ever switched them on. The companion page could not even
+// load data: its fetches carried no bearer token and always got 401. They
+// were removed, not gated: nothing may answer on these paths, and no option
+// can bring them back.
 // ---------------------------------------------------------------------------
 
+import { readFileSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
-import { createTestServerWithoutOptionalRoutes } from './test-helpers.js';
+import { createTestServer } from './test-helpers.js';
 
-describe('Companion + Relay default gating (C1/C2)', () => {
+const here = dirname(fileURLToPath(import.meta.url)); // packages/service/src
+
+describe('companion, mobile and relay routes are removed (#203)', () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {
-    app = await createTestServerWithoutOptionalRoutes();
+    app = await createTestServer();
   });
 
   afterEach(async () => {
     await app.close();
   });
 
-  it('returns 404 on GET /companion when enableCompanion is off', async () => {
-    const res = await app.inject({ method: 'GET', url: '/companion' });
-    expect(res.statusCode).toBe(404);
+  it('returns 404 on GET /companion and its PWA files', async () => {
+    for (const url of ['/companion', '/companion/manifest.json', '/companion/sw.js']) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode, url).toBe(404);
+    }
   });
 
-  it('returns 404 on /api/mobile/* when enableCompanion is off', async () => {
+  it('returns 404 on /api/mobile/*', async () => {
     const status = await app.inject({ method: 'GET', url: '/api/mobile/status' });
     expect(status.statusCode).toBe(404);
 
@@ -44,7 +46,7 @@ describe('Companion + Relay default gating (C1/C2)', () => {
     expect(jobs.statusCode).toBe(404);
   });
 
-  it('returns 404 on /api/relay/* when enableRelay is off', async () => {
+  it('returns 404 on /api/relay/*', async () => {
     const status = await app.inject({ method: 'GET', url: '/api/relay/status' });
     expect(status.statusCode).toBe(404);
 
@@ -52,7 +54,7 @@ describe('Companion + Relay default gating (C1/C2)', () => {
     expect(peers.statusCode).toBe(404);
   });
 
-  it('closes the /relay WebSocket with a non-101 handshake when enableRelay is off', async () => {
+  it('refuses the /relay WebSocket upgrade', async () => {
     await app.listen({ port: 0, host: '127.0.0.1' });
     const address = app.server.address();
     if (!address || typeof address === 'string') throw new Error('Invalid address');
@@ -62,9 +64,7 @@ describe('Companion + Relay default gating (C1/C2)', () => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/relay?peerId=x`);
       ws.on('close', (code) => resolve(code));
       ws.on('unexpected-response', (_req, res) => {
-        // When the route isn't mounted, Fastify returns a 404 → the upgrade
-        // never completes. `unexpected-response` fires — close with 4404 as
-        // a sentinel the test can assert on.
+        // No route: Fastify answers 404 and the upgrade never completes.
         resolve(4404);
         res.destroy();
       });
@@ -73,7 +73,21 @@ describe('Companion + Relay default gating (C1/C2)', () => {
       });
     });
 
-    expect(closeCode).not.toBe(1000); // not a clean close
+    expect(closeCode).toBe(4404);
+  });
+
+  it('has no option, route module or relay core left that could mount them', () => {
+    const server = readFileSync(join(here, 'server.ts'), 'utf8');
+    expect(server).not.toMatch(/enableCompanion|enableRelay/);
+    for (const rel of [
+      'routes/companion-routes.ts',
+      'routes/mobile-routes.ts',
+      'routes/relay-routes.ts',
+      'companion',
+      '../../core/src/relay',
+    ]) {
+      expect(existsSync(join(here, rel)), rel).toBe(false);
+    }
   });
 });
 

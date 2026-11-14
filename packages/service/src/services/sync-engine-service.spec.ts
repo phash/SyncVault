@@ -554,6 +554,17 @@ describe('SyncEngineService', () => {
       const second = await syncEngine.runWorkflow(workflow.id);
       expect(second).toBe('');
       expect(skipped).toEqual([{ jobId: workflow.id, reason: 'already-running' }]);
+      // Review 2026-11-12 #53: the skipped row carries a code beside its
+      // German text, so the history can say it in any language.
+      expect(
+        repos.runs.findByWorkflowId(workflow.id).find((r) => r.status === RunStatus.Skipped)
+          ?.errorCode,
+      ).toBe('RUN_ALREADY_RUNNING');
+
+      // The executor asks the drives before its first step (review
+      // 2026-11-12 #0), so the step starts a moment after `runWorkflow`
+      // returns. Cancel once it is really running.
+      await vi.waitFor(() => expect(started).toEqual(['wait-1']));
 
       // The Stop button. This threw before.
       expect(() => syncEngine.cancelJob(workflow.id)).not.toThrow();
@@ -579,6 +590,8 @@ describe('SyncEngineService', () => {
 
       await syncEngine.runWorkflow(workflow.id);
       expect(syncEngine.getRunningWorkflows()).toContain(workflow.id);
+      // The first step starts once the drives have answered (see above).
+      await vi.waitFor(() => expect(started).toEqual(['wait-1']));
 
       // The Electron `before-quit` path.
       syncEngine.stop();
@@ -1161,6 +1174,24 @@ describe('SyncEngineService', () => {
       });
     }
 
+    it('records a Sicherung that found nothing to back up as a Warning (review 2026-11-12 #65)', async () => {
+      const emptySrc = mkdtempSync(join(tmpdir(), 'sv-wfrun-empty-'));
+      try {
+        const workflow = backupWorkflow('Leer', dest, emptySrc);
+        const done = finished(workflow.id);
+        const runId = await syncEngine.runWorkflow(workflow.id);
+
+        expect(await done).toEqual({ runId, status: RunStatus.Warning });
+        expect(readdirSync(dest)).toEqual([]);
+        const row = repos.runs.findById(runId);
+        expect(row?.status).toBe(RunStatus.Warning);
+        expect(row?.errorMessage ?? '').toContain('Found no files to back up');
+        expect(repos.backupArtifacts.listByWorkflow(workflow.id)).toEqual([]);
+      } finally {
+        rmSync(emptySrc, { recursive: true, force: true });
+      }
+    });
+
     it("records a successful Sicherung with the archive's real numbers", async () => {
       const workflow = backupWorkflow('Fotos');
       const done = finished(workflow.id);
@@ -1196,6 +1227,17 @@ describe('SyncEngineService', () => {
       expect(messages).toContain('Step 2/2 started: backup (zip)');
       expect(messages.some((m) => m.startsWith('Step 2/2 finished: backup (zip)'))).toBe(true);
       expect(messages.some((m) => m.startsWith('Created backup:'))).toBe(true);
+
+      // #58: the step and end lines are stored with a code and their values,
+      // so the run log can tell them in the user's language.
+      const coded = repos.logs
+        .findByRunId(runId, { limit: 200, offset: 0 })
+        .filter((l) => l.code === 'WF_STEP_STARTED' || l.code === 'WF_RUN_FINISHED');
+      expect(coded.map((l) => l.params)).toEqual([
+        { position: 1, total: 2, type: 'source' },
+        { position: 2, total: 2, type: 'backup', packed: true, format: 'zip' },
+        { status: 'success', filesScanned: 2, filesCopied: 2, bytes: size },
+      ]);
     });
 
     it('stores the source bytes the Sicherung packed as throughputBytes', async () => {
@@ -1277,6 +1319,8 @@ describe('SyncEngineService', () => {
       expect(repos.runs.findById(runId)).toMatchObject({
         status: RunStatus.Cancelled,
         errorMessage: 'Cancelled by user',
+        // Review 2026-11-12 #53: the code the history translates.
+        errorCode: 'RUN_CANCELLED',
       });
 
       expect(await done).toEqual({ runId, status: RunStatus.Cancelled });
@@ -1316,6 +1360,38 @@ describe('SyncEngineService', () => {
         errorMessage: 'Sicherung läuft bereits',
       });
       syncEngine.cancelJob(workflow.id);
+      await done;
+    });
+
+    // Review 2026-11-12 #12: the drive probe ran before the first
+    // step:started, so a Sicherung to a sleeping NAS was invisible for up to
+    // 30 s — no running row, no Stop, and a second click got 409.
+    it('emits workflow:started before anything async, once per run', async () => {
+      const workflow = backupWorkflow('Sofort sichtbar');
+      let release: () => void = () => undefined;
+      syncEngine.useRootProber(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ unreachable: [], isReachable: () => true });
+          }),
+      );
+      const started: Array<{ workflowId: string; runId: string; origin: string }> = [];
+      const stepStarted: string[] = [];
+      syncEngine.on('workflow:started', (e) => started.push(e));
+      syncEngine.on('step:started', (e: { stepId: string }) => stepStarted.push(e.stepId));
+      const done = finished(workflow.id);
+
+      const runIdPromise = syncEngine.runWorkflow(workflow.id);
+
+      expect(started).toHaveLength(1);
+      expect(started[0]).toMatchObject({ workflowId: workflow.id, origin: 'manual' });
+      expect(stepStarted).toEqual([]);
+      // A duplicate trigger while it runs is skipped without a second event.
+      release();
+      const runId = await runIdPromise;
+      expect(started[0]?.runId).toBe(runId);
+      expect(await syncEngine.runWorkflow(workflow.id)).toBe('');
+      expect(started).toHaveLength(1);
       await done;
     });
 
@@ -1466,6 +1542,38 @@ describe('SyncEngineService', () => {
       const row = repos.runs.findById(runId);
       expect(row?.status).toBe(RunStatus.Cancelled);
       expect(row?.throughputBytes).toBe(copied);
+    });
+
+    // Review 2026-11-12 #7: the copies in flight at the cancel finish after
+    // job:finished went out, and their progress frame (sent directly or by
+    // the post-execute flush) brought the run back as "running" in the UI.
+    it('sends no job:progress for a cancelled run after its job:finished (#7)', async () => {
+      const total = 500;
+      for (let i = 0; i < total; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      const order: Array<{ type: 'progress' | 'finished'; runId: string }> = [];
+      let cancelled = false;
+      syncEngine.on('job:progress', (p: { runId: string }) => {
+        order.push({ type: 'progress', runId: p.runId });
+        if (!cancelled) {
+          cancelled = true;
+          syncEngine.cancelJob(job.id);
+        }
+      });
+      syncEngine.on('job:finished', (e: { runId: string }) => {
+        order.push({ type: 'finished', runId: e.runId });
+      });
+      const runId = syncEngine.runJob(job.id);
+      await done;
+      // The executor has returned (and flushed) once the stats are recorded.
+      await vi.waitFor(() => expect(repos.runs.findById(runId)?.throughputBytes).not.toBeNull());
+
+      const finishedAt = order.findIndex((e) => e.type === 'finished' && e.runId === runId);
+      expect(finishedAt).toBeGreaterThan(-1);
+      const late = order.slice(finishedAt + 1).filter((e) => e.type === 'progress');
+      expect(late).toEqual([]);
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
     });
 
     // SVC-11: a paused run used to be a dead end — cancel said "not running".
@@ -1788,6 +1896,60 @@ describe('SyncEngineService', () => {
         rmSync(undoDir, { recursive: true, force: true });
       }
     });
+
+    // Review 2026-11-12 #35: the delete unschedules the job first. When the
+    // run did not let go in time, nothing was deleted — and the job stayed
+    // enabled, with its schedule on the card, but never fired again until the
+    // next restart.
+    describe('when the run does not let go before the deadline', () => {
+      let src: string;
+      let dst: string;
+
+      beforeEach(() => {
+        src = mkdtempSync(join(tmpdir(), 'sv-del-src-'));
+        dst = mkdtempSync(join(tmpdir(), 'sv-del-dst-'));
+        for (let i = 0; i < 50; i++) writeFileSync(join(src, `f${i}.txt`), `${i}`);
+      });
+
+      afterEach(() => {
+        rmSync(src, { recursive: true, force: true });
+        rmSync(dst, { recursive: true, force: true });
+      });
+
+      it('keeps the job and puts its triggers back', async () => {
+        const job = repos.jobs.update(localJob(src, dst).id, {
+          triggers: [{ type: 'schedule', cron: '0 3 * * *' }] as never,
+        });
+        if (!job) throw new Error('job not updated');
+        syncEngine.addJobToScheduler(job);
+        const removed = vi.spyOn(syncEngine, 'removeJobFromScheduler');
+        const added = vi.spyOn(syncEngine, 'addJobToScheduler');
+        syncEngine.runJob(job.id);
+
+        // A deadline that has already passed.
+        expect(await syncEngine.deleteJob(job.id, -1)).toBe('still-running');
+
+        expect(repos.jobs.findById(job.id)).not.toBeNull();
+        expect(added).toHaveBeenCalledTimes(1);
+        expect(added.mock.calls[0]?.[0]).toMatchObject({ id: job.id, triggers: job.triggers });
+        // Put back AFTER it was taken out — not the other way round.
+        expect(removed.mock.invocationCallOrder[0]).toBeLessThan(
+          added.mock.invocationCallOrder[0] ?? 0,
+        );
+        await vi.waitFor(() => expect(syncEngine.getRunningJobs()).not.toContain(job.id));
+        syncEngine.removeJobFromScheduler(job.id);
+      });
+
+      it('does not schedule anything once the job really is deleted', async () => {
+        const job = localJob(src, dst);
+        const added = vi.spyOn(syncEngine, 'addJobToScheduler');
+        syncEngine.runJob(job.id);
+
+        expect(await syncEngine.deleteJob(job.id)).toBe('deleted');
+
+        expect(added).not.toHaveBeenCalled();
+      });
+    });
   });
   // 0.10.4: deleting a running Sicherung used to delete its rows under a
   // live run — the archive kept being written for a workflow that was gone.
@@ -1841,12 +2003,16 @@ describe('SyncEngineService', () => {
     it('deletes nothing when the run does not let go before the deadline', async () => {
       const workflow = slow('Zäh');
       const runId = await syncEngine.runWorkflow(workflow.id);
+      const added = vi.spyOn(syncEngine, 'addWorkflowToScheduler');
 
       // A deadline that has already passed.
       expect(await syncEngine.deleteWorkflow(workflow.id, -1)).toBe('still-running');
 
       expect(repos.workflows.findById(workflow.id)).not.toBeNull();
       expect(repos.runs.findById(runId)).not.toBeNull();
+      // Nothing is deleted, so nothing may stay unscheduled either.
+      expect(added).toHaveBeenCalledTimes(1);
+      expect(added.mock.calls[0]?.[0]).toMatchObject({ id: workflow.id });
       await vi.waitFor(() => expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id));
     });
   });

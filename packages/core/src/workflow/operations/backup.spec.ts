@@ -29,10 +29,13 @@ import {
   isOwnStagingDir,
   isStagingWatchPath,
   relativeEntry,
+  sevenZipBatches,
+  stagingBytesNeeded,
   STAGING_MARKER_NAME,
   sweepOrphanStagingDirs,
   sweepOrphanTempArtifacts,
   type BackupIoContext,
+  type BackupSourceGroup,
 } from './backup.js';
 import { findNestedBackupPaths } from './backup-paths-pure.js';
 
@@ -98,6 +101,21 @@ function roots(): string[] {
 
 function inputs(): string[] {
   return [path.join(src, 'a', 'sub', 'one.txt'), path.join(src, 'b', 'two.txt')];
+}
+
+/**
+ * The two default groups under DIFFERENT parent folders (`src/a` and
+ * `elsewhere/b`), so a 7z Sicherung needs one 7-Zip invocation per group
+ * (review 2026-11-12 #133 merges sibling folders into one).
+ */
+async function separateParents(): Promise<{ roots: string[]; files: string[] }> {
+  const other = path.join(tmp, 'elsewhere', 'b');
+  await fsp.mkdir(other, { recursive: true });
+  await fsp.writeFile(path.join(other, 'two.txt'), 'two');
+  return {
+    roots: [path.join(src, 'a'), other],
+    files: [path.join(src, 'a', 'sub', 'one.txt'), path.join(other, 'two.txt')],
+  };
 }
 
 /** Options for the common case; spread + override per test. */
@@ -834,6 +852,133 @@ describe('createBackup — unpacked', () => {
     expect(result.size).toBe(6);
   });
 
+  // Review 2026-11-12 #8: the run folder used to be written under its REAL
+  // name from the first file on. A reboot, a power loss or a killed service
+  // mid-run left a dated folder holding a subset of the files — looking
+  // exactly like a complete backup in Explorer, with no ledger row, never
+  // swept. It is now built as `<name>.tmp` (owner-marked) and renamed when
+  // every file is in.
+  describe('built under a .tmp name and renamed when complete (#8)', () => {
+    const target = (): string => path.join(dest, 'meinesicherung_20260905');
+
+    it('holds no folder under the real name while files are still being copied', async () => {
+      const seen: Array<{ final: boolean; marker: boolean }> = [];
+      await createBackup(inputs(), options(), {
+        ...ctx,
+        onFile: (_p, index) => {
+          if (index === 1) {
+            seen.push({
+              final: fs.existsSync(target()),
+              marker: fs.existsSync(path.join(`${target()}.tmp`, STAGING_MARKER_NAME)),
+            });
+          }
+        },
+      });
+      expect(seen).toEqual([{ final: false, marker: true }]);
+    });
+
+    it('ends with every file under the real name, no marker and no .tmp', async () => {
+      const result = await createBackup(inputs(), options(), ctx);
+
+      expect(result.path).toBe(target());
+      expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905']);
+      expect(fs.readdirSync(result.path).sort()).toEqual(['a', 'b']);
+      expect(fs.readFileSync(path.join(result.path, 'a', 'sub', 'one.txt'), 'utf8')).toBe('one');
+      expect(fs.readFileSync(path.join(result.path, 'b', 'two.txt'), 'utf8')).toBe('two');
+      expect(result.size).toBe(6);
+    });
+
+    it('a killed run leaves only a marked .tmp, which the sweep reports and never deletes as a tree', async () => {
+      // What a run killed before its publish leaves behind, copied out
+      // under another day's name while this run is in flight. (Taken right
+      // before the publishing rename: since #20 several copies are in flight
+      // at once, so "after the first file" is no fixed moment any more.)
+      const leftover = path.join(dest, 'meinesicherung_20260904.tmp');
+      const realRename = fsp.rename.bind(fsp);
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === `${target()}.tmp`) {
+          fs.cpSync(String(from), leftover, { recursive: true });
+        }
+        return realRename(from, to);
+      });
+      await createBackup(inputs(), options(), ctx);
+      expect(fs.existsSync(path.join(leftover, STAGING_MARKER_NAME))).toBe(true);
+      expect(fs.existsSync(path.join(dest, 'meinesicherung_20260904'))).toBe(false);
+
+      const warnings: string[] = [];
+      await sweepOrphanTempArtifacts(dest, 'meinesicherung_', {
+        onWarning: (p) => warnings.push(p),
+      });
+      // B-2 unchanged: loud every run, named as staging, content kept.
+      expect(warnings).toEqual([leftover]);
+      expect(fs.readFileSync(path.join(leftover, 'a', 'sub', 'one.txt'), 'utf8')).toBe('one');
+    });
+
+    it('refuses a folder that took the real name mid-run, and leaves it alone', async () => {
+      await expect(
+        createBackup(inputs(), options(), {
+          ...ctx,
+          onFile: (_p, index) => {
+            if (index === 1) fs.mkdirSync(target());
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
+
+      // The stranger's (empty) folder is untouched, our .tmp is gone.
+      expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905']);
+      expect(fs.readdirSync(target())).toEqual([]);
+    });
+
+    it('keeps the owner marker until the folder has its real name (#8 follow-up)', async () => {
+      // A kill between "marker removed" and "renamed" left an UNMARKED .tmp
+      // the sweep only rmdir's, silently. The marker now outlives the rename.
+      const realRename = fsp.rename.bind(fsp);
+      const markerAtRename: boolean[] = [];
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === `${target()}.tmp`) {
+          markerAtRename.push(fs.existsSync(path.join(String(from), STAGING_MARKER_NAME)));
+        }
+        return realRename(from, to);
+      });
+      const result = await createBackup(inputs(), options(), ctx);
+      expect(markerAtRename).toEqual([true]);
+      expect(fs.existsSync(path.join(result.path, STAGING_MARKER_NAME))).toBe(false);
+    });
+
+    it('retries the publishing rename while a scanner holds a file below it (#8 follow-up)', async () => {
+      // Windows: MoveFileEx on a directory fails with EPERM while AV / the
+      // indexer / a sync client holds a freshly written file below it.
+      const realRename = fsp.rename.bind(fsp);
+      let refusals = 3;
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === `${target()}.tmp` && refusals > 0) {
+          refusals -= 1;
+          throw Object.assign(new Error('EPERM: operation not permitted, rename'), {
+            code: 'EPERM',
+          });
+        }
+        return realRename(from, to);
+      });
+      const result = await createBackup(inputs(), options(), ctx);
+      expect(refusals).toBe(0);
+      expect(result.path).toBe(target());
+      expect(fs.readFileSync(path.join(result.path, 'b', 'two.txt'), 'utf8')).toBe('two');
+      expect(fs.existsSync(`${target()}.tmp`)).toBe(false);
+    });
+
+    it('a concurrent sweep with the same prefix leaves the in-flight .tmp alone', async () => {
+      let sweep: Promise<unknown> = Promise.resolve();
+      const result = await createBackup(inputs(), options(), {
+        ...ctx,
+        onFile: (_p, index) => {
+          if (index === 1) sweep = sweepOrphanTempArtifacts(dest, 'meinesicherung_');
+        },
+      });
+      await sweep;
+      expect(fs.readFileSync(path.join(result.path, 'b', 'two.txt'), 'utf8')).toBe('two');
+    });
+  });
+
   it('appends _2 for a second run on the same day', async () => {
     const first = await createBackup(inputs(), options(), ctx);
     const second = await createBackup(inputs(), options(), ctx);
@@ -864,7 +1009,8 @@ describe('createBackup — unpacked', () => {
       existsInLedger: () => false,
       onFile: (_p, index) => {
         if (index === 0) {
-          sawFolder = fs.existsSync(target);
+          // #8: the folder being written is `<target>.tmp`.
+          sawFolder = fs.existsSync(`${target}.tmp`);
           fs.rmSync(path.join(src, 'b', 'two.txt'));
         }
       },
@@ -873,6 +1019,7 @@ describe('createBackup — unpacked', () => {
     await expect(createBackup(inputs(), options(), vanishing)).rejects.toThrow();
     expect(sawFolder).toBe(true);
     expect(fs.existsSync(target)).toBe(false);
+    expect(fs.readdirSync(dest)).toEqual([]);
   });
 
   // ── W2-13: a cleanup that itself fails must not leave a fake backup ──────
@@ -894,10 +1041,10 @@ describe('createBackup — unpacked', () => {
     };
   }
 
-  it('parks the folder as .tmp when it cannot be removed, so it cannot pass for a backup', async () => {
+  it('leaves the folder as a marked .tmp when it cannot be removed, so it cannot pass for a backup', async () => {
     const target = path.join(dest, 'meinesicherung_20260905');
-    // The folder is locked, so removing it fails under either name — which
-    // is why the rename is what saves this case.
+    // The folder is locked, so removing it fails. Since #8 it never carried
+    // the real name in the first place.
     const realRm = fsp.rm.bind(fsp);
     vi.spyOn(fsp, 'rm').mockImplementation(async (p, opts) => {
       if (String(p).startsWith(target)) {
@@ -910,12 +1057,15 @@ describe('createBackup — unpacked', () => {
 
     // Nothing under the artifact's own name…
     expect(fs.existsSync(target)).toBe(false);
-    // …and what is left is unmistakably staging, which the next run's
-    // `sweepOrphanTempArtifacts` collects.
+    // …and what is left is unmistakably staging, marked as ours, which the
+    // next run's `sweepOrphanTempArtifacts` reports.
     expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.tmp']);
+    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905.tmp', STAGING_MARKER_NAME))).toBe(
+      true,
+    );
   });
 
-  it('fails loudly and names the path when the partial folder cannot even be renamed', async () => {
+  it('fails loudly and names the path when the partial folder cannot be removed', async () => {
     const target = path.join(dest, 'meinesicherung_20260905');
     vi.spyOn(fsp, 'rm').mockRejectedValue(
       Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }),
@@ -936,17 +1086,15 @@ describe('createBackup — unpacked', () => {
     expect(failure instanceof Error ? failure.message : '').toContain('NOT a usable backup');
   });
 
-  it('fails the run even when onFileError says "continue", and leaves no folder', async () => {
-    // THE REGRESSION THIS PINS. The copy loop used to ask `onFileError`
-    // whether to carry on, and the executor answers `true` unconditionally.
-    // `copyFiles` throws on ANY failure — ENOSPC, EACCES on the destination,
-    // an unplugged drive, a dropped share — so all of those were recorded as
-    // "skipped files", the run needed only one successful copy to declare the
-    // artifact good, wrote a ledger row, reported success, and the on-success
-    // edge fired retention, which pruned a COMPLETE backup to make room for
-    // the partial one.
-    //
-    // Reverting the fix makes this test RESOLVE with a one-file artifact.
+  it('reports a source that vanished after the pre-flight as skipped (#66)', async () => {
+    // The regression this USED to pin — a destination fault (ENOSPC, a
+    // dropped share) counted as a "skipped file", a short artifact recorded
+    // and retention pruning a complete one for it — is pinned in
+    // backup.review3.spec.ts ("a destination failure stops dispatch…"): with
+    // the source still readable, the run fails with BACKUP_WRITE_FAILED and
+    // `onFileError` is not asked. Review 2026-11-12 #66: a source that is
+    // GONE by the time it is copied is the source's fault; it is reported
+    // like the packed formats report it, and the other files are kept.
     const errors: string[] = [];
     const tolerant: BackupIoContext = {
       ...collectingCtx(errors, true),
@@ -955,15 +1103,12 @@ describe('createBackup — unpacked', () => {
       },
     };
 
-    await expect(createBackup(inputs(), options(), tolerant)).rejects.toMatchObject({
-      code: 'BACKUP_WRITE_FAILED',
-    });
-    // `onFileError` is not even consulted in the write loop any more —
-    // tolerance lives in `collectReadableInputs` and nowhere else.
-    expect(errors).toEqual([]);
-    // No partial artifact, so nothing for retention to count as a backup.
-    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905'))).toBe(false);
-    expect(fs.readdirSync(dest)).toEqual([]);
+    const result = await createBackup(inputs(), options(), tolerant);
+
+    expect(errors).toEqual([path.join(src, 'b', 'two.txt')]);
+    expect(fs.readFileSync(path.join(result.path, 'a', 'sub', 'one.txt'), 'utf8')).toBe('one');
+    expect(fs.existsSync(path.join(result.path, 'b', 'two.txt'))).toBe(false);
+    expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905']);
   });
 
   it('stops at a file boundary when the signal aborts', async () => {
@@ -993,6 +1138,37 @@ describe('createBackup — unpacked', () => {
     });
     expect(fs.existsSync(target)).toBe(false);
   });
+
+  // Review 2026-11-12 #63: the zip / tar.gz path announced every file before
+  // its single archive call and handed it no signal — Stop waited for the
+  // whole archive, and the bar read "N of N" from the first second.
+  it.each(['zip', 'tar.gz'] as const)(
+    'a Stop during %s packing ends at the next entry and leaves nothing',
+    async (format) => {
+      await fsp.writeFile(path.join(src, 'a', 'three.txt'), 'three');
+      const controller = new AbortController();
+      const announced: number[] = [];
+      const aborting: BackupIoContext = {
+        ...ctx,
+        signal: controller.signal,
+        onFile: (_p, index) => {
+          announced.push(index);
+          if (index === 0) controller.abort();
+        },
+      };
+
+      await expect(
+        createBackup(
+          [...inputs(), path.join(src, 'a', 'three.txt')],
+          options({ packed: true, format }),
+          aborting,
+        ),
+      ).rejects.toMatchObject({ code: 'BACKUP_ABORTED' });
+      // Announced as packing reaches each entry — not all up front.
+      expect(announced).toEqual([0]);
+      expect(fs.readdirSync(dest)).toEqual([]);
+    },
+  );
 
   it('copies an unmatched file into _unzugeordnet by its basename', async () => {
     await fsp.writeFile(path.join(tmp, 'stray.txt'), 'stray');
@@ -1024,12 +1200,10 @@ describe('createBackup — unpacked', () => {
     expect(fs.existsSync(path.join(result.path, '_unzugeordnet_2', 'inside.txt'))).toBe(true);
   });
 
-  it('fails on the FIRST unwritable file rather than emptying the artifact out', async () => {
-    // Realistic on Windows: `access(R_OK)` passes on a file held under an
-    // exclusive share lock and `copyFile` then fails EBUSY. That is a write
-    // failure, so the run stops at the first one — it no longer walks the
-    // whole list collecting "skips" and then decides whether what is left is
-    // worth calling a backup.
+  it('every source gone by the time it is copied is an empty backup, never a folder (#66)', async () => {
+    // Each vanished source is a reported skip now (the source is read again
+    // to tell which side failed); with nothing left there is no backup —
+    // the BackupEmptyError backstop, no folder, nothing for retention.
     const errors: string[] = [];
     const vanishing: BackupIoContext = {
       ...collectingCtx(errors, true),
@@ -1037,10 +1211,10 @@ describe('createBackup — unpacked', () => {
     };
 
     await expect(createBackup(inputs(), options(), vanishing)).rejects.toMatchObject({
-      code: 'BACKUP_WRITE_FAILED',
+      code: 'BACKUP_NO_FILES',
     });
-    expect(errors).toEqual([]);
-    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905'))).toBe(false);
+    expect(errors.sort()).toEqual([...inputs()].sort());
+    expect(fs.readdirSync(dest)).toEqual([]);
   });
 
   it('yields an absolute artifact path for a relative destDir', async () => {
@@ -1164,15 +1338,20 @@ describe('createBackup — packed', () => {
     // archived fine, then the invocation for `b` fails hard — with a real,
     // listable archive already on disk holding `a`. Artifact lifetime is
     // owned here, so the whole `.tmp` goes and nothing partial survives.
-    hooks.beforeAppend = (_archivePath, group) => {
+    // Under different parents, so `a` and `b` are two invocations (#133).
+    const { roots: apart, files } = await separateParents();
+    let firstArchived = false;
+    hooks.beforeAppend = (archivePath, group) => {
       if (group.relativePaths.some((p) => p.includes('two.txt'))) {
+        firstArchived = fs.existsSync(archivePath);
         throw Object.assign(new Error('7-Zip failed: fatal'), { code: 'SEVENZIP_FAILED' });
       }
     };
 
     await expect(
-      createBackup(inputs(), options({ packed: true, format: '7z' }), ctx),
+      createBackup(files, options({ packed: true, format: '7z', sourceRoots: apart }), ctx),
     ).rejects.toThrow();
+    expect(firstArchived).toBe(true);
     expect(fs.readdirSync(dest)).toEqual([]);
   });
 
@@ -1267,6 +1446,8 @@ describe('createBackup — packed', () => {
     const { findSevenZip } = await import('./sevenzip.js');
     if (!findSevenZip()) return;
 
+    // Under different parents, so there IS a second invocation (#133).
+    const { roots: apart, files } = await separateParents();
     const controller = new AbortController();
     const spawned: string[][] = [];
     hooks.beforeAppend = (_archivePath, group) => {
@@ -1275,7 +1456,7 @@ describe('createBackup — packed', () => {
     };
 
     await expect(
-      createBackup(inputs(), options({ packed: true, format: '7z' }), {
+      createBackup(files, options({ packed: true, format: '7z', sourceRoots: apart }), {
         ...ctx,
         signal: controller.signal,
       }),
@@ -1490,6 +1671,107 @@ describe('createBackup — packed', () => {
     const second = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
     expect(path.basename(second.path)).toBe('meinesicherung_20260905_2.zip');
     expect(fs.existsSync(first.path)).toBe(true);
+  });
+});
+
+// Review 2026-11-12 #133: every source group was its own `7z a` on the same
+// archive, and from the second one on 7-Zip rewrote the whole archive built
+// so far — extra writes, and a space reservation that refused disks the
+// finished archive would fit. Sibling folders now share one invocation.
+describe('createBackup — 7z invocations per Sicherung (#133)', () => {
+  async function sevenZipHere(): Promise<boolean> {
+    const { findSevenZip } = await import('./sevenzip.js');
+    return findSevenZip() !== null && findSevenZip() !== '';
+  }
+
+  it('packs sibling source folders in ONE 7-Zip invocation, entries unchanged', async () => {
+    if (!(await sevenZipHere())) return;
+    const calls: SevenZipGroup[] = [];
+    hooks.beforeAppend = (_archive, group) => calls.push(group);
+
+    const result = await createBackup(inputs(), options({ packed: true, format: '7z' }), ctx);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.cwd).toBe(src);
+    expect((await sevenZipEntryNames(result.path)).sort()).toEqual([
+      path.join('a', 'sub', 'one.txt'),
+      path.join('b', 'two.txt'),
+    ]);
+    expect(result.files).toBe(2);
+  });
+
+  it('keeps one invocation per group for folders under different parents', async () => {
+    if (!(await sevenZipHere())) return;
+    const { roots: apart, files } = await separateParents();
+    const calls: SevenZipGroup[] = [];
+    hooks.beforeAppend = (_archive, group) => calls.push(group);
+
+    const result = await createBackup(
+      files,
+      options({ packed: true, format: '7z', sourceRoots: apart }),
+      ctx,
+    );
+
+    expect(calls.map((c) => c.cwd)).toEqual([src, path.join(tmp, 'elsewhere')]);
+    expect((await sevenZipEntryNames(result.path)).sort()).toEqual([
+      path.join('a', 'sub', 'one.txt'),
+      path.join('b', 'two.txt'),
+    ]);
+  });
+
+  it('a renamed duplicate keeps its own staged invocation', async () => {
+    if (!(await sevenZipHere())) return;
+    const first = path.join(tmp, 'x', 'data');
+    const second = path.join(tmp, 'y', 'data');
+    await fsp.mkdir(first, { recursive: true });
+    await fsp.mkdir(second, { recursive: true });
+    await fsp.writeFile(path.join(first, 'eins.txt'), '1');
+    await fsp.writeFile(path.join(second, 'zwei.txt'), '2');
+    const calls: SevenZipGroup[] = [];
+    hooks.beforeAppend = (_archive, group) => calls.push(group);
+
+    const result = await createBackup(
+      [path.join(first, 'eins.txt'), path.join(second, 'zwei.txt')],
+      options({ packed: true, format: '7z', sourceRoots: [first, second] }),
+      ctx,
+    );
+
+    expect(calls).toHaveLength(2);
+    expect((await sevenZipEntryNames(result.path)).sort()).toEqual([
+      path.join('data', 'eins.txt'),
+      path.join('data_2', 'zwei.txt'),
+    ]);
+  });
+
+  it('maps a skip inside a merged invocation back to the right source file', async () => {
+    if (!(await sevenZipHere())) return;
+    const two = path.join(src, 'b', 'two.txt');
+    hooks.beforeAppend = () => fs.rmSync(two);
+    const errors: string[] = [];
+
+    const result = await createBackup(
+      inputs(),
+      options({ packed: true, format: '7z' }),
+      collectingCtx(errors),
+    );
+
+    expect(errors).toEqual([two]);
+    expect(result.files).toBe(1);
+    expect(await sevenZipEntryNames(result.path)).toEqual([path.join('a', 'sub', 'one.txt')]);
+  });
+
+  it('reserves room for the rewrite only between separate invocations', () => {
+    const g = (root: string, bytes: number): BackupSourceGroup => ({ root, files: ['x'], bytes });
+    const siblings = new Map([
+      ['docs', g('/data/docs', 100)],
+      ['fotos', g('/data/fotos', 50)],
+    ]);
+    expect(stagingBytesNeeded(siblings, '7z', sevenZipBatches(siblings, new Map()))).toBe(150);
+    const apart = new Map([
+      ['docs', g('/a/docs', 100)],
+      ['fotos', g('/b/fotos', 50)],
+    ]);
+    expect(stagingBytesNeeded(apart, '7z', sevenZipBatches(apart, new Map()))).toBe(250);
   });
 });
 
@@ -1714,6 +1996,77 @@ describe('destination inside a source (CORE-20)', () => {
   });
 });
 
+// Review 2026-11-12 #35: the pre-flight realpath-ed every input although the
+// executor hands canonical paths, and the zip writer stat-ed every input a
+// second time. On a NAS that is two SMB round trips per file, serially.
+describe('createBackup pre-flight cost (#35)', () => {
+  it('canonicalises per folder, measures each input once and lets the zip writer reuse it', async () => {
+    const files: string[] = [];
+    for (let d = 0; d < 5; d++) {
+      for (let f = 0; f < 10; f++) {
+        const file = path.join(src, 'a', `d${d}`, `f${f}.txt`);
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        await fsp.writeFile(file, `${d}-${f}`);
+        files.push(file);
+      }
+    }
+    const inputSet = new Set(files);
+    const realpaths: string[] = [];
+    const measured: string[] = [];
+    const realRealpath = fsp.realpath.bind(fsp);
+    const realStat = fsp.stat.bind(fsp);
+    const realLstat = fsp.lstat.bind(fsp);
+    vi.spyOn(fsp, 'realpath').mockImplementation(async (p, o) => {
+      realpaths.push(String(p));
+      return realRealpath(p, o);
+    });
+    vi.spyOn(fsp, 'stat').mockImplementation(async (p, o) => {
+      if (inputSet.has(String(p))) measured.push(String(p));
+      return realStat(p, o);
+    });
+    vi.spyOn(fsp, 'lstat').mockImplementation(async (p, o) => {
+      if (inputSet.has(String(p))) measured.push(String(p));
+      return realLstat(p, o);
+    });
+
+    const result = await createBackup(
+      files,
+      options({ packed: true, format: 'zip', sourceRoots: [path.join(src, 'a')] }),
+      ctx,
+    );
+
+    expect(zipEntryNames(result.path)).toHaveLength(50);
+    // Five folders, one root, the destination — never one per file.
+    expect(realpaths.filter((p) => inputSet.has(p))).toEqual([]);
+    expect(realpaths.length).toBeLessThanOrEqual(10);
+    // Exactly one metadata call per input, from the pre-flight.
+    expect(measured.length).toBe(50);
+  });
+
+  it('a leaf symlink into the destination is still excluded (CORE-20)', async () => {
+    const nestedDest = path.join(src, 'a', 'backups');
+    await fsp.mkdir(nestedDest, { recursive: true });
+    const previous = path.join(nestedDest, 'old.zip');
+    await fsp.writeFile(previous, 'PK previous backup');
+    const link = path.join(src, 'a', 'looks-harmless.zip');
+    try {
+      await fsp.symlink(previous, link, 'file');
+    } catch {
+      return; // no symlink privilege (Windows without developer mode)
+    }
+    const errors: string[] = [];
+
+    const result = await createBackup(
+      [...inputs(), link],
+      options({ destDir: nestedDest, packed: true, format: 'zip' }),
+      collectingCtx(errors),
+    );
+
+    expect(zipEntryNames(result.path).sort()).toEqual(['a/sub/one.txt', 'b/two.txt']);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe('findNestedBackupPaths (CORE-20 validator)', () => {
   it('flags a destination inside a source, and the same folder', () => {
     expect(findNestedBackupPaths(['/home/u/Dokumente'], '/home/u/Dokumente/Backups')).toEqual([
@@ -1789,16 +2142,20 @@ describe('createBackup — 7z percent (B.3)', () => {
   it('reports a rising percent, weighted by bytes per source, ending at 100', async () => {
     const { findSevenZip } = await import('./sevenzip.js');
     if (!findSevenZip()) return;
-    // a: 12 MB, b: 36 MB; group `a` is a quarter of the bytes.
+    // a: 12 MB, b: 36 MB; group `a` is a quarter of the bytes. Under
+    // different parents, so they are two invocations and the weighting
+    // across them is what is tested (#133 merges sibling folders).
+    const { roots: apart, files } = await separateParents();
     const a = await randomFiles(path.join(src, 'a'), 'a', 6);
-    const b = await randomFiles(path.join(src, 'b'), 'b', 18);
+    const b = await randomFiles(path.join(tmp, 'elsewhere', 'b'), 'b', 18);
     const seen: Array<{ percent: number; current: string | undefined }> = [];
 
     const result = await createBackup(
-      [...inputs(), ...a, ...b],
+      [...files, ...a, ...b],
       options({
         packed: true,
         format: '7z',
+        sourceRoots: apart,
         onPercent: (percent, current) => seen.push({ percent, current }),
       }),
       ctx,

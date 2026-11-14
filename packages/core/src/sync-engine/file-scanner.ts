@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { stat, lstat, readdir } from 'node:fs/promises';
 import { createReadStream, type Dirent, type Stats } from 'node:fs';
 import { join, relative } from 'node:path';
-import { minimatch } from 'minimatch';
+import type { Minimatch } from 'minimatch';
+import { compileScanPattern, wholeDirectoryExclude } from './scan-patterns.js';
 import type { FileInfo, FileTree } from '../models/types.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
-import { isExecutorTempName } from './temp-files.js';
+import { isAccessProbeName, isExecutorTempName } from './temp-files.js';
 
 export type { FileInfo, FileTree };
 
@@ -26,6 +27,14 @@ export interface ScanOptions {
    * Defaults to {@link DEFAULT_SCAN_CONCURRENCY}.
    */
   concurrency?: number;
+  /**
+   * Review 2026-11-12 #47: cancels the scan. Checked before every directory
+   * and file (and before each hash; a hash in flight is cut off). An aborted
+   * scan REJECTS with the signal's reason — it never returns the part of the
+   * tree it had seen, and the abort is never recorded as a scan issue: a
+   * partial tree handed to the diff would plan the rest as orphans.
+   */
+  signal?: AbortSignal;
   /**
    * STABILITY-C1 (v0.2.2): optional sink for per-entry scanner errors.
    * When provided, the scanner calls `onError({ path, kind, message })`
@@ -63,8 +72,11 @@ export interface ScanError {
    * Which scanner phase hit the error. `unsupported` (ENG-3): an entry that is
    * neither a regular file, a folder nor a link — a FIFO, socket or device —
    * which the engine cannot copy. Reported, never dropped silently.
+   * `case-collision` (review 2026-11-12 #9): set by the diff, not the scan —
+   * two names that differ only in upper/lower case, which a Windows folder
+   * cannot hold side by side; neither is synced.
    */
-  kind: 'readdir' | 'stat' | 'hash' | 'unsupported';
+  kind: 'readdir' | 'stat' | 'hash' | 'unsupported' | 'case-collision';
   /** Error message from the underlying `fs` call. */
   message: string;
 }
@@ -150,6 +162,13 @@ const defaultScannerFs: ScannerFsOps = {
 export class FileScanner {
   private readonly logger: StructuredLogger;
   private readonly fs: ScannerFsOps;
+  /**
+   * Review 2026-11-12 #1: every pattern compiled once, not once per file.
+   * Keyed by the option flavour and the pattern; a scanner only ever sees the
+   * few patterns its jobs were saved with. `match` answers exactly as the
+   * `minimatch` function did.
+   */
+  private readonly compiled = new Map<string, Minimatch>();
 
   constructor(logger?: StructuredLogger, fsOps: Partial<ScannerFsOps> = {}) {
     this.logger = logger ?? createConsoleLogger('file-scanner');
@@ -164,6 +183,7 @@ export class FileScanner {
    * {@link getScanIssues}.
    */
   async scan(rootPath: string, options: ScanOptions = {}): Promise<ScannedFileTree> {
+    options.signal?.throwIfAborted();
     // Verify the root exists and is a directory.
     let rootStat;
     try {
@@ -186,7 +206,35 @@ export class FileScanner {
     const result = new ScannedFileTree();
     const limiter = new Semaphore(Math.max(1, options.concurrency ?? DEFAULT_SCAN_CONCURRENCY));
     await this.walkDirectory(rootPath, rootPath, options, result, limiter);
+    // The last word: whatever the walk did with an abort, a tree is only
+    // ever handed out complete.
+    options.signal?.throwIfAborted();
+    this.logSummary(rootPath, result);
     return result;
+  }
+
+  /**
+   * Review 2026-11-12 #102: ONE line per scan for what was skipped, not one
+   * per entry. A source with 20 000 junctions or access-denied files wrote
+   * 20 000 lines on every scan of both trees, which in service mode pushed
+   * the start/stop lines out of the rotated winsw logs. Each entry is still
+   * on the tree (`scanErrors`, `skippedLinks`), goes to `onError`, and is
+   * named in the run log (STABILITY-C1: nothing is swallowed).
+   */
+  private logSummary(rootPath: string, result: ScannedFileTree): void {
+    const links = result.skippedLinks.length;
+    const errors = result.scanErrors.length;
+    if (links === 0 && errors === 0) return;
+    const firstError = result.scanErrors[0];
+    const meta = {
+      root: rootPath,
+      links,
+      errors,
+      first: firstError?.path ?? result.skippedLinks[0],
+      ...(firstError ? { firstKind: firstError.kind, firstError: firstError.message } : {}),
+    };
+    if (errors > 0) this.logger.warn('Scan finished with entries it could not read', meta);
+    else this.logger.info('Scan finished; links and junctions were not followed', meta);
   }
 
   // ---------------------------------------------------------------------------
@@ -200,6 +248,7 @@ export class FileScanner {
     result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
+    options.signal?.throwIfAborted();
     let entries;
     try {
       // PERF-03: gate the readdir syscall through the shared limiter. The
@@ -208,47 +257,66 @@ export class FileScanner {
       // recursive await — that would dead-lock the semaphore.
       entries = await limiter.run(() => this.fs.readdir(dir));
     } catch (err) {
+      // An error while the scan is being cancelled is the cancel (#47).
+      options.signal?.throwIfAborted();
       // STABILITY-C1: permission denied or other read error. Must NOT be
-      // silently swallowed. Route through the structured logger and surface
-      // to the optional per-scan error callback so the caller can bubble
-      // the error to the runs table.
+      // silently swallowed: recorded on the tree, surfaced to the optional
+      // per-scan error callback so the caller can bubble it to the runs
+      // table, and counted in the scan's log summary (#102).
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn('Skipping directory — cannot read', {
-        path: dir,
-        kind: 'readdir',
-        error: message,
-      });
       this.recordError(result, rootPath, { path: dir, kind: 'readdir', message }, options);
       return;
     }
 
-    const tasks: Promise<void>[] = [];
-
-    for (const entry of entries) {
-      const name = entry.name;
-
-      // Skip hidden files/directories unless explicitly included.
-      if (!options.includeHidden && name.startsWith('.')) {
-        continue;
+    options.signal?.throwIfAborted();
+    // Review 2026-11-12 #24: the entries go to a small pool of workers, not
+    // one task each. A folder of 150 000 files used to start 150 000
+    // processFile calls in one loop — 150 000 pending frames parked on the
+    // semaphore. Each worker finishes one entry (a subfolder walk included)
+    // before it takes the next; no permit is held across that recursion
+    // (PERF-03), so the pool cannot dead-lock the limiter.
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < entries.length) {
+        const entry = entries[next++];
+        if (entry === undefined) return;
+        options.signal?.throwIfAborted();
+        await this.processEntry(entry, dir, rootPath, options, result, limiter);
       }
+    };
+    const width = Math.min(entries.length, 2 * limiter.max);
+    await Promise.all(Array.from({ length: width }, worker));
+  }
 
-      // CORE-22: the executor's own staging files are not user data.
-      if (isExecutorTempName(name)) {
-        continue;
-      }
+  /** One readdir entry of `dir`: skipped, walked, scanned or looked at closer. */
+  private async processEntry(
+    entry: Dirent,
+    dir: string,
+    rootPath: string,
+    options: ScanOptions,
+    result: ScannedFileTree,
+    limiter: Semaphore,
+  ): Promise<void> {
+    const name = entry.name;
 
-      const fullPath = join(dir, name);
+    // Skip hidden files/directories unless explicitly included.
+    if (!options.includeHidden && name.startsWith('.')) return;
 
-      if (entry.isDirectory()) {
-        tasks.push(this.walkDirectory(fullPath, rootPath, options, result, limiter));
-      } else if (entry.isFile()) {
-        tasks.push(this.processFile(fullPath, rootPath, options, result, limiter));
-      } else {
-        tasks.push(this.processOtherEntry(fullPath, rootPath, options, result, limiter));
-      }
+    // CORE-22: the executor's own staging files are not user data — nor a
+    // folder-check probe file that could not be removed (#115).
+    if (isExecutorTempName(name) || isAccessProbeName(name)) return;
+
+    const fullPath = join(dir, name);
+
+    if (entry.isDirectory()) {
+      // #32: a folder a `<dir>/**` exclude removes completely is not walked.
+      if (this.excludesWholeDirectory(rootPath, fullPath, options)) return;
+      await this.walkDirectory(fullPath, rootPath, options, result, limiter);
+    } else if (entry.isFile()) {
+      await this.processFile(fullPath, rootPath, options, result, limiter);
+    } else {
+      await this.processOtherEntry(fullPath, rootPath, options, result, limiter);
     }
-
-    await Promise.all(tasks);
   }
 
   /**
@@ -273,16 +341,13 @@ export class FileScanner {
     result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
+    options.signal?.throwIfAborted();
     let st: Stats;
     try {
       st = await limiter.run(() => this.fs.lstat(fullPath));
     } catch (err) {
+      options.signal?.throwIfAborted();
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn('Skipping entry — cannot lstat', {
-        path: fullPath,
-        kind: 'stat',
-        error: message,
-      });
       this.recordError(result, rootPath, { path: fullPath, kind: 'stat', message }, options);
       return;
     }
@@ -291,6 +356,7 @@ export class FileScanner {
       return;
     }
     if (st.isDirectory()) {
+      if (this.excludesWholeDirectory(rootPath, fullPath, options)) return; // #32
       await this.walkDirectory(fullPath, rootPath, options, result, limiter);
       return;
     }
@@ -298,11 +364,9 @@ export class FileScanner {
       const relativePath = relative(rootPath, fullPath).split('\\').join('/');
       result.skippedLinks.push(relativePath);
       result.unscannedPaths.push(relativePath);
-      this.logger.info('Not following link', { path: fullPath });
       return;
     }
     const message = 'not a regular file, folder or link (FIFO, socket or device) — not copied';
-    this.logger.warn('Skipping entry — unsupported type', { path: fullPath, kind: 'unsupported' });
     this.recordError(result, rootPath, { path: fullPath, kind: 'unsupported', message }, options);
   }
 
@@ -317,29 +381,30 @@ export class FileScanner {
     result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
+    options.signal?.throwIfAborted();
+    // Build a forward-slash normalised relative path.
+    const relPath = relative(rootPath, filePath).split('\\').join('/');
+
+    // #32: the patterns look at the name only, so they are checked BEFORE the
+    // stat — an excluded file costs no syscall (and no error if unreadable).
+    if (!this.matchesPatterns(relPath, options)) {
+      return;
+    }
+
     let fileStat;
     try {
       fileStat = await limiter.run(() => this.fs.stat(filePath));
     } catch (err) {
+      options.signal?.throwIfAborted();
       // STABILITY-C1: file exists in readdir() but we can't stat it —
       // likely permission-denied or the file was removed between the
-      // readdir and the stat. Log structured and surface to the callback.
+      // readdir and the stat. Recorded, surfaced to the callback and
+      // counted in the scan's log summary (#102).
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn('Skipping file — cannot stat', {
-        path: filePath,
-        kind: 'stat',
-        error: message,
-      });
       this.recordError(result, rootPath, { path: filePath, kind: 'stat', message }, options);
       return;
     }
 
-    // Build a forward-slash normalised relative path.
-    const relPath = relative(rootPath, filePath).split('\\').join('/');
-
-    if (!this.matchesPatterns(relPath, options)) {
-      return;
-    }
     if (!this.matchesSize(fileStat.size, options)) {
       // ENG-2: remembered, so the diff leaves this path alone on BOTH sides.
       result.filteredPaths.push(relPath);
@@ -353,18 +418,20 @@ export class FileScanner {
     };
 
     if (options.computeHash) {
+      const { signal } = options;
       try {
-        info.hash = await limiter.run(() => this.computeFileHash(filePath));
+        info.hash = await limiter.run(() => {
+          // Checked when the permit arrives: a hash can wait in the queue.
+          signal?.throwIfAborted();
+          return this.computeFileHash(filePath, signal);
+        });
       } catch (err) {
+        // A cancelled hash is the cancel, never "added without hash" (#47).
+        signal?.throwIfAborted();
         // STABILITY-C1: hash computation failed. The file IS still added
         // to the result map (without a hash) — this is a degraded-mode
-        // behaviour for backup-verification, not a skip. Log + surface.
+        // behaviour for backup-verification, not a skip. Recorded + surfaced.
         const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn('Hash computation failed — file added without hash', {
-          path: filePath,
-          kind: 'hash',
-          error: message,
-        });
         // A hash failure does not hide the file (it is in the tree), so it
         // is an error to report but NOT an unscanned path.
         const error: ScanError = { path: filePath, relativePath: relPath, kind: 'hash', message };
@@ -373,6 +440,7 @@ export class FileScanner {
       }
     }
 
+    options.signal?.throwIfAborted();
     result.set(relPath, info);
   }
 
@@ -418,12 +486,15 @@ export class FileScanner {
    * it. The Sicherung path has no such coupling — it writes a new artifact
    * each run and never prunes by file — which is why it was safe to fix
    * there first.
+   *
+   * Letter case is NOT a divergence (review 2026-11-12 #8): both read a
+   * pattern with `nocase` ({@link compileScanPattern}).
    */
   private matchesPatterns(relativePath: string, options: ScanOptions): boolean {
     // Include patterns — file must match at least one.
     if (options.includePatterns && options.includePatterns.length > 0) {
       const matched = options.includePatterns.some((pattern) =>
-        minimatch(relativePath, pattern, { dot: true, matchBase: true }),
+        this.matcher(pattern, true).match(relativePath),
       );
       if (!matched) return false;
     }
@@ -431,12 +502,42 @@ export class FileScanner {
     // Exclude patterns — any match means exclusion.
     if (options.excludePatterns && options.excludePatterns.length > 0) {
       const excluded = options.excludePatterns.some((pattern) =>
-        minimatch(relativePath, pattern, { dot: true, matchBase: true }),
+        this.matcher(pattern, true).match(relativePath),
       );
       if (excluded) return false;
     }
 
     return true;
+  }
+
+  /**
+   * #32: true when an exclude pattern of the form `<dir-pattern>/**` (not
+   * negated) matches this folder. Every file below it then matches that
+   * exclude, so the folder is not walked at all — no readdir, no stat, and no
+   * scan error for a subfolder the user excluded (`$RECYCLE.BIN/**` on a
+   * drive root). Only this form prunes: a bare name (`node_modules`,
+   * matchBase) or a file pattern (`skip/*.log`) is still applied per file, so
+   * {@link matchesPatterns} keeps its exact meaning.
+   */
+  private excludesWholeDirectory(rootPath: string, dirPath: string, options: ScanOptions): boolean {
+    const excludes = options.excludePatterns;
+    if (!excludes || excludes.length === 0) return false;
+    const dirRel = relative(rootPath, dirPath).split('\\').join('/');
+    return excludes.some((pattern) => {
+      const folder = wholeDirectoryExclude(pattern);
+      return folder !== undefined && this.matcher(folder, false).match(dirRel);
+    });
+  }
+
+  /** The compiled form of `pattern` (`dot`, `nocase`, plus `matchBase` when asked). */
+  private matcher(pattern: string, matchBase: boolean): Minimatch {
+    const key = `${matchBase ? 'b' : 'd'}\0${pattern}`;
+    let m = this.compiled.get(key);
+    if (m === undefined) {
+      m = compileScanPattern(pattern, matchBase);
+      this.compiled.set(key, m);
+    }
+    return m;
   }
 
   /** Size window [minSize, maxSize]; split from the patterns for ENG-2. */
@@ -455,12 +556,14 @@ export class FileScanner {
    * hashing — a 4 GB media file threw `ERR_FS_FILE_TOO_LARGE` outright
    * and anything below that spiked RSS by the full file size per
    * concurrent hash. Streaming keeps memory flat regardless of file size
-   * and matches the pattern already used by `BackupVerifier`.
+   * and matches the other streaming SHA-256 helpers.
    */
-  private computeFileHash(filePath: string): Promise<string> {
+  private computeFileHash(filePath: string, signal?: AbortSignal): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const hash = createHash('sha256');
-      const stream = createReadStream(filePath);
+      // `signal`: a cancel destroys the stream, which ends in 'error' with
+      // the abort — a large file is not read to its end first (#47).
+      const stream = createReadStream(filePath, signal ? { signal } : {});
       stream.on('error', reject);
       stream.on('data', (chunk) => hash.update(chunk));
       stream.on('end', () => resolve(hash.digest('hex')));
@@ -480,10 +583,18 @@ const DEFAULT_SCAN_CONCURRENCY = 32;
  * permits would dead-lock.
  */
 class Semaphore {
+  readonly max: number;
   private permits: number;
-  private readonly waiters: Array<() => void> = [];
+  /**
+   * Review 2026-11-12 #24: a FIFO read from `head`, not `shift()`ed — on a
+   * queue in V8's large-object space every shift moved the whole rest of the
+   * array, so draining 150 000 waiters was quadratic.
+   */
+  private waiters: Array<(() => void) | undefined> = [];
+  private head = 0;
 
   constructor(max: number) {
+    this.max = max;
     this.permits = max;
   }
 
@@ -497,12 +608,26 @@ class Semaphore {
     try {
       return await fn();
     } finally {
-      const next = this.waiters.shift();
+      const next = this.dequeue();
       if (next) {
         next(); // hand our permit straight to the next waiter
       } else {
         this.permits++;
       }
     }
+  }
+
+  private dequeue(): (() => void) | undefined {
+    if (this.head >= this.waiters.length) return undefined;
+    const next = this.waiters[this.head];
+    this.waiters[this.head++] = undefined;
+    if (this.head === this.waiters.length) {
+      this.waiters = [];
+      this.head = 0;
+    } else if (this.head > 1024 && this.head * 2 > this.waiters.length) {
+      this.waiters = this.waiters.slice(this.head);
+      this.head = 0;
+    }
+    return next;
   }
 }

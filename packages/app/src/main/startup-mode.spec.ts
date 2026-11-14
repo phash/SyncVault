@@ -8,8 +8,10 @@ import {
   loginItemSettingsFor,
   migrateLegacyLoginItem,
   readStartupPrefs,
+  relaunchArgs,
   shouldStartHidden,
   writeStartupPrefs,
+  updateStartupPrefs,
   type LoginItemApi,
 } from './startup-mode.js';
 
@@ -48,6 +50,24 @@ describe('startup prefs', () => {
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ startInTray: true });
   });
 
+  // Review 2026-11-12 #54: in service mode the UI language is per user and
+  // lives here, next to startInTray.
+  it('keeps the UI language and startInTray together', () => {
+    writeStartupPrefs(file, { startInTray: false, language: 'en' });
+    expect(readStartupPrefs(file)).toEqual({ startInTray: false, language: 'en' });
+    updateStartupPrefs(file, { startInTray: true });
+    expect(readStartupPrefs(file)).toEqual({ startInTray: true, language: 'en' });
+    updateStartupPrefs(file, { language: 'fr' });
+    expect(readStartupPrefs(file)).toEqual({ startInTray: true, language: 'fr' });
+  });
+
+  it('ignores an unsupported language and keeps the rest', () => {
+    writeFileSync(file, JSON.stringify({ startInTray: false, language: 'xx' }));
+    expect(readStartupPrefs(file)).toEqual({ startInTray: false });
+    writeFileSync(file, JSON.stringify({ startInTray: 'no', language: 'it' }));
+    expect(readStartupPrefs(file)).toEqual({ startInTray: true, language: 'it' });
+  });
+
   it('falls back to the default for a corrupt or foreign file', () => {
     writeFileSync(file, '{not json');
     expect(readStartupPrefs(file)).toEqual({ startInTray: true });
@@ -67,6 +87,25 @@ describe('shouldStartHidden', () => {
 
   it('shows the window for a login launch with start-in-tray off', () => {
     expect(shouldStartHidden(['SyncVault.exe', AUTOSTART_ARG], { startInTray: false })).toBe(false);
+  });
+});
+
+// Review 2026-11-12 #60: "Dienst neu starten" relaunched with the inherited
+// command line — `--autostart` brought the app back hidden in the tray.
+describe('relaunchArgs', () => {
+  it('drops the executable, the autostart marker and a deep link', () => {
+    expect(
+      relaunchArgs(['C:/SyncVault.exe', '--autostart', 'syncvault://pair?x=1', '--foo']),
+    ).toEqual(['--foo']);
+  });
+
+  it('keeps the dev app path', () => {
+    expect(relaunchArgs(['electron', '.', '--autostart'])).toEqual(['.']);
+  });
+
+  it('a relaunched app shows its window', () => {
+    const argv = ['SyncVault.exe', ...relaunchArgs(['SyncVault.exe', '--autostart'])];
+    expect(shouldStartHidden(argv, { startInTray: true })).toBe(false);
   });
 });
 

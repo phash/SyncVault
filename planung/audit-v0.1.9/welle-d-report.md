@@ -314,3 +314,24 @@ Ranked by impact × ease:
 
 When any of these numbers regress, the corresponding test or CI gate
 will fail and surface the change in the commit diff.
+
+## 10. Database start check (review 2026-11-12 #99 follow-up, 2026-11-13)
+
+`createDatabase` runs `PRAGMA quick_check` on a file database before
+migrating it — synchronously, in the Electron main process in embedded mode.
+Measured on the dev host (NVMe, Node 26, better-sqlite3), on a 160 MB file
+with 1 M `logs` rows and two indexes, page cache dropped per run with
+`posix_fadvise(POSIX_FADV_DONTNEED)`:
+
+| Cache |   Open |  quick_check |
+| ----- | -----: | -----------: |
+| cold  | 2–4 ms | 2347–2489 ms |
+| warm  | 2–4 ms |   210–211 ms |
+
+Cold, the check alone exceeds the 1.5 s cold-start budget. Since then the
+check is skipped when the previous run closed this very file cleanly
+(`markCleanShutdown`: size, mtime and inode unchanged, no WAL left); after a
+crash, power loss, restore, update that swapped the file, or any change since,
+it runs. Every start logs `Database start check` with `ran` and `ms` to the
+field log. The first start after updating to this version still runs it once
+(no marker yet).

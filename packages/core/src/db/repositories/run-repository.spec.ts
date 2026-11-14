@@ -6,6 +6,7 @@ import { JobRepository } from './job-repository.js';
 import { LogRepository } from './log-repository.js';
 import { RunStatus, JobType, ConflictStrategy, TriggerType, LogLevel } from '../../models/types.js';
 import type { Job, Trigger } from '../../models/types.js';
+import { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from '../../models/pause.js';
 
 function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
   return {
@@ -265,6 +266,28 @@ describe('RunRepository', () => {
       expect(updated.status).toBe(RunStatus.Paused);
       expect(updated.remainingPlan).toBe(plan);
     });
+
+    // Review 2026-11-12 #15: the pause start is kept, so the pause can lift
+    // itself 24 h later and the UI can say until when it holds.
+    it('records when the run was paused, and when it lifts', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      expect(runRepo.findById(run.id)?.pausedAt).toBeNull();
+      const before = Date.now();
+      runRepo.markAsPaused(run.id, '{}');
+      const paused = runRepo.findById(run.id)!;
+      expect(paused.pausedAt).toBeGreaterThanOrEqual(before);
+      expect(paused.pausedAt).toBeLessThanOrEqual(Date.now());
+      expect(pauseEndsAt(paused)).toBe((paused.pausedAt ?? 0) + PAUSE_AUTO_LIFT_MS);
+      expect(PAUSE_AUTO_LIFT_MS).toBe(24 * 60 * 60 * 1000);
+    });
+
+    it('a run that is not paused has no pause end', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      expect(pauseEndsAt(runRepo.findById(run.id)!)).toBeNull();
+      runRepo.markAsPaused(run.id, '{}');
+      runRepo.markAsFinished(run.id, RunStatus.Cancelled);
+      expect(pauseEndsAt(runRepo.findById(run.id)!)).toBeNull();
+    });
   });
 
   // S4 (audit v0.4.2 re-review): startup sweep of orphan running rows.
@@ -294,6 +317,22 @@ describe('RunRepository', () => {
       runRepo.markAsFinished(r.id, RunStatus.Success);
 
       expect(runRepo.sweepOrphanRunningRuns()).toBe(0);
+    });
+  });
+
+  // Review 2026-11-12 #13: the temp-file sweep needs to know WHICH jobs
+  // were interrupted, so it walks only their folders.
+  describe('sweepOrphanRunningRunsDetailed', () => {
+    it('returns the swept rows with their owners and marks them as error', () => {
+      const r1 = runRepo.create({ jobId: testJobId });
+      const done = runRepo.create({ jobId: testJobId });
+      runRepo.markAsFinished(done.id, RunStatus.Success);
+
+      const swept = runRepo.sweepOrphanRunningRunsDetailed();
+      expect(swept).toEqual([{ id: r1.id, jobId: testJobId, workflowId: null }]);
+      expect(runRepo.findById(r1.id)!.status).toBe(RunStatus.Error);
+      expect(runRepo.findById(done.id)!.status).toBe(RunStatus.Success);
+      expect(runRepo.sweepOrphanRunningRunsDetailed()).toEqual([]);
     });
   });
 
@@ -532,5 +571,40 @@ describe('RunRepository', () => {
       jobRepo.delete(testJobId);
       expect(runRepo.findById(run.id)).not.toBeNull();
     });
+  });
+});
+
+// Review 2026-11-12 #53: the run's reason as a stable code beside the English
+// diagnostic, so the history can say it in the user's language.
+describe('RunRepository — reason code (#53)', () => {
+  let db: Database.Database;
+  let runRepo: RunRepository;
+  let jobId: string;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+    runRepo = new RunRepository(db);
+    jobId = new JobRepository(db).create(makeJobInput()).id;
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('a new run has no code', () => {
+    expect(runRepo.create({ jobId }).errorCode).toBeNull();
+  });
+
+  it('markAsFinished stores the code beside the message', () => {
+    const run = runRepo.create({ jobId });
+    runRepo.markAsFinished(run.id, RunStatus.Cancelled, 'Cancelled by user', 'RUN_CANCELLED');
+    const done = runRepo.findById(run.id)!;
+    expect(done.errorMessage).toBe('Cancelled by user');
+    expect(done.errorCode).toBe('RUN_CANCELLED');
+  });
+
+  it('createSkipped stores the code', () => {
+    const run = runRepo.createSkipped({ jobId }, 'Job läuft bereits', 'RUN_ALREADY_RUNNING');
+    expect(run.errorCode).toBe('RUN_ALREADY_RUNNING');
   });
 });

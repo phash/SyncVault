@@ -95,6 +95,9 @@ describe('WorkflowRunLog', () => {
         message: 'Step 2/3 started: backup (7z)',
         filePath: null,
         timestamp: 1000,
+        // #58: told in the user's language from these.
+        code: 'WF_STEP_STARTED',
+        params: { position: 2, total: 3, type: 'backup', packed: true, format: '7z' },
       },
       {
         runId: 'run-1',
@@ -102,6 +105,15 @@ describe('WorkflowRunLog', () => {
         message: 'Step 2/3 finished: backup (7z) (1.5 s)',
         filePath: null,
         timestamp: 1000,
+        code: 'WF_STEP_FINISHED',
+        params: {
+          position: 2,
+          total: 3,
+          type: 'backup',
+          packed: true,
+          format: '7z',
+          durationMs: 1500,
+        },
       },
     ]);
   });
@@ -205,5 +217,128 @@ describe('WorkflowRunLog', () => {
     });
     log.flush();
     expect(rows()[0]?.message).toBe('Step ?/3 started: ghost');
+    expect(rows()[0]?.params).toEqual({ position: '?', total: 3, type: 'copy' });
+  });
+
+  // Follow-up: the end of an unknown step passed its id as the type, so the
+  // localized line read "Schritt ?/3 fertig: <uuid>".
+  it('the end of an unknown step takes the type its start named', () => {
+    const { log, rows } = makeLog();
+    log.stepStarted({
+      runId: 'run-1',
+      workflowId: 'wf',
+      stepId: 'ghost',
+      stepType: 'copy',
+      stepIndex: 9,
+      totalSteps: 3,
+    });
+    log.stepCompleted({ runId: 'run-1', stepId: 'ghost', status: 'success', durationMs: 5 });
+    log.flush();
+    expect(rows()[1]?.params).toEqual({ position: '?', total: 3, type: 'copy', durationMs: 5 });
+  });
+
+  it('the end of a step known nowhere keeps the English line, without values', () => {
+    const { log, rows } = makeLog();
+    log.stepCompleted({ runId: 'run-1', stepId: 'ghost', status: 'success', durationMs: 5 });
+    log.flush();
+    expect(rows()[0]?.message).toMatch(/^Step \?\/3 finished: ghost/);
+    expect(rows()[0]?.params).toBeUndefined();
+    expect(rows()[0]?.code).toBeUndefined();
+  });
+
+  // #58: the run's own lines carry a code and values too.
+  it('writes a coded line of the run itself with its values', () => {
+    const { log, rows } = makeLog();
+    log.info('Workflow finished: success', 'WF_RUN_FINISHED', { status: 'success', bytes: 42 });
+    log.info('plain line');
+    log.flush();
+    expect(rows()[0]).toMatchObject({
+      code: 'WF_RUN_FINISHED',
+      params: { status: 'success', bytes: 42 },
+    });
+    expect(rows()[1]).not.toHaveProperty('code');
+    expect(rows()[1]).not.toHaveProperty('params');
+  });
+});
+
+// Review 2026-11-12 #53: the line's stable code was dropped on persist, so the
+// history could not explain SEVENZIP_NOT_FOUND & co. in the user's language.
+describe('WorkflowRunLog — codes (#53)', () => {
+  it('keeps the code of a step line on its row; a line without one gets none', () => {
+    const { log, rows } = makeLog();
+    log.stepLog({
+      runId: 'run-1',
+      stepId: 'backup-1',
+      timestamp: 5,
+      message: '7-Zip binary not found',
+      level: 'error',
+      code: 'SEVENZIP_NOT_FOUND',
+    });
+    log.stepLog({ runId: 'run-1', stepId: 'backup-1', timestamp: 6, message: 'x', level: 'info' });
+    log.flush();
+    expect(rows()[0]).toMatchObject({ code: 'SEVENZIP_NOT_FOUND' });
+    expect(rows()[1]?.code ?? null).toBeNull();
+    expect(log.firstErrorCode).toBe('SEVENZIP_NOT_FOUND');
+  });
+
+  it('gives the run the code of the step failure, explained once in the log', () => {
+    const { log, rows } = makeLog();
+    log.stepLog({
+      runId: 'run-1',
+      stepId: 'backup-1',
+      timestamp: 5,
+      message: 'disk full',
+      level: 'error',
+      code: 'BACKUP_WRITE_FAILED',
+    });
+    log.stepCompleted({
+      runId: 'run-1',
+      stepId: 'backup-1',
+      status: 'error',
+      durationMs: 5,
+      error: 'disk full',
+      code: 'BACKUP_WRITE_FAILED',
+    });
+    expect(log.firstStepFailureCode).toBe('BACKUP_WRITE_FAILED');
+    // The coded line above already carries the explanation; the "Step n/m
+    // failed" row repeating the code showed the same sentence twice.
+    const coded = rows().filter((r) => r.code === 'BACKUP_WRITE_FAILED');
+    expect(coded).toHaveLength(1);
+    expect(rows().at(-1)?.level).toBe(LogLevel.Error);
+  });
+
+  // Review: the code of an EARLIER attempt's coded error tagged a failure
+  // whose final attempt threw something else — a wrong explanation.
+  it('takes the code from the failure itself, not from an earlier attempt', () => {
+    const { log } = makeLog();
+    log.stepLog({
+      runId: 'run-1',
+      stepId: 'copy-1',
+      timestamp: 5,
+      message: 'first attempt',
+      level: 'error',
+      code: 'BACKUP_WRITE_FAILED',
+    });
+    log.stepCompleted({
+      runId: 'run-1',
+      stepId: 'copy-1',
+      status: 'error',
+      durationMs: 5,
+      error: 'EIO: i/o error',
+    });
+    expect(log.firstStepFailureCode).toBeUndefined();
+  });
+
+  it('remembers the code of the first warning', () => {
+    const { log } = makeLog();
+    log.stepLog({
+      runId: 'run-1',
+      stepId: 'source-1',
+      timestamp: 1,
+      message: 'w',
+      level: 'warn',
+      code: 'SOURCE_PARTIAL',
+    });
+    expect(log.firstWarningCode).toBe('SOURCE_PARTIAL');
   });
 });

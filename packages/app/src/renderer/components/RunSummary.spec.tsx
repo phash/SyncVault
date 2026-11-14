@@ -43,14 +43,31 @@ describe('RunSummary', () => {
     expect(container.querySelector('.sv-run-summary--warning')).not.toBeNull();
   });
 
+  // Review 2026-11-12 #45: a run the user stopped is not a failure.
+  it('renders a cancelled run as cancelled, with icon and text', () => {
+    const { container } = render(
+      <RunSummary summary={{ ...baseSummary, success: false }} cancelled />,
+    );
+    expect(screen.getByText('jobs.cancelled')).toBeInTheDocument();
+    expect(screen.queryByText('liveLog.failed')).toBeNull();
+    expect(container.querySelector('.sv-run-summary--cancelled')).not.toBeNull();
+    expect(container.querySelector('.sv-run-summary--cancelled')?.textContent).toContain('\u2298');
+  });
+
   it('formats bytes correctly', () => {
     render(<RunSummary summary={baseSummary} />);
-    expect(screen.getByText('50.0 MB')).toBeInTheDocument();
+    expect(screen.getByText('50,0 MB')).toBeInTheDocument();
   });
 
   it('formats duration correctly', () => {
     render(<RunSummary summary={baseSummary} />);
-    expect(screen.getByText('1m 0s')).toBeInTheDocument();
+    expect(screen.getByText('1 min')).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #121: a two-hour run read "125m 3s" — no hour unit.
+  it('gives a long run its hours', () => {
+    render(<RunSummary summary={{ ...baseSummary, durationMs: 7_503_000 }} />);
+    expect(screen.getByText('2 h 5 min')).toBeInTheDocument();
   });
 
   it('renders all summary labels', () => {

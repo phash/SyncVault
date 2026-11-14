@@ -40,6 +40,7 @@ const PAIRS: Array<[string, string, string]> = [
   ['summary value', '.sv-run-summary__grid dd', '.sv-run-summary'],
   ['summary success', '.sv-run-summary__grid .sv-run-summary--success', '.sv-run-summary'],
   ['summary warning', '.sv-run-summary__grid .sv-run-summary--warning', '.sv-run-summary'],
+  ['summary cancelled', '.sv-run-summary__grid .sv-run-summary--cancelled', '.sv-run-summary'],
   ['summary error', '.sv-run-summary__grid .sv-run-summary--error', '.sv-run-summary'], // B.2: the live status of a running Sicherung sits on the CARD surface,
   // which does follow the theme.
   ['live step line', '.sv-wf-live__line', '.sv-job-card'],

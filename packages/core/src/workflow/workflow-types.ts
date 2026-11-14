@@ -131,6 +131,14 @@ export interface StepStartedEvent {
 /** Emitted periodically during file-processing steps. */
 export interface StepProgressEvent {
   runId: string;
+  /**
+   * The workflow this run belongs to (review 2026-11-12 #48). Optional and
+   * additive: the service stamps it on every event it forwards, so a
+   * listener that joins mid-run can attribute the run without having heard
+   * its `step:started`. Absent on events straight from the executor and
+   * from a service older than this field.
+   */
+  workflowId?: string;
   stepId: string;
   filesCopied: number;
   filesTotal: number;
@@ -170,15 +178,37 @@ export interface StepProgressEvent {
 /** Emitted when a step finishes (success or final failure). */
 export interface StepCompletedEvent {
   runId: string;
+  /**
+   * The workflow this run belongs to (review 2026-11-12 #48). Optional and
+   * additive: the service stamps it on every event it forwards, so a
+   * listener that joins mid-run can attribute the run without having heard
+   * its `step:started`. Absent on events straight from the executor and
+   * from a service older than this field.
+   */
+  workflowId?: string;
   stepId: string;
   status: 'success' | 'error';
   durationMs: number;
   error?: string;
+  /**
+   * The stable code of the error that failed the step (a `SyncVaultError`'s
+   * `code`), absent for any other error. Taken from the failure itself, so a
+   * coded error of an EARLIER attempt cannot explain a different final one.
+   */
+  code?: string;
 }
 
 /** Per-step log line emitted during execution. */
 export interface StepLogEvent {
   runId: string;
+  /**
+   * The workflow this run belongs to (review 2026-11-12 #48). Optional and
+   * additive: the service stamps it on every event it forwards, so a
+   * listener that joins mid-run can attribute the run without having heard
+   * its `step:started`. Absent on events straight from the executor and
+   * from a service older than this field.
+   */
+  workflowId?: string;
   stepId: string;
   timestamp: number;
   message: string;

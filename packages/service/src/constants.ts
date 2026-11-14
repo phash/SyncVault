@@ -28,7 +28,7 @@ export const SERVICE_WS_URL = `ws://${SERVICE_HOST}:${SERVICE_PORT}`;
 
 // ── Rate limiting (security controls) ───────────────────────────────────────
 // The window applies to every limit below. The per-route caps are deliberately
-// strict on endpoints that open real outbound connections (SMTP / FTP) or that
+// strict on endpoints that open real outbound connections (SMTP) or that
 // can exhaust disk/CPU (job + workflow runs); see CLAUDE.md "Rate limiting".
 // Keep every numeric value identical when refactoring — these are audited.
 export const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -37,14 +37,37 @@ export const RATE_LIMIT_WINDOW_MS = 60_000;
 export const RATE_LIMIT_GLOBAL_MAX = 100;
 /** AI provider/chat/pull endpoints: bounded outbound-LLM calls. */
 export const RATE_LIMIT_AI_MAX = 10;
-/** test-ftp / test-email: each call opens a real network connection. */
+/** test-email: each call opens a real network connection. */
 export const RATE_LIMIT_TEST_CONNECTION_MAX = 5;
 /** job run / workflow run: each call can exhaust disk + CPU. */
 export const RATE_LIMIT_RUN_MAX = 20;
-/** photo-sync /execute: a batch copy that can churn the disk. */
-export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 10;
-/** POST /jobs/:id/verify: hashes every file on both sides of a job (SVC-23). */
+/**
+ * photo-sync /execute: a batch copy that can churn the disk. The app sends a
+ * large plan in parts of up to 1000 moves (review 2026-11-12 #3); at 10 a
+ * minute a library of more than 10,000 photos was cut off with 429.
+ */
+export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 60;
+/**
+ * Body limit of photo-sync /execute (review 2026-11-12 #3). Fastify's default
+ * 1 MiB refused a part of 1000 moves with long paths (413). The app keeps a
+ * part under 512 KiB; this leaves room for paths up to MAX_PATH_LEN.
+ */
+export const PHOTO_EXECUTE_BODY_LIMIT = 4 * 1024 * 1024;
+/**
+ * POST /workflows/:id/backups/:artifactId/verify: re-hashes a whole archive
+ * (#98). Before, the same limit guarded the removed job verify (SVC-23).
+ */
 export const RATE_LIMIT_VERIFY_MAX = 5;
+/**
+ * GET /jobs/:id/compare (review 2026-11-12 #10): walks both folders of a job
+ * (and hashes equal-size pairs when integrity checking is on) without
+ * changing anything. Same budget as a run start.
+ */
+export const RATE_LIMIT_COMPARE_MAX = 20;
+/** The compare preview gives up after this long (a slow NAS, a huge tree). */
+export const COMPARE_PREVIEW_TIMEOUT_MS = 120_000;
+/** Rows in one compare preview; the totals always count the whole plan. */
+export const COMPARE_PREVIEW_MAX_ITEMS = 2000;
 /** config-backup POST /backup: triggers a DB hot-snapshot + fs writes. */
 export const RATE_LIMIT_BACKUP_MAX = 10;
 
@@ -104,6 +127,17 @@ export const BACKUP_HISTORY_STAT_CONCURRENCY = 2;
 export const BACKUP_HISTORY_STAT_TIMEOUT_MS = 3_000;
 
 /**
+ * Follow-up of #98: the deadline of each metadata step of an archive verify
+ * (lstat, open, the handle's stat) against a destination that does not
+ * answer. Like the history probe it bounds the RESPONSE and frees the
+ * process-wide verify gate; the hung call keeps its pool thread.
+ */
+export const BACKUP_VERIFY_FS_TIMEOUT_MS = 10_000;
+
+/** No chunk of the archive arrived for this long: the share stopped answering. */
+export const BACKUP_VERIFY_IDLE_TIMEOUT_MS = 60_000;
+
+/**
  * Rows one backup-history request may ask about, well below `MAX_PAGE_LIMIT`.
  * The route's own default was already 50; this makes it a ceiling too.
  */
@@ -142,3 +176,10 @@ export const MAX_PAGE_LIMIT = 200;
 export const MAX_PATH_LEN = 1024;
 /** Max number of moves accepted in one photo-sync /execute batch (runaway guard). */
 export const MAX_BATCH_MOVES = 10_000;
+
+// ── Quit ────────────────────────────────────────────────────────────────────
+// Review 2026-11-12 #185: the longest a SystemShutdown job waits for its
+// drives to answer. The quit deadline (13–15 s, bounded by Windows' kill
+// window) is meant for the sync; a NAS that needs longer to wake ends the
+// run as "drive not reachable" instead of as a cancelled half-sync.
+export const SHUTDOWN_ROOT_PROBE_TIMEOUT_MS = 5_000;

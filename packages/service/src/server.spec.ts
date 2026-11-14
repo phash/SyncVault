@@ -160,6 +160,72 @@ describe('global error handler (A-3 / B-3)', () => {
   });
 });
 
+// Review 2026-11-12 #152: a malformed JSON body was a 500 whose log line
+// carried a V8 excerpt of the body, and `__proto__` keys were accepted.
+describe('JSON body parser (#152)', () => {
+  async function serverWithLog(): Promise<{ app: FastifyInstance; lines: string[] }> {
+    const lines: string[] = [];
+    const { Writable } = await import('node:stream');
+    const stream = new Writable({
+      write(chunk: Buffer, _enc, cb) {
+        lines.push(chunk.toString());
+        cb();
+      },
+    });
+    const app = await createServer({
+      dbPath: ':memory:',
+      enableAuth: false,
+      logger: { level: 'error', stream },
+    });
+    server = app;
+    app.post('/test-json', (req) => ({ got: req.body ?? null }));
+    app.delete('/test-json', () => ({ deleted: true }));
+    await app.ready();
+    return { app, lines };
+  }
+
+  it('answers a malformed body with 400 and never echoes or logs it', async () => {
+    const { app, lines } = await serverWithLog();
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/email',
+      headers: { 'content-type': 'application/json' },
+      payload: '{"smtp_host":"x","smtp_pass":hunter2secret}',
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.body).not.toContain('hunter2');
+    expect(lines.join('')).not.toContain('hunter2');
+  });
+
+  it('refuses a __proto__ key with 400', async () => {
+    const { app } = await serverWithLog();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/test-json',
+      headers: { 'content-type': 'application/json' },
+      payload: '{"__proto__":{"x":1}}',
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('still parses a valid body and still accepts an empty one', async () => {
+    const { app } = await serverWithLog();
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/test-json',
+      headers: { 'content-type': 'application/json' },
+      payload: '{"a":1}',
+    });
+    expect(ok.json()).toEqual({ got: { a: 1 } });
+    const del = await app.inject({
+      method: 'DELETE',
+      url: '/test-json',
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(del.statusCode).toBe(200);
+  });
+});
+
 describe('global error handler log line (SVC-19)', () => {
   it('never writes a ?token= query value into the log', async () => {
     const lines: string[] = [];
@@ -294,8 +360,10 @@ describe('rate-limit keying (SEC-20)', () => {
     });
     const { token: clientToken } = minted.json<{ data: { token: string } }>().data;
     let last = 0;
+    // `/ws` without a token is counted in the IP bucket (#44: `/health` no
+    // longer is).
     for (let i = 0; i < 101; i++) {
-      last = (await server.inject({ method: 'GET', url: '/health' })).statusCode;
+      last = (await server.inject({ method: 'GET', url: '/ws' })).statusCode;
     }
     expect(last).toBe(429);
     const ok = await server.inject({
@@ -310,11 +378,12 @@ describe('rate-limit keying (SEC-20)', () => {
     const { createAuthTestServer } = await import('./test-helpers.js');
     server = await createAuthTestServer();
     let last = 0;
-    // `/health` is outside the auth hook, so every one of these is counted
-    // (an unauthenticated `/api` request is refused by auth before the
-    // route-level limiter runs, and never reaches the bucket at all).
+    // `/ws` is outside the auth hook, so every one of these is counted (an
+    // unauthenticated `/api` request is refused by auth before the
+    // route-level limiter runs, and never reaches the bucket at all; and
+    // `/health` has no limit since #44).
     for (let i = 0; i < 101; i++) {
-      const res = await server.inject({ method: 'GET', url: '/health' });
+      const res = await server.inject({ method: 'GET', url: '/ws' });
       last = res.statusCode;
     }
     expect(last).toBe(429);
@@ -325,6 +394,59 @@ describe('rate-limit keying (SEC-20)', () => {
       headers: { authorization: `Bearer ${server.authToken}` },
     });
     expect(ok.statusCode).toBe(200);
+  });
+});
+
+// Review 2026-11-12 #44: every caller without an Authorization header
+// shared the 127.0.0.1 bucket — any local process could drain it and turn
+// `/health` and the WebSocket upgrade (token in the query) into 429s.
+describe('a drained IP bucket (#44)', () => {
+  async function drained(): Promise<FastifyInstance> {
+    const { createAuthTestServer } = await import('./test-helpers.js');
+    const app = await createAuthTestServer();
+    server = app;
+    let last = 0;
+    for (let i = 0; i < 101; i++) {
+      last = (await app.inject({ method: 'GET', url: '/ws' })).statusCode;
+    }
+    expect(last).toBe(429);
+    return app;
+  }
+
+  it('/health still answers', async () => {
+    const app = await drained();
+    const res = await app.inject({ method: 'GET', url: '/health' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<{ mode: string }>().mode).toBeDefined();
+  });
+
+  it('a WebSocket request with a valid token is not in the IP bucket; a random one is', async () => {
+    const app = await drained();
+    const valid = await app.inject({
+      method: 'GET',
+      url: `/ws?token=${String(app.authToken)}`,
+    });
+    expect(valid.statusCode).not.toBe(429);
+    const random = await app.inject({ method: 'GET', url: `/ws?token=${'z'.repeat(64)}` });
+    expect(random.statusCode).toBe(429);
+  });
+
+  it('rateLimitKey takes the query token only without a header', async () => {
+    const { rateLimitKey } = await import('./server.js');
+    const token = 'a'.repeat(64);
+    const identify = (t: string): TokenIdentity | null =>
+      t === token
+        ? { kind: 'master' }
+        : t === 'c'.repeat(64)
+          ? { kind: 'client', clientId: 'id-1' }
+          : null;
+    expect(rateLimitKey(undefined, '127.0.0.1', identify, token)).toBe('auth:master');
+    expect(rateLimitKey(undefined, '127.0.0.1', identify, 'c'.repeat(64))).toBe('auth:client:id-1');
+    expect(rateLimitKey(undefined, '127.0.0.1', identify, 'random')).toBe('127.0.0.1');
+    // The header wins: a wrong header is not rescued by a valid query token.
+    expect(rateLimitKey(`Bearer ${'b'.repeat(64)}`, '127.0.0.1', identify, token)).toBe(
+      '127.0.0.1',
+    );
   });
 });
 
@@ -360,5 +482,114 @@ describe('/health reports the service account', () => {
     });
     const body = (await app.inject({ url: '/health' })).json<{ serviceAccount?: string }>();
     expect(body.serviceAccount).toBe('localsystem');
+  });
+});
+
+// Review 2026-11-12 #99 / #194: a database the service must not run on stops
+// the start with a stable code the app can tell apart from other failures.
+describe('createServer on an unusable database', () => {
+  it('rejects with DB_CORRUPT on a file that is not a database', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'svault-srv-corrupt-'));
+    try {
+      const dbPath = join(dir, 'syncvault.db');
+      writeFileSync(dbPath, Buffer.alloc(8192, 0x5a));
+      await expect(createServer({ dbPath, logger: false })).rejects.toMatchObject({
+        code: 'DB_CORRUPT',
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// Review 2026-11-12 #72 / #166: a restore killed after it moved the live
+// database aside left no syncvault.db, and the start created an empty one.
+// Leftover restore copies and unscrubbed staging folders stayed for good.
+describe('createServer on a data folder an interrupted restore left', () => {
+  it('puts the previous database back, then sweeps old leftovers', async () => {
+    const fs = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createDatabase } = await import('@syncvault/core');
+    const dir = fs.mkdtempSync(join(tmpdir(), 'svault-srv-restore-'));
+    let app: FastifyInstance | undefined;
+    try {
+      const dbPath = join(dir, 'syncvault.db');
+      const pre = `${dbPath}.pre-restore-20261101-120000`;
+      const seed = createDatabase(pre);
+      seed.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('theme', 'LIVE');
+      seed.pragma('journal_mode = DELETE');
+      seed.close();
+      fs.writeFileSync(`${dbPath}.restore-tmp-20261101-120000`, 'half-written copy');
+      fs.writeFileSync(
+        `${dbPath}.restore-pending`,
+        JSON.stringify({
+          preRestore: 'syncvault.db.pre-restore-20261101-120000',
+          tmp: 'syncvault.db.restore-tmp-20261101-120000',
+        }),
+      );
+      const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+      const stage = `${dbPath}.restore-stage-20261001-100000`;
+      fs.writeFileSync(stage, 'stage');
+      fs.utimesSync(stage, hourAgo, hourAgo);
+      const staging = join(dir, '.backup-staging-abc123');
+      fs.mkdirSync(staging);
+      fs.writeFileSync(join(staging, 'syncvault.db'), 'unscrubbed');
+      fs.utimesSync(staging, hourAgo, hourAgo);
+
+      app = await createServer({ dbPath, logger: false });
+
+      expect(app.repos.settings.get('theme')).toBe('LIVE');
+      const left = fs.readdirSync(dir);
+      expect(left).not.toContain('syncvault.db.restore-pending');
+      expect(left).not.toContain('syncvault.db.restore-tmp-20261101-120000');
+      expect(left).not.toContain('syncvault.db.restore-stage-20261001-100000');
+      expect(left).not.toContain('.backup-staging-abc123');
+    } finally {
+      await app?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review of fix run 4: when the moved-aside database cannot be put back
+  // (a scanner holds it at boot), the open below created an EMPTY database
+  // and the next start deleted the journal as "finished" — the #72 loss.
+  it('opens nothing while the previous database cannot be put back', async () => {
+    const fs = await import('node:fs');
+    const fsp = (await import('node:fs/promises')).default;
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { vi } = await import('vitest');
+    const dir = fs.mkdtempSync(join(tmpdir(), 'svault-srv-restore-busy-'));
+    const realRename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(from).includes('.pre-restore-')) {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return realRename(from, to);
+    });
+    try {
+      const dbPath = join(dir, 'syncvault.db');
+      fs.writeFileSync(`${dbPath}.pre-restore-20261101-120000`, 'previous');
+      fs.writeFileSync(
+        `${dbPath}.restore-pending`,
+        JSON.stringify({
+          preRestore: 'syncvault.db.pre-restore-20261101-120000',
+          tmp: 'syncvault.db.restore-tmp-20261101-120000',
+        }),
+      );
+
+      await expect(createServer({ dbPath, logger: false })).rejects.toMatchObject({
+        code: 'DB_UNAVAILABLE',
+      });
+      expect(fs.existsSync(dbPath)).toBe(false);
+      expect(fs.existsSync(`${dbPath}.restore-pending`)).toBe(true);
+    } finally {
+      spy.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

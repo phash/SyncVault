@@ -10,18 +10,27 @@ import {
   WorkflowStepSchema,
   JobSchema,
 } from '@syncvault/core';
-import type { Job, Workflow } from '@syncvault/core';
+import type { Job, Workflow, WorkflowStep } from '@syncvault/core';
+import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 import {
   buildJobPayload,
+  jobToEditableForm,
+  workflowToEditableForm,
   validateSimpleForm,
   defaultSimpleForm,
   jobToSimpleForm,
   workflowToSimpleForm,
   applyTemplate,
+  dotFilesDefaultForMode,
   previewBackupPath,
+  keepSpanHint,
   SIMPLE_TEMPLATES,
+  DEFAULT_BACKUP_CRON,
+  defaultNameTemplate,
+  templateBaseFromName,
   type SimpleJobForm,
 } from './simple-job-mapping.js';
+import { assertValidNameTemplate } from '@syncvault/core';
 
 function form(over: Partial<SimpleJobForm> = {}): SimpleJobForm {
   return {
@@ -194,6 +203,27 @@ describe('validateSimpleForm', () => {
     expect(e.cron).toBeTruthy();
   });
 
+  // Review 2026-11-12 #50: any non-empty text was accepted and saved; the
+  // scheduler refused it later and the job never ran on its schedule.
+  it.each(['0 2 * *', '0 25 * * *', 'NaN 0 * * *', 'jeden Tag um 3'])(
+    'refuses a schedule that cannot run: %s',
+    (cron) => {
+      const e = validateSimpleForm(form({ when: 'schedule', cron }));
+      expect(e.cron).toBe('simpleJob.error.cronInvalid');
+    },
+  );
+
+  it.each(['0 2 * * *', '*/5 * * * *', '*/10 * * * * *', '30 18 * * 1-5'])(
+    'accepts the schedule %s',
+    (cron) => {
+      expect(validateSimpleForm(form({ when: 'schedule', cron })).cron).toBeUndefined();
+    },
+  );
+
+  it('does not judge the schedule of a job that is not scheduled', () => {
+    expect(validateSimpleForm(form({ when: 'manual', cron: 'kaputt' })).cron).toBeUndefined();
+  });
+
   it('accepts a complete form', () => {
     expect(Object.keys(validateSimpleForm(form())).length).toBe(0);
   });
@@ -279,6 +309,13 @@ describe('SIMPLE_TEMPLATES / applyTemplate', () => {
     expect(f.when).toBe('auto');
   });
 
+  // Review 2026-11-12 #33: a two-way job does not pass deletions on, so the
+  // template does not store a deletion trigger of its own.
+  it('applyTemplate("two-way") stores no deletion trigger of its own', () => {
+    const f = applyTemplate('two-way');
+    expect(f.events).toEqual({ changed: true, added: true, deleted: false });
+  });
+
   it('applyTemplate("backup") selects the backup mode', () => {
     expect(applyTemplate('backup').mode).toBe('backup');
   });
@@ -291,6 +328,81 @@ describe('SIMPLE_TEMPLATES / applyTemplate', () => {
 
   it('applyTemplate(unknown) falls back to defaults', () => {
     expect(applyTemplate('nope').mode).toBe('copy');
+  });
+});
+
+// Review 2026-11-12 #50: copy jobs skipped every name that starts with a
+// dot (.git, .ssh, .env) on a green run. A new copy job now includes them;
+// a mirror and a two-way job keep skipping them, because including
+// them would delete destination-only dot-folders (NAS metadata such as
+// .@__thumb or .snapshot) as orphans. Stored jobs keep their value.
+describe('dot-files by mode (#50)', () => {
+  it.each(['copy-change', 'copy-schedule', 'custom'])(
+    'a new %s job includes names starting with a dot',
+    (id) => {
+      const built = buildJobPayload({
+        ...applyTemplate(id),
+        name: 'N',
+        sources: ['C:\\a'],
+        destination: 'D:\\b',
+      });
+      expect(built.kind).toBe('job');
+      if (built.kind !== 'job') return;
+      expect(built.payload.filters.includeHidden).toBe(true);
+    },
+  );
+
+  // Follow-up: two-way copies every destination-only path back into the
+  // source — a NAS's .@__thumb trees or a whole .snapshot history would land
+  // in the user's local folder on the first run. Only copy is one-way.
+  it('a new two-way job skips them too', () => {
+    expect(dotFilesDefaultForMode('two-way')).toBe(false);
+    const built = buildJobPayload({
+      ...applyTemplate('two-way'),
+      name: 'N',
+      sources: ['C:\\a'],
+      destination: 'D:\\b',
+    });
+    expect(built.kind).toBe('job');
+    if (built.kind !== 'job') return;
+    expect(built.payload.filters.includeHidden ?? false).toBe(false);
+  });
+
+  it('a new mirror job keeps skipping them, and stores no flag', () => {
+    expect(dotFilesDefaultForMode('mirror')).toBe(false);
+    const built = buildJobPayload({
+      ...applyTemplate('mirror'),
+      name: 'N',
+      sources: ['C:\\a'],
+      destination: 'D:\\b',
+    });
+    expect(built.kind).toBe('job');
+    if (built.kind !== 'job') return;
+    expect(built.payload.filters).not.toHaveProperty('includeHidden');
+  });
+
+  it('a stored job without the flag opens as skipping and saves back without it', () => {
+    const job = {
+      id: '1',
+      name: 'Alt',
+      description: '',
+      type: JobType.Backup,
+      source: { type: 'local', path: 'C:\\a' },
+      destination: { type: 'local', path: 'D:\\b' },
+      triggers: [{ type: TriggerType.Manual }],
+      filters: {},
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+    } as Job;
+    const f = jobToSimpleForm(job);
+    expect(f?.includeHidden).toBe(false);
+    if (!f) return;
+    const built = buildJobPayload(f);
+    expect(built.kind).toBe('job');
+    if (built.kind !== 'job') return;
+    expect(built.payload.filters).not.toHaveProperty('includeHidden');
   });
 });
 
@@ -731,6 +843,88 @@ describe('validateSimpleForm — destination inside a source', () => {
   });
 });
 
+// Review 2026-11-12 #119: a nested sync job was refused only by the service,
+// after the mirror question, with a footer text about a "Sicherung".
+describe('validateSimpleForm — nested folders in a sync job (#119)', () => {
+  const sync = (mode: SimpleJobForm['mode'], source: string, destination: string) =>
+    validateSimpleForm(form({ mode, sources: [source], destination, when: 'manual' }));
+
+  it.each(['copy', 'mirror', 'two-way'] as const)(
+    '%s: a destination inside the source gets the sync wording',
+    (mode) => {
+      expect(sync(mode, 'D:\\Daten', 'D:\\Daten\\Spiegel').destination).toBe(
+        'simpleJob.error.syncDestInsideSource',
+      );
+    },
+  );
+
+  it.each(['copy', 'mirror', 'two-way'] as const)(
+    '%s: a source inside the destination is refused before the save',
+    (mode) => {
+      expect(sync(mode, 'D:\\Daten\\Quelle', 'D:\\Daten').destination).toBe(
+        'simpleJob.error.sourceInsideDest',
+      );
+    },
+  );
+
+  it('a Sicherung keeps its own wording, and may write next to its sources', () => {
+    const backup = (sources: string[], destination: string) =>
+      validateSimpleForm(
+        form({ mode: 'backup', sources, destination, when: 'manual', nameTemplate: 'x_%DD' }),
+      );
+    expect(backup(['D:\\Daten'], 'D:\\Daten\\Sich').destination).toBe(
+      'simpleJob.error.destInsideSource',
+    );
+    expect(backup(['D:\\Daten\\Quelle'], 'D:\\Daten').destination).toBeUndefined();
+  });
+
+  it('a sibling folder is fine', () => {
+    expect(sync('mirror', 'D:\\Daten', 'D:\\Daten-Spiegel').destination).toBeUndefined();
+  });
+});
+
+// Review 2026-11-12 #84: the auto-filled name pattern took the job name as it
+// was — "Praxis: täglich" made a pattern the save then refused.
+describe('the name pattern filled in from the job name (#84)', () => {
+  it.each([
+    ['Praxis: täglich', 'Praxis_ täglich'],
+    ['Server/Praxis', 'Server_Praxis'],
+    ['A|B?', 'A_B'],
+    ['x.', 'x'],
+    [':', ''],
+    ['  Dokumente  ', 'Dokumente'],
+    ['a<<>>b', 'a_b'],
+  ])('%j -> %j', (name, base) => {
+    expect(templateBaseFromName(name)).toBe(base);
+    if (base !== '') expect(() => assertValidNameTemplate(`${base}_%YYYY%MM%DD`)).not.toThrow();
+  });
+
+  it('builds a valid pattern for every name, and none for an empty one', () => {
+    expect(defaultNameTemplate('')).toBe('');
+    expect(defaultNameTemplate('   ')).toBe('');
+    expect(defaultNameTemplate('Praxis: täglich')).toBe('Praxis_ täglich_%YYYY%MM%DD');
+    for (const name of [':', '???', 'CON.daily', 'Dokumente']) {
+      const template = defaultNameTemplate(name);
+      expect(() => assertValidNameTemplate(template), name).not.toThrow();
+    }
+  });
+
+  it('a pattern the user types is still refused, not repaired', () => {
+    const errors = validateSimpleForm(
+      form({ mode: 'backup', when: 'manual', nameTemplate: 'Praxis: täglich_%DD' }),
+    );
+    expect(errors.nameTemplate).toBe('simpleJob.error.nameTemplateInvalid');
+  });
+});
+
+// Review 2026-11-12 #32: the Sicherung template's schedule, shared with the
+// builder's switch to "sichern".
+describe('DEFAULT_BACKUP_CRON (#32)', () => {
+  it('is what the Sicherung template schedules', () => {
+    expect(applyTemplate('backup')).toMatchObject({ when: 'schedule', cron: DEFAULT_BACKUP_CRON });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // IMPORTANT 10 — reopening an auto-triggered Sicherung must not disarm it
 // ---------------------------------------------------------------------------
@@ -854,5 +1048,363 @@ describe('buildJobPayload — every job branch passes the real service schema', 
         }
       }
     }
+  });
+});
+
+// ── Review 2026-11-12 #2 / #3 / #30 ─────────────────────────────────────────
+// Editing a stored job or Sicherung in the simple builder must either give it
+// back exactly as it runs today, or hand it over to the advanced editor. The
+// form must never quietly rewrite a part of the job it does not show.
+describe('edit round trip — the builder never changes what it cannot show', () => {
+  const CreateJobLike = JobSchema.omit({ id: true, createdAt: true, updatedAt: true });
+
+  function storedJob(over: Partial<Job> = {}): Job {
+    return {
+      id: 'j1',
+      name: 'B',
+      description: '',
+      type: JobType.Backup,
+      source: { type: 'local', path: 'C:\\a' },
+      destination: { type: 'local', path: 'D:\\b' },
+      triggers: [{ type: TriggerType.Manual }],
+      filters: {},
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+      ...over,
+    };
+  }
+
+  /** Re-save without touching anything: what the PUT would carry. */
+  function resaveJob(job: Job): CreateJobPayload {
+    const editable = jobToEditableForm(job);
+    if (!editable) throw new Error('expected an editable job');
+    const built = buildJobPayload(editable.form, editable.preserved);
+    if (built.kind !== 'job') throw new Error('expected a job payload');
+    const parsed = CreateJobLike.safeParse(built.payload);
+    expect(parsed.success, parsed.success ? '' : JSON.stringify(parsed.error.issues)).toBe(true);
+    return built.payload;
+  }
+
+  describe('#2 — a one-way job that never deleted stays non-deleting', () => {
+    const keeper = storedJob({
+      type: JobType.SyncOne,
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+    });
+
+    it('reads it as "copy", the way its card describes it', () => {
+      expect(jobToSimpleForm(keeper)?.mode).toBe('copy');
+    });
+
+    it('re-saves it without orphan deletion', () => {
+      expect(resaveJob(keeper).options.deleteOrphans).toBe(false);
+    });
+
+    it('still reads and re-saves a deleting one-way job as a mirror', () => {
+      const mirror = storedJob({
+        type: JobType.SyncOne,
+        options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: true },
+      });
+      expect(jobToSimpleForm(mirror)?.mode).toBe('mirror');
+      const payload = resaveJob(mirror);
+      expect(payload.type).toBe(JobType.SyncOne);
+      expect(payload.options.deleteOrphans).toBe(true);
+    });
+  });
+
+  describe('#3 — fields the form has no control for are kept', () => {
+    it('keeps description, enabled and verifyIntegrity', () => {
+      const payload = resaveJob(
+        storedJob({
+          description: 'Nachts',
+          enabled: false,
+          options: {
+            conflictStrategy: ConflictStrategy.SourceWins,
+            deleteOrphans: false,
+            verifyIntegrity: true,
+          },
+        }),
+      );
+      expect(payload.description).toBe('Nachts');
+      expect(payload.enabled).toBe(false);
+      expect(payload.options.verifyIntegrity).toBe(true);
+      expect(payload.options.conflictStrategy).toBe(ConflictStrategy.SourceWins);
+    });
+
+    it('a new job (no stored fields) still gets the defaults', () => {
+      const built = buildJobPayload(form({ mode: 'copy', when: 'manual' }));
+      if (built.kind !== 'job') throw new Error('expected job');
+      expect(built.payload.description).toBe('');
+      expect(built.payload.enabled).toBe(true);
+      expect(built.payload.options.verifyIntegrity).toBeUndefined();
+    });
+
+    const notRepresentable: Array<[string, Partial<Job>]> = [
+      [
+        'a schedule plus a file watcher',
+        {
+          triggers: [
+            { type: TriggerType.Schedule, cron: '0 2 * * *' },
+            { type: TriggerType.FileWatcher },
+          ],
+        },
+      ],
+      ['a start-up trigger', { triggers: [{ type: TriggerType.SystemStart }] }],
+      ['a shutdown trigger', { triggers: [{ type: TriggerType.SystemShutdown }] }],
+      [
+        'a debounced file watcher',
+        { triggers: [{ type: TriggerType.FileWatcher, debounceMs: 5000 }] },
+      ],
+      [
+        'two schedules',
+        {
+          triggers: [
+            { type: TriggerType.Schedule, cron: '0 2 * * *' },
+            { type: TriggerType.Schedule, cron: '0 14 * * *' },
+          ],
+        },
+      ],
+      [
+        'manual plus a watcher',
+        { triggers: [{ type: TriggerType.Manual }, { type: TriggerType.FileWatcher }] },
+      ],
+      ['a maximum size', { filters: { maxSize: 1048576 } }],
+      ['a minimum size', { filters: { minSize: 1 } }],
+    ];
+    for (const [label, over] of notRepresentable) {
+      it(`hands a job with ${label} to the advanced editor`, () => {
+        expect(jobToEditableForm(storedJob(over))).toBeNull();
+      });
+    }
+
+    const representable: Array<[string, Partial<Job>]> = [
+      ['manual', {}],
+      ['a schedule', { triggers: [{ type: TriggerType.Schedule, cron: '0 2 * * *' }] }],
+      [
+        'file events with filters',
+        {
+          type: JobType.SyncTwo,
+          triggers: [{ type: TriggerType.FileWatcher }, { type: TriggerType.FileAdded }],
+          filters: { include: ['*.docx'], exclude: ['~$*'], includeHidden: true },
+        },
+      ],
+    ];
+    for (const [label, over] of representable) {
+      it(`re-saves a ${label} job with the same triggers, filters and options`, () => {
+        const job = storedJob(over);
+        const payload = resaveJob(job);
+        expect(payload.triggers).toEqual(job.triggers);
+        expect(payload.filters).toEqual(job.filters);
+        expect(payload.options).toEqual(job.options);
+        expect(payload.type).toBe(job.type);
+      });
+    }
+
+    it('treats a job without any trigger as manual', () => {
+      expect(resaveJob(storedJob({ triggers: [] })).triggers).toEqual([
+        { type: TriggerType.Manual },
+      ]);
+    });
+  });
+
+  describe('#30 — a Sicherung is kept step for step, or not edited here', () => {
+    function stored(payload: CreateWorkflowPayload, over: Partial<Workflow> = {}): Workflow {
+      // What the service stores: every step parsed by the real schema.
+      const steps = payload.steps.map((s) => {
+        const p = WorkflowStepSchema.parse(s);
+        return {
+          id: p.id,
+          type: p.type,
+          config: { ...p.config },
+          retryCount: p.retryCount,
+          retryDelayMs: p.retryDelayMs,
+        };
+      });
+      return {
+        id: 'w1',
+        name: payload.name,
+        description: '',
+        steps,
+        edges: payload.edges.map((e) => ({ ...e })),
+        triggers: payload.triggers,
+        enabled: true,
+        createdAt: 0,
+        updatedAt: 0,
+        ...over,
+      };
+    }
+
+    function builderSicherung(over: Partial<SimpleJobForm> = {}): Workflow {
+      const built = buildJobPayload(
+        form({
+          mode: 'backup',
+          when: 'schedule',
+          cron: '0 3 * * *',
+          nameTemplate: 'docs_%YYYY%MM%DD',
+          exclude: ['*.iso'],
+          ...over,
+        }),
+      );
+      if (built.kind !== 'workflow') throw new Error('expected workflow');
+      return stored(built.payload);
+    }
+
+    const variants: Array<[string, Partial<SimpleJobForm>]> = [
+      ['one source', {}],
+      ['two sources', { sources: ['C:\\a', 'C:\\c'] }],
+      ['unpacked', { packed: false }],
+      ['zip, unlimited', { packFormat: 'zip', keepCount: 0 }],
+      ['no patterns', { exclude: [] }],
+      ['automatic', { when: 'auto', events: { changed: true, added: false, deleted: true } }],
+    ];
+    for (const [label, over] of variants) {
+      it(`re-saves the builder's own Sicherung (${label}) unchanged`, () => {
+        const w = builderSicherung(over);
+        const editable = workflowToEditableForm(w);
+        expect(editable).not.toBeNull();
+        if (!editable) return;
+        const again = buildJobPayload(editable.form, editable.preserved);
+        if (again.kind !== 'workflow') throw new Error('expected workflow');
+        expect(stored(again.payload).steps).toEqual(w.steps);
+        expect(again.payload.edges).toEqual(w.edges);
+        expect(again.payload.triggers).toEqual(w.triggers);
+      });
+    }
+
+    it('keeps the description and a paused state', () => {
+      const w = { ...builderSicherung(), description: 'Praxis', enabled: false };
+      const editable = workflowToEditableForm(w);
+      if (!editable) throw new Error('expected editable');
+      const again = buildJobPayload(editable.form, editable.preserved);
+      expect(again.payload.description).toBe('Praxis');
+      expect(again.payload.enabled).toBe(false);
+    });
+
+    function mutated(change: (w: Workflow) => void): Workflow {
+      const w = builderSicherung();
+      change(w);
+      return w;
+    }
+    function stepOf(w: Workflow, type: string): WorkflowStep {
+      const s = w.steps.find((x) => x.type === type);
+      if (!s) throw new Error(`no ${type} step`);
+      return s;
+    }
+
+    const refused: Array<[string, Workflow]> = [
+      [
+        'an extra wait step',
+        mutated((w) => {
+          w.steps.push({
+            id: 'wait-1',
+            type: 'wait',
+            config: {},
+            retryCount: 0,
+            retryDelayMs: 5000,
+          });
+          w.edges.push({ id: 'e-w', from: 'backup-1', to: 'wait-1', condition: 'always' });
+        }),
+      ],
+      ['a filter maximum size', mutated((w) => (stepOf(w, 'filter').config['maxSize'] = 1000))],
+      ['a filter minimum size', mutated((w) => (stepOf(w, 'filter').config['minSize'] = 1))],
+      [
+        'a filter that leaves hidden files out',
+        mutated((w) => (stepOf(w, 'filter').config['includeHidden'] = false)),
+      ],
+      [
+        'a second backup step',
+        mutated((w) => {
+          w.steps.push({ ...stepOf(w, 'backup'), id: 'backup-2' });
+          w.edges.push({ id: 'e-b2', from: 'filter-1', to: 'backup-2', condition: 'always' });
+        }),
+      ],
+      [
+        'an on-failure edge',
+        mutated((w) => {
+          w.edges.push({ id: 'e-f', from: 'backup-1', to: 'retention-1', condition: 'on-failure' });
+        }),
+      ],
+      ['backup without retries', mutated((w) => (stepOf(w, 'backup').retryCount = 0))],
+      [
+        'retention in another folder',
+        mutated((w) => (stepOf(w, 'retention').config['destDir'] = 'E:\\x')),
+      ],
+      ['a start-up trigger', mutated((w) => (w.triggers = [{ type: TriggerType.SystemStart }]))],
+      [
+        'a legacy pack → destination shape',
+        {
+          ...builderSicherung(),
+          steps: [
+            {
+              id: 's',
+              type: 'source',
+              config: { path: 'C:\\a' },
+              retryCount: 0,
+              retryDelayMs: 5000,
+            },
+            {
+              id: 'p',
+              type: 'pack',
+              config: { format: 'zip', outputName: 'docs.zip' },
+              retryCount: 0,
+              retryDelayMs: 5000,
+            },
+            {
+              id: 'd',
+              type: 'destination',
+              config: { path: 'D:\\b' },
+              retryCount: 0,
+              retryDelayMs: 5000,
+            },
+          ],
+          edges: [
+            { id: 'e1', from: 's', to: 'p', condition: 'always' },
+            { id: 'e2', from: 'p', to: 'd', condition: 'always' },
+          ],
+        },
+      ],
+    ];
+    for (const [label, w] of refused) {
+      it(`hands a Sicherung with ${label} to the advanced editor`, () => {
+        expect(workflowToEditableForm(w)).toBeNull();
+      });
+    }
+
+    it('accepts a pipeline-made Sicherung with other step ids and spaced patterns', () => {
+      const w = builderSicherung({ exclude: ['*.iso', '*.tmp'] });
+      const rename: Record<string, string> = {
+        'source-1': 'n1',
+        'filter-1': 'n2',
+        'backup-1': 'n3',
+        'retention-1': 'n4',
+      };
+      for (const s of w.steps) s.id = rename[s.id] ?? s.id;
+      for (const e of w.edges) {
+        e.from = rename[e.from] ?? e.from;
+        e.to = rename[e.to] ?? e.to;
+      }
+      stepOf(w, 'filter').config['exclude'] = '*.iso, *.tmp';
+      expect(workflowToEditableForm(w)?.form.exclude).toEqual(['*.iso', '*.tmp']);
+    });
+  });
+});
+
+// Review 2026-11-12 (2) #159: how far back the kept Sicherungen reach.
+describe('keepSpanHint', () => {
+  it('counts days for a daily schedule', () => {
+    expect(keepSpanHint('0 3 * * *', 7)).toEqual({ key: 'simpleJob.previewKeepDays', count: 7 });
+  });
+
+  it('counts weeks for a schedule on one weekday', () => {
+    expect(keepSpanHint('0 3 * * 1', 4)).toEqual({ key: 'simpleJob.previewKeepWeeks', count: 4 });
+  });
+
+  it.each(['*/15 * * * *', '0 3 * * 1-5', '0 3 1 * *', ''])('says nothing for %s', (cron) => {
+    expect(keepSpanHint(cron, 3)).toBeNull();
+  });
+
+  it('says nothing when everything is kept', () => {
+    expect(keepSpanHint('0 3 * * *', 0)).toBeNull();
   });
 });

@@ -21,7 +21,7 @@
 
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { challengeMac } from './auth.js';
+import { challengeMac } from './auth-mac.js';
 import {
   isLockedDown,
   isUserSid,
@@ -54,8 +54,8 @@ const ADMIN_OWNERS: ReadonlySet<string> = new Set([
   SID_ADMINISTRATORS.slice(1),
 ]);
 
-/** What `preparePairingDir` needs; the CLI wires the real filesystem + PowerShell. */
-export interface PairingDirDeps {
+/** What `prepareAdminOnlyDir` needs; the CLI wires the real filesystem + PowerShell. */
+export interface AdminOnlyDirDeps {
   exists: (p: string) => boolean;
   /** Create `dir` WITH its protected ACL in one call (createProtectedDirectoryScript). */
   createProtected: (dir: string) => void;
@@ -64,10 +64,65 @@ export interface PairingDirDeps {
   isLink: (p: string) => boolean;
   realpath: (p: string) => string;
   securityOf: (p: string) => AclReport | null;
+}
+
+/** What `preparePairingDir` needs on top of {@link AdminOnlyDirDeps}. */
+export interface PairingDirDeps extends AdminOnlyDirDeps {
   /** Full paths of the entries in `dir`. */
   list: (dir: string) => string[];
   /** Remove one entry (a link itself, never its target). Throws on failure. */
   remove: (p: string) => void;
+}
+
+/**
+ * Make `dir` an administrator-only folder, or throw: a missing folder is
+ * created with its protected ACL in one call; an existing one must not be or
+ * pass through a link, must be owned by SYSTEM/Administrators, and is
+ * re-locked if it is not protected. Shared by the pairing hand-over folder
+ * and the uninstall backup (#115).
+ */
+/**
+ * Review 2026-11-12 #163: an administrator-only folder that someone else
+ * owns — typically created first by a standard user, which blocks pairing
+ * (or the uninstall backup) for everyone. Never taken over automatically:
+ * re-owning a folder a user planted, with what is in it, would cross the
+ * privilege boundary. The message names the folder and the remedy.
+ */
+export class ForeignOwnedAdminDirError extends Error {
+  constructor(
+    readonly dir: string,
+    readonly owner: string | null,
+  ) {
+    super(
+      `${dir} is owned by ${owner ?? 'an unreadable owner'}, not by Administrators — another ` +
+        `user created it. Delete it as an administrator (rmdir /s "${dir}") or take ownership ` +
+        `(icacls "${dir}" /setowner *S-1-5-32-544 /L), then run this again.`,
+    );
+    this.name = 'ForeignOwnedAdminDirError';
+  }
+}
+
+export function prepareAdminOnlyDir(dir: string, deps: AdminOnlyDirDeps): void {
+  if (!deps.exists(dir)) deps.createProtected(dir);
+  if (deps.isLink(dir)) throw new Error(`${dir} is a link`);
+  if (deps.realpath(dir).toLowerCase() !== path.win32.resolve(dir).toLowerCase()) {
+    throw new Error(`${dir} passes through a link`);
+  }
+  const allowed = [...ADMIN_OWNERS];
+  let security = deps.securityOf(dir);
+  // An owner that could not be read is a failure of its own — telling the
+  // user "another user created it, delete it" would name the wrong remedy.
+  if (security === null) throw new Error(`The owner of ${dir} could not be read`);
+  if (!ADMIN_OWNERS.has(security.owner)) {
+    throw new ForeignOwnedAdminDirError(dir, security.owner);
+  }
+  if (!isLockedDown(security, allowed)) {
+    deps.reapplyAcl(dir);
+    security = deps.securityOf(dir);
+    if (security === null || !isLockedDown(security, allowed)) {
+      throw new Error(`${dir} could not be protected (administrators only)`);
+    }
+  }
 }
 
 /**
@@ -84,25 +139,7 @@ export interface PairingDirDeps {
  * Administrators did not create — or that is a link — is removed.
  */
 export function preparePairingDir(dir: string, deps: PairingDirDeps): string[] {
-  if (!deps.exists(dir)) deps.createProtected(dir);
-  if (deps.isLink(dir)) throw new Error(`${dir} is a link`);
-  if (deps.realpath(dir).toLowerCase() !== path.win32.resolve(dir).toLowerCase()) {
-    throw new Error(`${dir} passes through a link`);
-  }
-  const allowed = [...ADMIN_OWNERS];
-  let security = deps.securityOf(dir);
-  if (security === null || !ADMIN_OWNERS.has(security.owner)) {
-    throw new Error(
-      `${dir} is owned by ${security?.owner ?? 'an unreadable owner'}, not by Administrators`,
-    );
-  }
-  if (!isLockedDown(security, allowed)) {
-    deps.reapplyAcl(dir);
-    security = deps.securityOf(dir);
-    if (security === null || !isLockedDown(security, allowed)) {
-      throw new Error(`${dir} could not be protected (administrators only)`);
-    }
-  }
+  prepareAdminOnlyDir(dir, deps);
   const removed: string[] = [];
   for (const entry of deps.list(dir)) {
     const entrySecurity = deps.isLink(entry) ? null : deps.securityOf(entry);
@@ -163,6 +200,9 @@ export function parsePairingRecord(raw: string): PairingRecord | null {
  */
 export type IdentityVerdict = 'verified' | 'mismatch' | 'unknown-client' | 'unreachable';
 
+/** How long the identity challenge may take before it counts as unanswered. */
+export const IDENTITY_TIMEOUT_MS = 5_000;
+
 /**
  * Ask the listener on `baseUrl` to prove it holds `token`, before sending it.
  *
@@ -178,28 +218,42 @@ export async function verifyServiceIdentity(
   fetchImpl: typeof fetch = fetch,
 ): Promise<IdentityVerdict> {
   const nonce = crypto.randomBytes(32).toString('hex');
-  let res: Response;
+  // A listener that accepts the connection and then says nothing must not
+  // hold the caller (the app's start, its link, its token) for minutes. A
+  // timeout is "could not ask" — never a verdict that releases a token.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), IDENTITY_TIMEOUT_MS);
   try {
-    res = await fetchImpl(
-      `${baseUrl}/auth/challenge?client=${encodeURIComponent(clientId)}&nonce=${nonce}`,
-      { redirect: 'error' },
-    );
-  } catch {
-    return 'unreachable';
+    let res: Response;
+    try {
+      res = await fetchImpl(
+        `${baseUrl}/auth/challenge?client=${encodeURIComponent(clientId)}&nonce=${nonce}`,
+        { redirect: 'error', signal: abort.signal },
+      );
+    } catch {
+      return 'unreachable';
+    }
+    if (res.status === 404) return 'unknown-client';
+    // Rate limited is "could not ask (yet)", not "an impostor": any local
+    // process can flood the challenge into 429s, and reading that as a
+    // mismatch made the app show 'foreign'. Every other failure stays a
+    // mismatch. Either way the token is NOT sent — see IdentityVerdict.
+    if (res.status === 429) return 'unreachable';
+    if (!res.ok) return 'mismatch';
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      // Out of time while reading the body: not answered, not an impostor.
+      return abort.signal.aborted ? 'unreachable' : 'mismatch';
+    }
+    return macVerdict(body, token, nonce);
+  } finally {
+    clearTimeout(timer);
   }
-  if (res.status === 404) return 'unknown-client';
-  // Rate limited is "could not ask (yet)", not "an impostor": any local
-  // process can flood the challenge into 429s, and reading that as a
-  // mismatch made the app show 'foreign'. Every other failure stays a
-  // mismatch. Either way the token is NOT sent — see IdentityVerdict.
-  if (res.status === 429) return 'unreachable';
-  if (!res.ok) return 'mismatch';
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch {
-    return 'mismatch';
-  }
+}
+
+function macVerdict(body: unknown, token: string, nonce: string): IdentityVerdict {
   const mac =
     body !== null && typeof body === 'object'
       ? (body as Record<string, unknown>)['mac']

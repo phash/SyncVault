@@ -79,6 +79,17 @@ export function grantServiceAccessArgs(dir: string, sid: string = serviceSid()):
 }
 
 /**
+ * Review 2026-11-12 #190: the inverse of {@link grantServiceAccessArgs}, for a
+ * real uninstall. Removes only the service SID's granted ACE. No `/T`: the
+ * grant is inheritable on the folder itself, so removing it there is enough;
+ * `/L` acts on a junction object, never on its target.
+ */
+export function revokeServiceAccessArgs(dir: string, sid: string = serviceSid()): string[] {
+  if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
+  return [dir, '/remove:g', `*${sid}`, '/C', '/L', '/Q'];
+}
+
+/**
  * The environment variable that carries the path into `aclReportScript`.
  * The script is a CONSTANT: the paths it reads come from job configurations
  * other users may have written, and are never spliced into PowerShell source
@@ -101,6 +112,104 @@ export function aclReportScript(): string {
     'foreach ($r in $a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { ' +
       "'ACE ' + $r.IdentityReference.Value + ' ' + $r.AccessControlType + ' ' + [int]$r.FileSystemRights + ' ' + [int](($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) + ' ' + [int]$r.InheritanceFlags }",
   ].join('; ');
+}
+
+/**
+ * Review 2026-11-12 #93: how many folders below one job folder the readiness
+ * walk looks at. A folder tree larger than this is reported as not fully
+ * checked (a blocker), never as safe.
+ */
+export const SUBFOLDER_WALK_LIMIT = 20_000;
+
+/**
+ * PowerShell that walks the folders below `$env:SV_ACL_TARGET` (read-only)
+ * and reports every folder whose permissions are PROTECTED (inheritance
+ * turned off), with its ACEs in the {@link aclReportScript} form. An
+ * `(OI)(CI)` grant on the job folder does not reach such a folder. Reparse
+ * points (junctions, links) are never entered. Paths are output only, base64
+ * (UTF-8); the input path travels as an environment variable. Lines:
+ * `PROTECTED <b64>` + `ACE …`, `UNREADABLE <b64>` (its ACL could not be read),
+ * `UNLISTED <b64>` (its subfolders could not be listed), then `DONE`, or
+ * `INCOMPLETE` once {@link SUBFOLDER_WALK_LIMIT} folders were seen.
+ */
+export function protectedSubfolderScript(limit: number = SUBFOLDER_WALK_LIMIT): string {
+  const max = Math.max(1, Math.floor(limit));
+  const b64 = (v: string): string =>
+    `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(${v}))`;
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$stack = New-Object System.Collections.Stack`,
+    `$stack.Push((New-Object System.IO.DirectoryInfo $env:${ACL_TARGET_ENV}))`,
+    '$n = 0',
+    'while ($stack.Count -gt 0) { ' +
+      '$d = $stack.Pop(); ' +
+      `try { $subs = $d.GetDirectories() } catch { 'UNLISTED ' + ${b64('$d.FullName')}; continue }; ` +
+      'foreach ($s in $subs) { ' +
+      'if (($s.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }; ' +
+      '$n++; ' +
+      `if ($n -gt ${max}) { 'INCOMPLETE'; return }; ` +
+      `try { $a = $s.GetAccessControl() } catch { 'UNREADABLE ' + ${b64('$s.FullName')}; continue }; ` +
+      'if ($a.AreAccessRulesProtected) { ' +
+      `'PROTECTED ' + ${b64('$s.FullName')}; ` +
+      'foreach ($r in $a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { ' +
+      "'ACE ' + $r.IdentityReference.Value + ' ' + $r.AccessControlType + ' ' + [int]$r.FileSystemRights + ' ' + [int](($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) + ' ' + [int]$r.InheritanceFlags } }; " +
+      '$stack.Push($s) } }',
+    "'DONE'",
+  ].join('; ');
+}
+
+/** What {@link protectedSubfolderScript} found below one folder. */
+export interface SubfolderReport {
+  protectedDirs: Array<{ path: string; aces: AclReport['aces'] }>;
+  /** Folders whose ACL could not be read. */
+  unchecked: string[];
+  /**
+   * Folders whose subfolders could not be listed (a path too long for
+   * PowerShell 5.1, a listing error) — reported apart: they only warn.
+   */
+  unlisted: string[];
+  /** The walk stopped at its limit, or did not finish. */
+  incomplete: boolean;
+}
+
+/** Parse {@link protectedSubfolderScript}'s output. */
+export function parseSubfolderReport(out: string): SubfolderReport {
+  const report: SubfolderReport = {
+    protectedDirs: [],
+    unchecked: [],
+    unlisted: [],
+    incomplete: true,
+  };
+  const decode = (v: string): string => Buffer.from(v, 'base64').toString('utf8');
+  let current: { path: string; aces: AclReport['aces'] } | undefined;
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith('PROTECTED ')) {
+      current = { path: decode(line.slice(10)), aces: [] };
+      report.protectedDirs.push(current);
+    } else if (line.startsWith('ACE ') && current !== undefined) {
+      const [sid = '', type = '', rights, inheritOnly, inheritance] = line.slice(4).split(' ');
+      current.aces.push({
+        sid,
+        type,
+        ...(rights === undefined ? {} : { rights: Number(rights) }),
+        ...(inheritOnly === undefined ? {} : { inheritOnly: inheritOnly === '1' }),
+        ...(inheritance === undefined ? {} : { inheritance: Number(inheritance) }),
+      });
+    } else if (line.startsWith('UNREADABLE ')) {
+      current = undefined;
+      report.unchecked.push(decode(line.slice(line.indexOf(' ') + 1)));
+    } else if (line.startsWith('UNLISTED ')) {
+      current = undefined;
+      report.unlisted.push(decode(line.slice(line.indexOf(' ') + 1)));
+    } else if (line === 'DONE') {
+      report.incomplete = false;
+    } else if (line === 'INCOMPLETE') {
+      report.incomplete = true;
+      break;
+    }
+  }
+  return report;
 }
 
 /**
@@ -162,6 +271,23 @@ export function grantsReplace(ace: AclReport['aces'][number]): boolean {
   return (
     ace.type === 'Allow' && ace.inheritOnly !== true && ((ace.rights ?? 0) & REPLACE_RIGHTS) !== 0
   );
+}
+
+/** WriteData/CreateFiles | AppendData/CreateDirectories | GenericAll | GenericWrite. */
+const CREATE_CHILD_RIGHTS = 0x2 | 0x4 | 0x10000000 | 0x40000000;
+/** InheritanceFlags.ContainerInherit — the ACE reaches new subfolders. */
+const CONTAINER_INHERIT = 1;
+
+/**
+ * Whether `ace` lets its holder create a file or folder in the object — or
+ * will, in a subfolder created there later (a container-inheriting ACE, even
+ * an inherit-only one). An inherit-only ACE whose inheritance flags were not
+ * reported counts: no proof is no pass (fix run 5).
+ */
+export function grantsCreateChild(ace: AclReport['aces'][number]): boolean {
+  if (ace.type !== 'Allow' || ((ace.rights ?? 0) & CREATE_CHILD_RIGHTS) === 0) return false;
+  if (ace.inheritOnly !== true) return true;
+  return ace.inheritance === undefined || (ace.inheritance & CONTAINER_INHERIT) !== 0;
 }
 
 /** FileSystemRights.Modify — what `grantServiceAccessArgs`' `M` grants. */

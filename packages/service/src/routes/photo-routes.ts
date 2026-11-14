@@ -2,13 +2,15 @@
 // SyncVault — Photo-Sync Routes
 // ---------------------------------------------------------------------------
 
-import { constants as fsConstants, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { PhotoOrganizer, resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
+import { copyIntoAllowedFolder } from './verified-copy.js';
 import {
   MAX_BATCH_MOVES,
+  PHOTO_EXECUTE_BODY_LIMIT,
   RATE_LIMIT_PHOTO_EXECUTE_MAX,
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
@@ -20,7 +22,9 @@ import {
 const PlanBodySchema = z.object({
   sourceDir: z.string().min(1),
   pattern: z.string().min(1),
-  destDir: z.string().optional(),
+  // Review 2026-11-12 #73: required. Without it the plan held relative
+  // targets that /execute resolved against the process's working folder.
+  destDir: z.string().trim().min(1),
 });
 
 // FS2 (audit v0.4.2): execute a previously-computed OrganizePlan on disk.
@@ -39,7 +43,11 @@ const ExecuteBodySchema = z.object({
     )
     .min(1)
     .max(MAX_BATCH_MOVES), // guard against accidental runaway requests
-  overwrite: z.boolean().default(false),
+  // Review 2026-11-12 #148: never overwrite. The planner already picks a
+  // free name for a target that exists at scan time; overwriting could only
+  // destroy a file that appeared after the scan, with no undo copy. `false`
+  // is still accepted from older clients.
+  overwrite: z.literal(false).optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -67,10 +75,10 @@ export default function photoRoutes(app: FastifyInstance): void {
     // raw strings and then handing the raw strings to the organizer let a
     // link swapped in between point the scan somewhere the policy never saw.
     let safeSource: string;
-    let safeDest: string | undefined;
+    let safeDest: string;
     try {
       safeSource = resolveSafePath(sourceDir, { allowedRoots });
-      safeDest = destDir ? resolveSafePath(destDir, { allowedRoots }) : undefined;
+      safeDest = resolveSafePath(destDir, { allowedRoots });
     } catch (err) {
       // PHOTO-PLAN-PATH-LEAK: the policy message embeds the attempted path;
       // keep it server-side and return only a generic code, matching the
@@ -104,6 +112,7 @@ export default function photoRoutes(app: FastifyInstance): void {
   app.post(
     '/photo-sync/execute',
     {
+      bodyLimit: PHOTO_EXECUTE_BODY_LIMIT,
       config: {
         rateLimit: { max: RATE_LIMIT_PHOTO_EXECUTE_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
       },
@@ -113,7 +122,15 @@ export default function photoRoutes(app: FastifyInstance): void {
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
       }
-      const { moves, overwrite } = parsed.data;
+      const { moves } = parsed.data;
+
+      // Review 2026-11-12 #73: a relative path would be resolved against the
+      // process's working folder (System32 for the service) — refuse it
+      // before anything is checked or written, with its own code so the UI
+      // does not tell the user to grant a folder.
+      if (moves.some(({ from, to }) => !path.isAbsolute(from) || !path.isAbsolute(to))) {
+        return reply.status(400).send({ error: 'Relative path', code: 'PATH_RELATIVE' });
+      }
 
       const allowedRoots = resolveAllowedRootsForSync(
         app.repos.settings.get('file_path_allowed_roots'),
@@ -160,28 +177,24 @@ export default function photoRoutes(app: FastifyInstance): void {
           // L-3: and the copy goes to the path as it resolves NOW (like the
           // undo restore in run-routes.ts), not to the pre-flight answer.
           safeTo = resolveSafePath(safeTo, { allowedRoots });
-          // Refuse to clobber unless explicitly asked — and let the COPY do
+          // Refuse to clobber — and let the COPY do
           // the refusing (SVC-20). A separate `access()` check followed by a
           // plain copy overwrote any file that appeared in between.
           // Existing destination + overwrite=false is not a hard error: it is
           // a skip with a reason, so the UI can say "already there".
           //
-          // `fs.copyFile` in Node currently follows symlinks on both source
-          // and destination. The realpath check above + the parent-dir
-          // realpath resolution in resolveSafePath close the window; a
-          // true O_NOFOLLOW would require the lower-level fs.open dance
-          // (platform-specific on Windows).
-          if (overwrite) {
-            await fs.copyFile(safeFrom, safeTo);
-          } else {
-            try {
-              await fs.copyFile(safeFrom, safeTo, fsConstants.COPYFILE_EXCL);
-            } catch (err) {
-              if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-              results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
-              skipped++;
-              continue;
-            }
+          // Review 2026-11-12 #1: the write itself still goes by path, and a
+          // parent swapped for a link after the check above would carry it
+          // elsewhere. copyIntoAllowedFolder writes an exclusive temp file,
+          // checks where it really landed, and only then puts it in place.
+          const outcome = await copyIntoAllowedFolder(safeFrom, safeTo, {
+            allowedRoots,
+            overwrite: false,
+          });
+          if (outcome === 'exists') {
+            results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
+            skipped++;
+            continue;
           }
           results.push({ from, to, ok: true });
           copied++;

@@ -1,4 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import Database from 'better-sqlite3';
+import {
+  DatabaseAccessError,
+  DatabaseCorruptError,
+  DatabaseTooNewError,
+  type DatabaseAccessCode,
+} from '../models/errors.js';
 
 export type { Database };
 
@@ -266,6 +274,13 @@ function stripRemovedTriggers(db: Database.Database, table: string, column: stri
   }
 }
 
+function hasTable(db: Database.Database, table: string): boolean {
+  return (
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !==
+    undefined
+  );
+}
+
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return columns.some((c) => c.name === column);
@@ -289,7 +304,15 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-const LATEST_SCHEMA_VERSION = 12;
+export const LATEST_SCHEMA_VERSION = 17;
+
+/**
+ * The last migration that rebuilds a table (DROP TABLE + RENAME with foreign
+ * keys off): V3–V5 and V11. Only those can leave a dangling reference, so
+ * only an upgrade from below this version runs foreign_key_check (review
+ * 2026-11-12 #89). A future rebuild migration MUST raise this.
+ */
+const LAST_REBUILD_SCHEMA_VERSION = 11;
 
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
@@ -317,14 +340,21 @@ function migrateInTransaction(db: Database.Database): void {
       | { ver: number | null }
       | undefined;
     const currentVersion = row?.ver ?? 0;
+    // Review 2026-11-12 #194: a schema from a newer SyncVault is never run on
+    // or migrated. Thrown before any write, so the transaction leaves the
+    // file as it was (the CREATE above is a no-op on such a database).
+    if (currentVersion > LATEST_SCHEMA_VERSION) {
+      throw new DatabaseTooNewError(currentVersion, LATEST_SCHEMA_VERSION);
+    }
     // foreign_key_check scans every table — with millions of per-file log
     // rows that is seconds on the startup path (1.5 s budget). Only when a
-    // migration actually runs (regression review 2026-10-03).
-    const migrating = currentVersion < LATEST_SCHEMA_VERSION;
+    // table REBUILD runs (regression review 2026-10-03, #89): the additive
+    // steps (ADD COLUMN, UPDATE, CREATE INDEX) cannot add a violation.
+    const rebuilding = currentVersion < LAST_REBUILD_SCHEMA_VERSION;
 
     // Violations that predate this upgrade (hand-edited DB, an old bug) must
     // not brick startup — only a rebuild that ADDS violations rolls back.
-    const violationsBefore = migrating ? (db.pragma('foreign_key_check') as unknown[]).length : 0;
+    const violationsBefore = rebuilding ? (db.pragma('foreign_key_check') as unknown[]).length : 0;
 
     // Version 1: create all initial tables
     if (currentVersion < 1) {
@@ -430,9 +460,84 @@ function migrateInTransaction(db: Database.Database): void {
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(12);
     }
 
+    // Version 13 (review 2026-11-12 #53): stable codes beside the English
+    // diagnostic text — a log line's code (SEVENZIP_NOT_FOUND …) and a run's
+    // reason code (RUN_CANCELLED …), so the history can say them in the
+    // user's language. Plain ALTERs; existing rows keep NULL.
+    if (currentVersion < 13) {
+      // `hasTable`: a partial schema (a hand-made DB, the migration specs'
+      // seeds) may lack a table — there is nothing to extend then.
+      if (hasTable(db, 'logs') && !hasColumn(db, 'logs', 'code')) {
+        db.exec('ALTER TABLE logs ADD COLUMN code TEXT');
+      }
+      if (hasTable(db, 'runs') && !hasColumn(db, 'runs', 'error_code')) {
+        db.exec('ALTER TABLE runs ADD COLUMN error_code TEXT');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(13);
+    }
+
+    // Version 14: when an undo entry was written. The retention settings
+    // judged an entry by its run's start, and a resumed run keeps its first
+    // start — the restore copies its resumed pass wrote were purged at once
+    // as "older than the age limit". Existing rows keep NULL and fall back to
+    // the run start.
+    if (currentVersion < 14) {
+      if (hasTable(db, 'undo_items') && !hasColumn(db, 'undo_items', 'created_at')) {
+        db.exec('ALTER TABLE undo_items ADD COLUMN created_at INTEGER');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(14);
+    }
+
+    // Version 15 (review 2026-11-12 #14): the write time is filled in once from
+    // the run start — the fallback the retention queries used to compute per
+    // row with a join — and indexed. Before, the age sweep and the Undo page
+    // scanned all of undo_items joined with runs at every engine start and
+    // after every run. A row without a run stays NULL (never purged by age,
+    // as before). Not in the base index list: that runs before the V14
+    // column exists on an upgraded database.
+    if (currentVersion < 15) {
+      if (hasTable(db, 'undo_items') && hasColumn(db, 'undo_items', 'created_at')) {
+        if (hasTable(db, 'runs')) {
+          db.exec(
+            `UPDATE undo_items
+                SET created_at = (SELECT started_at FROM runs WHERE runs.id = undo_items.run_id)
+              WHERE created_at IS NULL`,
+          );
+        }
+        db.exec('CREATE INDEX IF NOT EXISTS idx_undo_created ON undo_items(created_at)');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(15);
+    }
+
+    // Version 16 (review 2026-11-12 #15): when a run was paused. A pause lifts
+    // itself 24 h later; an automatic start then runs the job again. A pause
+    // from before this version has no start on record and counts from the
+    // upgrade — never from the run start, which could lift it at once.
+    if (currentVersion < 16) {
+      if (hasTable(db, 'runs')) {
+        if (!hasColumn(db, 'runs', 'paused_at')) {
+          db.exec('ALTER TABLE runs ADD COLUMN paused_at INTEGER');
+        }
+        db.prepare(
+          `UPDATE runs SET paused_at = ? WHERE status = 'paused' AND paused_at IS NULL`,
+        ).run(Date.now());
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(16);
+    }
+
+    // Version 17 (review 2026-11-12 #58): the values of a coded log line
+    // (JSON object), so the run log can tell "Schritt 2/3 fertig" in the
+    // user's language. The English message stays as it was.
+    if (currentVersion < 17) {
+      if (hasTable(db, 'logs') && !hasColumn(db, 'logs', 'params')) {
+        db.exec('ALTER TABLE logs ADD COLUMN params TEXT');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(17);
+    }
+
     // A rebuild that left a dangling reference must roll back, not commit a
     // database whose cascades no longer line up.
-    const violationsAfter = migrating ? (db.pragma('foreign_key_check') as unknown[]).length : 0;
+    const violationsAfter = rebuilding ? (db.pragma('foreign_key_check') as unknown[]).length : 0;
     if (violationsAfter > violationsBefore) {
       throw new Error(
         `Schema migration added ${violationsAfter - violationsBefore} foreign key violation(s); rolled back`,
@@ -441,18 +546,324 @@ function migrateInTransaction(db: Database.Database): void {
   })();
 }
 
-export function createDatabase(dbPath: string): Database.Database {
-  const db = new Database(dbPath);
+/**
+ * Review 2026-11-12 #191: run `fn` in a transaction committed under
+ * `synchronous = FULL`, so the commit fsyncs the WAL — and with it every
+ * earlier NORMAL commit. For rows that describe state on disk (an archive in
+ * the destination, a file in the undo trash, a run's outcome). The pragma is
+ * per connection and goes back to NORMAL even when `fn` throws. Inside an
+ * open transaction it only runs `fn`: the outer commit decides, and the
+ * pragma must not change mid-transaction.
+ */
+export function durableWrite<T>(db: Database.Database, fn: () => T): T {
+  if (db.inTransaction) return fn();
+  db.pragma('synchronous = FULL');
+  try {
+    return db.transaction(fn)();
+  } finally {
+    db.pragma('synchronous = NORMAL');
+  }
+}
 
+/**
+ * SQLite result codes that mean the file is damaged or is no database (#99).
+ * Extended codes (`SQLITE_CORRUPT_INDEX` …) are matched by prefix.
+ *
+ * Review 2026-11-12 #30: SQLITE_CANTOPEN is NOT damage — a folder that is not
+ * there yet, a redirected AppData not yet available at logon, a virus scanner
+ * holding the file. Calling it damaged offered to restore an old snapshot
+ * over a healthy file.
+ */
+const UNUSABLE_DB_CODES = ['SQLITE_CORRUPT', 'SQLITE_NOTADB'] as const;
+
+/**
+ * Review 2026-11-12 #30 / #170: failures outside the file, by SQLite code
+ * prefix, and what the app tells the user about them.
+ */
+const ACCESS_DB_CODES: ReadonlyArray<readonly [string, DatabaseAccessCode]> = [
+  ['SQLITE_CANTOPEN', 'DB_UNAVAILABLE'],
+  ['SQLITE_BUSY', 'DB_UNAVAILABLE'],
+  ['SQLITE_LOCKED', 'DB_UNAVAILABLE'],
+  // A permission problem: waiting never helps, checking the rights does.
+  ['SQLITE_PERM', 'DB_READONLY'],
+  ['SQLITE_FULL', 'DB_DISK_FULL'],
+  ['SQLITE_READONLY', 'DB_READONLY'],
+  ['SQLITE_IOERR', 'DB_IO'],
+];
+
+function sqliteCodeOf(err: unknown): string | null {
+  return err instanceof Error && 'code' in err && typeof err.code === 'string' ? err.code : null;
+}
+
+function isUnusableDbError(err: unknown): err is Error & { code: string } {
+  const code = sqliteCodeOf(err);
+  return code !== null && UNUSABLE_DB_CODES.some((c) => code.startsWith(c));
+}
+
+function accessCodeOf(err: unknown): DatabaseAccessCode | null {
+  const code = sqliteCodeOf(err);
+  if (code === null) return null;
+  return ACCESS_DB_CODES.find(([prefix]) => code.startsWith(prefix))?.[1] ?? null;
+}
+
+/** A file database, as opposed to `:memory:` or an anonymous temp one. */
+function isFileDb(dbPath: string): boolean {
+  return dbPath !== ':memory:' && dbPath !== '';
+}
+
+/**
+ * Review 2026-11-12 #99: SQLite finds damage lazily — a broken data page
+ * (logs, runs) lets the open succeed and fails a run's write hours later.
+ * `quick_check` reads every page once at start. It skips the index-versus-
+ * table comparison of `integrity_check`, which made it about 30 % faster
+ * (measured: 211 MB / 1 M log rows, warm cache — 0.65 s against 0.93 s);
+ * the run and log pruning (#37) keeps the file far below that size.
+ */
+function assertHealthy(db: Database.Database, dbPath: string): void {
+  const result = db.pragma('quick_check', { simple: true });
+  if (result !== 'ok') {
+    throw new DatabaseCorruptError(dbPath, `quick_check: ${String(result)}`);
+  }
+}
+
+/** Beside the database: what a clean shutdown left (follow-up of #99). */
+function cleanMarkerPath(dbPath: string): string {
+  return `${dbPath}.clean-shutdown`;
+}
+
+interface FileIdentity {
+  size: number;
+  mtimeMs: number;
+  ino: number;
+}
+
+function identityOf(dbPath: string): FileIdentity | null {
+  try {
+    const st = fs.statSync(dbPath);
+    return { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Follow-up of #99: record that `dbPath` was closed cleanly. Call it right
+ * after the LAST handle was closed. Nothing is recorded while a WAL file is
+ * left (another handle, or a checkpoint that did not finish). Best effort: a
+ * failure only means the next start runs the full check.
+ */
+export function markCleanShutdown(dbPath: string): void {
+  if (!isFileDb(dbPath) || fs.existsSync(`${dbPath}-wal`)) return;
+  const identity = identityOf(dbPath);
+  if (identity === null) return;
+  try {
+    fs.writeFileSync(cleanMarkerPath(dbPath), JSON.stringify(identity));
+  } catch {
+    /* best effort: the next start just checks */
+  }
+}
+
+/**
+ * True when the marker describes THIS file exactly as it is now (size,
+ * mtime, inode) and no WAL is left. The marker is removed in any case, so a
+ * crash after this start makes the next one check again.
+ */
+function consumeCleanShutdown(dbPath: string): boolean {
+  const marker = cleanMarkerPath(dbPath);
+  let recorded: unknown;
+  try {
+    recorded = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.rmSync(marker, { force: true });
+    } catch {
+      /* a marker that cannot be removed must not stop the start */
+    }
+  }
+  if (fs.existsSync(`${dbPath}-wal`)) return false;
+  const now = identityOf(dbPath);
+  if (now === null || recorded === null || typeof recorded !== 'object') return false;
+  const r = recorded as Partial<FileIdentity>;
+  return r.size === now.size && r.mtimeMs === now.mtimeMs && r.ino === now.ino;
+}
+
+export interface CreateDatabaseOptions {
+  /**
+   * Told whether the start check (`quick_check`) ran and how long it took,
+   * so a slow start can be seen in the field log.
+   */
+  onHealthCheck?: (result: { ran: boolean; ms: number }) => void;
+  /**
+   * Review 2026-11-12 #168: skip the start check. ONLY for a file this
+   * process just produced from verified content (the config restore's stage
+   * and temp copies). Migrations still run. Never for the live database.
+   * Such a transient file is not switched to incremental auto-vacuum either.
+   */
+  skipHealthCheck?: boolean;
+  /**
+   * Review 2026-11-12 #74: told whether an older database (auto_vacuum NONE)
+   * was switched to incremental auto-vacuum at this open, and what it cost.
+   */
+  onAutoVacuum?: (result: AutoVacuumResult) => void;
+}
+
+/** What {@link createDatabase} did about auto-vacuum on an older file (#74). */
+export type AutoVacuumResult =
+  | { converted: true; ms: number; bytesBefore: number; bytesAfter: number }
+  | { converted: false; reason: 'low-disk-space' | 'failed'; error?: string };
+
+function fileSize(p: string): number {
+  try {
+    return fs.statSync(p).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Review 2026-11-12 #74: a database created before #74 has auto_vacuum NONE —
+ * pruned rows only go to the freelist and the file never shrinks. Switch it
+ * once, at open (before the service listens, never while jobs run), with a
+ * VACUUM that also gives back what the prune freed so far. Skipped when the
+ * drive has less free room than twice the file (the VACUUM's temp copy plus
+ * the WAL it writes); a failed VACUUM leaves the file as it was and never
+ * stops the start.
+ */
+function enableIncrementalVacuum(
+  db: Database.Database,
+  dbPath: string,
+  report?: (result: AutoVacuumResult) => void,
+): void {
+  if ((db.pragma('auto_vacuum', { simple: true }) as number) !== 0) return;
+  const bytesBefore = fileSize(dbPath) + fileSize(`${dbPath}-wal`);
+  let free: number | null;
+  try {
+    const st = fs.statfsSync(path.dirname(dbPath));
+    free = st.bavail * st.bsize;
+  } catch {
+    free = null; // unknown: try it, a failed VACUUM changes nothing
+  }
+  if (free !== null && free < 2 * bytesBefore) {
+    report?.({ converted: false, reason: 'low-disk-space' });
+    return;
+  }
+  const started = performance.now();
+  try {
+    db.pragma('auto_vacuum = INCREMENTAL');
+    db.exec('VACUUM');
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch (err) {
+    report?.({
+      converted: false,
+      reason: 'failed',
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+  report?.({
+    converted: true,
+    ms: performance.now() - started,
+    bytesBefore,
+    bytesAfter: fileSize(dbPath) + fileSize(`${dbPath}-wal`),
+  });
+}
+
+/**
+ * Review 2026-11-12 #74: give up to `maxPages` free pages back to the file
+ * system (incremental auto-vacuum) and return how many are still free. Small
+ * steps, so a caller can let the event loop turn between them. A no-op on a
+ * database without incremental auto-vacuum.
+ */
+export function reclaimFreePages(db: Database.Database, maxPages: number): number {
+  db.pragma(`incremental_vacuum(${Math.max(1, Math.floor(maxPages))})`);
+  return db.pragma('freelist_count', { simple: true }) as number;
+}
+
+/**
+ * Open (and migrate) the configuration database.
+ *
+ * Throws {@link DatabaseCorruptError} when the file is damaged (#99),
+ * {@link DatabaseAccessError} when it cannot be opened or written for a reason
+ * outside the file — locked, missing folder, full disk, read-only (#30, #170)
+ * — and {@link DatabaseTooNewError} when a newer SyncVault wrote it (#194).
+ * Either way the file is left as it was: the start check runs before any
+ * migration, a migration rolls back, and the handle is closed again.
+ *
+ * The full check reads every page synchronously — measured cold on a
+ * 160 MB / 1 M-row file: ~2.4 s, past the cold-start budget on its own. It
+ * is skipped when the previous run closed this very file cleanly
+ * ({@link markCleanShutdown}); after a crash, a power loss, a restore or
+ * any change to the file since, it runs.
+ */
+export function createDatabase(
+  dbPath: string,
+  options: CreateDatabaseOptions = {},
+): Database.Database {
+  let db: Database.Database | undefined;
+  try {
+    // #30: better-sqlite3 refuses a missing folder with a bare TypeError. A
+    // folder that is not there yet (a redirected AppData at logon) is no
+    // damage either.
+    if (isFileDb(dbPath) && !fs.existsSync(path.dirname(dbPath))) {
+      throw new DatabaseAccessError(
+        dbPath,
+        'DB_UNAVAILABLE',
+        `the folder ${path.dirname(dbPath)} does not exist`,
+      );
+    }
+    const cleanStart =
+      isFileDb(dbPath) && (options.skipHealthCheck === true || consumeCleanShutdown(dbPath));
+    db = new Database(dbPath);
+    configure(db);
+    if (isFileDb(dbPath)) {
+      const started = performance.now();
+      if (!cleanStart) assertHealthy(db, dbPath);
+      options.onHealthCheck?.({ ran: !cleanStart, ms: performance.now() - started });
+    }
+    runMigrations(db);
+    if (isFileDb(dbPath) && options.skipHealthCheck !== true) {
+      enableIncrementalVacuum(db, dbPath, options.onAutoVacuum);
+    }
+    return db;
+  } catch (err) {
+    try {
+      db?.close();
+    } catch {
+      /* best-effort: the open error is the one that matters */
+    }
+    if (isUnusableDbError(err)) {
+      throw new DatabaseCorruptError(dbPath, `${err.code}: ${err.message}`, { cause: err });
+    }
+    const accessCode = accessCodeOf(err);
+    if (accessCode !== null && err instanceof Error) {
+      throw new DatabaseAccessError(dbPath, accessCode, `${sqliteCodeOf(err)}: ${err.message}`, {
+        cause: err,
+      });
+    }
+    throw err;
+  }
+}
+
+function configure(db: Database.Database): void {
+  // #74: only on a new, empty file (it takes effect only before the first
+  // table, and an existing file must not be written before the start check);
+  // an older file is switched by enableIncrementalVacuum.
+  if ((db.pragma('page_count', { simple: true }) as number) === 0) {
+    db.pragma('auto_vacuum = INCREMENTAL');
+  }
   // Performance and safety pragmas
   db.pragma('journal_mode = WAL');
-  // synchronous=NORMAL is the documented safe-with-WAL setting: it cannot
-  // corrupt the database, the only risk is losing the *last* committed
-  // transaction on an OS-level crash/power loss. For a backup tool that is
-  // an acceptable trade for the logs/runs metadata (NOT the file data, which
-  // is written by the sync executor's atomic temp+rename, not SQLite). Under
-  // the default FULL, every one of the thousands of per-run commits fsyncs
-  // the WAL — roughly halved here. (perf audit 2026-05, C2)
+  // synchronous=NORMAL with WAL cannot corrupt the database, and a process
+  // crash or taskkill loses nothing. A power cut or OS crash, though, rolls
+  // back EVERY commit the OS had not yet written to disk — seconds of them,
+  // not just the last one. That is acceptable for the per-file logs and
+  // progress (under FULL each of the thousands of per-run commits fsyncs the
+  // WAL; perf audit 2026-05, C2). The few rows that describe state on disk —
+  // the backup ledger, the per-file undo row and the final run status — go
+  // through durableWrite, whose fsync also makes every earlier commit durable
+  // (review 2026-11-12 #191).
   db.pragma('synchronous = NORMAL');
   // Wait up to 5s for a competing writer (scheduler vs. manual run vs. REST
   // read) instead of throwing SQLITE_BUSY immediately.
@@ -461,8 +872,4 @@ export function createDatabase(dbPath: string): Database.Database {
   // resident for the scan/sort-heavy Logs page.
   db.pragma('cache_size = -16000');
   db.pragma('foreign_keys = ON');
-
-  runMigrations(db);
-
-  return db;
 }

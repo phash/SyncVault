@@ -1,12 +1,16 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
 import type { SyncProgress } from '@syncvault/core';
 import type { StepProgress, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+import { reduceWorkflowEvent } from '../hooks/useWorkflowProgress.js';
 import {
   curveSpeed,
   deriveSyncLive,
   deriveWorkflowLive,
   formatStallDuration,
   nextSyncTrack,
+  syncFilesDone,
+  useNow,
   type SyncTrack,
 } from './live-transfer.js';
 
@@ -38,6 +42,8 @@ function run(steps: StepProgress[], over: Partial<WorkflowRunProgress> = {}): Wo
     currentStepId: steps[steps.length - 1]?.stepId ?? null,
     currentStepIndex: 0,
     totalSteps: steps.length,
+    finalStatus: null,
+    cancelled: false,
     ...over,
   };
 }
@@ -329,6 +335,39 @@ describe('nextSyncTrack + deriveSyncLive', () => {
     expect(live.inFlight).toBeNull();
   });
 
+  // Review 2026-11-12 #105: a run that only deletes moves no bytes. It stood
+  // at 0 % until it ended, and after a minute claimed that no file finished.
+  describe('a run that only deletes', () => {
+    const deleting = (filesDeleted: number): SyncProgress =>
+      sample({ bytesTotal: 0, bytesCopied: 0, filesTotal: 4, filesCopied: 0, filesDeleted });
+
+    it('advances by the files deleted', () => {
+      const track = nextSyncTrack(null, deleting(0), T);
+      expect(deriveSyncLive(deleting(2), track, T + 1000).percent).toBe(50);
+      expect(deriveSyncLive(deleting(4), track, T + 2000).percent).toBe(100);
+      expect(syncFilesDone(deleting(2))).toBe(2);
+    });
+
+    it('never claims that no file finished', () => {
+      const track = nextSyncTrack(null, deleting(1), T);
+      const live = deriveSyncLive(deleting(3), track, T + 90_000);
+      expect(live.noFileDoneForMs).toBeNull();
+      expect(live.inFlight).toBeNull();
+      expect(live.stalledForMs).toBeNull();
+    });
+
+    it('a sample without filesDeleted (older service) still counts the copies', () => {
+      const p = sample({ bytesTotal: 0, bytesCopied: 0, filesTotal: 4, filesCopied: 1 });
+      expect(syncFilesDone(p)).toBe(1);
+      expect(deriveSyncLive(p, nextSyncTrack(null, p, T), T + 1000).percent).toBe(25);
+    });
+  });
+
+  it('empty files only: the percent still rises with the files copied', () => {
+    const p = sample({ bytesTotal: 0, bytesCopied: 0, filesTotal: 4, filesCopied: 3 });
+    expect(deriveSyncLive(p, nextSyncTrack(null, p, T), T + 1000).percent).toBe(75);
+  });
+
   it('a lost clearing sample: the big file clears once its bytes were copied (R7 backstop)', () => {
     let track = nextSyncTrack(
       null,
@@ -394,5 +433,71 @@ describe('curveSpeed', () => {
 
   it('plots nothing in a phase without a speed', () => {
     expect(curveSpeed({ ...base, showSpeed: false })).toBeNull();
+  });
+});
+
+// Review 2026-11-12 #44: built through the real reducer, not a fixture that
+// presets the focus step — a run joined mid-step only gets step:progress.
+describe('deriveWorkflowLive — a run joined mid-step (#44)', () => {
+  it('reads percent, phase and bytes of the step that reports', () => {
+    const runs = reduceWorkflowEvent(
+      new Map(),
+      {
+        type: 'step:progress',
+        payload: {
+          runId: 'r1',
+          stepId: 'backup-1',
+          filesCopied: 1,
+          filesTotal: 2,
+          currentFile: '',
+          percent: 40,
+          phase: 'pack',
+          bytesDone: 400,
+          bytesTotal: 1000,
+        },
+      },
+      undefined,
+      T,
+    );
+    const run = runs.get('r1');
+    if (run === undefined) throw new Error('run missing');
+    const live = deriveWorkflowLive(run, T, T + 1_000);
+    expect(live.percent).toBe(40);
+    expect(live.phaseLabel).toBe('pack');
+    expect(live.bytesDone).not.toBeNull();
+    expect(live.bytesTotal).not.toBeNull();
+  });
+});
+
+// Review 2026-11-12 #96: the 1 Hz clock stops while the window is hidden (the
+// progress it is compared with is frozen too) and catches up when shown.
+describe('useNow — hidden window (#96)', () => {
+  function setVisibility(state: 'visible' | 'hidden'): void {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+  }
+  afterEach(() => {
+    setVisibility('visible');
+    vi.useRealTimers();
+  });
+
+  it('does not tick while hidden and jumps to the current time when shown', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { result } = renderHook(() => useNow(1000));
+    setVisibility('hidden');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const frozen = result.current;
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(result.current).toBe(frozen);
+    setVisibility('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(result.current).toBe(Date.now());
+    expect(result.current).toBeGreaterThanOrEqual(frozen + 5_000);
   });
 });

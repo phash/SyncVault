@@ -14,10 +14,11 @@
 // test allowlist covers (see `applyTestAllowlist`).
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer, createAuthTestServer } from '../test-helpers.js';
 import {
@@ -26,6 +27,7 @@ import {
   MAX_WORKFLOW_EDGES,
   MAX_WORKFLOW_STEPS,
   RATE_LIMIT_BACKUP_HISTORY_MAX,
+  RATE_LIMIT_VERIFY_MAX,
 } from '../constants.js';
 
 function makeWorkflowPayload(overrides?: Record<string, unknown>): Record<string, unknown> {
@@ -295,6 +297,44 @@ describe('Workflow Routes', () => {
       const body = res.json<{ data: { id: string; triggers: Array<{ type: string }> } }>();
       expect(body.data.triggers[0]?.type).toBe('schedule');
     });
+
+    // Review 2026-11-12 #50: any non-empty string was saved; the scheduler
+    // then skipped it without a word and the Sicherung never ran.
+    it.each(['0 2 * *', '0 25 * * *', 'NaN 0 * * *'])(
+      'refuses a schedule the scheduler cannot arm (%s) and saves nothing',
+      async (cron) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/workflows',
+          payload: makeWorkflowPayload({ triggers: [{ type: 'schedule', cron }] }),
+        });
+
+        expect(res.statusCode).toBe(400);
+        const list = await app.inject({ method: 'GET', url: '/api/workflows' });
+        expect(list.json<{ data: unknown[] }>().data).toEqual([]);
+      },
+    );
+
+    it('refuses such a schedule on an update and keeps the stored one', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({ triggers: [{ type: 'schedule', cron: '0 3 * * *' }] }),
+      });
+      const id = created.json<{ data: { id: string } }>().data.id;
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/workflows/${id}`,
+        payload: { triggers: [{ type: 'schedule', cron: '0 2 * *' }] },
+      });
+
+      expect(res.statusCode).toBe(400);
+      const stored = await app.inject({ method: 'GET', url: `/api/workflows/${id}` });
+      expect(stored.json<{ data: { triggers: unknown[] } }>().data.triggers).toEqual([
+        { type: 'schedule', cron: '0 3 * * *' },
+      ]);
+    });
   });
 
   // ── GET /api/workflows/:id ─────────────────────────────────────────────
@@ -476,6 +516,34 @@ describe('Workflow Routes', () => {
       });
       expect(res.statusCode).toBe(400);
     });
+
+    it('refuses an empty step list and keeps the stored steps (review 2026-11-12 #204)', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload(),
+      });
+      const id = created.json<{ data: { id: string; steps: unknown[] } }>().data.id;
+      const before = created.json<{ data: { steps: unknown[] } }>().data.steps;
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/workflows/${id}`,
+        payload: { steps: [], edges: [] },
+      });
+      expect(res.statusCode).toBe(400);
+
+      const after = await app.inject({ method: 'GET', url: `/api/workflows/${id}` });
+      expect(after.json<{ data: { steps: unknown[] } }>().data.steps).toEqual(before);
+
+      // Toggling without a `steps` key keeps working.
+      const toggle = await app.inject({
+        method: 'PATCH',
+        url: `/api/workflows/${id}`,
+        payload: { enabled: false },
+      });
+      expect(toggle.statusCode).toBe(200);
+    });
   });
 
   // ── DELETE /api/workflows/:id ──────────────────────────────────────────
@@ -548,6 +616,56 @@ describe('Workflow Routes', () => {
 
   // ── CORE-10 / CORE-20 graph validation ─────────────────────────────────
   describe('graph validation (CORE-10 / CORE-20)', () => {
+    // Review 2026-11-12 #11 / #69: graphs the editor refuses, refused for
+    // API callers too.
+    const st = (id: string, type: string, config: Record<string, unknown> = {}) => ({
+      id,
+      type,
+      config,
+      retryCount: 0,
+      retryDelayMs: 0,
+    });
+    const line = (...ids: string[]) =>
+      ids.slice(1).map((to, i) => ({ id: `e${i}`, from: ids[i], to, condition: 'always' }));
+
+    it('refuses a pack step whose destination is not right after it (#11)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({
+          steps: [
+            st('source-1', 'source', { path: '/tmp/wf-src' }),
+            st('pack-1', 'pack', { format: 'zip', outputName: 'a' }),
+            st('filter-1', 'filter', { exclude: '*.tmp' }),
+            st('dest-1', 'destination', { path: '/tmp/wf-dest' }),
+          ],
+          edges: line('source-1', 'pack-1', 'filter-1', 'dest-1'),
+        }),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('STEP_NO_DESTINATION');
+    });
+
+    it('refuses a delete fed by a backup step (#69)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({
+          steps: [
+            st('source-1', 'source', { path: '/tmp/wf-src' }),
+            st('backup-1', 'backup', {
+              destDir: '/tmp/wf-dest',
+              nameTemplate: 'sich_%YYYY%MM%DD',
+            }),
+            st('delete-1', 'delete'),
+          ],
+          edges: line('source-1', 'backup-1', 'delete-1'),
+        }),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('DELETE_STEP_OUTPUT');
+    });
+
     const cyclicEdges = [
       { id: 'e1', from: 'source-1', to: 'dest-1', condition: 'always' },
       { id: 'e2', from: 'dest-1', to: 'source-1', condition: 'always' },
@@ -850,6 +968,54 @@ describe('GET /workflows/:id/backups', () => {
     expect(byId).toEqual({ here: true, gone: false });
   });
 
+  // Review 2026-11-12 #98: the ledger's size was never compared with the
+  // file — a truncated archive looked as healthy as an intact one.
+  it('flags an archive whose size no longer matches the ledger', async () => {
+    const truncated = path.join(tmp, 'truncated.zip');
+    const intact = path.join(tmp, 'intact.zip');
+    const folder = path.join(tmp, 'unpacked');
+    fs.writeFileSync(truncated, 'abc');
+    fs.writeFileSync(intact, 'abcdef');
+    fs.mkdirSync(folder);
+    const base = {
+      workflowId: 'wf1',
+      runId: 'r',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      createdAt: 100,
+    };
+    app.repos.backupArtifacts.insert({
+      ...base,
+      id: 't',
+      path: truncated,
+      kind: 'archive',
+      size: 6,
+    });
+    app.repos.backupArtifacts.insert({ ...base, id: 'i', path: intact, kind: 'archive', size: 6 });
+    app.repos.backupArtifacts.insert({
+      ...base,
+      id: 'd',
+      path: folder,
+      kind: 'directory',
+      size: 12345,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups',
+      headers: authHeaders,
+    });
+    const rows = res.json<{
+      data: Array<{ id: string; exists: boolean; sizeMismatch?: boolean }>;
+    }>().data;
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    expect(byId['t']).toMatchObject({ exists: true, sizeMismatch: true });
+    expect(byId['i']).toMatchObject({ exists: true, sizeMismatch: false });
+    // An unpacked Sicherung's size is a sum over its files: not compared.
+    expect(byId['d']?.exists).toBe(true);
+    expect(byId['d']).not.toHaveProperty('sizeMismatch');
+  });
+
   // M4. Rewritten in place: the ceiling for THIS route is no longer
   // `MAX_PAGE_LIMIT`. `fs.promises.access` runs on the four-thread libuv
   // pool, so 200 rows per request was 200 concurrent stats, and against an
@@ -935,5 +1101,190 @@ describe('GET /workflows/:id/backups', () => {
       headers: authHeaders,
     });
     expect(res.statusCode).toBe(400);
+  });
+});
+
+// Review 2026-11-12 #98 layer 2: re-check a recorded archive against the
+// SHA-256 the ledger stored when the Sicherung wrote it.
+describe('POST /workflows/:id/backups/:artifactId/verify', () => {
+  let app: FastifyInstance;
+  let authHeaders: Record<string, string>;
+  let tmp: string;
+  let archive: string;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+    const token = app.repos.settings.get('auth_token');
+    authHeaders = { Authorization: `Bearer ${token ?? ''}` };
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-backup-verify-')));
+    archive = path.join(tmp, 'sich_2026.zip');
+    fs.writeFileSync(archive, 'abcdef');
+    app.repos.backupArtifacts.insert({
+      id: 'a1',
+      workflowId: 'wf1',
+      runId: 'r1',
+      path: archive,
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 6,
+      createdAt: 1,
+      sha256: createHash('sha256').update('abcdef').digest('hex'),
+    });
+  });
+
+  afterEach(async () => {
+    await app.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const verify = (workflowId = 'wf1', artifactId = 'a1', headers = authHeaders) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/workflows/${workflowId}/backups/${artifactId}/verify`,
+      headers,
+    });
+
+  it('requires authentication', async () => {
+    expect((await verify('wf1', 'a1', {})).statusCode).toBe(401);
+  });
+
+  it('an intact archive answers match', async () => {
+    const res = await verify();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ data: { result: 'match' } });
+  });
+
+  it('a changed byte answers mismatch, a deleted file missing', async () => {
+    fs.writeFileSync(archive, 'abcdeX');
+    expect((await verify()).json()).toEqual({ data: { result: 'mismatch' } });
+    fs.rmSync(archive);
+    expect((await verify()).json()).toEqual({ data: { result: 'missing' } });
+  });
+
+  it('a row of another workflow is 404', async () => {
+    expect((await verify('wf2')).statusCode).toBe(404);
+    expect((await verify('wf1', 'nope')).statusCode).toBe(404);
+  });
+
+  it('a row without a hash is 409 not-verifiable', async () => {
+    app.repos.backupArtifacts.insert({
+      id: 'old',
+      workflowId: 'wf1',
+      runId: 'r0',
+      path: path.join(tmp, 'sich_old.zip'),
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 6,
+      createdAt: 0,
+    });
+    const res = await verify('wf1', 'old');
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'not-verifiable' });
+  });
+
+  it('a path outside the allowlist is 403 PATH_POLICY', async () => {
+    app.repos.settings.set(
+      'file_path_allowed_roots',
+      JSON.stringify([path.join(tmp, 'somewhere-else')]),
+    );
+    const res = await verify();
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ code: 'PATH_POLICY' });
+    expect(res.body).not.toContain(tmp);
+  });
+
+  // Follow-up of #98: a destination that does not answer must not hold the
+  // process-wide verify gate: the answer is 503 unreachable, and the next
+  // verify is not starved behind it.
+  it('a destination that does not answer is 503 unreachable and does not starve the next verify', async () => {
+    const realStat = fs.promises.stat.bind(fs.promises);
+    const spy = vi
+      .spyOn(fs.promises, 'stat')
+      .mockImplementation((p: fs.PathLike) =>
+        String(p) === tmp ? new Promise<never>(() => undefined) : realStat(p),
+      );
+    const res = await verify();
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ code: 'unreachable' });
+    spy.mockRestore();
+
+    const next = await verify();
+    expect(next.json()).toEqual({ data: { result: 'match' } });
+  }, 15_000);
+
+  it('has a rate limit of its own', async () => {
+    const codes: number[] = [];
+    for (let i = 0; i < RATE_LIMIT_VERIFY_MAX + 1; i += 1) {
+      codes.push((await verify()).statusCode);
+    }
+    expect(codes.slice(0, RATE_LIMIT_VERIFY_MAX).every((c) => c === 200)).toBe(true);
+    expect(codes[RATE_LIMIT_VERIFY_MAX]).toBe(429);
+  });
+});
+
+// Security review 2026-11-13 #5: a pack step's name is joined onto its
+// validated destination — a path in it carried the archive elsewhere.
+describe('pack archive name (security review 2026-11-13 #5)', () => {
+  let app: FastifyInstance;
+  let authHeaders: Record<string, string>;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+    authHeaders = { Authorization: `Bearer ${app.repos.settings.get('auth_token') ?? ''}` };
+  });
+  afterEach(async () => {
+    await app.close();
+  });
+
+  const withPack = (config: Record<string, unknown>) =>
+    makeWorkflowPayload({
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: '/tmp/wf-src' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'pack-1',
+          type: 'pack',
+          config: { destDir: '/tmp/wf-dest', format: 'zip', ...config },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'pack-1', condition: 'always' }],
+    });
+
+  it.each([
+    ['archiveName', '../../Users/x/evil'],
+    ['outputName', '..\\evil'],
+    ['outputName', 'C:evil'],
+    ['archiveName', '  '],
+  ])('answers 400 for %s %j, naming the step config', async (field, name) => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: withPack({ [field]: name }),
+    });
+    expect(res.statusCode).toBe(400);
+    const details = res.json<{ details?: Array<{ path: unknown[] }> }>().details ?? [];
+    expect(
+      details.some((d) => d.path[0] === 'steps' && d.path[2] === 'config' && d.path[3] === field),
+    ).toBe(true);
+  });
+
+  it('accepts a plain name', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: withPack({ outputName: 'Archiv 2026.11' }),
+    });
+    expect(res.statusCode).toBe(201);
   });
 });

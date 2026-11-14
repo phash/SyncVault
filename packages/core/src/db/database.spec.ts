@@ -1,9 +1,9 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import fs, { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { createDatabase } from './database.js';
+import { createDatabase, durableWrite, reclaimFreePages } from './database.js';
 
 describe('createDatabase', () => {
   const dbs: Database.Database[] = [];
@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 12', () => {
+  it('should set schema version to 17', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(12);
+    expect(row.ver).toBe(17);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -506,7 +506,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
   it('keeps every run, log, undo item and ledger row, with no dangling reference', () => {
     const db = openV10();
     try {
-      expect(versionOf(db)).toBe(12);
+      expect(versionOf(db)).toBe(17);
       expect(countOf(db, 'runs')).toBe(2);
       expect(countOf(db, 'logs')).toBe(1);
       expect(countOf(db, 'undo_items')).toBe(1);
@@ -537,6 +537,8 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
         error_message: '1 file(s) had errors',
         remaining_plan: null,
         throughput_bytes: null,
+        error_code: null,
+        paused_at: null,
       });
       expect(db.prepare("SELECT remaining_plan FROM runs WHERE id = 'r2'").get()).toEqual({
         remaining_plan: '{"toCopy":[]}',
@@ -662,7 +664,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
 
     const again = createDatabase(dbPath);
     try {
-      expect(versionOf(again)).toBe(12);
+      expect(versionOf(again)).toBe(17);
       expect(again.prepare("SELECT workflow_id FROM runs WHERE id = 'w-run'").get()).toEqual({
         workflow_id: 'w1',
       });
@@ -740,7 +742,7 @@ describe('V12 migration — runs.throughput_bytes', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(12);
+      ).toBe(17);
       expect(db.prepare("SELECT * FROM runs WHERE id = 'r1'").get()).toEqual({
         id: 'r1',
         job_id: 'j1',
@@ -756,6 +758,8 @@ describe('V12 migration — runs.throughput_bytes', () => {
         error_message: '1 file(s) had errors',
         remaining_plan: null,
         throughput_bytes: null,
+        error_code: null,
+        paused_at: null,
       });
     } finally {
       db.close();
@@ -780,6 +784,464 @@ describe('V12 migration — runs.throughput_bytes', () => {
       );
     } finally {
       again.close();
+    }
+  });
+});
+
+// Review 2026-11-12 #53: V13 adds logs.code and runs.error_code — the stable
+// codes beside the English diagnostic text. Plain ALTERs: existing rows get
+// NULL, and a second pass must not fail.
+describe('V13 migration — logs.code and runs.error_code', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('adds both columns with NULL for existing rows, and runs twice without harm', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v13-'));
+    const dbPath = join(dir, 'v12.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','error',1)`);
+    first.exec(`INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','error','x',1)`);
+    first.prepare("UPDATE runs SET error_code = 'X' WHERE id = 'r1'").run();
+    first.prepare('DELETE FROM schema_version WHERE version >= 13').run();
+    first.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(17);
+      expect(db.prepare("SELECT error_code FROM runs WHERE id = 'r1'").get()).toEqual({
+        error_code: 'X',
+      });
+      expect(db.prepare('SELECT code FROM logs').get()).toEqual({ code: null });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// V14 adds undo_items.created_at — the retention settings judge an entry by
+// when it was written, not by its run's start (a resumed run keeps that).
+describe('V14 migration — undo_items.created_at', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('adds the column with NULL for existing rows, and runs twice without harm', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v14-'));
+    const dbPath = join(dir, 'v13.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','error',1)`);
+    first.exec(
+      `INSERT INTO undo_items (id, run_id, original_path, backup_path, action, size, expires_at)
+       VALUES ('u1','r1','/a','/b','delete',1,9)`,
+    );
+    first.prepare('DELETE FROM schema_version WHERE version >= 14').run();
+    first.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(17);
+      // V15 fills the missing write time from the run start (r1: 1).
+      expect(db.prepare("SELECT created_at FROM undo_items WHERE id = 'u1'").get()).toEqual({
+        created_at: 1,
+      });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// Review 2026-11-12 #14: V15 fills undo_items.created_at once from the run
+// start and indexes it, so the retention sweep and the Undo page no longer
+// scan the whole table joined with runs on every start and every run.
+describe('V15 migration — undo_items.created_at backfilled and indexed', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('backfills from the run start, keeps written times, indexes the column', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v15-'));
+    const dbPath = join(dir, 'v14.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','error',1234)`);
+    first.exec(
+      `INSERT INTO undo_items (id, run_id, original_path, backup_path, action, size, expires_at, created_at)
+       VALUES ('u1','r1','/a','/b','delete',1,9,NULL),
+              ('u2','r1','/c','/d','delete',1,9,5678),
+              ('u3',NULL,'/e','/f','delete',1,9,NULL)`,
+    );
+    first.exec('DROP INDEX IF EXISTS idx_undo_created');
+    first.prepare('DELETE FROM schema_version WHERE version >= 15').run();
+    first.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(17);
+      const createdAt = (id: string): unknown =>
+        (
+          db.prepare('SELECT created_at FROM undo_items WHERE id = ?').get(id) as {
+            created_at: unknown;
+          }
+        ).created_at;
+      expect(createdAt('u1')).toBe(1234);
+      expect(createdAt('u2')).toBe(5678);
+      // No run to fall back on: stays unknown, as before (never purged by age).
+      expect(createdAt('u3')).toBeNull();
+      expect(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_undo_created'",
+          )
+          .get(),
+      ).toEqual({ name: 'idx_undo_created' });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// Review 2026-11-12 #191: under WAL + synchronous=NORMAL a power cut rolls
+// back every commit the OS has not written yet — not just the last one. The
+// few rows that describe state on disk (ledger, undo, final run status) are
+// committed with a WAL fsync, which also makes every earlier commit durable.
+describe('durableWrite (#191)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  function fileDb(): Database.Database {
+    dir = mkdtempSync(join(tmpdir(), 'svault-durable-'));
+    return createDatabase(join(dir, 'syncvault.db'));
+  }
+
+  it('runs the write under synchronous=FULL and returns to NORMAL', () => {
+    const db = fileDb();
+    try {
+      let inside = -1;
+      const out = durableWrite(db, () => {
+        inside = db.pragma('synchronous', { simple: true }) as number;
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('k', 'v');
+        return 42;
+      });
+      expect(out).toBe(42);
+      expect(inside).toBe(2);
+      expect(db.pragma('synchronous', { simple: true })).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('returns to NORMAL and rolls back when the write throws', () => {
+    const db = fileDb();
+    try {
+      expect(() =>
+        durableWrite(db, () => {
+          db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('k', 'v');
+          throw new Error('boom');
+        }),
+      ).toThrow('boom');
+      expect(db.pragma('synchronous', { simple: true })).toBe(1);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM settings WHERE key = ?').get('k')).toEqual({
+        n: 0,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('inside an open transaction only runs the write (the outer commit decides)', () => {
+    const db = fileDb();
+    try {
+      let inside = -1;
+      db.transaction(() => {
+        durableWrite(db, () => {
+          inside = db.pragma('synchronous', { simple: true }) as number;
+        });
+      })();
+      expect(inside).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// Review 2026-11-12 #15: a pause lifts itself after 24 h, counted from the
+// moment the run was paused — kept on the run row.
+describe('V16 migration — runs.paused_at', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('adds the column, dates an existing pause to the upgrade, and runs twice without harm', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v16-'));
+    const dbPath = join(dir, 'v15.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(
+      `INSERT INTO runs (id, job_id, status, started_at) VALUES ('p1','j1','paused',1), ('s1','j1','success',2)`,
+    );
+    first.exec('ALTER TABLE runs DROP COLUMN paused_at');
+    first.prepare('DELETE FROM schema_version WHERE version >= 16').run();
+    first.close();
+
+    const before = Date.now();
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(17);
+      const pausedAt = (id: string): number | null =>
+        (
+          db.prepare('SELECT paused_at FROM runs WHERE id = ?').get(id) as {
+            paused_at: number | null;
+          }
+        ).paused_at;
+      // The pause start of an older row is unknown: it counts from the upgrade.
+      expect(pausedAt('p1')).toBeGreaterThanOrEqual(before - 1000);
+      expect(pausedAt('s1')).toBeNull();
+    } finally {
+      db.close();
+    }
+
+    const again = createDatabase(dbPath);
+    again.prepare('DELETE FROM schema_version WHERE version >= 16').run();
+    again.close();
+    createDatabase(dbPath).close();
+  });
+});
+
+// Review 2026-11-12 #58: the values of a coded log line, so the run log can
+// tell "Schritt 2/3 fertig" in the user's language.
+describe('V17 migration — logs.params', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('adds the column to an existing log table, keeps its rows and runs twice without harm', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v17-'));
+    const dbPath = join(dir, 'v16.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','success',1)`);
+    first.exec(
+      `INSERT INTO logs (run_id, level, message, file_path, timestamp) VALUES ('r1','info','old',NULL,1)`,
+    );
+    first.exec('ALTER TABLE logs DROP COLUMN params');
+    first.prepare('DELETE FROM schema_version WHERE version >= 17').run();
+    first.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(17);
+      const row = db.prepare(`SELECT message, params FROM logs WHERE run_id = 'r1'`).get() as {
+        message: string;
+        params: string | null;
+      };
+      expect(row).toEqual({ message: 'old', params: null });
+    } finally {
+      db.close();
+    }
+
+    const again = createDatabase(dbPath);
+    again.prepare('DELETE FROM schema_version WHERE version >= 17').run();
+    again.close();
+    createDatabase(dbPath).close();
+  });
+});
+
+// Review 2026-11-12 #89: foreign_key_check scans every table — one runs
+// lookup per log row, seconds with a long per-file history. Only the table
+// rebuilds (V3–V5, V11) can add a violation; the additive V12+ steps cannot,
+// so the first start after an update from schema 11 or later skips the scan.
+describe('foreign_key_check only around the rebuild migrations (#89)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  /** Opens a current database rolled back to `version` and counts the scans. */
+  function fkScansUpgradingFrom(version: number): number {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-fkscan-'));
+    const dbPath = join(dir, 'old.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','success',1)`);
+    first.exec(`INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','info','x',1)`);
+    first.prepare('DELETE FROM schema_version WHERE version > ?').run(version);
+    first.close();
+
+    const real = Database.prototype.pragma;
+    let scans = 0;
+    vi.spyOn(Database.prototype, 'pragma').mockImplementation(function (
+      this: Database.Database,
+      ...args: Parameters<typeof real>
+    ) {
+      if (args[0].startsWith('foreign_key_check')) scans++;
+      return real.apply(this, args);
+    });
+    const db = createDatabase(dbPath);
+    vi.restoreAllMocks();
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(17);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM logs').get()).toEqual({ n: 1 });
+    } finally {
+      db.close();
+    }
+    return scans;
+  }
+
+  it('skips the scan for the additive steps from schema 12', () => {
+    expect(fkScansUpgradingFrom(12)).toBe(0);
+  });
+
+  it('skips the scan from schema 11 (V11 was the last rebuild)', () => {
+    expect(fkScansUpgradingFrom(11)).toBe(0);
+  });
+
+  it('scans before and after when the V11 rebuild runs', () => {
+    expect(fkScansUpgradingFrom(10)).toBe(2);
+  });
+});
+
+// Review 2026-11-12 #74: with auto_vacuum NONE the file never shrank after
+// the 90-day prune — a database that grew to 1.5 GB before #37 stayed that
+// size, and every snapshot and uninstall copy copied all its free pages.
+describe('incremental auto-vacuum (#74)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  function fileDb(name = 'v.db'): string {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-vacuum-'));
+    return join(dir, name);
+  }
+
+  const pragmaNumber = (db: Database.Database, name: string): number =>
+    db.pragma(name, { simple: true }) as number;
+
+  /** A database as an install before #74 left it: auto_vacuum NONE, mostly free pages. */
+  function legacyBloated(p: string): number {
+    const first = createDatabase(p);
+    first.close();
+    const raw = new Database(p);
+    raw.pragma('journal_mode = DELETE');
+    raw.pragma('auto_vacuum = NONE');
+    raw.exec('VACUUM');
+    expect(pragmaNumber(raw, 'auto_vacuum')).toBe(0);
+    raw.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    raw.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','success',1)`);
+    const ins = raw.prepare(
+      `INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','info',?,1)`,
+    );
+    raw.transaction(() => {
+      for (let i = 0; i < 20_000; i++) ins.run(`copied file number ${i} with some padding text`);
+    })();
+    raw.exec('DELETE FROM logs WHERE id % 10 <> 0');
+    expect(pragmaNumber(raw, 'freelist_count')).toBeGreaterThan(100);
+    raw.close();
+    return statSync(p).size;
+  }
+
+  it('a new database is created with incremental auto-vacuum', () => {
+    const db = createDatabase(fileDb());
+    try {
+      expect(pragmaNumber(db, 'auto_vacuum')).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('an existing database is switched once at open and gives its free pages back', () => {
+    const p = fileDb();
+    const before = legacyBloated(p);
+    const seen: unknown[] = [];
+
+    const db = createDatabase(p, { onAutoVacuum: (r) => seen.push(r) });
+    try {
+      expect(pragmaNumber(db, 'auto_vacuum')).toBe(2);
+      expect(pragmaNumber(db, 'freelist_count')).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM logs').get()).toEqual({ n: 2000 });
+    } finally {
+      db.close();
+    }
+    expect(statSync(p).size).toBeLessThan(before / 2);
+    expect(seen).toEqual([expect.objectContaining({ converted: true })]);
+  });
+
+  it('is skipped (and said so) when the drive has less room than the file needs', () => {
+    const p = fileDb();
+    legacyBloated(p);
+    vi.spyOn(fs, 'statfsSync').mockReturnValue({
+      type: 0,
+      bsize: 4096,
+      blocks: 1000,
+      bfree: 1,
+      bavail: 1,
+      files: 0,
+      ffree: 0,
+    });
+    const seen: unknown[] = [];
+
+    const db = createDatabase(p, { onAutoVacuum: (r) => seen.push(r) });
+    try {
+      expect(pragmaNumber(db, 'auto_vacuum')).toBe(0);
+    } finally {
+      db.close();
+    }
+    expect(seen).toEqual([{ converted: false, reason: 'low-disk-space' }]);
+  });
+
+  it('reclaimFreePages gives back at most the asked number of pages per call', () => {
+    const db = createDatabase(fileDb());
+    try {
+      db.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+      db.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','success',1)`);
+      const ins = db.prepare(
+        `INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','info',?,1)`,
+      );
+      db.transaction(() => {
+        for (let i = 0; i < 20_000; i++) ins.run(`copied file number ${i} with some padding text`);
+      })();
+      db.exec('DELETE FROM logs');
+      const free = pragmaNumber(db, 'freelist_count');
+      expect(free).toBeGreaterThan(20);
+
+      expect(reclaimFreePages(db, 10)).toBe(free - 10);
+      let left = free - 10;
+      while (left > 0) left = reclaimFreePages(db, 1000);
+      expect(pragmaNumber(db, 'freelist_count')).toBe(0);
+    } finally {
+      db.close();
     }
   });
 });

@@ -13,10 +13,18 @@ import {
   planReconfigure,
   pointWinswLogs,
   vetFolderForGrant,
+  vetDataDirAncestors,
   winswLogDir,
   withWinswLogpath,
+  assessSubfolders,
+  treeMarkerTrusted,
 } from './service-account.js';
-import { serviceSid, type AclReport } from './windows-acl.js';
+import {
+  parseSubfolderReport,
+  protectedSubfolderScript,
+  serviceSid,
+  type AclReport,
+} from './windows-acl.js';
 
 const TOOLS = {
   sc: 'C:\\Windows\\System32\\sc.exe',
@@ -35,6 +43,22 @@ describe('planReconfigure', () => {
 
   // The switch is planned SEPARATELY and runs last, so a refusal (folders
   // not ready) leaves the service exactly as it was.
+  // Review 2026-11-12 #64: a tree the service already hardened (trusted
+  // marker) is not walked again on every "Jetzt härten" — minutes on a large
+  // undo trash, and past the 10-minute timeout on a slow disk.
+  it('skips the two /T walks over a tree that is already hardened', () => {
+    const skipped = planReconfigure({
+      ...TOOLS,
+      dataDir: 'C:\\ProgramData\\SyncVault',
+      folders: [],
+      dataDirHasChildren: true,
+      treeHardened: true,
+    });
+    expect(skipped.map((c) => c.label)).toEqual(['lock down C:\\ProgramData\\SyncVault']);
+    expect(skipped.some((c) => c.args.includes('/T'))).toBe(false);
+    expect(plan.filter((c) => c.args.includes('/T'))).toHaveLength(2);
+  });
+
   it('never switches the account as part of preparing', () => {
     expect(plan.some((c) => c.args.includes('obj='))).toBe(false);
   });
@@ -123,6 +147,168 @@ describe('collectConfiguredFolders', () => {
 // Security review of the virtual-account commit: every grant runs as an
 // administrator; a junction anywhere in the path would grant the account the
 // junction's TARGET.
+// Review 2026-11-12 #62 (owner decision R3 #62): the data dir's preparation
+// runs Set-Acl and icacls /T as an administrator / SYSTEM. An ancestor a
+// standard user can rename lets them swap in a junction to C:\Program Files
+// between the checks and the writes.
+describe('vetDataDirAncestors (#62)', () => {
+  const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const MODIFY = 0x301bf;
+  function chain(security: (p: string) => AclReport | null) {
+    return {
+      policyAllows: () => true,
+      lstat: () => dir,
+      realpath: (p: string) => p,
+      securityOf: security,
+    };
+  }
+
+  it('refuses a parent where Authenticated Users may modify (a data volume)', () => {
+    const deps = chain((p) => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces:
+        p === 'D:\\Daten' || p === 'D:\\'
+          ? [{ sid: 'S-1-5-11', type: 'Allow', rights: MODIFY }]
+          : [],
+    }));
+    expect(vetDataDirAncestors('D:\\Daten\\SyncVault', deps)).toBe('user-owned');
+  });
+
+  it('refuses a parent a standard user owns', () => {
+    const deps = chain((p) => ({
+      owner: p === 'D:\\Daten' ? 'S-1-5-21-1-2-3-1001' : 'S-1-5-32-544',
+      protected: false,
+      aces: [],
+    }));
+    expect(vetDataDirAncestors('D:\\Daten\\SyncVault', deps)).toBe('user-owned');
+  });
+
+  it('accepts the default ProgramData chain (Users may only create, CREATOR OWNER inherit-only)', () => {
+    const deps = chain((p) => ({
+      owner:
+        p === 'C:\\'
+          ? 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+          : 'S-1-5-18',
+      protected: false,
+      aces: [
+        { sid: 'S-1-5-32-545', type: 'Allow', rights: 0x1200a9 },
+        { sid: 'S-1-5-32-545', type: 'Allow', rights: 0x6 },
+        { sid: 'S-1-3-0', type: 'Allow', rights: 0x1f01ff, inheritOnly: true },
+        { sid: 'S-1-5-11', type: 'Allow', rights: MODIFY, inheritOnly: true },
+      ],
+    }));
+    expect(vetDataDirAncestors('C:\\ProgramData\\SyncVault', deps)).toBeNull();
+  });
+
+  it('does not judge the data dir itself (it is about to be hardened)', () => {
+    const deps = chain((p) => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces: p.endsWith('SyncVault') ? [{ sid: 'S-1-5-32-545', type: 'Allow', rights: MODIFY }] : [],
+    }));
+    expect(vetDataDirAncestors('C:\\ProgramData\\SyncVault', deps)).toBeNull();
+  });
+
+  it('refuses an ancestor that is a link', () => {
+    expect(
+      vetDataDirAncestors('D:\\Daten\\SyncVault', {
+        ...chain(() => ({ owner: 'S-1-5-32-544', protected: false, aces: [] })),
+        lstat: (p: string) =>
+          p === 'D:\\Daten' ? { isSymbolicLink: () => true, isDirectory: () => false } : dir,
+      }),
+    ).toBe('link');
+  });
+
+  // Fix run 5: a missing ancestor is created by the elevated caller. If a
+  // standard user may create entries in the nearest EXISTING one, they create
+  // that ancestor first — as a junction — between the vet and the write.
+  describe('missing ancestors (fix run 5)', () => {
+    const ADMIN_CHAIN = { owner: 'S-1-5-32-544', protected: false, aces: [] };
+    const missingBelow = (aces: AclReport['aces']) => ({
+      ...chain((p) =>
+        p === 'D:\\' ? { ...ADMIN_CHAIN, aces } : p === 'D:\\Neu' ? null : ADMIN_CHAIN,
+      ),
+      lstat: (p: string) => (p === 'D:\\Neu' ? null : dir),
+    });
+
+    it('refuses a missing ancestor below a folder where users may create subfolders', () => {
+      // A data volume root: Authenticated Users may create folders (0x4).
+      expect(
+        vetDataDirAncestors(
+          'D:\\Neu\\SyncVault',
+          missingBelow([{ sid: 'S-1-5-11', type: 'Allow', rights: 0x4, inheritance: 0 }]),
+        ),
+      ).toBe('missing');
+    });
+
+    it('refuses a missing ancestor below a folder where users may add files', () => {
+      expect(
+        vetDataDirAncestors(
+          'D:\\Neu\\SyncVault',
+          missingBelow([{ sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2 }]),
+        ),
+      ).toBe('missing');
+    });
+
+    it('refuses when an inherit-only ACE would let users create inside the new ancestor', () => {
+      expect(
+        vetDataDirAncestors(
+          'D:\\Neu\\SyncVault',
+          missingBelow([
+            { sid: 'S-1-5-11', type: 'Allow', rights: 0x6, inheritOnly: true, inheritance: 1 },
+          ]),
+        ),
+      ).toBe('missing');
+    });
+
+    it('lets a missing ancestor pass below a protected folder', () => {
+      expect(
+        vetDataDirAncestors(
+          'D:\\Neu\\SyncVault',
+          missingBelow([
+            { sid: 'S-1-5-32-545', type: 'Allow', rights: 0x1200a9, inheritance: 3 },
+            // CREATOR OWNER becomes the (privileged) creator on the new folder.
+            { sid: 'S-1-3-0', type: 'Allow', rights: 0x1f01ff, inheritOnly: true, inheritance: 3 },
+            { sid: 'S-1-5-11', type: 'Deny', rights: 0x6 },
+          ]),
+        ),
+      ).toBeNull();
+    });
+
+    it('refuses a missing ancestor when nothing above it can be read', () => {
+      expect(
+        vetDataDirAncestors('D:\\Neu\\SyncVault', {
+          ...chain((p) => (p === 'D:\\' ? null : ADMIN_CHAIN)),
+          lstat: (p: string) => (p === 'D:\\Neu' ? null : dir),
+        }),
+      ).not.toBeNull();
+    });
+
+    it('refuses any missing ancestor at the re-vet before a privileged write', () => {
+      expect(
+        vetDataDirAncestors('D:\\Neu\\SyncVault', missingBelow([]), { requireExisting: true }),
+      ).toBe('missing');
+    });
+  });
+
+  it('refuses an ancestor whose canonical path is not its path (junction planted higher up)', () => {
+    // The chain was created; then `D:\Neu` was swapped for a junction whose
+    // lstat the attacker controls — realpath tells.
+    expect(
+      vetDataDirAncestors(
+        'D:\\Neu\\SyncVault',
+        {
+          ...chain(() => ({ owner: 'S-1-5-32-544', protected: false, aces: [] })),
+          realpath: (p: string) =>
+            p.toLowerCase().startsWith('d:\\neu') ? `C:\\Program Files${p.slice(2)}` : p,
+        },
+        { requireExisting: true },
+      ),
+    ).toBe('link-in-path');
+  });
+});
+
 describe('vetFolderForGrant', () => {
   const dir = { isSymbolicLink: () => false, isDirectory: () => true };
   const ADMINS = 'S-1-5-32-544';
@@ -434,6 +620,10 @@ describe('classifyFolders', () => {
       needsUserGrant: ['C:\\Users\\m\\Docs'],
       network: ['\\\\nas\\share'],
       missing: [],
+      // #93: filled in by reconfigure's subfolder walk, not by this pass.
+      protectedChildren: [],
+      unchecked: [],
+      notFullyChecked: [],
     });
   });
 
@@ -523,5 +713,205 @@ describe('classifyServiceAccount', () => {
 describe('planDemandStart', () => {
   it('sets the service to manual start, through the SCM key', () => {
     expect(planDemandStart(TOOLS.sc).args).toEqual(['config', 'syncvault.exe', 'start=', 'demand']);
+  });
+});
+
+// Review 2026-11-12 #93: the readiness check looked at the job folder only.
+// A subfolder with inheritance turned off (Lohn: SYSTEM, Administrators and
+// an HR group) stays unreachable for NT SERVICE\syncvault.exe after the
+// switch, and every run then ends as a Warning without that subtree.
+describe('unreachable protected subfolders (#93)', () => {
+  const b64 = (p: string): string => Buffer.from(p, 'utf8').toString('base64');
+  const READ_EXECUTE = 0x1200a9;
+  const MODIFY = 0x301bf;
+
+  it('reports a protected subfolder that grants none of the account’s SIDs', () => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\Lohn')}`,
+      'ACE S-1-5-18 Allow 2032127 0 3',
+      'ACE S-1-5-32-544 Allow 2032127 0 3',
+      'ACE S-1-5-21-1-2-3-1201 Allow 1245631 0 3',
+      `PROTECTED ${b64('C:\\data\\Lohn\\2026')}`,
+      'ACE S-1-5-18 Allow 2032127 0 3',
+      'DONE',
+    ].join('\r\n');
+    const found = assessSubfolders(parseSubfolderReport(out), serviceSid());
+    // The nested one is below a folder already reported: listed once.
+    expect(found).toEqual({
+      unreachable: ['C:\\data\\Lohn'],
+      unchecked: [],
+      unlisted: [],
+      incomplete: false,
+    });
+  });
+
+  it.each([
+    ['the service SID', serviceSid(), MODIFY],
+    ['Users', 'S-1-5-32-545', READ_EXECUTE],
+    ['Authenticated Users', 'S-1-5-11', READ_EXECUTE],
+    ['Everyone', 'S-1-1-0', READ_EXECUTE],
+    ['SERVICE', 'S-1-5-6', READ_EXECUTE],
+  ])('a protected subfolder that grants %s read access is reachable', (_n, sid, rights) => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\Teams')}`,
+      `ACE ${sid} Allow ${rights} 0 3`,
+      'DONE',
+    ].join('\n');
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([]);
+  });
+
+  // Follow-up of #93: icacls (R) is FileSystemRights.Read = 0x120089 — no
+  // Traverse/Execute (0x20). The service lists and reads such a folder
+  // (bypass-traverse privilege), so it must not block the switch.
+  it('an icacls (R) entry without Traverse counts as read access', () => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\Lohn')}`,
+      `ACE S-1-5-32-545 Allow ${0x120089} 0 3`,
+      'DONE',
+    ].join('\n');
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([]);
+  });
+
+  it('read attributes alone (no ReadData/ListDirectory) is not read access', () => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\Lohn')}`,
+      `ACE S-1-5-32-545 Allow ${0x100080} 0 3`,
+      'DONE',
+    ].join('\n');
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([
+      'C:\\data\\Lohn',
+    ]);
+  });
+
+  it('an inherit-only or a deny entry does not count as access', () => {
+    const out = [
+      `PROTECTED ${b64('C:\\data\\A')}`,
+      `ACE S-1-5-32-545 Allow ${READ_EXECUTE} 1 3`,
+      `PROTECTED ${b64('C:\\data\\B')}`,
+      `ACE S-1-5-32-545 Allow ${READ_EXECUTE} 0 3`,
+      `ACE S-1-1-0 Deny 1 0 3`,
+      'DONE',
+    ].join('\n');
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid()).unreachable).toEqual([
+      'C:\\data\\A',
+      'C:\\data\\B',
+    ]);
+  });
+
+  it('a walk that hit its limit, or did not finish, is incomplete — never safe', () => {
+    expect(assessSubfolders(parseSubfolderReport('INCOMPLETE'), serviceSid()).incomplete).toBe(
+      true,
+    );
+    expect(assessSubfolders(parseSubfolderReport(''), serviceSid()).incomplete).toBe(true);
+  });
+
+  // Follow-up of #93: an unreadable ACL is a protected folder the account
+  // most likely cannot read either (it blocks); a folder whose subfolders
+  // could not be LISTED (a path too long for PowerShell 5.1) is reported
+  // apart — it only warns, or a large tree could never be hardened.
+  it('an unreadable ACL is unchecked; an unlisted folder is reported apart', () => {
+    const out = [`UNREADABLE ${b64('C:\\data\\X')}`, `UNLISTED ${b64('C:\\data\\Y')}`, 'DONE'].join(
+      '\n',
+    );
+    expect(assessSubfolders(parseSubfolderReport(out), serviceSid())).toEqual({
+      unreachable: [],
+      unchecked: ['C:\\data\\X'],
+      unlisted: ['C:\\data\\Y'],
+      incomplete: false,
+    });
+  });
+
+  it('the walk script never enters a reparse point, reads its path from the environment and stops at the limit', () => {
+    const script = protectedSubfolderScript(7);
+    expect(script).toContain('ReparsePoint');
+    expect(script).toContain('$env:SV_ACL_TARGET');
+    expect(script).toContain('$n -gt 7');
+    expect(script).not.toMatch(/icacls|Set-Acl/);
+  });
+});
+
+// Fix run 5 (R3 #64 follow-up): the marker that lets the re-own + reset walk
+// be skipped. A user who could write into the data dir before the lock-down
+// could hard-link an admin-owned file there under the marker's name — its
+// owner reads as Administrators — and keep their own entries in the tree.
+describe('treeMarkerTrusted (fix run 5)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const MARKER = '.syncvault-acl-v3-virtual';
+  const markerPath = `${DIR}\\${MARKER}`;
+  const USER = 'S-1-5-21-1-2-3-1001';
+  function deps(
+    over: {
+      marker?: { isFile: boolean; isSymbolicLink: boolean; nlink: number } | null;
+      owners?: Record<string, string | null>;
+      entries?: string[];
+    } = {},
+  ) {
+    const m =
+      over.marker === undefined ? { isFile: true, isSymbolicLink: false, nlink: 1 } : over.marker;
+    return {
+      lstat: (p: string) =>
+        p === markerPath && m !== null
+          ? { isFile: () => m.isFile, isSymbolicLink: () => m.isSymbolicLink, nlink: m.nlink }
+          : null,
+      ownerSid: (p: string) => {
+        const name = p.slice(DIR.length + 1);
+        return over.owners !== undefined && name in over.owners
+          ? (over.owners[name] ?? null)
+          : 'S-1-5-32-544';
+      },
+      readdir: () => over.entries ?? [MARKER, 'syncvault.db', 'logs'],
+    };
+  }
+
+  it('trusts a single-link, admin-owned regular file in an all-trusted top level', () => {
+    expect(treeMarkerTrusted(DIR, MARKER, deps())).toBe(true);
+  });
+
+  it('distrusts a hard-linked marker (nlink > 1)', () => {
+    expect(
+      treeMarkerTrusted(
+        DIR,
+        MARKER,
+        deps({ marker: { isFile: true, isSymbolicLink: false, nlink: 2 } }),
+      ),
+    ).toBe(false);
+  });
+
+  it('distrusts a link, a folder or a missing marker', () => {
+    for (const marker of [
+      { isFile: false, isSymbolicLink: true, nlink: 1 },
+      { isFile: false, isSymbolicLink: false, nlink: 1 },
+      null,
+    ]) {
+      expect(treeMarkerTrusted(DIR, MARKER, deps({ marker }))).toBe(false);
+    }
+  });
+
+  it('distrusts a marker a standard user owns', () => {
+    expect(treeMarkerTrusted(DIR, MARKER, deps({ owners: { [MARKER]: USER } }))).toBe(false);
+  });
+
+  it('distrusts it when a top-level entry belongs to a standard user, or its owner is unreadable', () => {
+    expect(
+      treeMarkerTrusted(
+        DIR,
+        MARKER,
+        deps({ owners: { 'planted.db': USER }, entries: [MARKER, 'planted.db'] }),
+      ),
+    ).toBe(false);
+    expect(treeMarkerTrusted(DIR, MARKER, deps({ owners: { logs: null } }))).toBe(false);
+  });
+
+  it('accepts entries the service account itself created', () => {
+    expect(
+      treeMarkerTrusted(
+        DIR,
+        MARKER,
+        deps({
+          owners: { 'syncvault.db-wal': serviceSid() },
+          entries: [MARKER, 'syncvault.db-wal'],
+        }),
+      ),
+    ).toBe(true);
   });
 });

@@ -1,10 +1,7 @@
-import React, { useEffect, useCallback, useState } from 'react';
+import React, { useEffect, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Page } from '../context/NavigationContext.js';
-import { useWebSocket } from '../hooks/useWebSocket.js';
-
-/** @deprecated Use Page from NavigationContext instead */
-export type PageId = Page;
+import { useWebSocketStatus } from '../hooks/useWebSocket.js';
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -19,7 +16,7 @@ export interface SidebarProps {
 const AUTO_COLLAPSE_WIDTH = 1100;
 
 interface NavItem {
-  id: PageId;
+  id: Page;
   labelKey: string;
   icon: string;
   shortcutKey: string;
@@ -298,8 +295,8 @@ export function Sidebar({
   updateAvailableVersion = null,
 }: SidebarProps): React.JSX.Element {
   const { t } = useTranslation();
-  const { isConnected } = useWebSocket();
-  const [autoCollapsed, setAutoCollapsed] = useState(false);
+  // #24: the status only — the Sidebar does not re-render on progress frames.
+  const { isConnected } = useWebSocketStatus();
   const [version, setVersion] = useState<string | null>(null);
 
   useEffect(() => {
@@ -308,21 +305,42 @@ export function Sidebar({
     }
   }, []);
 
+  // Review 2026-11-12 #98: the narrow-window rule only sets a default. It
+  // collapses the sidebar when the window crosses below the breakpoint, and
+  // expands it again on widening only if that collapse was automatic. An
+  // explicit click always wins until the next crossing — before, an internal
+  // "auto collapsed" flag plus a CSS !important width made the expand button
+  // do nothing below 1100 px.
+  const collapsedRef = useRef(collapsed);
+  const onToggleRef = useRef(onToggle);
+  const autoCollapsedRef = useRef(false);
+  useLayoutEffect(() => {
+    collapsedRef.current = collapsed;
+    onToggleRef.current = onToggle;
+  });
+
   useEffect(() => {
     const mq = window.matchMedia(`(max-width: ${AUTO_COLLAPSE_WIDTH - 1}px)`);
-    const handleChange = (e: MediaQueryListEvent | MediaQueryList): void => {
-      setAutoCollapsed(e.matches);
-      if (e.matches && !collapsed) {
-        onToggle();
+    const handleChange = (e: { matches: boolean }): void => {
+      if (e.matches && !collapsedRef.current) {
+        autoCollapsedRef.current = true;
+        onToggleRef.current();
+      } else if (!e.matches && collapsedRef.current && autoCollapsedRef.current) {
+        autoCollapsedRef.current = false;
+        onToggleRef.current();
       }
     };
     handleChange(mq);
     mq.addEventListener('change', handleChange);
     return () => mq.removeEventListener('change', handleChange);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const isCollapsed = collapsed || autoCollapsed;
+  const handleToggleClick = useCallback((): void => {
+    autoCollapsedRef.current = false;
+    onToggle();
+  }, [onToggle]);
+
+  const isCollapsed = collapsed;
 
   const handleKeyboardShortcut = useCallback(
     (e: KeyboardEvent) => {
@@ -378,7 +396,9 @@ export function Sidebar({
               onClick={() => onNavigate?.(item.id)}
               aria-current={isActive ? 'page' : undefined}
               title={
-                isCollapsed ? `${label} (Ctrl+${item.shortcutKey})` : `Ctrl+${item.shortcutKey}`
+                isCollapsed
+                  ? `${label} (${t('common.keyCtrl')}+${item.shortcutKey})`
+                  : `${t('common.keyCtrl')}+${item.shortcutKey}`
               }
               data-testid={`nav-${item.id}`}
             >
@@ -424,8 +444,16 @@ export function Sidebar({
 
       {/* Version */}
       {version && (
-        <div className="sv-sidebar__version" aria-label={`${t('settings.version')} ${version}`}>
-          {!isCollapsed && <span className="sv-sidebar__version-text">v{version}</span>}
+        // Review 2026-11-12 #180: an aria-label on a plain div is never
+        // announced — the prefix is real (sr-only) text instead.
+        <div className="sv-sidebar__version">
+          {isCollapsed ? (
+            <span className="sv-sr-only">{`${t('settings.version')} ${version}`}</span>
+          ) : (
+            <span className="sv-sidebar__version-text">
+              <span className="sv-sr-only">{`${t('settings.version')} `}</span>v{version}
+            </span>
+          )}
         </div>
       )}
 
@@ -433,7 +461,7 @@ export function Sidebar({
       <button
         type="button"
         className="sv-sidebar__toggle"
-        onClick={onToggle}
+        onClick={handleToggleClick}
         aria-expanded={!isCollapsed}
         aria-label={isCollapsed ? t('common.expandSidebar') : t('common.collapseSidebar')}
         data-testid="sidebar-toggle"

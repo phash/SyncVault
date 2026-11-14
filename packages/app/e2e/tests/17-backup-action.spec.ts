@@ -25,17 +25,20 @@ import { test, expect } from '@playwright/test';
 import type { ElectronApplication, Page } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import {
   makeRealSyncDirs,
   launchRealApp,
   writeFileRel,
   cleanupRealSync,
+  clickStartInUi,
   createBackupWorkflowViaApi,
   getBackupHistoryViaApi,
   listArchiveEntries,
   recordedStepLogs,
   runBackupWorkflowInUi,
   startRunRecorder,
+  waitForTerminalRuns,
   type RealSyncDirs,
 } from '../helpers/real-sync-helper.js';
 
@@ -124,6 +127,8 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     expect(acceptableDatedNames('meinesicherung', '.7z', startedAt)).toContain(archive);
 
     // The point of the whole feature: both folders, at their folder level.
+    // `a` and `b` are sibling folders, so since review 2026-11-12 #133 they
+    // go into the archive in ONE 7-Zip invocation; the names must not change.
     const entries = listArchiveEntries(path.join(dirs.destDir, archive));
     expect(entries).toContain('a/sub/one.txt');
     expect(entries).toContain('b/two.txt');
@@ -157,6 +162,10 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     // pass an existence check and lose every byte the user asked us to keep.
     expect(fs.readFileSync(path.join(dirs.destDir, runDir, 'a', 'one.txt'), 'utf8')).toBe('one');
     expect(fs.readFileSync(path.join(dirs.destDir, runDir, 'b', 'two.txt'), 'utf8')).toBe('two');
+    // Review 2026-11-12 #8: the folder is built as `<name>.tmp` and renamed
+    // when complete. What arrives is the user's folders only — no `.tmp`
+    // beside it (the length check above) and no staging marker inside it.
+    expect(fs.readdirSync(path.join(dirs.destDir, runDir)).sort()).toEqual(['a', 'b']);
   });
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -276,8 +285,8 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     // and the backup step refuses to write an artifact with a failed step in
     // its upstream cone (R38, BACKUP_INCOMPLETE_SOURCES) — on every platform
     // and for every user. (An EMPTY source would not do: that is deliberately
-    // a green run with a warning, see the BackupEmptyError branch in
-    // workflow-executor.ts.)
+    // a Warning, not an error — see the BackupEmptyError branch in
+    // workflow-executor.ts and the test below.)
     writeFileRel(srcA, 'f.txt', 'x');
 
     const id = await createBackupWorkflowViaApi(page, {
@@ -322,6 +331,77 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
   });
 
   // ─────────────────────────────────────────────────────────────────────────
+  test('an empty source is reported as a warning and writes nothing (review 2026-11-12 #65)', async () => {
+    writeFileRel(srcA, 'f.txt', 'x');
+
+    const id = await createBackupWorkflowViaApi(page, {
+      name: 'meinesicherung',
+      sources: [srcA],
+      destDir: dirs.destDir,
+      format: 'zip',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD_%HH%mm%ss',
+      keepCount: 1,
+    });
+    const ok = await runBackupWorkflowInUi(page, id);
+    expect(ok.success).toBe(true);
+    const before = destEntries(dirs.destDir);
+    expect(before).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 1100));
+
+    // The folder is still there, but empty: data moved away by another tool.
+    fs.rmSync(path.join(srcA, 'f.txt'));
+    const empty = await runBackupWorkflowInUi(page, id);
+
+    // Not green — a nightly run that backed up nothing must not look like one
+    // that did — and the history says why.
+    expect(empty.status).toBe('warning');
+    expect(empty.errorMessage ?? '').toMatch(/Found no files to back up/);
+    // Nothing written, and the one real backup is neither replaced nor pruned.
+    expect(destEntries(dirs.destDir)).toEqual(before);
+    const history = await getBackupHistoryViaApi(page, id);
+    expect(history).toHaveLength(1);
+    expect(path.basename(history[0]?.path ?? '')).toBe(before[0]);
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  test('Stop during a tar.gz Sicherung writes nothing and frees the next start (review 2026-11-12 #63)', async () => {
+    // Random bytes do not compress: enough to keep gzip busy for a few seconds.
+    for (let i = 0; i < 40; i++) {
+      writeFileRel(srcA, `f${String(i).padStart(2, '0')}.bin`, randomBytes(2_000_000));
+    }
+    const id = await createBackupWorkflowViaApi(page, {
+      name: 'stopcheck',
+      sources: [srcA],
+      destDir: dirs.destDir,
+      format: 'tar.gz',
+      nameTemplate: 'stopcheck_%YYYY%MM%DD_%HH%mm%ss',
+      keepCount: 3,
+    });
+
+    await clickStartInUi(page, id);
+    const stop = page.getByTestId(`job-stop-${id}`);
+    await expect(stop).toBeVisible({ timeout: 30_000 });
+    await stop.click();
+
+    const rows = await waitForTerminalRuns(page, id, { minRuns: 1, timeoutMs: 60_000 });
+    expect(rows.find((r) => r.status !== 'skipped')?.status).toBe('cancelled');
+    // The row says "cancelled" at once; the run lets go of the workflow (and
+    // cleans up its staging) when the writer has seen the Stop. Start shows
+    // again only then.
+    await expect(page.getByTestId(`job-start-${id}`)).toBeVisible({ timeout: 30_000 });
+    // Nothing published, nothing half-written, nothing recorded.
+    await expect.poll(() => destEntries(dirs.destDir), { timeout: 10_000 }).toEqual([]);
+    expect(await getBackupHistoryViaApi(page, id)).toEqual([]);
+
+    // The next start is accepted (not "already running") and really writes.
+    const next = await runBackupWorkflowInUi(page, id);
+    expect(next.success, next.errorMessage ?? '').toBe(true);
+    const names = destEntries(dirs.destDir);
+    expect(names).toHaveLength(1);
+    expect(names[0]?.endsWith('.tar.gz')).toBe(true);
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
   test('the history list matches what is on disk', async () => {
     writeFileRel(srcA, 'f.txt', 'x');
 
@@ -358,5 +438,48 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     const afterManualDelete = await getBackupHistoryViaApi(page, id);
     expect(afterManualDelete.filter((a) => a.exists)).toHaveLength(2);
     expect(afterManualDelete.filter((a) => !a.exists)).toHaveLength(1);
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Review 2026-11-12 #98: an archive damaged on the destination after the
+  // run must not keep looking intact. Truncation shows in the list on its
+  // own; a changed byte at the same size only the "Prüfen" re-hash finds.
+  test('Letzte Sicherungen flags a damaged archive, and Prüfen finds a changed byte (#98)', async () => {
+    writeFileRel(srcA, 'f.txt', randomBytes(4096).toString('hex'));
+    const id = await createBackupWorkflowViaApi(page, {
+      name: 'pruefsicherung',
+      sources: [srcA],
+      destDir: dirs.destDir,
+      format: 'zip',
+      nameTemplate: 'pruefsicherung_%YYYY%MM%DD_%HH%mm%ss',
+      keepCount: 3,
+    });
+    const run = await runBackupWorkflowInUi(page, id);
+    expect(run.success).toBe(true);
+    const [artifact] = await getBackupHistoryViaApi(page, id);
+    if (artifact === undefined) throw new Error('no ledger row after a green run');
+    expect(artifact.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    // Flip one byte in the middle: same size, different content.
+    const bytes = fs.readFileSync(artifact.path);
+    const middle = Math.floor(bytes.length / 2);
+    bytes[middle] = (bytes[middle] ?? 0) ^ 0xff;
+    fs.writeFileSync(artifact.path, bytes);
+
+    const card = page.getByRole('listitem', { name: 'pruefsicherung' });
+    await card.locator('button[aria-expanded]').first().click();
+    const verify = page.getByTestId(`verify-${artifact.id}`);
+    await verify.waitFor({ timeout: 15_000 });
+    await verify.click();
+    await expect(page.getByTestId(`verify-result-${artifact.id}`)).toContainText(/Abweichung/, {
+      timeout: 30_000,
+    });
+    // The file the user sees on disk is untouched by the check.
+    expect(fs.readFileSync(artifact.path).equals(bytes)).toBe(true);
+
+    // Truncated: the list itself says so, before anyone clicks.
+    fs.truncateSync(artifact.path, Math.floor(bytes.length / 2));
+    const [after] = await getBackupHistoryViaApi(page, id);
+    expect(after).toMatchObject({ exists: true, sizeMismatch: true });
   });
 });

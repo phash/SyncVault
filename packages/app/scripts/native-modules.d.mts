@@ -31,11 +31,40 @@ export declare function verifyPackagedNatives(args: {
   abi: string;
 }): string[];
 
+export declare const FORBIDDEN_PACKAGES: readonly string[];
+
+export declare function verifyPackedContents(args: {
+  appOutDir: string;
+  asarEntries: readonly string[];
+}): string[];
+
+export declare const PACKED_WORKSPACES: readonly string[];
+
+export declare function verifyPackedDependencies(args: {
+  readJson: (
+    asarPath: string,
+  ) => { version?: string; dependencies?: Record<string, string> } | undefined;
+  workspaces?: readonly string[];
+}): string[];
+
 export declare function afterPack(
   context: {
     appOutDir: string;
     electronPlatformName: string;
     packager?: { executableName?: string; appInfo: { productFilename: string } };
   },
-  options?: { abi?: string },
+  options?: {
+    abi?: string;
+    asarEntries?: readonly string[];
+    readPackedJson?: (
+      asarPath: string,
+    ) => { version?: string; dependencies?: Record<string, string> } | undefined;
+  },
 ): Promise<void>;
+
+export declare function asarEntryPath(entry: string, separator?: string): string;
+export declare function asarJsonReader(
+  appOutDir: string,
+): Promise<
+  (entry: string) => { version?: string; dependencies?: Record<string, string> } | undefined
+>;

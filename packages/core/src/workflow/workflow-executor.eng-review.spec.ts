@@ -153,8 +153,8 @@ describe('ENG-9 — retention never deletes through a link at the artifact path'
       destDir: dest,
       size: 0,
     };
-    ledger.insert({ ...row, id: 'k', path: keep, createdAt: 200 });
     ledger.insert({ ...row, id: 'p', path: planted, createdAt: 100 });
+    ledger.insert({ ...row, id: 'k', path: keep, createdAt: 200 });
 
     const logs: string[] = [];
     executor.on('step:log', (e: StepLogEvent) => logs.push(`${e.level}:${e.message}`));

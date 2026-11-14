@@ -249,6 +249,94 @@ describe('retention after a partial backup (CORE-19)', () => {
   });
 });
 
+// ── Review 2026-11-12 #65: a Sicherung that backed up nothing is a Warning ──
+
+describe('a Sicherung that finds nothing to back up (review 2026-11-12 #65)', () => {
+  async function runEmpty(filter: Record<string, unknown> | undefined): Promise<void> {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const old = join(dest, 'sich_20200101');
+    await mkdir(old);
+    await writeFile(join(old, 'everything.txt'), 'complete');
+    ledger.insert({
+      id: 'old',
+      workflowId: 'wf1',
+      runId: 'older-run',
+      path: old,
+      kind: 'directory',
+      namePrefix: 'sich_',
+      destDir: dest,
+      size: 0,
+      createdAt: 1,
+    });
+
+    const executor = new WorkflowExecutor(undefined, ledger);
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const steps: WorkflowStep[] = [step('source-1', 'source', { path: src })];
+    const edges: Workflow['edges'] = [];
+    if (filter) {
+      steps.push(step('filter-1', 'filter', filter));
+      edges.push({ id: 'ef', from: 'source-1', to: 'filter-1', condition: 'always' });
+    }
+    steps.push(
+      step('backup-1', 'backup', {
+        destDir: dest,
+        nameTemplate: 'sich_%YYYY%MM%DD%HH%mm%ss',
+        packed: false,
+        format: '7z',
+      }),
+      step('retention-1', 'retention', { destDir: dest, keepCount: 1 }),
+    );
+    edges.push(
+      {
+        id: 'e1',
+        from: filter ? 'filter-1' : 'source-1',
+        to: 'backup-1',
+        condition: 'always',
+      },
+      { id: 'e2', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
+    );
+
+    const result = await executor.execute(makeWorkflow({ steps, edges }), 'run-empty');
+
+    // Not red — an empty folder is not a malfunction — but not clean either.
+    expect(result.success).toBe(true);
+    expect(result.partial).toBe(true);
+    expect(
+      logs.some(
+        (l) =>
+          l.stepId === 'backup-1' &&
+          l.level === 'warn' &&
+          l.message.includes('Found no files to back up'),
+      ),
+    ).toBe(true);
+    // Nothing new on disk or in the ledger; the older backup is untouched.
+    expect(readdirSync(dest)).toEqual(['sich_20200101']);
+    expect(ledger.listByWorkflow('wf1').map((r) => r.id)).toEqual(['old']);
+    expect(existsSync(join(old, 'everything.txt'))).toBe(true);
+    expect(
+      logs.some(
+        (l) =>
+          l.stepId === 'retention-1' &&
+          l.level === 'warn' &&
+          l.message.startsWith('Retention skipped'),
+      ),
+    ).toBe(true);
+    expect(result.stepResults.find((r) => r.stepId === 'retention-1')?.success).toBe(true);
+    db.close();
+  }
+
+  it('an empty source folder ends the run as partial', async () => {
+    await runEmpty(undefined);
+  });
+
+  it('a filter that matches nothing ends the run as partial', async () => {
+    await writeFile(join(src, 'report.docx'), 'data');
+    await runEmpty({ include: 'Buchhaltung/**' });
+  });
+});
+
 // ── CORE-7: copy / move / destination keep the tree and rerun cleanly ──────
 
 describe('copy, move and destination preserve the source tree (CORE-7)', () => {
@@ -339,6 +427,121 @@ describe('copy, move and destination preserve the source tree (CORE-7)', () => {
     expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('somebody else edited this, longer');
   });
 
+  // Review 2026-11-12 #69: a source file EDITED since the last run used to
+  // fail every rerun with EEXIST while the destination kept the old version.
+  describe('an edited source file is brought up to date on the rerun (review 2026-11-12 #69)', () => {
+    /** Rewrite `rel` in the source with new content and a clearly newer mtime. */
+    async function editInSource(rel: string, content: string): Promise<void> {
+      const file = join(src, rel);
+      await writeFile(file, content);
+      const later = new Date(Date.now() + 10_000);
+      await fsp.utimes(file, later, later);
+    }
+
+    function noTempLeft(dir: string): void {
+      expect(treeOf(dir).filter((n) => n.includes('.sv-') || n.includes('tmp'))).toEqual([]);
+    }
+
+    it.each([
+      ['copy', (): WorkflowStep => step('w-1', 'copy', { destPath: dest })],
+      ['destination', (): WorkflowStep => step('w-1', 'destination', { path: dest })],
+    ])('%s step', async (_name, writer) => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), writer()],
+        edges: [{ id: 'e1', from: 'source-1', to: 'w-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      const untouchedBefore = (await fsp.stat(join(dest, 'a', 'same.txt'))).mtimeMs;
+
+      await editInSource('top.txt', 'top, edited and longer');
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+      const second = await executor.execute(wf, 'run-2');
+
+      expect(second.success, JSON.stringify(second.stepResults)).toBe(true);
+      // Without an undo trash the replaced file keeps no copy: the run log
+      // names it, once (a warning, #46).
+      const replacedLines = logs.filter((l) => l.stepId === 'w-1' && /Replaced/.test(l.message));
+      expect(replacedLines).toHaveLength(1);
+      expect(replacedLines[0]?.message).toContain('top.txt');
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top, edited and longer');
+      // An unchanged file is not copied again.
+      expect((await fsp.stat(join(dest, 'a', 'same.txt'))).mtimeMs).toBe(untouchedBefore);
+      expect(treeOf(dest)).toEqual(expectedTree);
+      noTempLeft(dest);
+    });
+
+    it('move step', async () => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('move-1', 'move', { destPath: dest }),
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'move-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+
+      // A newer version of a file that was moved last time.
+      await editInSource('top.txt', 'top, version two');
+      const second = await executor.execute(wf, 'run-2');
+
+      expect(second.success, JSON.stringify(second.stepResults)).toBe(true);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top, version two');
+      expect(existsSync(join(src, 'top.txt'))).toBe(false);
+      noTempLeft(dest);
+    });
+
+    it('"skip" leaves an existing destination file alone and says so', async () => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('copy-1', 'copy', { destPath: dest, conflictResolution: 'skip' }),
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      await editInSource('top.txt', 'top, edited and longer');
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+      const second = await executor.execute(wf, 'run-2');
+
+      expect(second.success).toBe(true);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top');
+      expect(
+        logs.some(
+          (l) => l.stepId === 'copy-1' && l.level === 'warn' && /1 existing/.test(l.message),
+        ),
+      ).toBe(true);
+    });
+
+    it('"overwrite" replaces a destination file even when it is newer', async () => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('copy-1', 'copy', { destPath: dest, conflictResolution: 'overwrite' }),
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      await writeFile(join(dest, 'top.txt'), 'edited at the destination, longer');
+
+      const second = await executor.execute(wf, 'run-2');
+
+      expect(second.success).toBe(true);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top');
+      noTempLeft(dest);
+    });
+  });
+
   it('move step keeps the tree and leaves the source root in place', async () => {
     await nestedTree();
     const wf = makeWorkflow({
@@ -354,6 +557,119 @@ describe('copy, move and destination preserve the source tree (CORE-7)', () => {
     expect(treeOf(src)).toEqual([]);
     // The user's configured source folder itself is never removed.
     expect(existsSync(src)).toBe(true);
+  });
+
+  // Review 2026-11-12 #46: a workflow that overwrote a destination file kept
+  // no copy of the previous version — a damaged or encrypted source file
+  // replaced the last good copy on the NAS with no way back. With the undo
+  // trash configured the previous version goes there first, with the same
+  // events (and so the same undo rows) as the sync engine.
+  describe('the previous version goes to the undo trash (review 2026-11-12 #46)', () => {
+    interface UndoMoved {
+      runId: string;
+      originalPath: string;
+      backupPath: string;
+      action: string;
+      size: number;
+    }
+
+    async function editInSource(rel: string, content: string): Promise<void> {
+      const file = join(src, rel);
+      await writeFile(file, content);
+      const later = new Date(Date.now() + 10_000);
+      await fsp.utimes(file, later, later);
+    }
+
+    it.each([
+      ['copy', (): WorkflowStep => step('w-1', 'copy', { destPath: dest })],
+      ['destination', (): WorkflowStep => step('w-1', 'destination', { path: dest })],
+      ['move', (): WorkflowStep => step('w-1', 'move', { destPath: dest })],
+    ])('%s step', async (_name, writer) => {
+      await nestedTree();
+      const undoDir = join(tempDir, 'undo-trash');
+      const wf = makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), writer()],
+        edges: [{ id: 'e1', from: 'source-1', to: 'w-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor(undefined, undefined, { undoDir });
+      const moved: UndoMoved[] = [];
+      executor.on('undo-backup-moved', (e: UndoMoved) => moved.push(e));
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      expect(moved).toEqual([]);
+
+      await editInSource('top.txt', 'top, edited and longer');
+      const second = await executor.execute(wf, 'run-2');
+      expect(second.success, JSON.stringify(second.stepResults)).toBe(true);
+
+      expect(moved).toHaveLength(1);
+      const [event] = moved;
+      expect(event).toMatchObject({ runId: 'run-2', action: 'overwrite', size: 3 });
+      expect(await fsp.realpath(event!.originalPath)).toBe(
+        await fsp.realpath(join(dest, 'top.txt')),
+      );
+      expect(event!.backupPath.startsWith(join(undoDir, 'run-2'))).toBe(true);
+      expect(await readFile(event!.backupPath, 'utf8')).toBe('top');
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top, edited and longer');
+      // Kept in the trash, so the replace is said at info level.
+      const replaced = logs.filter((l) => l.stepId === 'w-1' && /Replaced/.test(l.message));
+      expect(replaced.map((l) => l.level ?? 'info')).toEqual(['info']);
+    });
+
+    it('without an undo trash the replace is a warning, not an info line', async () => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), step('w-1', 'copy', { destPath: dest })],
+        edges: [{ id: 'e1', from: 'source-1', to: 'w-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      await editInSource('top.txt', 'top, edited and longer');
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+      expect((await executor.execute(wf, 'run-2')).success).toBe(true);
+      const replaced = logs.filter((l) => l.stepId === 'w-1' && /Replaced/.test(l.message));
+      expect(replaced.map((l) => l.level)).toEqual(['warn']);
+      expect(replaced[0]?.message).toMatch(/no copy of the previous version/);
+    });
+
+    it('a failed replace puts the previous version back and voids its row', async () => {
+      await nestedTree();
+      const undoDir = join(tempDir, 'undo-trash');
+      const wf = makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), step('w-1', 'copy', { destPath: dest })],
+        edges: [{ id: 'e1', from: 'source-1', to: 'w-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor(undefined, undefined, { undoDir });
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      await editInSource('top.txt', 'top, edited and longer');
+
+      const moved: UndoMoved[] = [];
+      const restored: Array<{ backupPath: string }> = [];
+      executor.on('undo-backup-moved', (e: UndoMoved) => moved.push(e));
+      executor.on('undo-backup-restored', (e: { backupPath: string }) => restored.push(e));
+      const realRename = fsp.rename;
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        // The replace (temp → destination) is refused; the moves into and
+        // out of the trash go through.
+        const into = String(to);
+        if (
+          into.endsWith('top.txt') &&
+          !into.startsWith(undoDir) &&
+          !String(from).startsWith(undoDir)
+        ) {
+          throw Object.assign(new Error('EBUSY: busy'), { code: 'EBUSY' });
+        }
+        return realRename(from, to);
+      });
+      const second = await executor.execute(wf, 'run-2');
+      expect(second.success).toBe(false);
+      expect(moved).toHaveLength(1);
+      expect(restored).toEqual([{ backupPath: moved[0]!.backupPath }]);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top');
+      expect(existsSync(moved[0]!.backupPath)).toBe(false);
+    });
   });
 });
 
@@ -409,8 +725,11 @@ describe('cancellation (CORE-9)', () => {
     });
     const result = await new WorkflowExecutor().execute(wf, 'run-copy-cancel', controller.signal);
     expect(result.success).toBe(false);
-    expect(copies).toBe(1);
-    expect(treeOf(dest)).toHaveLength(1);
+    // Review 2026-11-12 #29: up to four files are in flight at once. Those
+    // finish whole; nothing is started after the Stop.
+    expect(copies).toBeLessThanOrEqual(4);
+    expect(copies).toBeLessThan(5);
+    expect(treeOf(dest)).toHaveLength(copies);
   });
 
   it('stops a delete step at the next file boundary', async () => {
@@ -428,6 +747,29 @@ describe('cancellation (CORE-9)', () => {
     const result = await new WorkflowExecutor().execute(wf, 'run-del-cancel', controller.signal);
     expect(result.success).toBe(false);
     expect(treeOf(src)).toHaveLength(4);
+  });
+});
+
+// Review 2026-11-12 #126: a step the cancel kept from starting says so with
+// the abort code, so the run view can tell it from a step that failed.
+describe('a step the cancel kept from starting (#126)', () => {
+  it('logs its not-started line with WORKFLOW_ABORTED', async () => {
+    const controller = new AbortController();
+    const wf = makeWorkflow({
+      steps: [
+        step('wait-1', 'wait', { waitMinutes: 60 }),
+        step('wait-2', 'wait', { waitMinutes: 0 }),
+      ],
+      edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+    });
+    const executor = new WorkflowExecutor();
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    setTimeout(() => controller.abort(), 50);
+    await executor.execute(wf, 'run-not-started', controller.signal);
+    const notStarted = logs.find((l) => l.stepId === 'wait-2');
+    expect(notStarted?.message).toMatch(/not started/);
+    expect(notStarted?.code).toBe('WORKFLOW_ABORTED');
   });
 });
 
@@ -787,5 +1129,158 @@ describe('target inside its own source (COPY_DEST_INSIDE_SOURCE)', () => {
     const result = await new WorkflowExecutor([tempDir]).execute(wf, 'run-1');
     expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
     expect(treeOf(dest)).toEqual(original);
+  });
+});
+
+// ── #196: two ledger rows written in the same millisecond ─────────────────
+
+describe('backup ledger ids (review 2026-11-12 #196)', () => {
+  it('records two backups finished in the same millisecond as two rows', async () => {
+    await writeFile(join(src, 'a.txt'), 'a');
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const workflow = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('backup-1', 'backup', {
+          destDir: dest,
+          nameTemplate: 'sich_%YYYY%MM%DD',
+          packed: false,
+          format: '7z',
+        }),
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    vi.spyOn(Math, 'random').mockReturnValue(0.123456789);
+
+    const first = await executor.execute(workflow, 'run-ledger-1');
+    const second = await executor.execute(workflow, 'run-ledger-2');
+
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(true);
+    const rows = ledger.listByWorkflow('wf1');
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((r) => r.id)).size).toBe(2);
+    expect(logs.some((l) => l.message.includes('BACKUP_LEDGER_WRITE_FAILED'))).toBe(false);
+    db.close();
+  });
+});
+
+// ── #4: two sources feeding one destination with the same file name ───────
+
+describe('same-run target collision (review 2026-11-12 #4)', () => {
+  let srcA: string;
+  let srcB: string;
+
+  beforeEach(async () => {
+    srcA = join(tempDir, 'ProjektA');
+    srcB = join(tempDir, 'ProjektB');
+    await mkdir(srcA);
+    await mkdir(srcB);
+    await writeFile(join(srcA, 'Notizen.docx'), 'from A');
+    await writeFile(join(srcB, 'Notizen.docx'), 'from B, newer');
+    const later = new Date(Date.now() + 60_000);
+    await fsp.utimes(join(srcB, 'Notizen.docx'), later, later);
+    await writeFile(join(srcB, 'only-b.txt'), 'b');
+  });
+
+  function twoSourcesInto(type: 'copy' | 'destination', conflict?: 'overwrite' | 'skip'): Workflow {
+    const extra = conflict === undefined ? {} : { conflictResolution: conflict };
+    const config = type === 'destination' ? { path: dest, ...extra } : { destPath: dest, ...extra };
+    return makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: srcA }),
+        step('source-2', 'source', { path: srcB }),
+        step('out-1', type, config),
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'out-1', condition: 'always' },
+        { id: 'e2', from: 'source-2', to: 'out-1', condition: 'always' },
+      ],
+    });
+  }
+
+  for (const [type, conflict] of [
+    ['destination', undefined],
+    ['copy', undefined],
+    ['copy', 'overwrite'],
+    ['destination', 'skip'],
+  ] as const) {
+    it(`fails loudly and keeps A's file (${type}, ${conflict ?? 'default'})`, async () => {
+      const executor = new WorkflowExecutor();
+      const result = await executor.execute(twoSourcesInto(type, conflict), 'run-collision');
+
+      expect(result.success).toBe(false);
+      const out = result.stepResults.find((r) => r.stepId === 'out-1');
+      expect(out?.success).toBe(false);
+      expect(out?.error).toContain(join(srcA, 'Notizen.docx'));
+      expect(out?.error).toContain(join(srcB, 'Notizen.docx'));
+      expect(await readFile(join(dest, 'Notizen.docx'), 'utf8')).toBe('from A');
+      // The other files still arrived.
+      expect(await readFile(join(dest, 'only-b.txt'), 'utf8')).toBe('b');
+    });
+  }
+
+  it('two separate copy steps into one folder: the second write fails', async () => {
+    const workflow = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: srcA }),
+        step('source-2', 'source', { path: srcB }),
+        step('copy-1', 'copy', { destPath: dest }),
+        step('copy-2', 'copy', { destPath: dest }),
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' },
+        { id: 'e2', from: 'source-2', to: 'copy-2', condition: 'always' },
+      ],
+    });
+    const executor = new WorkflowExecutor();
+    const result = await executor.execute(workflow, 'run-collision-two-steps');
+
+    expect(result.success).toBe(false);
+    const content = await readFile(join(dest, 'Notizen.docx'), 'utf8');
+    const failed = result.stepResults.filter((r) => !r.success).map((r) => r.stepId);
+    expect(failed).toHaveLength(1);
+    // Whichever step ran second failed, and the first one's bytes are there.
+    expect(content).toBe(failed[0] === 'copy-2' ? 'from A' : 'from B, newer');
+  });
+
+  it('a copy step followed by a destination step into the same folder still succeeds', async () => {
+    const workflow = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: srcB }),
+        step('copy-1', 'copy', { destPath: dest }),
+        step('dest-1', 'destination', { path: dest }),
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' },
+        { id: 'e2', from: 'copy-1', to: 'dest-1', condition: 'on-success' },
+      ],
+    });
+    const result = await new WorkflowExecutor().execute(workflow, 'run-copy-then-dest');
+
+    expect(result.success).toBe(true);
+    expect(await readFile(join(dest, 'Notizen.docx'), 'utf8')).toBe('from B, newer');
+  });
+
+  it('a rerun with an edited single source still brings the file up to date', async () => {
+    const workflow = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: srcA }),
+        step('copy-1', 'copy', { destPath: dest }),
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+    });
+    expect((await new WorkflowExecutor().execute(workflow, 'r1')).success).toBe(true);
+    await writeFile(join(srcA, 'Notizen.docx'), 'from A, edited');
+    const later = new Date(Date.now() + 120_000);
+    await fsp.utimes(join(srcA, 'Notizen.docx'), later, later);
+
+    expect((await new WorkflowExecutor().execute(workflow, 'r2')).success).toBe(true);
+    expect(await readFile(join(dest, 'Notizen.docx'), 'utf8')).toBe('from A, edited');
   });
 });

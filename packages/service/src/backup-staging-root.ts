@@ -43,15 +43,20 @@ export interface StagingConflict {
 export function findStagingConflicts(
   repos: Pick<Repositories, 'jobs' | 'workflows'>,
   canonical: string,
+  isReachable: (p: string) => boolean = () => true,
 ): StagingConflict[] {
+  // `isPathWithinRoot` dereferences `p` synchronously. A folder on a drive
+  // that did not answer the probe is not asked (review 2026-11-12 #0): it
+  // cannot contain a work folder that lives on an answering drive.
+  const contains = (p: string): boolean => isReachable(p) && isPathWithinRoot(canonical, p);
   const conflicts: StagingConflict[] = [];
   for (const job of repos.jobs.findAll()) {
-    if (collectJobLocalPaths(job).some((p) => isPathWithinRoot(canonical, p))) {
+    if (collectJobLocalPaths(job).some(contains)) {
       conflicts.push({ id: job.id, name: job.name, kind: 'job' });
     }
   }
   for (const workflow of repos.workflows.findAll()) {
-    if (collectWorkflowLocalPaths(workflow).some((p) => isPathWithinRoot(canonical, p))) {
+    if (collectWorkflowLocalPaths(workflow).some(contains)) {
       conflicts.push({ id: workflow.id, name: workflow.name, kind: 'workflow' });
     }
   }
@@ -72,6 +77,12 @@ export interface StagingRootInput extends StagingDefaultInput {
   isInUse?: (canonical: string) => boolean;
   /** Told when a stored folder is refused; the default is used instead. */
   onIgnored?: (stored: string, err: unknown) => void;
+  /**
+   * From a drive probe that included `stored`: false for a path on a drive
+   * that did not answer. Such a stored folder is not resolved (the policy
+   * call is synchronous) and the default is used.
+   */
+  isReachable?: (p: string) => boolean;
 }
 
 export function defaultStagingRoot(input: StagingDefaultInput): string {
@@ -85,7 +96,9 @@ export function defaultStagingRoot(input: StagingDefaultInput): string {
 
 export function resolveStagingRoot(input: StagingRootInput): string {
   const stored = input.stored?.trim() ?? '';
-  if (stored !== '') {
+  if (stored !== '' && input.isReachable?.(stored) === false) {
+    input.onIgnored?.(stored, new Error('its drive did not answer'));
+  } else if (stored !== '') {
     try {
       // Canonical form (audit A-1): every later fs op uses what the policy returned.
       const canonical = resolveSafePath(stored);

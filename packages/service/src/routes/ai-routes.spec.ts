@@ -5,9 +5,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
-import { setLlmService, migrateAiKeysToKeytar } from './ai-routes.js';
-import type { LlamaCppLlmService, ChatMessage } from '../services/llm-service.js';
-import { generateLicenseKey } from '../services/license-service.js';
+import { readdirSync, readFileSync } from 'node:fs';
+import { migrateAiKeysToKeytar } from './ai-routes.js';
 
 // ---------------------------------------------------------------------------
 // Mock keytar — routes call it for every AI key read/write
@@ -31,27 +30,21 @@ vi.mock('node:dns', () => ({
   },
 }));
 
+// Review 2026-11-12 #39: the custom provider's request goes through undici's
+// own fetch (with the pinned Agent), not the built-in one. Route it to
+// whatever `fetch` a test stubbed, so no test reaches the network.
+vi.mock('undici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('undici')>();
+  return {
+    ...actual,
+    fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args),
+  };
+});
+
 /** Build the LookupAddress[] shape `dns.lookup(host, { all: true })` returns. */
 function lookupResult(...ips: string[]): { address: string; family: number }[] {
   return ips.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
 }
-
-// ---------------------------------------------------------------------------
-// Mock LLM service
-// ---------------------------------------------------------------------------
-
-function makeMockLlm(ready = false): LlamaCppLlmService {
-  return {
-    isReady: vi.fn().mockReturnValue(ready),
-    getModelPath: vi.fn().mockReturnValue(ready ? '/models/test.gguf' : null),
-    loadModel: vi.fn().mockResolvedValue(undefined),
-    unload: vi.fn().mockResolvedValue(undefined),
-    chat: vi.fn().mockResolvedValue('{"name":"Test Job"}'),
-  } as unknown as LlamaCppLlmService;
-}
-
-// Generate a real valid key for use in tests
-const VALID_KEY = generateLicenseKey('TESTPAYLOAD12345'.slice(0, 15));
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -59,11 +52,8 @@ const VALID_KEY = generateLicenseKey('TESTPAYLOAD12345'.slice(0, 15));
 
 describe('AI Routes', () => {
   let app: FastifyInstance;
-  let mockLlm: LlamaCppLlmService;
 
   beforeEach(async () => {
-    mockLlm = makeMockLlm(false);
-    setLlmService(mockLlm);
     app = await createTestServer();
   });
 
@@ -71,181 +61,33 @@ describe('AI Routes', () => {
     await app.close();
   });
 
-  // ── GET /api/ai/status ──────────────────────────────────────────────
-
-  describe('GET /api/ai/status', () => {
-    it('returns unlicensed status by default', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/ai/status' });
-      expect(res.statusCode).toBe(200);
-      const body = res.json<{ data: { licensed: boolean; modelLoaded: boolean } }>();
-      expect(body.data.licensed).toBe(false);
-      expect(body.data.modelLoaded).toBe(false);
+  // ── Review 2026-11-12 #108: the legacy GGUF backend is gone ───────────
+  // node-llama-cpp was removed (#205); its routes could only ever fail.
+  describe('legacy GGUF routes are gone (#108)', () => {
+    it.each([
+      ['GET', '/api/ai/status'],
+      ['POST', '/api/ai/license'],
+      ['POST', '/api/ai/model'],
+      ['POST', '/api/ai/chat'],
+    ] as const)('%s %s answers 404', async (method, url) => {
+      const res = await app.inject({ method, url, payload: method === 'POST' ? {} : undefined });
+      expect(res.statusCode).toBe(404);
     });
 
-    it('returns licensed=true after valid key activation', async () => {
-      await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: VALID_KEY },
-      });
-      const res = await app.inject({ method: 'GET', url: '/api/ai/status' });
-      const body = res.json<{ data: { licensed: boolean } }>();
-      expect(body.data.licensed).toBe(true);
-    });
-  });
-
-  // ── POST /api/ai/license ────────────────────────────────────────────
-
-  describe('POST /api/ai/license', () => {
-    it('activates a valid license key', async () => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: VALID_KEY },
-      });
-      expect(res.statusCode).toBe(200);
-      const body = res.json<{ data: { activated: boolean } }>();
-      expect(body.data.activated).toBe(true);
-    });
-
-    it('rejects an invalid license key with 422', async () => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: 'AAAAA-BBBBB-CCCCC-DDDDD' },
-      });
-      expect(res.statusCode).toBe(422);
-      expect(res.json<{ error: string }>().error).toMatch(/invalid license/i);
-    });
-
-    it('rejects malformed key with 400', async () => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: '' },
-      });
-      expect(res.statusCode).toBe(400);
-    });
-  });
-
-  // ── POST /api/ai/chat ───────────────────────────────────────────────
-
-  describe('POST /api/ai/chat', () => {
-    it('returns 403 without a license', async () => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/chat',
-        payload: { messages: [{ role: 'user', content: 'Hello' }] },
-      });
-      expect(res.statusCode).toBe(403);
-    });
-
-    it('returns 503 when licensed but no model configured', async () => {
-      await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: VALID_KEY },
-      });
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/chat',
-        payload: { messages: [{ role: 'user', content: 'Hello' }] },
-      });
-      expect(res.statusCode).toBe(503);
-    });
-
-    it('returns chat reply when licensed and model ready', async () => {
-      // Activate license
-      await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: VALID_KEY },
-      });
-
-      // Replace LLM service with a ready mock
-      const readyLlm = makeMockLlm(true);
-      setLlmService(readyLlm);
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/chat',
-        payload: {
-          messages: [{ role: 'user', content: 'Create a daily backup of C:\\Users' }],
-        },
-      });
-      expect(res.statusCode).toBe(200);
-      const body = res.json<{ data: { reply: string } }>();
-      expect(typeof body.data.reply).toBe('string');
-      expect(readyLlm.chat).toHaveBeenCalledOnce();
-    });
-
-    it('passes all messages to the llm service', async () => {
-      await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: VALID_KEY },
-      });
-      const readyLlm = makeMockLlm(true);
-      setLlmService(readyLlm);
-
-      const messages: ChatMessage[] = [
-        { role: 'user', content: 'Back up my documents' },
-        { role: 'assistant', content: 'Where should I back them up?' },
-        { role: 'user', content: 'To D:\\Backup' },
-      ];
-
-      await app.inject({
-        method: 'POST',
-        url: '/api/ai/chat',
-        payload: { messages },
-      });
-
-      expect(readyLlm.chat).toHaveBeenCalledWith(messages);
-    });
-
-    it('returns 400 for empty messages array', async () => {
-      await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: VALID_KEY },
-      });
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/chat',
-        payload: { messages: [] },
-      });
-      expect(res.statusCode).toBe(400);
-    });
-  });
-
-  // ── POST /api/ai/model ──────────────────────────────────────────────
-
-  describe('POST /api/ai/model', () => {
-    it('returns 403 without a license', async () => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/model',
-        payload: { modelPath: 'C:\\models\\llama.gguf' },
-      });
-      expect(res.statusCode).toBe(403);
-    });
-
-    it('loads model and returns success when licensed', async () => {
-      await app.inject({
-        method: 'POST',
-        url: '/api/ai/license',
-        payload: { key: VALID_KEY },
-      });
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/model',
-        payload: { modelPath: 'C:\\models\\llama.gguf' },
-      });
-      expect(res.statusCode).toBe(200);
-      expect(mockLlm.loadModel).toHaveBeenCalledWith('C:\\models\\llama.gguf');
+    it('no service source names node-llama-cpp', () => {
+      const dir = new URL('../', import.meta.url);
+      const hits: string[] = [];
+      const walk = (d: URL): void => {
+        for (const entry of readdirSync(d, { withFileTypes: true })) {
+          const child = new URL(entry.name + (entry.isDirectory() ? '/' : ''), d);
+          if (entry.isDirectory()) walk(child);
+          else if (/\.ts$/.test(entry.name) && !entry.name.endsWith('.spec.ts')) {
+            if (readFileSync(child, 'utf8').includes('node-llama-cpp')) hits.push(entry.name);
+          }
+        }
+      };
+      walk(dir);
+      expect(hits).toEqual([]);
     });
   });
 
@@ -320,6 +162,22 @@ describe('AI Routes', () => {
       });
       expect(res.statusCode).toBe(400);
       expect(app.repos.settings.get('ai_custom_url') ?? '').not.toContain('169.254.169.254');
+    });
+
+    // Review 2026-11-12 #200: the refusal names its reason as a code the
+    // app can translate, and a refused save writes nothing — the backend
+    // used to be stored as 'custom' before the URL was checked.
+    it('refuses an http:// customUrl with code INSECURE_PROTOCOL and stores nothing', async () => {
+      app.repos.settings.set('ai_backend', 'ollama');
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { backend: 'custom', customUrl: 'http://localhost:8080/v1', customModel: 'm' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code?: string }>().code).toBe('INSECURE_PROTOCOL');
+      expect(app.repos.settings.get('ai_backend')).toBe('ollama');
+      expect(app.repos.settings.get('ai_custom_model') ?? '').toBe('');
     });
 
     it('allows clearing customUrl with an empty string (no validation)', async () => {
@@ -421,8 +279,6 @@ describe('AI Routes', () => {
   // ── SVC-9 (review 2026-10-03): every outbound/inference route is limited ──
   describe('per-route AI rate limit (SVC-9)', () => {
     it.each([
-      ['POST', '/api/ai/chat'],
-      ['POST', '/api/ai/model'],
       ['POST', '/api/ai/ollama/chat'],
       ['POST', '/api/ai/ollama/pull/start'],
       ['POST', '/api/ai/anthropic/test'],
@@ -442,32 +298,6 @@ describe('AI Routes', () => {
   // ── SVC-9: a 500 never carries the underlying error text ───────────────
   describe('AI 500 responses do not echo err.message (SVC-9)', () => {
     const LEAK = 'ENOENT: no such file, open C:\\Users\\victim\\models\\x.gguf';
-
-    it('POST /api/ai/model', async () => {
-      await app.inject({ method: 'POST', url: '/api/ai/license', payload: { key: VALID_KEY } });
-      vi.mocked(mockLlm.loadModel).mockRejectedValueOnce(new Error(LEAK));
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/model',
-        payload: { modelPath: 'C:\\models\\x.gguf' },
-      });
-      expect(res.statusCode).toBe(500);
-      expect(res.body).not.toContain('victim');
-    });
-
-    it('POST /api/ai/chat', async () => {
-      await app.inject({ method: 'POST', url: '/api/ai/license', payload: { key: VALID_KEY } });
-      const readyLlm = makeMockLlm(true);
-      vi.mocked(readyLlm.chat).mockRejectedValueOnce(new Error(LEAK));
-      setLlmService(readyLlm);
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/ai/chat',
-        payload: { messages: [{ role: 'user', content: 'hi' }] },
-      });
-      expect(res.statusCode).toBe(500);
-      expect(res.body).not.toContain('victim');
-    });
 
     it('POST /api/ai/ollama/chat', async () => {
       vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error(LEAK)));
@@ -494,6 +324,62 @@ describe('AI Routes', () => {
         });
         expect(res.statusCode).toBe(500);
         expect(res.body).not.toContain('victim');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe('a chat that runs into its time limit answers 504 ai-timeout (#110)', () => {
+    const timeout = (): DOMException =>
+      new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+
+    it.each(['/api/ai/provider/chat', '/api/ai/ollama/chat', '/api/ai/anthropic/chat'])(
+      '%s',
+      async (url) => {
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(timeout()));
+        try {
+          const res = await app.inject({
+            method: 'POST',
+            url,
+            payload: { messages: [{ role: 'user', content: 'hi' }] },
+          });
+          expect(res.statusCode).toBe(504);
+          expect(res.json()).toMatchObject({ code: 'ai-timeout' });
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      },
+    );
+
+    it('a timeout wrapped as the cause of a fetch failure is a timeout too', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockRejectedValue(new TypeError('fetch failed', { cause: timeout() })),
+      );
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/ai/provider/chat',
+          payload: { messages: [{ role: 'user', content: 'hi' }] },
+        });
+        expect(res.statusCode).toBe(504);
+        expect(res.json()).toMatchObject({ code: 'ai-timeout' });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('any other failure stays a 500 without the ai-timeout code', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('boom')));
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/ai/provider/chat',
+          payload: { messages: [{ role: 'user', content: 'hi' }] },
+        });
+        expect(res.statusCode).toBe(500);
+        expect(res.body).not.toContain('ai-timeout');
       } finally {
         vi.unstubAllGlobals();
       }
@@ -540,8 +426,9 @@ describe('AI Routes', () => {
           set: vi.fn(),
         },
       };
-      // Should not throw even if decryption fails
-      await expect(migrateAiKeysToKeytar(mockRepos)).resolves.toBeUndefined();
+      // Should not throw even if decryption fails. The blobs were cleared, so
+      // nothing is left to retry: the migration reports itself complete.
+      await expect(migrateAiKeysToKeytar(mockRepos)).resolves.toBe(true);
     });
 
     // SEC-H4 (audit v0.4.2): when decrypt fails, the stale ciphertext must
@@ -690,6 +577,26 @@ describe('AI Routes', () => {
       expect(res.json<{ error: string }>().error).toMatch(/https/i);
     });
 
+    // Review 2026-11-12 #200: the code travels with the refusal.
+    it('POST /api/ai/provider/test: names the refusal with a code', async () => {
+      const insecure = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'custom', baseUrl: 'http://localhost:8080/v1' },
+      });
+      expect(insecure.statusCode).toBe(400);
+      expect(insecure.json<{ code?: string }>().code).toBe('INSECURE_PROTOCOL');
+
+      mockDnsLookup.mockResolvedValueOnce(lookupResult('127.0.0.1'));
+      const priv = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'custom', baseUrl: 'https://127.0.0.1/v1' },
+      });
+      expect(priv.statusCode).toBe(400);
+      expect(priv.json<{ code?: string }>().code).toBe('PRIVATE_ADDRESS_BLOCKED');
+    });
+
     // 3. https resolving to 10.x → 400 ───────────────────────────────────
     it('POST /api/ai/provider/test: rejects https URL resolving to 10.x with 400', async () => {
       mockDnsLookup.mockResolvedValueOnce(lookupResult('10.0.0.1'));
@@ -818,5 +725,227 @@ describe('AI Routes', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(false);
     });
+  });
+
+  // ── Review 2026-11-12 #81: "Testen" tests the model the user entered ────
+  describe('POST /api/ai/provider/test uses the entered model (#81)', () => {
+    /** A provider that knows only `knownModel`; records each request body's model. */
+    function providerKnowing(knownModel: string): { models: string[] } {
+      const seen = { models: [] as string[] };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          const raw = typeof init?.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(raw) as { model: string };
+          seen.models.push(body.model);
+          if (body.model !== knownModel) {
+            return new Response('{"error":"model not found"}', { status: 404 });
+          }
+          return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+            status: 200,
+          });
+        }),
+      );
+      return seen;
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each(['openai', 'mistral', 'gemini'] as const)(
+      '%s: the request carries the entered model',
+      async (provider) => {
+        const seen = providerKnowing('my-model');
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/ai/provider/test',
+          payload: { provider, apiKey: 'k', model: 'my-model' },
+        });
+        expect(seen.models).toEqual(['my-model']);
+        expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(true);
+      },
+    );
+
+    it('a mistyped model is reported invalid although the default model works', async () => {
+      providerKnowing('gpt-4o-mini');
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'openai', apiKey: 'k', model: 'gpt-4o-mni' },
+      });
+      expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(false);
+    });
+
+    it.each([
+      ['openai', 'gpt-4o-mini'],
+      ['mistral', 'mistral-small-latest'],
+      ['gemini', 'gemini-2.0-flash'],
+    ] as const)('%s without a model falls back to %s', async (provider, fallback) => {
+      const seen = providerKnowing(fallback);
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider, apiKey: 'k', model: '  ' },
+      });
+      expect(seen.models).toEqual([fallback]);
+    });
+  });
+
+  // ── Review 2026-11-12 #176: "Testen" with a stored key uses that key ─────
+  describe('POST /api/ai/provider/test with a stored key (#176)', () => {
+    let authHeaders: string[];
+
+    beforeEach(async () => {
+      const dnsMod = await import('node:dns');
+      vi.mocked(dnsMod.promises.lookup).mockReset();
+      vi.mocked(dnsMod.promises.lookup).mockResolvedValue(lookupResult('52.31.0.1') as never);
+      const keytar = await import('keytar');
+      vi.mocked(keytar.default.getPassword).mockImplementation(async (_s, account) =>
+        account === 'ai-key-custom'
+          ? 'sk-stored-custom'
+          : account === 'ai-key-openai'
+            ? 'sk-stored-openai'
+            : account === 'ai-key-anthropic'
+              ? 'sk-stored-anthropic'
+              : null,
+      );
+      app.repos.settings.set('ai_custom_url', 'https://llm.example.com/v1');
+      authHeaders = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          const headers = new Headers(init?.headers);
+          authHeaders.push(headers.get('authorization') ?? headers.get('x-api-key') ?? '');
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: 'ok' } }],
+              content: [{ type: 'text', text: 'ok' }],
+            }),
+            { status: 200 },
+          );
+        }),
+      );
+    });
+
+    afterEach(async () => {
+      vi.unstubAllGlobals();
+      const keytar = await import('keytar');
+      vi.mocked(keytar.default.getPassword).mockReset();
+      vi.mocked(keytar.default.getPassword).mockResolvedValue(null);
+    });
+
+    it('custom: the stored key goes to the stored URL', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'custom', baseUrl: 'https://llm.example.com/v1', model: 'm' },
+      });
+      expect(authHeaders).toEqual(['Bearer sk-stored-custom']);
+      expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(true);
+    });
+
+    it('custom: the stored key never goes to a different URL (SEC-11)', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'custom', baseUrl: 'https://other.example.com/v1', model: 'm' },
+      });
+      expect(authHeaders.join(' ')).not.toContain('sk-stored');
+    });
+
+    it('custom: a typed key wins over the stored one', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'https://llm.example.com/v1',
+          apiKey: 'sk-typed',
+          model: 'm',
+        },
+      });
+      expect(authHeaders).toEqual(['Bearer sk-typed']);
+    });
+
+    it('openai: without a typed key the stored key is used', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'openai' },
+      });
+      expect(authHeaders).toEqual(['Bearer sk-stored-openai']);
+    });
+
+    it('anthropic: without a typed key the stored key is used', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'anthropic' },
+      });
+      expect(authHeaders).toEqual(['sk-stored-anthropic']);
+    });
+  });
+
+  // ── Review 2026-11-12 #177: Ollama running without the chosen model ─────
+  describe('Ollama without the configured model (#177)', () => {
+    function ollamaWith(tags: string[], chatStatus = 200): void {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (String(url).endsWith('/api/tags')) {
+            return new Response(JSON.stringify({ models: tags.map((name) => ({ name })) }));
+          }
+          if (String(url).endsWith('/api/chat')) {
+            return chatStatus === 200
+              ? new Response(JSON.stringify({ message: { content: 'ok' } }))
+              : new Response('{"error":"model \\"phi3:mini\\" not found, try pulling it first"}', {
+                  status: chatStatus,
+                });
+          }
+          return new Response('', { status: 404 });
+        }),
+      );
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    async function status(): Promise<{ configured: boolean; modelInstalled: boolean }> {
+      const res = await app.inject({ method: 'GET', url: '/api/ai/ollama/status' });
+      return res.json<{ data: { configured: boolean; modelInstalled: boolean } }>().data;
+    }
+
+    it('is not configured while the default model is missing', async () => {
+      ollamaWith(['llama3:latest']);
+      expect(await status()).toMatchObject({ configured: false, modelInstalled: false });
+    });
+
+    it('is configured once the model is installed', async () => {
+      ollamaWith(['phi3:mini']);
+      expect(await status()).toMatchObject({ configured: true, modelInstalled: true });
+    });
+
+    it("a model without a tag matches its ':latest' install", async () => {
+      app.repos.settings.set('ai_ollama_model', 'llama3');
+      ollamaWith(['llama3:latest']);
+      expect(await status()).toMatchObject({ configured: true, modelInstalled: true });
+    });
+
+    it.each(['/api/ai/provider/chat', '/api/ai/ollama/chat'])(
+      '%s names a missing model without the upstream text',
+      async (url) => {
+        ollamaWith([], 404);
+        const res = await app.inject({
+          method: 'POST',
+          url,
+          payload: { messages: [{ role: 'user', content: 'hi' }] },
+        });
+        expect(res.statusCode).toBe(409);
+        expect(res.json<{ code?: string }>().code).toBe('ai-model-missing');
+        expect(res.body).not.toContain('try pulling');
+      },
+    );
   });
 });

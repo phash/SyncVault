@@ -129,13 +129,26 @@ export function PipelineToolbar({
           {isDirty ? t('pipeline.cancel') : t('pipeline.close')}
         </button>
 
+        {/* Review 2026-11-12 #40: Run starts the STORED version, so it waits
+            for a save. The reason is visible text, not only a tooltip: a
+            disabled button's tooltip is not reachable by keyboard. */}
+        {isEditing && onRun && isDirty && (
+          <span
+            id="pipeline-run-hint"
+            className="sv-pipeline-toolbar__hint"
+            data-testid="pipeline-run-hint"
+          >
+            {t('pipeline.runNeedsSave')}
+          </span>
+        )}
         {isEditing && onRun && (
           <button
             type="button"
             className="sv-btn sv-btn--secondary"
             onClick={onRun}
-            disabled={hasErrors || isStartingRun}
+            disabled={hasErrors || isStartingRun || isDirty}
             aria-busy={isStartingRun}
+            aria-describedby={isDirty ? 'pipeline-run-hint' : undefined}
           >
             <svg
               width="14"

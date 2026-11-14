@@ -31,12 +31,29 @@ export class AiProviderError extends SyncVaultError {
 }
 
 /**
- * Thrown when a license key payload fails structural validation before any
- * checksum derivation (e.g. wrong length / charset).
+ * Review 2026-11-12 #177: Ollama runs, but the model the chat asks for is not
+ * installed (its /api/chat answers 404). The routes answer 409 with this code,
+ * so the chat can say what to do instead of "Fehler bei der KI-Antwort".
  */
-export class InvalidLicenseError extends SyncVaultError {
-  constructor(message: string) {
-    super(message, 'INVALID_LICENSE');
-    this.name = 'InvalidLicenseError';
+export class OllamaModelMissingError extends SyncVaultError {
+  constructor(model: string) {
+    super(`Ollama model not installed: ${model}`, 'ai-model-missing', { model });
+    this.name = 'OllamaModelMissingError';
+  }
+}
+
+/**
+ * The OS keyring module (keytar) could not be loaded — e.g. a Linux system
+ * without libsecret. Only the optional AI key storage needs it; everything
+ * else keeps working. The message is safe for clients: the loader's own
+ * message names absolute paths and goes to the log only.
+ */
+export class KeyringUnavailableError extends SyncVaultError {
+  constructor() {
+    super(
+      'The system keyring is not available, so the API key cannot be stored',
+      'keyring-unavailable',
+    );
+    this.name = 'KeyringUnavailableError';
   }
 }

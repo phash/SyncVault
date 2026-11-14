@@ -301,7 +301,7 @@ describe('ENG-6 — the staged temp file is flushed to disk before it replaces a
     const { rename: realRename } = await import('node:fs/promises');
     const exec = new SyncExecutor({
       fsOps: {
-        datasync: async (p: string) => {
+        datasync: async (_h, p: string) => {
           calls.push(`sync:${isExecutorTempName(p.split(/[\\/]/).pop()!) ? 'tmp' : p}`);
         },
         rename: async (from: string, to: string) => {

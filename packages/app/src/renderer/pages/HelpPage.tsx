@@ -2,8 +2,9 @@
 // SyncVault — HelpPage (in-app user manual)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PROJECT_HELP_URL } from '../../shared/project-links.js';
 
 import dashboardUrl from '../../../docs/manual/screenshots/screen-01-dashboard.png?url';
 import jobsUrl from '../../../docs/manual/screenshots/screen-02-jobs.png?url';
@@ -41,14 +42,22 @@ function HelpFigure({
 // ---------------------------------------------------------------------------
 
 export function HelpPage(): React.JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
+  const [openFailed, setOpenFailed] = useState(false);
+
+  // Review 2026-11-12 #84: the bundled manual was a German file from March
+  // 2026 that still described SFTP and encryption. The browser gets the
+  // current help from the project site (https, allowed by SEC-H2); a
+  // failure is shown instead of swallowed.
   const openInBrowser = useCallback(async () => {
-    // Use the dedicated app.openDocs channel — shell.openExternal is
-    // allowlist-restricted to https/http/mailto (SEC-H2), so it would
-    // reject the file:// URL of the bundled manual. The main process
-    // uses shell.openPath internally via a trusted filesystem path.
-    await window.syncvault.app.openDocs();
+    setOpenFailed(false);
+    try {
+      if (!window.syncvault?.shell?.openExternal) throw new Error('no bridge');
+      await window.syncvault.shell.openExternal(PROJECT_HELP_URL);
+    } catch {
+      setOpenFailed(true);
+    }
   }, []);
 
   const tocItems: Array<{ id: string; label: string }> = [
@@ -58,7 +67,10 @@ export function HelpPage(): React.JSX.Element {
     { id: 'create-job', label: t('help.sections.createJob') },
     { id: 'pipeline', label: t('help.sections.pipeline') },
     { id: 'logs', label: t('help.sections.logs') },
+    { id: 'undo', label: t('help.sections.undo') },
     { id: 'settings', label: t('help.sections.settings') },
+    { id: 'service', label: t('help.sections.service') },
+    { id: 'updates', label: t('help.sections.updates') },
     { id: 'photo-sync', label: t('help.sections.photoSync') },
     { id: 'ai-assistant', label: t('help.sections.aiAssistant') },
     { id: 'keyboard', label: t('help.sections.keyboard') },
@@ -80,9 +92,16 @@ export function HelpPage(): React.JSX.Element {
           data-testid="help-open-browser"
           onClick={() => void openInBrowser()}
         >
-          {t('help.openInBrowser')}
+          {/* Review 2026-11-12 #154: the project-site help exists in German only. */}
+          {i18n.language.startsWith('de') ? t('help.openInBrowser') : t('help.openInBrowserGerman')}
         </button>
       </div>
+      {openFailed && (
+        <p className="sv-status-message sv-status-message--error" role="alert">
+          <span aria-hidden="true">✗ </span>
+          {t('help.openInBrowserFailed', { url: PROJECT_HELP_URL })}
+        </p>
+      )}
 
       {/* Two-column layout: TOC + article */}
       <div className="sv-help-layout">
@@ -175,16 +194,29 @@ export function HelpPage(): React.JSX.Element {
             />
           </section>
 
+          {/* Review 2026-11-12 #182: Undo, the Windows service and Updates. */}
+          <section id="undo">
+            <h3>{t('help.sections.undo')}</h3>
+            <p>{t('help.body.undo.p1')}</p>
+            <p>{t('help.body.undo.p2')}</p>
+          </section>
+
           <section id="settings">
             <h3>{t('help.sections.settings')}</h3>
             <p>{t('help.body.settings.intro')}</p>
             <ul>
-              <li>{t('help.body.settings.general')}</li>
-              <li>{t('help.body.settings.service')}</li>
+              <li>{t('help.body.settings.general', { history: t('settings.history.title') })}</li>
+              <li>
+                {t('help.body.settings.service', {
+                  tab: t('settings.service'),
+                  autostart: t('settings.autostart'),
+                })}
+              </li>
               <li>{t('help.body.settings.notifications')}</li>
               <li>{t('help.body.settings.paths')}</li>
-              <li>{t('help.body.settings.ai')}</li>
-              <li>{t('help.body.settings.backup')}</li>
+              <li>{t('help.body.settings.ai', { tab: t('ai.backend') })}</li>
+              <li>{t('help.body.settings.pipeline')}</li>
+              <li>{t('help.body.settings.backup', { tab: t('settings.backup.tab') })}</li>
               <li>{t('help.body.settings.about')}</li>
             </ul>
             <HelpFigure
@@ -192,6 +224,18 @@ export function HelpPage(): React.JSX.Element {
               alt={t('help.body.settings.alt')}
               caption={t('help.body.settings.caption')}
             />
+          </section>
+
+          <section id="service">
+            <h3>{t('help.sections.service')}</h3>
+            <p>{t('help.body.service.p1')}</p>
+            <p>{t('help.body.service.p2')}</p>
+            <p>{t('help.body.service.p3')}</p>
+          </section>
+
+          <section id="updates">
+            <h3>{t('help.sections.updates')}</h3>
+            <p>{t('help.body.updates.p1')}</p>
           </section>
 
           <section id="photo-sync">
@@ -208,7 +252,7 @@ export function HelpPage(): React.JSX.Element {
           <section id="ai-assistant">
             <h3>{t('help.sections.aiAssistant')}</h3>
             <p>{t('help.body.ai.p1')}</p>
-            <p>{t('help.body.ai.p2')}</p>
+            <p>{t('help.body.ai.p2', { tab: t('ai.backend') })}</p>
             <HelpFigure
               src={aiChatUrl}
               alt={t('help.body.ai.alt')}
@@ -228,7 +272,7 @@ export function HelpPage(): React.JSX.Element {
               <tbody>
                 <tr>
                   <td>
-                    <kbd>Ctrl</kbd> + <kbd>1</kbd> … <kbd>8</kbd>
+                    <kbd>{t('common.keyCtrl')}</kbd> + <kbd>1</kbd> … <kbd>8</kbd>
                   </td>
                   <td>{t('help.body.keyboard.navigate')}</td>
                 </tr>
@@ -240,14 +284,15 @@ export function HelpPage(): React.JSX.Element {
                 </tr>
                 <tr>
                   <td>
-                    <kbd>Ctrl</kbd> + <kbd>Z</kbd>
+                    <kbd>{t('common.keyCtrl')}</kbd> + <kbd>Z</kbd>
                   </td>
                   <td>{t('help.body.keyboard.undo')}</td>
                 </tr>
                 <tr>
                   <td>
-                    <kbd>Ctrl</kbd> + <kbd>Y</kbd> {t('help.body.keyboard.or')} <kbd>Ctrl</kbd> +{' '}
-                    <kbd>Shift</kbd> + <kbd>Z</kbd>
+                    <kbd>{t('common.keyCtrl')}</kbd> + <kbd>Y</kbd> {t('help.body.keyboard.or')}{' '}
+                    <kbd>{t('common.keyCtrl')}</kbd> + <kbd>{t('common.keyShift')}</kbd> +{' '}
+                    <kbd>Z</kbd>
                   </td>
                   <td>{t('help.body.keyboard.redo')}</td>
                 </tr>

@@ -12,7 +12,9 @@ import type {
   Run,
   LogEntry,
   UndoItem,
-  SyncPlan,
+  UndoListItem,
+  UndoOwner,
+  ComparePreview,
   OrganizePlan,
   Workflow,
   BackupArtifact,
@@ -42,8 +44,11 @@ export type UpdateJobPayload = Partial<CreateJobPayload>;
  * `unknown` is client-side only: the check could not be made (service down,
  * request failed). The caller must treat it as "say nothing" — the check is a
  * courtesy, and the engine enforces the policy either way.
+ *
+ * `unreachable` (review 2026-11-12 #0): the folder's drive did not reply (a
+ * NAS asleep or switched off). The service did not look at the folder at all.
  */
-export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied' | 'unknown';
+export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied' | 'unreachable' | 'unknown';
 
 /**
  * Whether the SERVICE process can read and write a folder (SEC-6). In service
@@ -51,7 +56,48 @@ export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied' | 'unknown';
  */
 export type PathAccess = 'ok' | 'no-access' | 'missing' | 'unknown';
 
+/** One answer of the check endpoint: the policy verdict and the probe. */
+export interface PathCheck {
+  status: PathCheckStatus;
+  access: PathAccess;
+  /**
+   * Why a `denied` folder is denied (review 2026-11-12 #52): a network share
+   * needs a drive letter, a system folder cannot be used at all.
+   */
+  reason?: 'network-path' | 'protected';
+  /**
+   * For a folder that exists: whether the service can list it and create a
+   * file in it (review 2026-11-12 #78 — a one-way source only needs to be
+   * read). Absent when unknown.
+   */
+  readable?: boolean;
+  writable?: boolean;
+}
+
 /** A job or workflow referencing a local path inside a given allowed root. */
+/** One entry of a batch restore: restored, or the service's reason code. */
+export interface UndoRestoreResult {
+  id: string;
+  ok: boolean;
+  code?: string;
+}
+
+/** One page of undo entries plus the totals over all of them. */
+/**
+ * One row of the Undo page. The extra fields come from the service
+ * (`UndoListItem`, review 2026-11-12 #55/#57) and are missing in older or
+ * mocked answers.
+ */
+export type UndoPageItem = UndoItem & Partial<Omit<UndoListItem, keyof UndoItem>>;
+
+export interface UndoItemsPage {
+  items: UndoPageItem[];
+  /** Number of undo entries in all. */
+  total: number;
+  /** Bytes held by all undo entries. */
+  totalSize: number;
+}
+
 export interface AllowedRootEntity {
   id: string;
   name: string;
@@ -120,7 +166,13 @@ export interface BackupListItem {
   backupDir: string;
   createdAt: string;
   sizeBytes: number;
-  manifest: { appVersion: string; reason: string; schemaVersion: number } | null;
+  manifest: {
+    appVersion: string;
+    reason: string;
+    schemaVersion: number;
+    /** #151: for a pre-update snapshot, the version the update installed. */
+    targetVersion?: string;
+  } | null;
 }
 
 /**
@@ -131,6 +183,9 @@ export interface BackupListItem {
  * Sicherung job (`GET /api/workflows/:id/backups`).
  */
 export type WorkflowBackupEntry = BackupArtifact & { exists: boolean | null };
+
+/** #98: what `POST /api/workflows/:id/backups/:artifactId/verify` answers. */
+export type BackupVerifyResult = 'match' | 'mismatch' | 'size-mismatch' | 'missing';
 
 /**
  * E-mail notification config as returned by `GET /api/settings/email`
@@ -143,8 +198,16 @@ export interface EmailConfigView {
   smtp_user?: string;
   smtp_pass?: string;
   smtp_from?: string;
+  /** True only when the From address is stored, not derived from the user (#74). */
+  smtp_from_stored?: boolean;
   notification_email?: string;
   smtp_secure?: boolean;
+  /** `false`: the server takes mail without login (#75). */
+  smtp_auth?: boolean;
+  /** Login is on and no password is stored — nothing is sent (#72). */
+  passwordMissing?: boolean;
+  /** Everything needed to send is stored. */
+  complete?: boolean;
   enabled?: boolean;
   mode?: EmailNotificationMode;
 }
@@ -156,11 +219,16 @@ export interface EmailConfigView {
  */
 export type EmailNotificationMode = 'failures' | 'all';
 
-/** Body of `PUT /api/settings/email`. Omit `smtp_pass` to keep the stored one. */
+/**
+ * Body of `PUT /api/settings/email`. Omit `smtp_pass` to keep the stored one.
+ * With `smtp_auth: false` there is no user or password, and `smtp_from` is
+ * required.
+ */
 export interface EmailConfigInput {
   smtp_host: string;
   smtp_port: number;
-  smtp_user: string;
+  smtp_user?: string;
+  smtp_auth?: boolean;
   smtp_pass?: string;
   smtp_from?: string;
   notification_email: string;
@@ -200,15 +268,65 @@ export class ServiceApiError extends Error {
   }
 }
 
+/**
+ * How long a request waits for the token. The main process holds the answer
+ * while the service starts (15 s) and, in service mode, while the listener
+ * proves its identity (5 s); this bound only catches a call that never comes
+ * back at all.
+ */
+const TOKEN_WAIT_MS = 25_000;
+
+/**
+ * How long a READ may stay unanswered. A listener that accepts the connection
+ * and then says nothing (a service that is shutting down, a blocked event
+ * loop, a foreign program on the port) left pages on their spinner for good —
+ * no error, no "Retry" (Review 2026-11-12 #29).
+ *
+ * Only reads: aborting a request that changes data would show an error for
+ * work the service goes on doing. The comparison is a read that walks both
+ * folders and takes as long as it takes — it opts out.
+ */
+const READ_TIMEOUT_MS = 30_000;
+
+interface RequestOptions {
+  /** Overrides the default: a number of ms, or `null` for no limit. */
+  timeoutMs?: number | null;
+  /** The caller's own cancel (e.g. the page was left). */
+  signal?: AbortSignal;
+}
+
 async function getAuthToken(): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return (await window.syncvault?.service?.getAuthToken?.()) ?? null;
+    // Fail closed: without an answer the request goes out without a token.
+    const gaveUp = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), TOKEN_WAIT_MS);
+    });
+    const token = Promise.resolve(window.syncvault?.service?.getAuthToken?.()).then(
+      (value) => value ?? null,
+    );
+    return await Promise.race([token, gaveUp]);
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+function timeoutError(): ServiceApiError {
+  return new ServiceApiError(JSON.stringify({ code: 'timeout', error: 'Request timed out' }), 0);
+}
+
+/**
+ * The response body as the service sent it, envelope included (`undefined`
+ * for 204). For the few callers that need more than `data` — the paging
+ * totals of a list, for one.
+ */
+async function requestRaw(
+  path: string,
+  init?: RequestInit,
+  options?: RequestOptions,
+): Promise<unknown> {
   const url = `${BASE_URL}${path}`;
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string>) };
   if (init?.body) {
@@ -218,28 +336,85 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
-  const response = await fetch(url, {
-    ...init,
-    headers,
-  });
 
-  if (!response.ok) {
-    const text = await response.text().catch(() => 'Unknown error');
-    throw new ServiceApiError(text, response.status);
+  const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET';
+  const timeoutMs =
+    options?.timeoutMs !== undefined ? options.timeoutMs : isRead ? READ_TIMEOUT_MS : null;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer =
+    timeoutMs === null
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      ...init,
+      headers,
+      signal:
+        options?.signal === undefined
+          ? controller.signal
+          : AbortSignal.any([controller.signal, options.signal]),
+    });
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => 'Unknown error');
+      throw new ServiceApiError(text, response.status);
+    }
+
+    // For 204 No Content responses
+    if (response.status === 204) {
+      return undefined;
+    }
+
+    return (await response.json()) as unknown;
+  } catch (err) {
+    // The abort surfaces as an AbortError from fetch or from the body read;
+    // callers get the stable code instead.
+    if (timedOut) throw timeoutError();
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
+}
 
-  // For 204 No Content responses
-  if (response.status === 204) {
-    return undefined as T;
+/** Options of `fetchRunDetails`. */
+export interface RunDetailsOptions {
+  limit?: number;
+  offset?: number;
+  /** Review 2026-11-12 #59: only these log levels, e.g. ['warn', 'error']. */
+  levels?: readonly string[];
+}
+
+/** A run with one page of its log rows and, when the service sends them, the totals. */
+export type RunDetails = Run & { logs: LogEntry[]; total?: number; problemCount?: number };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/** The run-detail body (enveloped or bare) as RunDetails. */
+function toRunDetails(body: unknown): RunDetails {
+  const data = isRecord(body) && 'data' in body && isRecord(body['data']) ? body['data'] : body;
+  // The service's run shape; the totals are read field by field below.
+  const details = { ...(data as RunDetails) };
+  const pagination = isRecord(body) && isRecord(body['pagination']) ? body['pagination'] : null;
+  if (pagination && typeof pagination['total'] === 'number') details.total = pagination['total'];
+  if (isRecord(body) && typeof body['problemCount'] === 'number') {
+    details.problemCount = body['problemCount'];
   }
+  return details;
+}
 
-  const json = (await response.json()) as Record<string, unknown>;
-
+async function request<T>(path: string, init?: RequestInit, options?: RequestOptions): Promise<T> {
+  const json = await requestRaw(path, init, options);
   // The API wraps responses in { data: ... } — unwrap automatically
   if (json && typeof json === 'object' && 'data' in json && !('kind' in json)) {
     return json.data as T;
   }
-
   return json as T;
 }
 
@@ -255,7 +430,8 @@ export interface ServiceApi {
   /** Update an existing job. */
   updateJob: (id: string, data: UpdateJobPayload) => Promise<Job>;
   /** Delete a job by ID. */
-  deleteJob: (id: string) => Promise<void>;
+  /** `keepUndo`: keep the Undo copies (a cross-kind builder save, #46 follow-up). */
+  deleteJob: (id: string, opts?: { keepUndo?: boolean }) => Promise<void>;
   /** Trigger a manual run for a job. Returns the new run ID. */
   runJob: (id: string) => Promise<{ runId: string }>;
   /** Cancel a running job. Backend returns { cancelled: true } but value is unused. */
@@ -268,11 +444,12 @@ export interface ServiceApi {
   fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
   /** The newest run of every job and Sicherung, however old (0.10.4). */
   fetchLatestRuns: () => Promise<Run[]>;
-  /** Fetch a single run with a page of its log entries (H3: paginated). */
-  fetchRunDetails: (
-    runId: string,
-    options?: { limit?: number; offset?: number },
-  ) => Promise<Run & { logs: LogEntry[] }>;
+  /**
+   * Fetch a single run with a page of its log entries (H3: paginated). #59:
+   * `levels` keeps only those rows; `total` counts the (filtered) rows and
+   * `problemCount` the run's warnings and errors, when the service says.
+   */
+  fetchRunDetails: (runId: string, options?: RunDetailsOptions) => Promise<RunDetails>;
   /** Fetch a single job by ID. */
   fetchJob: (id: string) => Promise<Job>;
   /** Fetch application settings. */
@@ -283,8 +460,12 @@ export interface ServiceApi {
   fetchEmailConfig: () => Promise<EmailConfigView | null>;
   /** APP-9: save the e-mail config via its dedicated route (secret-safe). */
   saveEmailConfig: (config: EmailConfigInput) => Promise<void>;
+  /** Review 2026-11-12 #50: switch mails off; the stored fields stay. */
+  disableEmail: () => Promise<void>;
+  /** Review 2026-11-12 #54: the language of the mails (service-wide). */
+  setEmailLanguage: (language: string) => Promise<void>;
   /** APP-9: send a test e-mail with the stored config. */
-  testEmail: () => Promise<{ success: boolean; error?: string }>;
+  testEmail: () => Promise<{ success: boolean; error?: string; code?: string }>;
   /** The folders SyncVault is allowed to read and write (effective list). */
   fetchAllowedRoots: () => Promise<string[]>;
   /**
@@ -292,10 +473,13 @@ export interface ServiceApi {
    * send the full list or the user silently loses the roots they had.
    */
   saveAllowedRoots: (roots: string[]) => Promise<void>;
+  /**
+   * Classify one folder against the policy AND whether the service itself can
+   * reach it, from one request. Never throws; see PathCheckStatus/PathAccess.
+   */
+  checkPath: (path: string) => Promise<PathCheck>;
   /** Classify one folder against the policy. Never throws; see PathCheckStatus. */
   checkPathAllowed: (path: string) => Promise<PathCheckStatus>;
-  /** Whether the service itself can reach the folder. Never throws. */
-  checkPathAccess: (path: string) => Promise<PathAccess>;
   /** Per allowed root, the jobs and workflows that reference a path inside it. */
   fetchAllowedRootsUsage: () => Promise<AllowedRootUsage[]>;
   /** 0.10.4 §C.1: the work folder for archives (stored, effective, default). */
@@ -305,26 +489,48 @@ export interface ServiceApi {
    * and throws `ServiceApiError` with a `code` on refusal.
    */
   saveBackupStaging: (path: string | null) => Promise<void>;
-  /** Fetch the compare/diff plan for a job. */
-  fetchComparePlan: (jobId: string) => Promise<SyncPlan>;
+  /**
+   * Review 2026-11-12 #10: what the next run of a sync job would do, read-only
+   * (bounded list + totals). `signal` stops the comparison on the service.
+   */
+  fetchComparePreview: (jobId: string, signal?: AbortSignal) => Promise<ComparePreview>;
   /** Fetch undo/restore items, optionally paginated (UI-01). */
   fetchUndoItems: (options?: { limit?: number; offset?: number }) => Promise<UndoItem[]>;
+  /**
+   * One page of undo entries, newest first, with the number and the size of
+   * ALL entries (review 2026-11-12 #14).
+   */
+  /**
+   * One page of the Undo list; `q` keeps the entries whose path contains it,
+   * `jobId` those of one job or workflow (#57).
+   */
+  fetchUndoPage: (options: {
+    limit: number;
+    offset: number;
+    q?: string;
+    jobId?: string;
+  }) => Promise<UndoItemsPage>;
+  /** The jobs and workflows that own undo entries, for the owner filter (#57). */
+  fetchUndoOwners: () => Promise<UndoOwner[]>;
   /** Restore a single undo item by ID. */
   restoreUndoItem: (id: string) => Promise<void>;
+  /**
+   * Restore several undo entries in ONE request (review 2026-11-12 #81). The
+   * service restores them newest first and answers per entry with a code.
+   */
+  restoreUndoItems: (ids: string[]) => Promise<UndoRestoreResult[]>;
   /** Fetch a photo organize plan for a source directory. */
   fetchPhotoSyncPlan: (
     sourceDir: string,
     pattern: string,
-    destDir?: string,
+    destDir: string,
   ) => Promise<OrganizePlan>;
   /**
    * FS2 (audit v0.4.2): apply a previously-computed OrganizePlan on disk.
    * Returns a result summary with per-file success/failure.
    */
-  executePhotoSyncMoves: (
-    moves: Array<{ from: string; to: string }>,
-    overwrite?: boolean,
-  ) => Promise<{
+  /** Never overwrites (review 2026-11-12 #148): an existing target is skipped. */
+  executePhotoSyncMoves: (moves: Array<{ from: string; to: string }>) => Promise<{
     total: number;
     copied: number;
     skipped: number;
@@ -340,7 +546,8 @@ export interface ServiceApi {
   /** Update an existing workflow. */
   updateWorkflow: (id: string, data: UpdateWorkflowPayload) => Promise<Workflow>;
   /** Delete a workflow by ID. */
-  deleteWorkflow: (id: string) => Promise<void>;
+  /** `keepUndo`: keep the Undo copies (a cross-kind builder save, #46 follow-up). */
+  deleteWorkflow: (id: string, opts?: { keepUndo?: boolean }) => Promise<void>;
   /** Trigger a manual run for a workflow. */
   runWorkflow: (id: string) => Promise<{ runId: string }>;
   /**
@@ -351,26 +558,24 @@ export interface ServiceApi {
    * every Sicherung run has a row since 0.10.4 (`fetchRuns`).
    */
   fetchWorkflowBackups: (workflowId: string) => Promise<WorkflowBackupEntry[]>;
-  /** Get AI bot feature status (license, model). */
-  fetchAiStatus: () => Promise<{
-    licensed: boolean;
-    modelLoaded: boolean;
-    modelPath: string | null;
-  }>;
-  /** Activate license key for the AI bot. */
-  activateAiLicense: (key: string) => Promise<{ activated: boolean }>;
-  /** Set and load the GGUF model path. */
-  setAiModel: (modelPath: string) => Promise<{ modelLoaded: boolean; modelPath: string }>;
-  /** Send a chat message to the AI bot. */
-  aiChat: (
-    messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
-  ) => Promise<string>;
+  /**
+   * Review 2026-11-12 #98: re-hash one recorded archive and compare it with
+   * the SHA-256 the Sicherung stored when it wrote it.
+   */
+  verifyWorkflowBackup: (workflowId: string, artifactId: string) => Promise<BackupVerifyResult>;
+  /**
+   * Review 2026-11-12 (2) #164: whether this machine can write a 7z
+   * Sicherung (the service looks for 7-Zip as a run does).
+   */
+  fetchBackupCapabilities: () => Promise<{ sevenZip: boolean }>;
   /** Fetch full AI provider status. */
   fetchOllamaStatus: () => Promise<{
     running: boolean;
     models: string[];
     backend: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
     ollamaModel: string;
+    /** #177: the configured Ollama model is installed (false while Ollama is down). */
+    modelInstalled?: boolean;
     anthropicKeySet: boolean;
     anthropicModel: string;
     configured: boolean;
@@ -438,6 +643,8 @@ export interface ServiceApi {
   createBackup: (destDir?: string) => Promise<{ backupDir: string; sizeBytes: number }>;
   /** List all available backups. */
   listBackups: () => Promise<BackupListItem[]>;
+  /** Review 2026-11-12 #151: delete one listed snapshot. */
+  deleteBackup: (backupDir: string) => Promise<void>;
 }
 
 /**
@@ -472,8 +679,9 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
-  const deleteJob = useCallback((id: string): Promise<void> => {
-    return request<void>(`/api/jobs/${encodeURIComponent(id)}`, {
+  const deleteJob = useCallback((id: string, opts?: { keepUndo?: boolean }): Promise<void> => {
+    const query = opts?.keepUndo === true ? '?keepUndo=true' : '';
+    return request<void>(`/api/jobs/${encodeURIComponent(id)}${query}`, {
       method: 'DELETE',
     });
   }, []);
@@ -520,19 +728,19 @@ export function useServiceApi(): ServiceApi {
   }, []);
 
   const fetchRunDetails = useCallback(
-    (
-      runId: string,
-      options?: { limit?: number; offset?: number },
-    ): Promise<Run & { logs: LogEntry[] }> => {
+    async (runId: string, options?: RunDetailsOptions): Promise<RunDetails> => {
       // H3 (perf audit 2026-05): the run-detail logs are paginated server-side
       // (clamped to 200). Pass through the requested page.
       const params = new URLSearchParams();
       if (options?.limit !== undefined) params.set('limit', String(options.limit));
       if (options?.offset !== undefined) params.set('offset', String(options.offset));
+      if (options?.levels !== undefined && options.levels.length > 0) {
+        params.set('level', options.levels.join(','));
+      }
       const qs = params.toString();
-      return request<Run & { logs: LogEntry[] }>(
-        `/api/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ''}`,
-      );
+      // #59: raw, so the paging totals are not dropped with the envelope.
+      const body = await requestRaw(`/api/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ''}`);
+      return toRunDetails(body);
     },
     [],
   );
@@ -567,9 +775,23 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
+  const disableEmail = useCallback(async (): Promise<void> => {
+    await request<unknown>('/api/settings/email/enabled', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled: false }),
+    });
+  }, []);
+
+  const setEmailLanguage = useCallback(async (language: string): Promise<void> => {
+    await request<unknown>('/api/settings/email/language', {
+      method: 'PUT',
+      body: JSON.stringify({ language }),
+    });
+  }, []);
+
   const testEmail = useCallback(
-    (): Promise<{ success: boolean; error?: string }> =>
-      request<{ success: boolean; error?: string }>('/api/settings/test-email', {
+    (): Promise<{ success: boolean; error?: string; code?: string }> =>
+      request<{ success: boolean; error?: string; code?: string }>('/api/settings/test-email', {
         method: 'POST',
         body: JSON.stringify({}),
       }),
@@ -589,40 +811,54 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
-  const checkPathAccess = useCallback(async (p: string): Promise<PathAccess> => {
+  const checkPath = useCallback(async (p: string): Promise<PathCheck> => {
     try {
-      const data = await request<{ access?: unknown }>('/api/settings/allowed-roots/check', {
-        method: 'POST',
-        body: JSON.stringify({ path: p }),
-      });
-      return data?.access === 'ok' || data?.access === 'no-access' || data?.access === 'missing'
-        ? data.access
-        : 'unknown';
-    } catch {
-      return 'unknown';
-    }
-  }, []);
-
-  const checkPathAllowed = useCallback(async (p: string): Promise<PathCheckStatus> => {
-    try {
-      const data = await request<{ status: PathCheckStatus }>('/api/settings/allowed-roots/check', {
+      const data = await request<{
+        status?: unknown;
+        access?: unknown;
+        reason?: unknown;
+        readable?: unknown;
+        writable?: unknown;
+      }>('/api/settings/allowed-roots/check', {
         method: 'POST',
         body: JSON.stringify({ path: p }),
       });
       // Anything the client does not recognise is "we do not know", never a
       // warning: an unexpected response shape must not flag a good folder.
-      return data?.status === 'allowed' ||
+      const status: PathCheckStatus =
+        data?.status === 'allowed' ||
         data?.status === 'not-allowed' ||
-        data?.status === 'denied'
-        ? data.status
-        : 'unknown';
+        data?.status === 'denied' ||
+        data?.status === 'unreachable'
+          ? data.status
+          : 'unknown';
+      const access: PathAccess =
+        data?.access === 'ok' || data?.access === 'no-access' || data?.access === 'missing'
+          ? data.access
+          : 'unknown';
+      const reason =
+        status === 'denied' && (data?.reason === 'network-path' || data?.reason === 'protected')
+          ? data.reason
+          : undefined;
+      return {
+        status,
+        access,
+        ...(reason === undefined ? {} : { reason }),
+        ...(typeof data?.readable === 'boolean' ? { readable: data.readable } : {}),
+        ...(typeof data?.writable === 'boolean' ? { writable: data.writable } : {}),
+      };
     } catch {
       // Deliberately swallowed. This drives an advisory hint next to a folder
       // field; a failed check must not stop the user from picking a folder or
       // pop an error at them. The sync engine still enforces the policy.
-      return 'unknown';
+      return { status: 'unknown', access: 'unknown' };
     }
   }, []);
+
+  const checkPathAllowed = useCallback(
+    async (p: string): Promise<PathCheckStatus> => (await checkPath(p)).status,
+    [checkPath],
+  );
 
   const fetchAllowedRootsUsage = useCallback((): Promise<AllowedRootUsage[]> => {
     return request<AllowedRootUsage[]>('/api/settings/allowed-roots/usage');
@@ -647,9 +883,17 @@ export function useServiceApi(): ServiceApi {
 
   // -- Compare / Diff -------------------------------------------------------
 
-  const fetchComparePlan = useCallback((jobId: string): Promise<SyncPlan> => {
-    return request<SyncPlan>(`/api/jobs/${encodeURIComponent(jobId)}/compare`);
-  }, []);
+  const fetchComparePreview = useCallback(
+    (jobId: string, signal?: AbortSignal): Promise<ComparePreview> =>
+      // Walks both folders: no read timeout here, the service has its own
+      // limit. Leaving the page aborts the request, and the service stops
+      // its scan when the connection closes.
+      request<ComparePreview>(`/api/jobs/${encodeURIComponent(jobId)}/compare`, undefined, {
+        timeoutMs: null,
+        ...(signal === undefined ? {} : { signal }),
+      }),
+    [],
+  );
 
   // -- Undo / Restore -------------------------------------------------------
 
@@ -664,6 +908,78 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  const fetchUndoPage = useCallback(
+    async (options: {
+      limit: number;
+      offset: number;
+      q?: string;
+      jobId?: string;
+    }): Promise<UndoItemsPage> => {
+      const params = new URLSearchParams({
+        limit: String(options.limit),
+        offset: String(options.offset),
+      });
+      const q = options.q?.trim() ?? '';
+      if (q !== '') params.set('q', q);
+      if (options.jobId !== undefined && options.jobId !== '') params.set('jobId', options.jobId);
+      const json = await requestRaw(`/api/undo?${params.toString()}`);
+      const body = typeof json === 'object' && json !== null ? json : {};
+      // A bare array (no envelope, as the showcase mock answers) is the page.
+      const data = Array.isArray(body)
+        ? (body as UndoPageItem[])
+        : 'data' in body && Array.isArray(body.data)
+          ? (body.data as UndoPageItem[])
+          : [];
+      const pagination =
+        'pagination' in body && typeof body.pagination === 'object' && body.pagination !== null
+          ? body.pagination
+          : {};
+      const total =
+        'total' in pagination && typeof pagination.total === 'number'
+          ? pagination.total
+          : data.length;
+      const totalSize =
+        'totalSize' in pagination && typeof pagination.totalSize === 'number'
+          ? pagination.totalSize
+          : data.reduce((sum, item) => sum + item.size, 0);
+      return { items: data, total, totalSize };
+    },
+    [],
+  );
+
+  const fetchUndoOwners = useCallback(async (): Promise<UndoOwner[]> => {
+    const data = await request<unknown>('/api/undo/owners');
+    if (!Array.isArray(data)) return [];
+    return data.flatMap((o: unknown): UndoOwner[] =>
+      typeof o === 'object' &&
+      o !== null &&
+      'id' in o &&
+      typeof o.id === 'string' &&
+      'name' in o &&
+      typeof o.name === 'string' &&
+      'count' in o &&
+      typeof o.count === 'number'
+        ? [{ id: o.id, name: o.name, count: o.count }]
+        : [],
+    );
+  }, []);
+
+  const restoreUndoItems = useCallback(async (ids: string[]): Promise<UndoRestoreResult[]> => {
+    const data = await request<{ results?: unknown }>('/api/undo/restore', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+    const results = Array.isArray(data?.results) ? data.results : [];
+    return results.flatMap((r: unknown): UndoRestoreResult[] => {
+      if (typeof r !== 'object' || r === null || !('id' in r) || typeof r.id !== 'string') {
+        return [];
+      }
+      const ok = 'ok' in r && r.ok === true;
+      const code = 'code' in r && typeof r.code === 'string' ? r.code : undefined;
+      return [{ id: r.id, ok, ...(code === undefined ? {} : { code }) }];
+    });
+  }, []);
+
   const restoreUndoItem = useCallback((id: string): Promise<void> => {
     return request<void>(`/api/undo/${encodeURIComponent(id)}/restore`, {
       method: 'POST',
@@ -673,10 +989,10 @@ export function useServiceApi(): ServiceApi {
   // -- Photo Sync -----------------------------------------------------------
 
   const fetchPhotoSyncPlan = useCallback(
-    (sourceDir: string, pattern: string, destDir?: string): Promise<OrganizePlan> => {
+    (sourceDir: string, pattern: string, destDir: string): Promise<OrganizePlan> => {
       return request<OrganizePlan>('/api/photo-sync/plan', {
         method: 'POST',
-        body: JSON.stringify({ sourceDir, pattern, ...(destDir ? { destDir } : {}) }),
+        body: JSON.stringify({ sourceDir, pattern, destDir }),
       });
     },
     [],
@@ -685,7 +1001,6 @@ export function useServiceApi(): ServiceApi {
   const executePhotoSyncMoves = useCallback(
     (
       moves: Array<{ from: string; to: string }>,
-      overwrite = false,
     ): Promise<{
       total: number;
       copied: number;
@@ -695,7 +1010,7 @@ export function useServiceApi(): ServiceApi {
     }> => {
       return request('/api/photo-sync/execute', {
         method: 'POST',
-        body: JSON.stringify({ moves, overwrite }),
+        body: JSON.stringify({ moves }),
       });
     },
     [],
@@ -728,8 +1043,9 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
-  const deleteWorkflow = useCallback((id: string): Promise<void> => {
-    return request<void>(`/api/workflows/${encodeURIComponent(id)}`, {
+  const deleteWorkflow = useCallback((id: string, opts?: { keepUndo?: boolean }): Promise<void> => {
+    const query = opts?.keepUndo === true ? '?keepUndo=true' : '';
+    return request<void>(`/api/workflows/${encodeURIComponent(id)}${query}`, {
       method: 'DELETE',
     });
   }, []);
@@ -740,48 +1056,22 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
+  const fetchBackupCapabilities = useCallback((): Promise<{ sevenZip: boolean }> => {
+    return request<{ sevenZip: boolean }>('/api/backup/capabilities');
+  }, []);
+
   const fetchWorkflowBackups = useCallback((workflowId: string): Promise<WorkflowBackupEntry[]> => {
     return request<WorkflowBackupEntry[]>(
       `/api/workflows/${encodeURIComponent(workflowId)}/backups`,
     );
   }, []);
 
-  // -- AI Bot ---------------------------------------------------------------
-
-  const fetchAiStatus = useCallback((): Promise<{
-    licensed: boolean;
-    modelLoaded: boolean;
-    modelPath: string | null;
-  }> => {
-    return request('/api/ai/status');
-  }, []);
-
-  const activateAiLicense = useCallback((key: string): Promise<{ activated: boolean }> => {
-    return request('/api/ai/license', {
-      method: 'POST',
-      body: JSON.stringify({ key }),
-    });
-  }, []);
-
-  const setAiModel = useCallback(
-    (modelPath: string): Promise<{ modelLoaded: boolean; modelPath: string }> => {
-      return request('/api/ai/model', {
-        method: 'POST',
-        body: JSON.stringify({ modelPath }),
-      });
-    },
-    [],
-  );
-
-  const aiChat = useCallback(
-    (
-      messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
-    ): Promise<string> => {
-      return request<{ reply: string }>('/api/ai/chat', {
-        method: 'POST',
-        body: JSON.stringify({ messages }),
-      }).then((res) => res.reply);
-    },
+  const verifyWorkflowBackup = useCallback(
+    (workflowId: string, artifactId: string): Promise<BackupVerifyResult> =>
+      request<{ result: BackupVerifyResult }>(
+        `/api/workflows/${encodeURIComponent(workflowId)}/backups/${encodeURIComponent(artifactId)}/verify`,
+        { method: 'POST' },
+      ).then((res) => res.result),
     [],
   );
 
@@ -793,6 +1083,7 @@ export function useServiceApi(): ServiceApi {
       models: string[];
       backend: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
       ollamaModel: string;
+      modelInstalled?: boolean;
       anthropicKeySet: boolean;
       anthropicModel: string;
       configured: boolean;
@@ -930,6 +1221,13 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  const deleteBackup = useCallback(async (backupDir: string): Promise<void> => {
+    await request<unknown>('/api/backup', {
+      method: 'DELETE',
+      body: JSON.stringify({ backupDir }),
+    });
+  }, []);
+
   // -- Return stable reference ----------------------------------------------
 
   return useMemo(
@@ -950,17 +1248,22 @@ export function useServiceApi(): ServiceApi {
       updateSettings,
       fetchEmailConfig,
       saveEmailConfig,
+      disableEmail,
+      setEmailLanguage,
       testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,
+      checkPath,
       checkPathAllowed,
-      checkPathAccess,
       fetchAllowedRootsUsage,
       fetchBackupStaging,
       saveBackupStaging,
-      fetchComparePlan,
+      fetchComparePreview,
       fetchUndoItems,
+      fetchUndoPage,
+      fetchUndoOwners,
       restoreUndoItem,
+      restoreUndoItems,
       fetchPhotoSyncPlan,
       executePhotoSyncMoves,
       fetchWorkflow,
@@ -970,10 +1273,8 @@ export function useServiceApi(): ServiceApi {
       deleteWorkflow,
       runWorkflow,
       fetchWorkflowBackups,
-      fetchAiStatus,
-      activateAiLicense,
-      setAiModel,
-      aiChat,
+      verifyWorkflowBackup,
+      fetchBackupCapabilities,
       fetchOllamaStatus,
       startOllamaPull,
       getPullStatus,
@@ -985,6 +1286,7 @@ export function useServiceApi(): ServiceApi {
       updateAiSettings,
       createBackup,
       listBackups,
+      deleteBackup,
     }),
     [
       fetchJobs,
@@ -1003,17 +1305,22 @@ export function useServiceApi(): ServiceApi {
       updateSettings,
       fetchEmailConfig,
       saveEmailConfig,
+      disableEmail,
+      setEmailLanguage,
       testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,
+      checkPath,
       checkPathAllowed,
-      checkPathAccess,
       fetchAllowedRootsUsage,
       fetchBackupStaging,
       saveBackupStaging,
-      fetchComparePlan,
+      fetchComparePreview,
       fetchUndoItems,
+      fetchUndoPage,
+      fetchUndoOwners,
       restoreUndoItem,
+      restoreUndoItems,
       fetchPhotoSyncPlan,
       executePhotoSyncMoves,
       fetchWorkflow,
@@ -1023,10 +1330,8 @@ export function useServiceApi(): ServiceApi {
       deleteWorkflow,
       runWorkflow,
       fetchWorkflowBackups,
-      fetchAiStatus,
-      activateAiLicense,
-      setAiModel,
-      aiChat,
+      verifyWorkflowBackup,
+      fetchBackupCapabilities,
       fetchOllamaStatus,
       startOllamaPull,
       getPullStatus,
@@ -1038,6 +1343,7 @@ export function useServiceApi(): ServiceApi {
       updateAiSettings,
       createBackup,
       listBackups,
+      deleteBackup,
     ],
   );
 }

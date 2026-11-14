@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { SyncVaultError } from '@syncvault/core';
-import { AiProviderError, InvalidLicenseError } from './service-errors.js';
+import { AiProviderError } from './service-errors.js';
 
 describe('AiProviderError', () => {
   it('extends SyncVaultError (and therefore Error)', () => {
@@ -27,16 +27,5 @@ describe('AiProviderError', () => {
     const err = new AiProviderError('no status');
     expect(err.status).toBeUndefined();
     expect(err.context).toBeUndefined();
-  });
-});
-
-describe('InvalidLicenseError', () => {
-  it('extends SyncVaultError with the INVALID_LICENSE code', () => {
-    const err = new InvalidLicenseError('bad payload');
-    expect(err).toBeInstanceOf(InvalidLicenseError);
-    expect(err).toBeInstanceOf(SyncVaultError);
-    expect(err.code).toBe('INVALID_LICENSE');
-    expect(err.name).toBe('InvalidLicenseError');
-    expect(err.message).toBe('bad payload');
   });
 });

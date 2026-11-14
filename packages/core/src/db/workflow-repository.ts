@@ -9,6 +9,8 @@ import type Database from 'better-sqlite3';
 import type { Workflow, WorkflowStep, WorkflowEdge } from '../workflow/workflow-types.js';
 import type { Trigger } from '../models/types.js';
 import { RunRepository } from './repositories/run-repository.js';
+import { logDamagedRow, mapSkippingDamaged, parseColumn } from './repositories/damaged-row.js';
+import type { DamagedRowInfo, DamagedRowOptions } from './repositories/damaged-row.js';
 
 interface WorkflowRow {
   id: string;
@@ -27,9 +29,9 @@ function rowToWorkflow(row: WorkflowRow): Workflow {
     id: row.id,
     name: row.name,
     description: row.description ?? '',
-    steps: JSON.parse(row.steps_json) as WorkflowStep[],
-    edges: JSON.parse(row.edges_json) as WorkflowEdge[],
-    triggers: JSON.parse(row.triggers_json) as Trigger[],
+    steps: parseColumn('workflows', row.id, 'steps_json', row.steps_json) as WorkflowStep[],
+    edges: parseColumn('workflows', row.id, 'edges_json', row.edges_json) as WorkflowEdge[],
+    triggers: parseColumn('workflows', row.id, 'triggers_json', row.triggers_json) as Trigger[],
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -41,16 +43,23 @@ export type UpdateWorkflowData = Partial<CreateWorkflowData>;
 
 export class WorkflowRepository {
   private readonly runs: RunRepository;
+  private readonly reportDamaged: (info: DamagedRowInfo) => void;
+  private readonly damagedSeen = new Set<string>();
 
-  constructor(private db: Database.Database) {
+  constructor(
+    private db: Database.Database,
+    opts: DamagedRowOptions = {},
+  ) {
     this.runs = new RunRepository(db);
+    this.reportDamaged = opts.onDamagedRow ?? logDamagedRow;
   }
 
+  /** #195: a row whose JSON cannot be read is left out and reported. */
   findAll(): Workflow[] {
     const rows = this.db
       .prepare('SELECT * FROM workflows ORDER BY created_at DESC')
       .all() as WorkflowRow[];
-    return rows.map(rowToWorkflow);
+    return mapSkippingDamaged(rows, rowToWorkflow, this.reportDamaged, this.damagedSeen);
   }
 
   findById(id: string): Workflow | null {

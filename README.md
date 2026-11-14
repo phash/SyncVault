@@ -15,17 +15,13 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
 | Category                | Capabilities                                                             |
 | ----------------------- | ------------------------------------------------------------------------ |
 | **Sync modes**          | Backup (copy-only), One-way sync (mirror), Bidirectional sync            |
-| **Storage adapters**    | Local folder, FTP, SFTP, AWS S3, OneDrive                                |
-| **Encryption**          | AES-256-GCM at rest, per-job key                                         |
+| **Storage**             | Local folders, mapped network drives                                     |
 | **Scheduling**          | Cron, file watcher, drive connect, system startup, manual                |
 | **Photo Sync**          | EXIF-based organizer — sorts by year/month into optional dest folder     |
 | **Backup verification** | SHA-256 hash read-back after every job                                   |
-| **Open-file backup**    | VSS shadow copy provider (Windows only; falls back to regular copy)      |
 | **Undo / Restore**      | Per-file restore from any previous run                                   |
 | **Notifications**       | Desktop toast + email (SMTP) on job complete / error                     |
 | **Pipeline editor**     | Visual node-based job builder with inline config, auto-layout, undo/redo |
-| **Peer sync**           | Multi-computer sync via local discovery + optional relay server          |
-| **Mobile companion**    | Progressive web app (PWA) served at `/companion`                         |
 | **CLI**                 | `syncvault` command with 8 sub-commands + shell completion               |
 | **i18n**                | 5 languages: German, English, Italian, French, Spanish                   |
 | **Security**            | OS keyring secrets, SFTP TOFU, CSP hardening, path allowlist, ReDoS safe |
@@ -50,24 +46,23 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
                 │  localhost:7432
 ┌───────────────▼─────────────────────────────────────┐
 │  Windows Service  (packages/service)                │
-│  Fastify API · CLI · Email · Mobile PWA · Relay     │
+│  Fastify API · CLI · Email                          │
 └───────────────┬─────────────────────────────────────┘
                 │  TypeScript modules
 ┌───────────────▼─────────────────────────────────────┐
 │  Core Engine  (packages/core)                       │
 │  Scanner · Diff · Executor · Adapters               │
-│  SQLite repos · Encryption · VSS · EXIF             │
-│  RelayServer · RelayClient                          │
+│  SQLite repos · Workflows · EXIF                    │
 └─────────────────────────────────────────────────────┘
 ```
 
 ### Monorepo packages
 
-| Package              | Description                                                                                                                             |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `@syncvault/core`    | Sync engine, SQLite repos, adapters (FTP/SFTP/S3/OneDrive), encryption, VSS, EXIF/photo-organizer, backup verifier, relay server/client |
-| `@syncvault/service` | Fastify REST/WS API, Windows Service wrapper, CLI (8 commands), email service, mobile PWA routes, shell extension, relay routes         |
-| `@syncvault/app`     | Electron main process, React UI, tray icon, auto-updater, deep links, visual pipeline editor                                            |
+| Package              | Description                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------- |
+| `@syncvault/core`    | Sync engine, SQLite repos, workflow executor, EXIF/photo-organizer, backup verifier            |
+| `@syncvault/service` | Fastify REST/WS API, Windows Service wrapper, CLI (8 commands), email service, shell extension |
+| `@syncvault/app`     | Electron main process, React UI, tray icon, auto-updater, deep links, visual pipeline editor   |
 
 ---
 
@@ -88,7 +83,7 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
 ```bash
 git clone https://github.com/phash/SyncVault.git
 cd SyncVault
-npm install --legacy-peer-deps   # flag required due to Storybook peer dep conflict
+npm install
 npm run dev                      # builds all packages, then starts service + Vite + Electron
 ```
 
@@ -103,10 +98,9 @@ npm run build        # compiles all packages to dist/
 ```bash
 cd packages/app
 npm run dist           # Auto-detects platform:
-                       #   • Windows → NSIS installer + portable EXE
+                       #   • Windows → NSIS installer
                        #   • Linux   → AppImage + .deb
 npm run dist:nsis      # NSIS installer only (Windows)
-npm run dist:portable  # portable EXE only (Windows)
 ```
 
 Output lands in `packages/app/dist/installer/`. See
@@ -237,16 +231,7 @@ The service exposes a Fastify API on `http://localhost:7432`.
 | `PATCH`  | `/api/workflows/:id`       | Update workflow                       |
 | `DELETE` | `/api/workflows/:id`       | Delete workflow                       |
 | `POST`   | `/api/workflows/:id/run`   | Trigger workflow run                  |
-| `GET`    | `/api/ai/status`           | AI bot status                         |
-| `POST`   | `/api/ai/license`          | Activate AI license                   |
-| `POST`   | `/api/ai/model`            | Set GGUF model path                   |
-| `POST`   | `/api/ai/chat`             | AI job creator chat                   |
-| `GET`    | `/api/peers`               | Discovered peers                      |
-| `POST`   | `/api/peers`               | Register peer                         |
-| `GET`    | `/api/relay/status`        | Relay server status                   |
-| `GET`    | `/companion`               | Mobile companion PWA                  |
 | `WS`     | `/ws`                      | Live run events                       |
-| `WS`     | `/relay`                   | Relay server WebSocket                |
 
 ---
 
@@ -298,12 +283,10 @@ for the full change history.
 **UX:**
 
 - Email notifications via SMTP with test-email endpoint
-- Mobile companion PWA served at `/companion`
 - Shell extension for Windows Explorer context menu
 - CLI with 8 commands and shell completion (bash / zsh / PowerShell)
 - Visual pipeline editor with inline node config, grid snap, auto-layout (dagre), undo/redo
 - Per-run log modal with file-level entries and error highlighting
-- Multi-computer peer sync via local network + optional relay server
 - AI job creator bot: chat-based job building via Anthropic API (premium)
 - 5 languages (de, en, it, fr, es) with 769 keys per locale
 - Dark theme with CSS custom properties (n8n-inspired design system)
@@ -313,7 +296,7 @@ for the full change history.
 
 **Distribution:**
 
-- NSIS installer + portable EXE via electron-builder (Windows)
+- NSIS installer via electron-builder (Windows)
 - AppImage + Debian package (Linux, beta)
 - SHA-256 checksums published with every release
 - Code signing support (configurable via `.env.signing.local`)

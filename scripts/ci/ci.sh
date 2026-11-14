@@ -14,7 +14,7 @@
 #
 # Unlike remote CI we DO NOT run `npm ci` — the local working tree uses
 # the already-installed node_modules. If you suspect drift, run
-# `npm install --legacy-peer-deps` first.
+# `npm install` first.
 #
 # Usage:
 #   bash scripts/ci/ci.sh           # full run

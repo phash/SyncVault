@@ -35,9 +35,17 @@ const serviceRoot = join(here, '..');
 const coreRoot = join(here, '..', '..', 'core');
 const appRoot = join(here, '..', '..', 'app');
 
+/**
+ * devDependencies that shipped source loads only through a dynamic import that
+ * tolerates their absence. Review 2026-11-12 #205 made the swagger packages
+ * devDependencies: `server.ts` imports them only when API docs are requested
+ * and logs a warning instead of crashing when they are missing.
+ */
+const DEV_ONLY_GUARDED_IMPORTS = ['@fastify/swagger', '@fastify/swagger-ui'];
+
 /** Build the set of package names guaranteed to be present in the shipped app. */
 function buildShippableAllowlist(): Set<string> {
-  const allow = new Set<string>(builtinModules);
+  const allow = new Set<string>([...builtinModules, ...DEV_ONLY_GUARDED_IMPORTS]);
   for (const pkgRoot of [serviceRoot, coreRoot, appRoot]) {
     const json = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>;
@@ -127,6 +135,42 @@ describe('dependency hygiene (packaged-app regression guard)', () => {
       `Undeclared runtime dependencies — these will be missing from the packaged ` +
         `app.asar and crash the embedded service on launch. Add each to the ` +
         `importing workspace package's "dependencies":\n  ${offenders.join('\n  ')}`,
+    ).toEqual([]);
+  });
+
+  // Review 2026-11-12 #145: the reverse direction. A declared dependency that
+  // nothing imports still ships in app.asar — zod-to-json-schema (deprecated,
+  // zero imports) and basic-ftp (two advisories, only for a dead endpoint) kept
+  // `npm audit --omit=dev` from ever coming back clean.
+  it('every declared core/service dependency is value-imported by shipped source', () => {
+    const imported = new Set<string>();
+    const sourceDirs = [
+      join(serviceRoot, 'src'),
+      join(coreRoot, 'src'),
+      join(appRoot, 'src', 'main'),
+    ];
+    for (const srcDir of sourceDirs) {
+      for (const file of collectSourceFiles(srcDir)) {
+        for (const pkg of valueImportedPackages(readFileSync(file, 'utf8'))) imported.add(pkg);
+      }
+    }
+
+    const unused: string[] = [];
+    for (const pkgRoot of [serviceRoot, coreRoot]) {
+      const json = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')) as {
+        name?: string;
+        dependencies?: Record<string, string>;
+      };
+      for (const name of Object.keys(json.dependencies ?? {})) {
+        if (name.startsWith('@syncvault/')) continue;
+        if (!imported.has(name)) unused.push(`${name}  (declared by ${json.name ?? pkgRoot})`);
+      }
+    }
+
+    expect(
+      unused,
+      `Declared dependencies nothing imports — they ship in app.asar for nothing ` +
+        `and keep npm audit noisy. Remove them:\n  ${unused.join('\n  ')}`,
     ).toEqual([]);
   });
 });

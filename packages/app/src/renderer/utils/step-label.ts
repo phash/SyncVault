@@ -40,11 +40,29 @@ export function isSevenZipStep(step: WorkflowStep | undefined): boolean {
  */
 export function stepLabel(t: TFunction, step: WorkflowStep | undefined, stepType: string): string {
   const type = step?.type ?? stepType;
+  if (type === 'backup' && step !== undefined) {
+    return stepLabelOf(t, type, {
+      packed: step.config['packed'] !== false,
+      format: formatOf(step),
+    });
+  }
+  return stepLabelOf(t, type, {});
+}
+
+/**
+ * Review 2026-11-12 #58: the same words from the values a run log row
+ * stores — the step type and, for a backup, whether it packs and how.
+ */
+export function stepLabelOf(
+  t: TFunction,
+  type: string,
+  backup: { packed?: boolean; format?: string },
+): string {
   if (type === 'backup') {
-    if (step === undefined) return t('liveCard.step.backup');
-    return step.config['packed'] === false
-      ? t('liveCard.step.backupUnpacked')
-      : t('liveCard.step.backupPacked', { format: formatOf(step) });
+    if (backup.packed === undefined) return t('liveCard.step.backup');
+    return backup.packed
+      ? t('liveCard.step.backupPacked', { format: backup.format ?? '7z' })
+      : t('liveCard.step.backupUnpacked');
   }
   const key = STEP_KEYS[type];
   // A type this app does not know (a newer service) shows as written, not as a key path.

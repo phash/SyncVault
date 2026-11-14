@@ -266,7 +266,8 @@ describe('describeJob (de)', () => {
     });
 
     it('a cron the schedule picker cannot map reads "Nach Zeitplan" — never the cron text', () => {
-      const cron = '0 3 * * 1-5';
+      // Quarterly: the month field is beyond the picker.
+      const cron = '0 3 1 */3 *';
       const summary = describeJob(
         job({ triggers: [{ type: TriggerType.Schedule, cron }] }),
         undefined,
@@ -274,7 +275,15 @@ describe('describeJob (de)', () => {
       );
       expect(summary?.when).toBe('Nach Zeitplan');
       expect(summary?.when).not.toContain('*');
-      expect(summary?.when).not.toContain('1-5');
+    });
+
+    it('a Monday-to-Friday cron reads in words (#158)', () => {
+      const summary = describeJob(
+        job({ triggers: [{ type: TriggerType.Schedule, cron: '0 3 * * 1-5' }] }),
+        undefined,
+        t,
+      );
+      expect(summary?.when).toBe('Montag bis Freitag um 03:00');
     });
 
     it('describes a weekly schedule in words', () => {

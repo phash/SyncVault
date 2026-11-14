@@ -8,13 +8,17 @@
 // structured output → POST /jobs with user confirmation) is tracked as a
 // follow-up to the v0.4.2 audit (finding B3).
 //
-// Requires a valid license key + either cloud (Anthropic) or local (Ollama)
-// backend configured in settings.
+// Requires a provider configured in settings (cloud key or custom endpoint)
+// or a running local Ollama with its model installed.
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../../hooks/useServiceApi.js';
+import { scrollBehavior } from '../../utils/reduced-motion.js';
+import { aiChatErrorKey } from '../../utils/api-error-key.js';
+import { ServiceApiError } from '../../hooks/useServiceApi.js';
+import { useDialogFocus } from '../ui/useDialogFocus.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -25,7 +29,7 @@ interface ChatMessage {
   content: string;
 }
 
-type PanelState = 'loading' | 'not-configured' | 'unlicensed' | 'no-model' | 'ready' | 'error';
+type PanelState = 'loading' | 'not-configured' | 'ready' | 'error';
 type AiBackend = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
 
 // ---------------------------------------------------------------------------
@@ -47,20 +51,29 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [licenseKey, setLicenseKey] = useState('');
-  const [licenseError, setLicenseError] = useState('');
-  const [modelPath, setModelPath] = useState('');
-  const [modelError, setModelError] = useState('');
   const [backend, setBackend] = useState<AiBackend>('ollama');
   const [ollamaModel, setOllamaModel] = useState('phi3:mini');
   const [setupPulling, setSetupPulling] = useState(false);
   const [setupPullDone, setSetupPullDone] = useState(false);
   const [setupPullError, setSetupPullError] = useState('');
+  /** #54: without a running Ollama a model download cannot work. */
+  const [ollamaRunning, setOllamaRunning] = useState(false);
+  /** #177: Ollama runs, but the configured model is not installed. */
+  const [ollamaModelMissing, setOllamaModelMissing] = useState(false);
   const pullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  // #172: aria-modal is true — Tab stays inside, Escape closes, and focus
+  // goes back to the opener when the panel unmounts.
+  useDialogFocus(panelRef, { active: true, onEscape: onClose });
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, []);
 
   // ── Check AI feature status on mount ────────────────────────────────
 
@@ -69,6 +82,10 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       const ollamaStatus = await api.fetchOllamaStatus().catch(() => null);
       const resolvedBackend: AiBackend = ollamaStatus?.backend ?? 'ollama';
       setBackend(resolvedBackend);
+      setOllamaRunning(ollamaStatus?.running === true);
+      setOllamaModelMissing(
+        ollamaStatus?.running === true && ollamaStatus.modelInstalled === false,
+      );
       if (ollamaStatus?.ollamaModel) setOllamaModel(ollamaStatus.ollamaModel);
 
       // Not configured: no backend properly set up yet
@@ -97,21 +114,11 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
         setPanelState(ollamaStatus.geminiKeySet ? 'ready' : 'not-configured');
         return;
       }
-      if (resolvedBackend === 'custom') {
-        setPanelState(ollamaStatus.customUrl ? 'ready' : 'not-configured');
-        return;
-      }
-
-      // Legacy cloud/llama.cpp path
-      const status = await api.fetchAiStatus();
-      if (!status.licensed) {
-        setPanelState('unlicensed');
-      } else if (!status.modelLoaded) {
-        setModelPath(status.modelPath ?? '');
-        setPanelState('no-model');
-      } else {
-        setPanelState('ready');
-      }
+      // #108: any other backend (e.g. the removed local GGUF one) cannot
+      // chat — lead to the setup screen.
+      setPanelState(
+        resolvedBackend === 'custom' && ollamaStatus.customUrl ? 'ready' : 'not-configured',
+      );
     } catch {
       setPanelState('error');
     }
@@ -141,6 +148,13 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       setSetupPulling(false);
       setSetupPullError(t('ai.pullStatusFailed'));
     };
+    // #54: the service's own text ("Pull failed") is English and names no
+    // next step.
+    const pullFailed = (): void => {
+      if (!mountedRef.current) return;
+      setSetupPulling(false);
+      setSetupPullError(`${t('ai.pullFailed')} ${t('ai.ollamaInstallHint')}`);
+    };
     void api
       .startOllamaPull(ollamaModel)
       .then(({ pullId }) => {
@@ -152,8 +166,7 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
             .then((prog) => {
               if (!mountedRef.current) return;
               if (prog.error) {
-                setSetupPulling(false);
-                setSetupPullError(prog.error);
+                pullFailed();
               } else if (prog.done) {
                 setSetupPullDone(true);
                 setSetupPulling(false);
@@ -166,36 +179,19 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
         };
         poll();
       })
-      .catch(fail);
+      .catch((err: unknown) => {
+        if (!mountedRef.current) return;
+        if (err instanceof ServiceApiError && err.status === 429) {
+          setSetupPulling(false);
+          setSetupPullError(t('jobs.errors.rateLimited'));
+        } else pullFailed();
+      });
   }, [api, ollamaModel, checkStatus, t]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // #179: a jump, not a glide, under reduced motion.
+    messagesEndRef.current?.scrollIntoView({ behavior: scrollBehavior() });
   }, [messages]);
-
-  // ── License activation ───────────────────────────────────────────────
-
-  const handleActivateLicense = useCallback(async () => {
-    setLicenseError('');
-    try {
-      await api.activateAiLicense(licenseKey.trim().toUpperCase());
-      await checkStatus();
-    } catch (err) {
-      setLicenseError(err instanceof Error ? err.message : t('ai.licenseError'));
-    }
-  }, [api, licenseKey, t, checkStatus]);
-
-  // ── Model path configuration ─────────────────────────────────────────
-
-  const handleSetModel = useCallback(async () => {
-    setModelError('');
-    try {
-      await api.setAiModel(modelPath.trim());
-      setPanelState('ready');
-    } catch (err) {
-      setModelError(err instanceof Error ? err.message : t('ai.modelError'));
-    }
-  }, [api, modelPath, t]);
 
   // ── Chat ─────────────────────────────────────────────────────────────
 
@@ -217,7 +213,7 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
         ...prev,
         {
           role: 'assistant',
-          content: `⚠ ${err instanceof Error ? err.message : t('ai.chatError')}`,
+          content: `⚠ ${t(aiChatErrorKey(err))}`,
         },
       ]);
     } finally {
@@ -236,20 +232,11 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
     [handleSend],
   );
 
-  // ── Close on Escape ──────────────────────────────────────────────────
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handler);
-    return (): void => document.removeEventListener('keydown', handler);
-  }, [onClose]);
-
   // ── Render ───────────────────────────────────────────────────────────
 
   return (
     <div
+      ref={panelRef}
       className="sv-ai-chat"
       role="dialog"
       aria-label={t('ai.title')}
@@ -275,6 +262,7 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
           </span>
         )}
         <button
+          ref={closeRef}
           type="button"
           className="sv-btn sv-btn--ghost sv-btn--icon"
           onClick={onClose}
@@ -305,26 +293,54 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
             {/* Quick Ollama setup */}
             <div className="sv-ai-chat__setup-option">
               <p className="sv-ai-chat__setup-option-label">{t('ai.setupOllama')}</p>
-              <p className="sv-help-text">{t('ai.ollamaModelDefault')}</p>
-              <button
-                type="button"
-                className="sv-btn sv-btn--primary"
-                data-testid="ai-setup-pull-btn"
-                onClick={startSetupPull}
-                disabled={setupPulling}
-              >
-                {setupPulling ? t('ai.ollamaDownloading') : t('ai.ollamaDownload')}
-              </button>
-              {setupPulling && <span className="sv-spinner sv-spinner--sm" aria-hidden="true" />}
-              {setupPullError && (
-                <p className="sv-help-text" role="alert" data-testid="ai-setup-pull-error">
-                  {setupPullError}
-                </p>
-              )}
-              {setupPullDone && (
-                <span style={{ color: 'var(--sv-status-success)', marginLeft: '0.5rem' }}>
-                  ✓ {t('ai.ollamaDone')}
-                </span>
+              {!ollamaRunning ? (
+                // #54: a download needs a running Ollama — say what to do.
+                <>
+                  <p className="sv-help-text" role="status" data-testid="ai-setup-ollama-missing">
+                    <span aria-hidden="true">⚠ </span>
+                    {t('ai.ollamaNotRunning')} {t('ai.ollamaInstallHint')}
+                  </p>
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--secondary"
+                    onClick={() => void checkStatus()}
+                  >
+                    {t('ai.recheckOllama')}
+                  </button>
+                </>
+              ) : (
+                <>
+                  {ollamaModelMissing ? (
+                    <p className="sv-help-text" role="status" data-testid="ai-setup-model-missing">
+                      <span aria-hidden="true">⚠ </span>
+                      {t('ai.ollamaModelMissing', { model: ollamaModel })}
+                    </p>
+                  ) : (
+                    <p className="sv-help-text">{t('ai.ollamaModelDefault')}</p>
+                  )}
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--primary"
+                    data-testid="ai-setup-pull-btn"
+                    onClick={startSetupPull}
+                    disabled={setupPulling}
+                  >
+                    {setupPulling ? t('ai.ollamaDownloading') : t('ai.ollamaDownload')}
+                  </button>
+                  {setupPulling && (
+                    <span className="sv-spinner sv-spinner--sm" aria-hidden="true" />
+                  )}
+                  {setupPullError && (
+                    <p className="sv-help-text" role="alert" data-testid="ai-setup-pull-error">
+                      {setupPullError}
+                    </p>
+                  )}
+                  {setupPullDone && (
+                    <span style={{ color: 'var(--sv-status-success)', marginLeft: '0.5rem' }}>
+                      ✓ {t('ai.ollamaDone')}
+                    </span>
+                  )}
+                </>
               )}
             </div>
 
@@ -338,72 +354,6 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       {panelState === 'error' && (
         <div className="sv-ai-chat__body sv-ai-chat__body--centered">
           <p className="sv-ai-chat__notice">{t('ai.statusError')}</p>
-        </div>
-      )}
-
-      {/* License activation */}
-      {panelState === 'unlicensed' && (
-        <div className="sv-ai-chat__body sv-ai-chat__body--centered">
-          <div className="sv-ai-chat__unlock">
-            <p className="sv-ai-chat__notice">{t('ai.unlicensedNotice')}</p>
-            <input
-              type="text"
-              className="sv-ai-chat__license-input"
-              value={licenseKey}
-              onChange={(e) => setLicenseKey(e.target.value)}
-              placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
-              aria-label={t('ai.licenseKey')}
-              spellCheck={false}
-              data-testid="ai-license-input"
-            />
-            {licenseError && (
-              <p className="sv-ai-chat__error" role="alert">
-                {licenseError}
-              </p>
-            )}
-            <button
-              type="button"
-              className="sv-btn sv-btn--primary"
-              onClick={() => void handleActivateLicense()}
-              disabled={!licenseKey.trim()}
-              data-testid="ai-license-activate"
-            >
-              {t('ai.activate')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Model path setup */}
-      {panelState === 'no-model' && (
-        <div className="sv-ai-chat__body sv-ai-chat__body--centered">
-          <div className="sv-ai-chat__unlock">
-            <p className="sv-ai-chat__notice">{t('ai.noModelNotice')}</p>
-            <input
-              type="text"
-              className="sv-ai-chat__license-input"
-              value={modelPath}
-              onChange={(e) => setModelPath(e.target.value)}
-              placeholder="C:\models\llama-3-8b-instruct.gguf"
-              aria-label={t('ai.modelPath')}
-              spellCheck={false}
-              data-testid="ai-model-path-input"
-            />
-            {modelError && (
-              <p className="sv-ai-chat__error" role="alert">
-                {modelError}
-              </p>
-            )}
-            <button
-              type="button"
-              className="sv-btn sv-btn--primary"
-              onClick={() => void handleSetModel()}
-              disabled={!modelPath.trim()}
-              data-testid="ai-model-load"
-            >
-              {t('ai.loadModel')}
-            </button>
-          </div>
         </div>
       )}
 

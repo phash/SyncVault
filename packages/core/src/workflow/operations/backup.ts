@@ -27,11 +27,12 @@
 // ---------------------------------------------------------------------------
 
 import { constants as fsConstants } from 'node:fs';
-import type { Dirent } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import fsp from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { SyncVaultError } from '../../models/errors.js';
+import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 import {
   expandNameTemplate,
   nameTemplatePrefix,
@@ -52,7 +53,6 @@ import {
   copyVerified,
   createPrivateStagingDir,
   hashFile,
-  hashOpenFile,
   prepareStagingWorkRoot,
   removeOwnFilesAndDir,
   reserveStagingSpace,
@@ -60,6 +60,7 @@ import {
   sweepOrphanPrivateStagingDirs,
 } from './backup-staging.js';
 import type { PrivateStagingDir } from './backup-staging.js';
+import { claimNameExclusive } from './safe-fs.js';
 
 // CORE-20: the save-time half of the destination-inside-source guard. Lives
 // in a node-free module so the renderer can run the same check.
@@ -152,7 +153,7 @@ export interface BackupIoContext {
 }
 
 /** Phases of moving a finished archive to the destination (§C, B-1). */
-export type TransferPhase = 'hash' | 'copy' | 'verify' | 'confirm';
+export type TransferPhase = 'copy' | 'verify' | 'confirm';
 
 /**
  * Named `BackupArtifactResult`, not `BackupResult`: the latter is already
@@ -489,8 +490,13 @@ export class BackupTargetExistsError extends SyncVaultError {
  * a two-sided operation — `EACCES`, `ENOENT`, `EBUSY` and `EPERM` all occur on
  * either side — so an allowlist would be a guess, and the wrong branch of that
  * guess silently records a partial backup as complete and lets retention prune
- * a complete one to make room for it. Tolerating nothing has one failure
- * direction, and it is the safe one: a loud error, the partial artifact
+ * a complete one to make room for it.
+ *
+ * Review 2026-11-12 #66: the unpacked format decides by READING THE SOURCE
+ * AGAIN instead (`judgeRunFolderCopyFailure`). A source that can no longer be
+ * read to its end is reported as skipped (`BackupSourceSkippedError`), like
+ * the packed formats; a source that reads fine leaves the destination as the
+ * suspect, and this error is thrown — a loud error, the partial artifact
  * removed, and no ledger row.
  */
 export class BackupWriteFailedError extends SyncVaultError {
@@ -507,15 +513,16 @@ export class BackupWriteFailedError extends SyncVaultError {
 }
 
 /**
- * Thrown when a failed backup's half-written folder could neither be removed
- * NOR renamed out of the way.
+ * Thrown when a failed backup's incomplete or unverified artifact could not be
+ * removed.
  *
- * A run folder carries the artifact's REAL name — nothing about it says
- * "partial" the way a `.tmp` does. Left there it is a folder that looks like
- * last night's backup, holds an arbitrary subset of the files, and has no
- * ledger row, so the tool will never list it, count it or clean it up. The
- * user is the only one who can, which is why this names the path and says
- * plainly that it is not a backup.
+ * A packed archive published under its real name and then found wrong
+ * (`unpublish`) looks like last night's backup and has no ledger row, so the
+ * tool will never list it, count it or clean it up. A run folder's leftover
+ * is named `<target>.tmp` since review 2026-11-12 #8, but the sweep never
+ * deletes a tree there (B-2). Either way the user is the only one who can
+ * remove it, which is why this names the path and says plainly that it is not
+ * a backup.
  */
 export class BackupPartialLeftBehindError extends SyncVaultError {
   constructor(target: string, cause: unknown, removeError: unknown) {
@@ -627,7 +634,7 @@ export function groupFilesByRoot(
     // BEFORE the duplicate-name loop below, so folding two spellings together
     // is resolved by the existing `_2` counter instead of silently merging
     // two source roots into one folder.
-    const base = sanitiseComponent(path.basename(root)) || 'root';
+    const base = sanitiseComponent(rootGroupBase(root));
     let name = base;
     let n = 2;
     while (used.has(name)) {
@@ -735,6 +742,53 @@ async function sizeOf(target: string, kind: BackupKind): Promise<number> {
   return total;
 }
 
+/** What the pre-flight found out about one input (#21). */
+type PreflightProbe =
+  | { kind: 'skip' }
+  | { kind: 'excluded' }
+  | { kind: 'error'; err: unknown }
+  | { kind: 'ok'; absolute: string; size: number };
+
+/** Pre-flight probes in flight at once (review 2026-11-12 #21). */
+const PREFLIGHT_PROBE_CONCURRENCY = 16;
+
+/**
+ * `fn` over `items`, at most `width` at a time, dispatched in order; the
+ * results in input order. A cancel stops the dispatch and is thrown once the
+ * probes in flight have settled; so is the first rejection of `fn`.
+ */
+async function mapInOrderBounded<T, R>(
+  items: readonly T[],
+  width: number,
+  fn: (item: T) => Promise<R>,
+  signal: AbortSignal | undefined,
+): Promise<R[]> {
+  const results: R[] = [];
+  let next = 0;
+  let failure: { err: unknown } | undefined;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      if (failure !== undefined) return;
+      if (signal?.aborted === true) {
+        failure = { err: new BackupAbortedError() };
+        return;
+      }
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        results[index] = await fn(items[index] as T);
+      } catch (err) {
+        failure ??= { err };
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(width, items.length)) }, () => worker()),
+  );
+  if (failure !== undefined) throw failure.err;
+  return results;
+}
+
 /**
  * Drop inputs that cannot be read, reporting each one through `onFileError`.
  *
@@ -745,10 +799,10 @@ async function sizeOf(target: string, kind: BackupKind): Promise<number> {
  *
  * CAVEAT, stated honestly: this NARROWS the window, it does not close it. A
  * file can still vanish, get locked or lose its permissions between this
- * check and the archiver or copier reading it. On the unpacked and staging
- * paths that residual case is NOT tolerated a second time — it fails the run
- * (`BackupWriteFailedError`: `copyFile` cannot say which side failed), and the
- * run-folder cleanup keeps it from leaving a partial artifact behind. The
+ * check and the archiver or copier reading it. On the unpacked path the
+ * copier reads the source again to tell which side failed (#66): a source
+ * gone or locked by then is a reported skip, anything else fails the run
+ * (`BackupWriteFailedError`). On the 7-Zip staging path it fails the run. The
  * archivers CAN say it is the input: 7-Zip's exit 1 names the skipped files
  * and the zip/tar writers open each input themselves, so on the packed paths
  * the late failure is reported per file through the same `onFileError`
@@ -771,8 +825,27 @@ async function collectReadableInputs(
   const sizes = new Map<string, number>();
   // S6: one marker read per candidate staging directory, not per file.
   const stagingVerdicts = new Map<string, boolean>();
-  for (const file of inputPaths) {
-    throwIfAborted(ctx.signal);
+  // Review 2026-11-12 #35: one `realpath` per FOLDER, not per file. The
+  // canonical form must stay `fsp.realpath`'s (UNC for a mapped drive), the
+  // form `canonicalDestDir` has — the executor's drive-form paths would
+  // silently stop the exclusion below on a NAS. Only a leaf that is itself a
+  // link (the `lstat` says so) is dereferenced on its own.
+  const canonicalDirs = new Map<string, Promise<string>>();
+  const canonicalDir = (dir: string): Promise<string> => {
+    let known = canonicalDirs.get(dir);
+    if (known === undefined) {
+      known = canonicalOrResolved(dir);
+      canonicalDirs.set(dir, known);
+    }
+    return known;
+  };
+  // Review 2026-11-12 #21: the probes run PREFLIGHT_PROBE_CONCURRENCY at a
+  // time — one after another, a 200 000-file source on a NAS spent minutes
+  // here at queue depth 1 before anything was packed. Each probe only
+  // DESCRIBES its input; the reports and the decisions are made afterwards,
+  // in input order, so the first fatal error and the order of `files` (which
+  // grouping and entry names depend on) are what they were serially.
+  const probe = async (file: string): Promise<PreflightProbe> => {
     // L9: never back up our own leftovers. A killed run leaves a
     // `.sv-stage-*` hardlink tree inside the user's SOURCE, and if a parent
     // of that source is also configured, the next run archives it — a second
@@ -784,7 +857,8 @@ async function collectReadableInputs(
     // user's own hidden folder that happens to start with `.sv-stage-` is
     // their data and belongs in the backup — silently omitting it is the
     // failure mode this module's header forbids.
-    if (await isInsideOwnStagingTree(file, stagingVerdicts)) continue;
+    throwIfAborted(ctx.signal);
+    if (await isInsideOwnStagingTree(file, stagingVerdicts)) return { kind: 'skip' };
     // CORE-20: never back up the destination into itself. With the backup
     // folder inside a source folder, every run packed all previous archives
     // into the new one — each backup about the size of all earlier ones put
@@ -798,19 +872,34 @@ async function collectReadableInputs(
     // ~/Documents, that source is user data, not our output — excluding it
     // made a single-source Sicherung "succeed" with nothing (regression
     // review 2026-10-03).
-    const canonicalFile = await canonicalOrResolved(file);
+    const absolute = path.resolve(file);
+    // The ONE metadata call per input: `lstat`, so a leaf link is recognised;
+    // `stat` (which follows it) only for such a link. A failure is reported
+    // below — after the destination check, which must still exclude a
+    // vanished file of our own.
+    let leaf: Stats | null = null;
+    let leafError: unknown = null;
+    try {
+      leaf = await fsp.lstat(file);
+    } catch (err) {
+      leafError = err;
+    }
+    const canonicalFile =
+      leaf?.isSymbolicLink() === true
+        ? await canonicalOrResolved(file)
+        : path.join(await canonicalDir(path.dirname(absolute)), path.basename(absolute));
     if (
       isUnder(canonicalFile, canonicalDestDir) &&
       !sourcesInsideDest.some((root) => isUnder(canonicalFile, root))
     ) {
-      ctx.onInputExcluded?.(file, 'inside-destination');
-      continue;
+      return { kind: 'excluded' };
     }
-    let size = 0;
+    // A Stop reaches the probes in flight too, not only the dispatch.
+    throwIfAborted(ctx.signal);
     try {
-      const stat = await fsp.stat(file);
+      if (leaf === null) throw leafError;
+      const stat = leaf.isSymbolicLink() ? await fsp.stat(file) : leaf;
       if (!stat.isFile()) throw new BackupSourceNotAFileError(file);
-      size = stat.size;
       // CORE-6: OPEN it, do not just ask. `access(R_OK)` checks permission
       // bits and says yes to a file another process holds open without read
       // sharing (Outlook's .pst, an open database on Windows); the archiver
@@ -818,10 +907,29 @@ async function collectReadableInputs(
       // honest answer to "can this be read right now".
       const handle = await fsp.open(file, 'r');
       await handle.close();
+      return { kind: 'ok', absolute, size: stat.size };
     } catch (err) {
+      return { kind: 'error', err };
+    }
+  };
+
+  const probes = await mapInOrderBounded(
+    inputPaths,
+    PREFLIGHT_PROBE_CONCURRENCY,
+    probe,
+    ctx.signal,
+  );
+  for (const [i, result] of probes.entries()) {
+    const file = inputPaths[i] ?? '';
+    if (result.kind === 'skip') continue;
+    if (result.kind === 'excluded') {
+      ctx.onInputExcluded?.(file, 'inside-destination');
+      continue;
+    }
+    if (result.kind === 'error') {
       // Report the path the caller gave us, not the resolved one — that is
       // what the user recognises in the log.
-      if (!ctx.onFileError(file, err)) throw err;
+      if (!ctx.onFileError(file, result.err)) throw result.err;
       continue;
     }
     // Normalise once so the whole module downstream can assume absolute
@@ -829,9 +937,8 @@ async function collectReadableInputs(
     // this is belt-and-braces rather than the single line holding containment
     // up — but it keeps that assumption stated in one obvious place instead
     // of depending on `path.relative` silently resolving both its arguments.
-    const resolved = path.resolve(file);
-    usable.push(resolved);
-    sizes.set(resolved, size);
+    usable.push(result.absolute);
+    sizes.set(result.absolute, result.size);
   }
   return { files: usable, sizes };
 }
@@ -930,7 +1037,16 @@ export async function createBackup(
   };
 
   const written = options.packed
-    ? await writePackedArtifact(target, groups, plans, options, writerCtx, files.length, verified)
+    ? await writePackedArtifact(
+        target,
+        groups,
+        plans,
+        options,
+        writerCtx,
+        files.length,
+        verified,
+        sizes,
+      )
     : await writeRunFolder(target, groups, plans, writerCtx, files.length);
 
   let sourceBytes = 0;
@@ -971,16 +1087,16 @@ interface PackedVerification {
  * The signal is checked between groups AND handed to every `7za` invocation,
  * so a Stop pressed during a multi-GB group kills that child rather than
  * waiting the invocation out (`SEVENZIP_KILLED`). The zip / tar.gz path is a
- * single `packEntries` call that takes no signal, so cancelling it lands at
- * the boundary before or after that call. Either way nothing incomplete
+ * single `packEntries` call that gets the signal and stops at its next entry
+ * (review 2026-11-12 #63; `BACKUP_ABORTED`). Either way nothing incomplete
  * escapes: the half-written archive lives in the staging directory and is
  * discarded with it.
  *
  * 0.10.4 §C — WITH `options.stagingRoot`: the archive is BUILT in a private
  * local folder (`createPrivateStagingDir`), and the `.tmp` directory at the
  * destination only ever receives the finished archive, in one piece, through
- * `transferVerified` (hash locally → copy while hashing → `datasync` → read
- * back from the destination → compare). The free-space reservation (7-Zip's
+ * `transferVerified` (copy while hashing → `datasync` → read back from the
+ * destination → compare). The free-space reservation (7-Zip's
  * per-append rewrite and concurrent builds included) runs before ANY write —
  * the destination `.tmp` included. A mismatch or a failed copy fails the run
  * like every other error here: the `finally` removes both the destination
@@ -1006,6 +1122,8 @@ async function writePackedArtifact(
   ctx: BackupIoContext,
   total: number,
   verified: PackedVerification = {},
+  /** The pre-flight sizes (#35): the zip writer need not stat each input again. */
+  knownSizes?: ReadonlyMap<string, number>,
 ): Promise<number> {
   // §C.2 steps 2 and 9: prepare SyncVault's own locked folder in the work
   // folder (S-1/S-2: verified BEFORE anything in it is swept), collect our
@@ -1014,17 +1132,29 @@ async function writePackedArtifact(
   // per-append rewrite and other builds in the folder included.
   let releaseSpace = (): void => undefined;
   let privateDir: PrivateStagingDir | null = null;
+  // #68: where a staged 7-Zip group is copied when hardlinks fail.
+  let copyFallback: SevenZipCopyFallback | undefined;
   const artifactName = path.basename(target);
+  // #133: decided before the reservation — the room 7-Zip's rewrite needs
+  // depends on how many invocations there are, not on how many groups.
+  const batches = sevenZipBatches(groups, plans);
   if (options.stagingRoot !== undefined) {
     const work = await prepareStagingWorkRoot(options.stagingRoot);
     await sweepOrphanPrivateStagingDirs(work);
-    releaseSpace = await reserveStagingSpace(work.dir, stagingBytesNeeded(groups, options.format));
+    releaseSpace = await reserveStagingSpace(
+      work.dir,
+      stagingBytesNeeded(groups, options.format, batches),
+    );
     try {
       privateDir = await createPrivateStagingDir(work, work.deps, { artifactName });
     } catch (err) {
       releaseSpace();
       throw err;
     }
+    copyFallback = {
+      dir: privateDir.dir,
+      reserve: (bytes) => reserveStagingSpace(work.dir, bytes),
+    };
   }
   const tmpDir = stagingPathFor(target);
   // L6: NOT `rm -rf` followed by a recursive mkdir. `resolveArtifactName`
@@ -1084,15 +1214,43 @@ async function writePackedArtifact(
       let lastPercent = -1;
       let lastCurrent: string | undefined;
       const onPercent = options.onPercent;
-      for (const [name, group] of groups) {
+      for (const batch of batches) {
         throwIfAborted(ctx.signal);
+        const members: Array<[string, BackupSourceGroup]> = [];
+        for (const name of batch) {
+          const group = groups.get(name);
+          if (group !== undefined) members.push([name, group]);
+        }
         // Files are still announced per group, BEFORE the spawn: an abort
         // raised from `onFile` must land before 7-Zip starts. What moves while
         // 7-Zip runs is the percent from its own frames, below.
-        for (const file of group.files) ctx.onFile?.(file, index++, total);
-        const plan = await planGroupForSevenZip(name, group, plans.get(name) ?? []);
+        for (const [, group] of members) {
+          for (const file of group.files) ctx.onFile?.(file, index++, total);
+        }
+        // #133: sibling fast-path groups share one cwd, so their relative
+        // paths go into ONE invocation; the entry names (`<group>/<rel>`)
+        // are the same as with one invocation each.
+        const groupPlans: SevenZipGroupPlan[] = [];
+        let plan: SevenZipGroupPlan;
+        try {
+          for (const [name, group] of members) {
+            groupPlans.push(
+              await planGroupForSevenZip(
+                name,
+                group,
+                plans.get(name) ?? [],
+                ctx.signal,
+                copyFallback,
+              ),
+            );
+          }
+          plan = mergeSevenZipPlans(groupPlans);
+        } catch (err) {
+          await removeSevenZipStaging(groupPlans);
+          throw err;
+        }
         packed += plan.relativePaths.length;
-        weightThroughGroup += weightOf(group);
+        for (const [, group] of members) weightThroughGroup += weightOf(group);
         const cumulative = weightThroughGroup;
         try {
           const outcome = await appendGroupToArchive(
@@ -1123,13 +1281,16 @@ async function writePackedArtifact(
                   }),
             },
           );
-          packed -= reportSevenZipSkips(outcome, plan, group, ctx);
+          packed -= reportSevenZipSkips(
+            outcome,
+            plan,
+            members.map(([, group]) => (group.root !== '' ? group.root : plan.cwd)),
+            ctx,
+          );
         } finally {
           // The staging tree holds hardlinks, but leaving it behind would
           // litter the user's source volume after every run.
-          if (plan.stagingDir) {
-            await fsp.rm(plan.stagingDir, { recursive: true, force: true });
-          }
+          await removeSevenZipStaging(groupPlans);
         }
       }
       // Every group is in the archive: the bar ends at its end even when
@@ -1139,14 +1300,12 @@ async function writePackedArtifact(
       // zip / tar.gz: ONE packEntries call for all groups. Calling it once per
       // group would have each call overwrite the previous archive.
       const entries: Array<{ absolutePath: string; entryName: string }> = [];
-      let index = 0;
       for (const [name] of groups) {
         throwIfAborted(ctx.signal);
         // `plans` is the single source of entry names (M2/L7). Re-deriving
         // them from `relativeEntry` here is what let a POSIX filename holding
         // backslashes reach the ZIP/TAR headers verbatim.
         for (const entry of plans.get(name) ?? []) {
-          ctx.onFile?.(entry.file, index++, total);
           entries.push({
             absolutePath: entry.file,
             entryName: path.posix.join(name, entry.entryName),
@@ -1162,15 +1321,33 @@ async function writePackedArtifact(
       // The 7-Zip path reports its skips through `reportSevenZipSkips` — same
       // input, same channel, whichever format the user picked.
       const refusals: unknown[] = [];
-      const written = await packEntries(entries, {
-        format: options.format,
-        outputName: path.basename(target).slice(0, -extension.length),
-        destDir: buildDir,
-        onSkip: (file, err) => {
-          packed -= 1;
-          if (!ctx.onFileError(file, err)) refusals.push(err);
-        },
-      });
+      let written: string;
+      try {
+        written = await packEntries(entries, {
+          format: options.format,
+          outputName: path.basename(target).slice(0, -extension.length),
+          destDir: buildDir,
+          ...(knownSizes === undefined ? {} : { knownSizes }),
+          onSkip: (file, err) => {
+            packed -= 1;
+            if (!ctx.onFileError(file, err)) refusals.push(err);
+          },
+          // Review 2026-11-12 #63: each file is announced as the writer
+          // reaches it (not all up front, which read "N of N" from the first
+          // second), and Stop reaches every entry instead of waiting for the
+          // whole archive.
+          ...(ctx.onFile === undefined
+            ? {}
+            : {
+                onEntry: (file: string, index: number): void => ctx.onFile?.(file, index, total),
+              }),
+          ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
+        });
+      } catch (err) {
+        // One code for a cancelled Sicherung, whichever writer saw the Stop.
+        if (err instanceof WorkflowAbortedError) throw new BackupAbortedError();
+        throw err;
+      }
       // `onSkip` cannot abort the writer mid-archive, so a refusal is honoured
       // here — before the rename, so the staging directory takes the partial
       // archive with it and nothing incomplete reaches the caller.
@@ -1228,18 +1405,70 @@ function artifactStagingNames(artifactName: string): string[] {
 
 /**
  * §C.2 step 2: what the work folder must hold — the pre-flight sizes (B.3).
- * A multi-group 7z needs more: every append makes 7-Zip rewrite the archive
- * into a temp file beside it, so at the last append the old archive and the
- * new one exist side by side.
+ * A 7z built by several invocations needs more: every append makes 7-Zip
+ * rewrite the archive into a temp file beside it, so at the last append the
+ * old archive and the new one exist side by side. `batches` are the
+ * invocations (`sevenZipBatches`); without them, one per group.
  */
 export function stagingBytesNeeded(
   groups: Map<string, BackupSourceGroup>,
   format: BackupOptions['format'],
+  batches: ReadonlyArray<readonly string[]> = [...groups.keys()].map((name) => [name]),
 ): number {
-  const sizes = [...groups.values()].map((g) => g.bytes ?? 0);
+  const sizes = batches.map((batch) =>
+    batch.reduce((sum, name) => sum + (groups.get(name)?.bytes ?? 0), 0),
+  );
   const total = sizes.reduce((sum, b) => sum + b, 0);
   if (format !== '7z' || sizes.length < 2) return total;
   return total + (total - (sizes.at(-1) ?? 0));
+}
+
+/** Whether `planGroupForSevenZip` takes its fast path (no staging tree). */
+function isSevenZipFastPath(
+  name: string,
+  group: BackupSourceGroup,
+  planned: readonly PlannedEntry[],
+): boolean {
+  return (
+    !planned.some((entry) => entry.reason !== null) &&
+    group.root !== '' &&
+    path.basename(group.root) === name
+  );
+}
+
+/**
+ * Review 2026-11-12 #133: the group names of each 7-Zip invocation, in run
+ * order. Groups on the fast path whose working directory (`dirname(root)`)
+ * is the same — sibling source folders — share ONE invocation; every other
+ * group (a staged one, a different parent) keeps its own. Each extra
+ * invocation makes 7-Zip rewrite the whole archive built so far, so this
+ * saves that I/O and the room it needed in the work folder. A pure function
+ * of the plan, so the space reservation can use it before anything is
+ * written.
+ */
+export function sevenZipBatches(
+  groups: Map<string, BackupSourceGroup>,
+  plans: Map<string, PlannedEntry[]>,
+): string[][] {
+  const batches: string[][] = [];
+  const byCwd = new Map<string, string[]>();
+  for (const [name, group] of groups) {
+    if (!isSevenZipFastPath(name, group, plans.get(name) ?? [])) {
+      batches.push([name]);
+      continue;
+    }
+    const cwd = path.dirname(group.root);
+    const key = process.platform === 'win32' ? cwd.toLowerCase() : cwd;
+    const batch = byCwd.get(key);
+    if (batch === undefined) {
+      const fresh = [name];
+      byCwd.set(key, fresh);
+      batches.push(fresh);
+    } else {
+      batch.push(name);
+    }
+  }
+  return batches;
 }
 
 /** Copies of one finished archive before the step gives up (§C.2 step 5). */
@@ -1247,14 +1476,15 @@ const TRANSFER_ATTEMPTS = 3;
 const TRANSFER_RETRY_DELAY_MS = 1_000;
 
 /**
- * §C.2 steps 4–6: hash the locally built archive, copy it into the
- * destination's `.tmp` in ONE piece, read it back FROM THE DESTINATION and
- * compare. A failed or mismatching copy is repeated from the intact LOCAL
+ * §C.2 steps 4–6: copy the locally built archive into the destination's
+ * `.tmp` in ONE piece, hashing what is sent, read it back FROM THE
+ * DESTINATION and compare. A failed or mismatching copy is repeated from the intact LOCAL
  * archive; only after the last attempt the run fails.
  *
- * S-2: the archive is opened ONCE. The local hash and every copy read that
- * one handle, so the bytes hashed are the bytes sent; the folder identity is
- * checked after the open.
+ * S-2: the archive is opened ONCE. Every copy reads that one handle and
+ * hashes what it sends, so the bytes hashed are the bytes sent; the folder
+ * identity is checked after the open. The first attempt's digest is the
+ * reference for every retry (#34: there is no separate local hash pass).
  *
  * I-6: every failed attempt that is retried goes out through
  * `ctx.onTransferRetry` — never swallowed — and the mismatches among them are
@@ -1279,7 +1509,12 @@ async function transferVerified(
         throwIfAborted(ctx.signal);
         ctx.onTransfer?.(phase, done, total);
       };
-    const local = await hashOpenFile(source, tick('hash'));
+    // Review 2026-11-12 #34: no separate hash pass over the local archive.
+    // `copyVerified` hashes exactly the bytes it sends (S-2) and proves the
+    // destination read back the same, so the first digest it sees IS the
+    // archive's. It becomes the reference every later attempt must match —
+    // a local archive that changed between attempts is still a mismatch.
+    let reference: string | undefined;
     let mismatches = 0;
     for (let attempt = 1; ; attempt++) {
       tick('copy')(0);
@@ -1288,10 +1523,16 @@ async function transferVerified(
           onCopy: tick('copy'),
           onVerify: tick('verify'),
         });
-        if (sha256 !== local) throw new BackupVerifyMismatchError(destStaged, local, sha256);
-        return { sha256: local, bytes: total, recoveredMismatches: mismatches };
+        reference ??= sha256;
+        if (sha256 !== reference) {
+          throw new BackupVerifyMismatchError(destStaged, reference, sha256);
+        }
+        return { sha256, bytes: total, recoveredMismatches: mismatches };
       } catch (err) {
         if (err instanceof BackupAbortedError) throw err;
+        // A read-back mismatch still says what was SENT: that is the local
+        // archive's digest, and later attempts are held to it.
+        if (err instanceof BackupVerifyMismatchError) reference ??= err.expected;
         // The local archive is intact: copy it AGAIN instead of letting the
         // step's retry rebuild it from the sources (hours for a large backup).
         // By name, a file this run wrote; a failed unlink surfaces as the
@@ -1392,6 +1633,30 @@ interface SevenZipGroupPlan {
   files: string[];
   /** Temporary hardlink tree to delete afterwards, or null when unused. */
   stagingDir: string | null;
+  /** #68: frees the work-folder room a copied staging tree reserved. */
+  releaseSpace?: () => void;
+}
+
+/**
+ * Review 2026-11-12 #68: the base of a group's name. A filesystem root has
+ * no basename, and `sanitiseComponent('')` made it `_` — a drive-root backup
+ * unpacked into a folder named `_`. `D:\` is now `D`, POSIX `/` is `root`.
+ */
+function rootGroupBase(root: string): string {
+  const base = path.basename(root);
+  if (base !== '') return base;
+  const drive = path.parse(root).root.replace(/[:\\/]/g, '');
+  return drive === '' ? 'root' : drive;
+}
+
+/**
+ * Where a 7-Zip group's staging tree goes when hardlinks are not available
+ * (review 2026-11-12 #68): the run's private work folder, with the room
+ * reserved first. Unset (no work folder): the legacy in-place copy.
+ */
+interface SevenZipCopyFallback {
+  dir: string;
+  reserve: (bytes: number) => Promise<() => void>;
 }
 
 /**
@@ -1408,6 +1673,8 @@ async function planGroupForSevenZip(
   name: string,
   group: BackupSourceGroup,
   planned: PlannedEntry[],
+  signal?: AbortSignal,
+  copyFallback?: SevenZipCopyFallback,
 ): Promise<SevenZipGroupPlan> {
   // M2/L4/L7. The fast path hands 7-Zip REAL filesystem paths relative to
   // `cwd`, so the name in the archive is the name on disk and there is
@@ -1419,9 +1686,7 @@ async function planGroupForSevenZip(
   //
   // That also closes the 7-Zip list file's own newline hazard: the list is
   // newline-delimited, and only the STAGED relative paths ever go into it.
-  const needsRewrite = planned.some((entry) => entry.reason !== null);
-
-  if (!needsRewrite && group.root !== '' && path.basename(group.root) === name) {
+  if (isSevenZipFastPath(name, group, planned)) {
     return {
       cwd: path.dirname(group.root),
       relativePaths: planned.map((entry) => path.join(name, entry.relative)),
@@ -1430,25 +1695,54 @@ async function planGroupForSevenZip(
     };
   }
 
-  const stagingDir = await makeStagingDir(stagingAnchorFor(group));
+  // Review 2026-11-12 #68: the tree is built next to the files (a hardlink
+  // only works on their volume). Where hardlinks are not available (a NAS
+  // share, exFAT/FAT) every file used to be COPIED there — inside the user's
+  // source — with no Stop, no space check, and the half-built tree left
+  // behind on a failure. Now a Stop is honoured per file, a failure removes
+  // the tree, and with a private work folder the copies go there instead,
+  // after its room is reserved.
+  let stagingDir = await makeStagingDir(stagingAnchorFor(group));
+  let releaseSpace: (() => void) | undefined;
   // Built from what ACTUALLY landed, never from the input list. A path that is
   // in `relativePaths` but missing from the staging tree makes 7-Zip fail the
   // whole group, which would make the per-file tolerance below illusory.
   const stagedRelatives: string[] = [];
   const stagedFiles: string[] = [];
-  for (const entry of planned) {
-    const file = entry.file;
-    // The SAFE name, not the on-disk one: this is the name 7-Zip will record.
-    const rel = entry.entryName.split('/').join(path.sep);
-    const destination = path.join(stagingDir, name, rel);
-    await fsp.mkdir(path.dirname(destination), { recursive: true });
-    try {
-      await fsp.link(file, destination);
-    } catch {
-      // EXDEV / EPERM / EMLINK: no hardlink available here. Copying is not a
-      // per-file *error* — the file still reaches the archive — so it is not
-      // reported; only a failing copy is.
-      //
+  try {
+    let linking = true;
+    for (let i = 0; i < planned.length; i++) {
+      throwIfAborted(signal);
+      const entry = planned[i] as PlannedEntry;
+      const file = entry.file;
+      // The SAFE name, not the on-disk one: this is the name 7-Zip will record.
+      const rel = entry.entryName.split('/').join(path.sep);
+      const destination = path.join(stagingDir, name, rel);
+      await fsp.mkdir(path.dirname(destination), { recursive: true });
+      if (linking) {
+        try {
+          await fsp.link(file, destination);
+          stagedRelatives.push(path.join(name, rel));
+          stagedFiles.push(file);
+          continue;
+        } catch {
+          // EXDEV / EPERM / EMLINK: no hardlink available here. Copying is not
+          // a per-file *error* — the file still reaches the archive — so it is
+          // not reported; only a failing copy is.
+          linking = false;
+          if (copyFallback !== undefined) {
+            // Start over in the private work folder: nothing is copied into
+            // the user's source. The links made so far go with the old tree.
+            releaseSpace = await copyFallback.reserve(group.bytes ?? 0);
+            await fsp.rm(stagingDir, { recursive: true, force: true });
+            stagingDir = await makeStagingDir(copyFallback.dir);
+            stagedRelatives.length = 0;
+            stagedFiles.length = 0;
+            i = -1;
+            continue;
+          }
+        }
+      }
       // COPYFILE_EXCL is load-bearing: two selected files can map to the same
       // name inside a group (the `_unzugeordnet` bucket maps every file to its
       // bare basename), and a plain copy would overwrite one with the other,
@@ -1464,16 +1758,67 @@ async function planGroupForSevenZip(
         // filtered those out.
         throw new BackupWriteFailedError(file, copyErr);
       }
+      stagedRelatives.push(path.join(name, rel));
+      stagedFiles.push(file);
     }
-    stagedRelatives.push(path.join(name, rel));
-    stagedFiles.push(file);
+  } catch (err) {
+    // This run made the tree a moment ago; nobody else writes into it.
+    await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    releaseSpace?.();
+    throw err;
   }
-  return { cwd: stagingDir, relativePaths: stagedRelatives, files: stagedFiles, stagingDir };
+  return {
+    cwd: stagingDir,
+    relativePaths: stagedRelatives,
+    files: stagedFiles,
+    stagingDir,
+    ...(releaseSpace === undefined ? {} : { releaseSpace }),
+  };
+}
+
+/**
+ * One invocation's plan from the plans of its groups (#133). A batch of
+ * several groups holds only fast-path plans of one cwd; `files` stays
+ * aligned index for index with `relativePaths`, which is what maps a skip
+ * back to its source file.
+ */
+function mergeSevenZipPlans(plans: SevenZipGroupPlan[]): SevenZipGroupPlan {
+  const [first, ...rest] = plans;
+  if (first === undefined) return { cwd: '', relativePaths: [], files: [], stagingDir: null };
+  if (rest.length === 0) return first;
+  for (const plan of rest) {
+    if (plan.cwd !== first.cwd || plan.stagingDir !== null || first.stagingDir !== null) {
+      throw new SyncVaultError(
+        'Internal error: only sibling folders without a staging tree share a 7-Zip invocation.',
+        'BACKUP_SEVENZIP_BATCH',
+      );
+    }
+  }
+  return {
+    cwd: first.cwd,
+    relativePaths: plans.flatMap((plan) => plan.relativePaths),
+    files: plans.flatMap((plan) => plan.files),
+    stagingDir: null,
+  };
+}
+
+/** Remove the hardlink staging trees of `plans` (recursive: this run made them). */
+async function removeSevenZipStaging(plans: readonly SevenZipGroupPlan[]): Promise<void> {
+  for (const plan of plans) {
+    try {
+      if (plan.stagingDir) await fsp.rm(plan.stagingDir, { recursive: true, force: true });
+    } finally {
+      plan.releaseSpace?.();
+    }
+  }
 }
 
 /**
  * Route what one 7-Zip invocation skipped (exit 1, CORE-6) to `onFileError`
  * and return how many files are NOT in the archive.
+ *
+ * `wheres` names the source folders of the invocation, reported as a whole
+ * when 7-Zip's output names no file we can match.
  *
  * A refusal from `onFileError` throws, which `writePackedArtifact`'s
  * `finally` turns into "no artifact" — the same contract as the pre-flight.
@@ -1481,7 +1826,7 @@ async function planGroupForSevenZip(
 function reportSevenZipSkips(
   outcome: SevenZipAppendResult,
   plan: SevenZipGroupPlan,
-  group: BackupSourceGroup,
+  wheres: readonly string[],
   ctx: BackupIoContext,
 ): number {
   if (outcome.warning === null) return 0;
@@ -1493,11 +1838,12 @@ function reportSevenZipSkips(
   const detail = outcome.warning;
   if (outcome.skipped.length === 0) {
     // Exit 1 and no listed path we can recognise in 7-Zip's text. Which files
-    // are missing is unknown, so the group is reported as a whole — the run
-    // is flagged, never recorded as clean.
-    const where = group.root !== '' ? group.root : plan.cwd;
-    const err = new BackupSourceSkippedError(where, detail);
-    if (!ctx.onFileError(where, err)) throw err;
+    // are missing is unknown, so each group of the invocation is reported as
+    // a whole — the run is flagged, never recorded as clean.
+    for (const where of wheres) {
+      const err = new BackupSourceSkippedError(where, detail);
+      if (!ctx.onFileError(where, err)) throw err;
+    }
     return 0;
   }
   for (const rel of outcome.skipped) {
@@ -1531,44 +1877,15 @@ async function moveIntoPlace(staged: string, target: string): Promise<void> {
     await handle.close();
   }
   try {
-    await fsp.link(staged, target);
+    // L6 / #105: link, or reserve-then-rename where there are no hard links;
+    // a taken name is an EEXIST and nothing is replaced.
+    await claimNameExclusive(staged, target);
   } catch (err) {
     if (err instanceof Error && 'code' in err && err.code === 'EEXIST') {
       throw new BackupTargetExistsError(target);
     }
-    // Not a collision: some destination filesystems (exFAT / FAT32 on an
-    // external drive — an entirely ordinary backup target) have no hard links
-    // at all. `rename` is the only way to finish a backup to such a drive,
-    // and `rename` REPLACES its destination silently.
-    //
-    // L6: the old code checked `fileExists(target)` and then renamed, which
-    // left a window in which anything appearing at the name was destroyed
-    // without a word. Reserve the name EXCLUSIVELY first instead: `open(…,
-    // 'wx')` fails with EEXIST if anything is already there, and the rename
-    // that follows then replaces a zero-byte file THIS function created. The
-    // window does not vanish — nothing renames atomically-if-absent on either
-    // platform — but taking the name now requires deleting our reservation
-    // rather than merely creating a file, and the ordinary collision is a
-    // clean `BackupTargetExistsError` instead of silent data loss.
-    let reservation;
-    try {
-      reservation = await fsp.open(target, 'wx');
-    } catch (openErr) {
-      if (openErr instanceof Error && 'code' in openErr && openErr.code === 'EEXIST') {
-        throw new BackupTargetExistsError(target);
-      }
-      throw openErr;
-    }
-    // Closed before the rename: Windows refuses to replace a file that still
-    // has an open handle.
-    await reservation.close();
-    await fsp.rename(staged, target);
-    return;
+    throw err;
   }
-  // The artifact is in place; the staging copy is now redundant. A failure
-  // here must not turn a finished backup into a reported one — the `finally`
-  // in the caller removes the whole staging directory anyway.
-  await fsp.unlink(staged).catch(() => undefined);
 }
 
 /**
@@ -1592,7 +1909,20 @@ async function makeStagingDir(anchor: string): Promise<string> {
 }
 
 /**
- * Folder path: build the whole tree, remove it entirely if anything fails.
+ * Folder path: build the whole tree under `<target>.tmp`, rename it to
+ * `target` once every file is in, remove the `.tmp` if anything fails.
+ *
+ * Review 2026-11-12 #8: the tree used to be written under the artifact's REAL
+ * name from the first file on. A run killed mid-way (reboot, power loss, the
+ * service stopped after its deadline) never reached the cleanup and left a
+ * dated folder holding a subset of the files: in Explorer it looked exactly
+ * like a complete backup, it had no ledger row, and nothing ever swept it.
+ * Now a leftover is named `.tmp` and carries the owner marker, so
+ * `sweepOrphanTempArtifacts` reports it (`BACKUP_STAGING_LEFTOVER`) on every
+ * run — B-2 still never deletes a tree in the destination.
+ *
+ * Every file is flushed before it takes its name (`copyFileTo` stages and
+ * `datasync`s), so the rename publishes bytes that are on the device.
  *
  * ABORT GRANULARITY: here the signal really is honoured per file — the loop
  * checks it before every copy, so cancelling a 10 000-file run folder stops
@@ -1605,94 +1935,239 @@ async function writeRunFolder(
   ctx: BackupIoContext,
   total: number,
 ): Promise<number> {
-  // Non-recursive on purpose: `resolveArtifactName` already proved the name is
-  // free, so an EEXIST here means something appeared in between and we must
-  // NOT write into it. It also stays outside the try — the cleanup below must
-  // never be able to delete a folder this run did not create.
-  await fsp.mkdir(target);
+  const stagingDir = stagingPathFor(target);
+  // Non-recursive on purpose: `resolveArtifactName` proved both `target` and
+  // `<target>.tmp` free, so an EEXIST here means something appeared in
+  // between and we must NOT write into it. It also stays outside the try —
+  // the cleanup below must never be able to delete a folder this run did not
+  // create.
   try {
-    let index = 0;
-    let copied = 0;
+    await fsp.mkdir(stagingDir);
+  } catch (err) {
+    if (err instanceof Error && 'code' in err && err.code === 'EEXIST') {
+      throw new BackupTargetExistsError(stagingDir);
+    }
+    throw err;
+  }
+  // CORE-12: live BEFORE anything can see it, so a concurrent job's sweep in
+  // the same destination leaves it alone.
+  liveArtifactStaging.add(stagingDir);
+  try {
+    // The marker is what lets a later sweep prove a leftover is ours.
+    await writeOwnerMarker(stagingDir, 'artifact-staging');
+    // One copy per file, not per group: a group-sized call aborts on its
+    // first bad file and would take the rest of the group with it. The run
+    // folder is brand new, so an existing name can only be a genuine bug —
+    // which is exactly when it should fire loudly.
+    //
+    // L8: the destination comes from the SAME plan the archive writers use.
+    // `copyFiles`' own `path.relative(sourceRoot, src)` carried no escape
+    // guard and no de-duplication, so the unpacked format was the one place
+    // where neither M2's containment nor L7's collision handling applied.
+    const work: Array<{ file: string; dest: string }> = [];
     for (const [name] of groups) {
-      throwIfAborted(ctx.signal);
       for (const entry of plans.get(name) ?? []) {
-        throwIfAborted(ctx.signal);
-        const file = entry.file;
-        ctx.onFile?.(file, index++, total);
-        try {
-          // One copy per file, not per group: a group-sized call aborts on its
-          // first bad file and would take the rest of the group with it.
-          // Per-file keeps the error tolerance the spec requires. The run
-          // folder is brand new, so COPYFILE_EXCL can only fire on a genuine
-          // bug — which is exactly when it should fire loudly.
-          //
-          // L8: the destination comes from the SAME plan the archive writers
-          // use. `copyFiles`' own `path.relative(sourceRoot, src)` carried no
-          // escape guard and no de-duplication, so the unpacked format was
-          // the one place where neither M2's containment nor L7's collision
-          // handling applied.
-          await copyFileTo(file, path.join(target, name, ...entry.entryName.split('/')));
-          copied += 1;
-        } catch (err) {
-          // NOT tolerated — this is the whole point of BackupWriteFailedError.
-          // `copyFiles` throws on ANY failure, destination-side included, and
-          // asking `ctx.onFileError` here got an unconditional "carry on":
-          // ENOSPC, an unplugged drive or a dropped share all counted as
-          // "skipped files", the run needed only `copied >= 1` to declare the
-          // artifact good, and the on-success edge then let retention prune a
-          // COMPLETE backup to make room for the partial one.
-          throw new BackupWriteFailedError(file, err);
-        }
+        work.push({
+          file: entry.file,
+          dest: path.join(stagingDir, name, ...entry.entryName.split('/')),
+        });
       }
     }
+    // Review 2026-11-12 #20: RUN_FOLDER_COPY_CONCURRENCY copies in flight, in
+    // plan order — one at a time, a NAS made the per-file round trips the
+    // whole cost. The first stop reason (a write failure, a refused skip, a
+    // Stop) ends the dispatch; every copy in flight settles before it is
+    // thrown, so the cleanup below never races a copy into `.tmp`.
+    let next = 0;
+    let copied = 0;
+    let stop: { reason: unknown } | undefined;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (stop !== undefined) return;
+        if (ctx.signal?.aborted === true) {
+          stop = { reason: new BackupAbortedError() };
+          return;
+        }
+        const index = next++;
+        const item = work[index];
+        if (item === undefined) return;
+        // A listener that throws (an abort raised from it, a failing progress
+        // emit) is a stop reason like any other — never a rejected worker
+        // that lets Promise.all clean up while the other copies still write.
+        try {
+          ctx.onFile?.(item.file, index, total);
+        } catch (err) {
+          stop ??= { reason: err };
+          return;
+        }
+        try {
+          await copyFileTo(item.file, item.dest);
+          copied += 1;
+        } catch (err) {
+          const verdict = await judgeRunFolderCopyFailure(item.file, err, ctx);
+          if (verdict !== null) stop ??= { reason: verdict };
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.max(1, Math.min(RUN_FOLDER_COPY_CONCURRENCY, work.length)) }, () =>
+        worker(),
+      ),
+    );
+    if (stop !== undefined) throw stop.reason;
     // Defensive backstop only, now that no write error is swallowed: the
     // pre-flight already refuses an empty input list, so reaching zero here
     // means the grouping produced no files at all. Refuse it for the same
     // reason — an empty artifact would occupy a retention slot.
     if (copied === 0) throw new BackupEmptyError(path.dirname(target));
+    throwIfAborted(ctx.signal);
+    await publishRunFolder(stagingDir, target);
     return copied;
   } catch (err) {
-    // Unlike the packed path, a failing cleanup here is NOT swallowed. A
-    // leftover run folder carries the artifact's real name — nothing about it
-    // says "partial" the way a `.tmp` does — and it has no ledger row, so
-    // nothing in the product will ever list it, count it or remove it.
-    await discardFailedRunFolder(target, err);
+    await discardFailedRunFolder(stagingDir, err);
     throw err;
+  } finally {
+    liveArtifactStaging.delete(stagingDir);
+  }
+}
+
+/** Copies of an unpacked Sicherung in flight at once (#20; as `copyFiles`). */
+const RUN_FOLDER_COPY_CONCURRENCY = 4;
+
+/**
+ * Review 2026-11-12 #66: which side a failed run-folder copy failed on —
+ * decided by reading the SOURCE again, never by errno (`copyFile` reports one
+ * errno for a two-sided operation; see {@link BackupWriteFailedError}).
+ *
+ * - The source can no longer be read to the end (it vanished after the
+ *   pre-flight, a byte-range lock, permission lost): the file is reported as
+ *   skipped through `onFileError`, like the packed formats do, and the run
+ *   folder keeps the other files. `null` = carry on; a refusal is returned
+ *   as the stop reason.
+ * - The source reads fine: the destination is the suspect (`ENOSPC`, a
+ *   dropped share) and the run fails with `BackupWriteFailedError`, nothing
+ *   recorded — invariant 1 is unchanged.
+ */
+async function judgeRunFolderCopyFailure(
+  file: string,
+  err: unknown,
+  ctx: BackupIoContext,
+): Promise<unknown> {
+  if (err instanceof WorkflowAbortedError) return new BackupAbortedError();
+  const source = await sourceStillReadable(file, ctx.signal);
+  if (source === 'aborted') return new BackupAbortedError();
+  if (source === 'readable') return new BackupWriteFailedError(file, err);
+  const skipped = new BackupSourceSkippedError(
+    file,
+    `it could not be read when it was copied (${err instanceof Error ? err.message : 'read error'})`,
+  );
+  return ctx.onFileError(file, skipped) ? null : skipped;
+}
+
+/**
+ * Whether `file` can be opened and read to its end as a regular file. The
+ * read honours a Stop between chunks — a multi-GB source over a dropped
+ * share must not hold the run past the user's Stop.
+ *
+ * Security review 2026-11-13 #6: judged through the OPENED handle, never by
+ * `lstat`. The pre-flight follows links, so a source may be a link to a
+ * readable file; `lstat` called it "not a file", and a destination failure
+ * (ENOSPC, a dropped share) became a source skip and a short, published run
+ * folder. Only an open, stat or read failure means "unreadable".
+ */
+async function sourceStillReadable(
+  file: string,
+  signal?: AbortSignal,
+): Promise<'readable' | 'unreadable' | 'aborted'> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await fsp.open(file, 'r');
+    if (!(await handle.stat()).isFile()) return 'unreadable';
+    const buffer = Buffer.alloc(64 * 1024);
+    for (;;) {
+      if (signal?.aborted === true) return 'aborted';
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) return 'readable';
+    }
+  } catch {
+    return 'unreadable';
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
 /**
- * Remove the half-written run folder at `target`, or at minimum stop it
- * carrying the artifact's real name.
+ * Give the finished `<target>.tmp` its real name.
  *
- * Three outcomes, in descending order of goodness:
- *   1. removed — the ordinary case;
- *   2. renamed to `<target>.tmp` — the name no longer reads as a finished
- *      backup, and `sweepOrphanTempArtifacts` collects it on the next run;
- *   3. neither worked — throws `BackupPartialLeftBehindError`, which names
- *      the path and says it is not a backup. Louder than the original error,
- *      deliberately: the run has failed either way, and the thing the user
- *      has to act on is the folder still sitting in their backup destination.
+ * `rename` of a directory replaces an EMPTY directory at the destination on
+ * POSIX (Windows refuses), so the name is checked right before; a folder that
+ * appeared there is refused (`BACKUP_TARGET_EXISTS`), never written into.
+ * The remaining window can at most replace an empty folder created in the
+ * same instant — no data in it to lose.
+ *
+ * The owner marker belongs to staging, not to the backup, but it is removed
+ * only AFTER the rename: a kill in between must leave a MARKED `.tmp` the
+ * sweep reports, not an unmarked one it silently skips. A kill after the
+ * rename leaves a stray marker in an unledgered folder, which is no worse.
+ *
+ * Windows refuses to move a directory while any file below it is held open
+ * without delete sharing — an AV scan on close, the indexer, a sync client,
+ * an SMB client. Such a lock is brief, so EPERM / EACCES / EBUSY is retried
+ * for {@link PUBLISH_RENAME_BUDGET_MS} while the real name is still free,
+ * instead of throwing away a tree that may have taken hours to copy.
  */
-async function discardFailedRunFolder(target: string, cause: unknown): Promise<void> {
+async function publishRunFolder(stagingDir: string, target: string): Promise<void> {
+  let taken = true;
   try {
-    await fsp.rm(target, { recursive: true, force: true });
-    return;
-  } catch (removeError) {
+    await fsp.lstat(target);
+  } catch (err) {
+    if (!(err instanceof Error && 'code' in err && err.code === 'ENOENT')) throw err;
+    taken = false;
+  }
+  if (taken) throw new BackupTargetExistsError(target);
+  const deadline = Date.now() + PUBLISH_RENAME_BUDGET_MS;
+  let delay = PUBLISH_RENAME_FIRST_DELAY_MS;
+  for (;;) {
     try {
-      // `.tmp` is the suffix the sweep looks for, and the name still carries
-      // the job's prefix, so the sweep's scoping still applies.
-      await fsp.rename(target, `${target}.tmp`);
-    } catch {
-      throw new BackupPartialLeftBehindError(target, cause, removeError);
+      await fsp.rename(stagingDir, target);
+      break;
+    } catch (err) {
+      const code = err instanceof Error && 'code' in err ? err.code : undefined;
+      if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM') {
+        // Only a taken name is "exists" — anything else is the real error.
+        if (await fileExists(target)) throw new BackupTargetExistsError(target);
+      }
+      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+      if (!transient || Date.now() + delay > deadline) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, PUBLISH_RENAME_MAX_DELAY_MS);
     }
-    // CORE-12: the sweep only removes directories that carry our marker, so
-    // the parked folder gets one — otherwise it would be indistinguishable
-    // from a stranger's folder and stay forever. Best effort: if even this
-    // write fails, the folder costs disk, never a wrong delete.
-    await writeOwnerMarker(`${target}.tmp`, 'artifact-staging').catch(() => undefined);
-    // Best effort: the rename already made it harmless.
-    await fsp.rm(`${target}.tmp`, { recursive: true, force: true }).catch(() => undefined);
+  }
+  await fsp.unlink(path.join(target, STAGING_MARKER_NAME));
+}
+
+/** How long the publishing rename keeps retrying a transient lock. */
+const PUBLISH_RENAME_BUDGET_MS = 20_000;
+const PUBLISH_RENAME_FIRST_DELAY_MS = 100;
+const PUBLISH_RENAME_MAX_DELAY_MS = 2_000;
+
+/**
+ * Remove this run's failed `<target>.tmp`. Recursive, because this run
+ * created it a moment ago (non-recursive `mkdir`) and nobody else writes
+ * into it — the folder under the real name is never touched from here.
+ *
+ * When even that fails, the folder stays under its `.tmp` name with the
+ * owner marker (re-written if the failure came after the publish step took
+ * it), so it can never pass for a backup and the next runs' sweep reports
+ * it. The run fails naming the path (`BACKUP_PARTIAL_LEFT_BEHIND`): B-2
+ * never deletes a tree in the destination, so the user has to.
+ */
+async function discardFailedRunFolder(stagingDir: string, cause: unknown): Promise<void> {
+  try {
+    await fsp.rm(stagingDir, { recursive: true, force: true });
+  } catch (removeError) {
+    await writeOwnerMarker(stagingDir, 'artifact-staging').catch(() => undefined);
+    throw new BackupPartialLeftBehindError(stagingDir, cause, removeError);
   }
 }
 

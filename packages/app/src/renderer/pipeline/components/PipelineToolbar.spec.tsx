@@ -86,7 +86,9 @@ describe('PipelineToolbar', () => {
 
   it('calls onRun when Run button is clicked', () => {
     const onRun = vi.fn();
-    render(<PipelineToolbar {...makeProps({ isEditing: true, onRun })} />, { wrapper: Wrapper });
+    render(<PipelineToolbar {...makeProps({ isEditing: true, onRun, isDirty: false })} />, {
+      wrapper: Wrapper,
+    });
     fireEvent.click(screen.getByRole('button', { name: /Ausführen/i }));
     expect(onRun).toHaveBeenCalled();
   });
@@ -141,5 +143,32 @@ describe('PipelineToolbar', () => {
     render(<PipelineToolbar {...makeProps({ isDirty: false })} />, { wrapper: Wrapper });
     expect(screen.getByRole('button', { name: /Schlie/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Speichern/i })).not.toBeInTheDocument();
+  });
+});
+
+// Review 2026-11-12 #40: Run starts the STORED version. With unsaved changes
+// on screen it would run something other than what the user sees.
+describe('PipelineToolbar — Run with unsaved changes (#40)', () => {
+  it('disables Run and says why while there are unsaved changes', () => {
+    const onRun = vi.fn();
+    render(<PipelineToolbar {...makeProps({ isEditing: true, onRun, isDirty: true })} />, {
+      wrapper: Wrapper,
+    });
+    const run = screen.getByRole('button', { name: /Ausführen/i });
+    expect(run).toBeDisabled();
+    const hint = screen.getByTestId('pipeline-run-hint');
+    expect(hint).toHaveTextContent(/Erst speichern/i);
+    expect(run.getAttribute('aria-describedby')).toBe(hint.id);
+    fireEvent.click(run);
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
+  it('enables Run and shows no hint when everything is saved', () => {
+    render(
+      <PipelineToolbar {...makeProps({ isEditing: true, onRun: vi.fn(), isDirty: false })} />,
+      { wrapper: Wrapper },
+    );
+    expect(screen.getByRole('button', { name: /Ausführen/i })).toBeEnabled();
+    expect(screen.queryByTestId('pipeline-run-hint')).not.toBeInTheDocument();
   });
 });

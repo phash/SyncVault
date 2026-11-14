@@ -20,10 +20,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   assertNoLinksInDataDir,
+  assertNothingPlantedDuringStartup,
+  startupPlantSnapshot,
   assertTrustedDataDir,
   DataDirHardeningError,
   DataDirIsLinkError,
   DataDirNotPreparedError,
+  classifyProcessIdentity,
   verifyPreparedDataDir,
   protectedDirectoryAclScript,
   isAddressInUse,
@@ -182,6 +185,20 @@ describe('secureDataDir on Windows', () => {
     expect(later.some((c) => c.includes('/T'))).toBe(false);
     expect(later.some((c) => c[0]?.endsWith('powershell.exe') === true)).toBe(true);
     expect(marked).toBe(1);
+  });
+
+  // Fix run 5: the marker is read AFTER the directory lock-down — before it,
+  // a user could still plant or hard-link one.
+  it('asks whether the tree is hardened only after the directory lock-down ran', () => {
+    const order: string[] = [];
+    runAll({
+      run: (file) => order.push(file.endsWith('powershell.exe') ? 'lockdown' : 'walk'),
+      treeHardened: () => {
+        order.push('marker');
+        return false;
+      },
+    });
+    expect(order).toEqual(['lockdown', 'marker', 'walk', 'walk']);
   });
 
   it('skips the tree walk in an empty directory, where its glob matches nothing', () => {
@@ -390,7 +407,10 @@ describe('UntrustedDataDirError message (read back from a real winsw log)', () =
     expect(msg).not.toContain('<dir>');
     // F11: by SID — `Administrators` is `Administratoren` on a German Windows,
     // and icacls resolves names through the language pack.
-    expect(msg).toContain(`icacls "${DIR}" /setowner *S-1-5-32-544 /T`);
+    // Review 2026-11-12 #189: a recursive walk an administrator pastes into an
+    // elevated prompt must not follow junctions a standard user planted.
+    expect(msg).toContain(`icacls "${DIR}" /setowner *S-1-5-32-544 /T /C /L`);
+    if (msg.includes('/T')) expect(msg).toContain('/L');
   });
 
   it('is pure ASCII — winsw logs are read in the console codepage', () => {
@@ -560,14 +580,45 @@ describe('assertNoLinksInDataDir', () => {
     );
   });
 
-  it('refuses a link planted anywhere inside the tree, naming it', () => {
+  it('refuses a link planted inside a service-written folder, naming it', () => {
     const dir = path.join(tmp, 'data');
-    fs.mkdirSync(path.join(dir, 'undo-trash', 'job-1'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'logs', 'winsw'), { recursive: true });
     const target = path.join(tmp, 'C-Windows');
     fs.mkdirSync(target);
-    const planted = path.join(dir, 'undo-trash', 'job-1', 'logs');
+    const planted = path.join(dir, 'logs', 'winsw', 'x');
     fs.symlinkSync(target, planted, 'junction');
     expect(() => assertNoLinksInDataDir(dir)).toThrow(planted);
+  });
+
+  // Review 2026-11-12 #95: the undo trash and the staging folder hold copies
+  // of the user's files — hundreds of thousands of them — and were walked
+  // synchronously on every start, before the port opened. A link that a race
+  // left deep in the trash stopped the service for good. Their own entries
+  // are still checked; their contents are not walked (the restore, the sweep
+  // and the executor refuse links themselves).
+  it.each(['undo-trash', 'staging'])('does not walk into %s', (tree) => {
+    const dir = path.join(tmp, 'data');
+    fs.mkdirSync(path.join(dir, tree, 'run1', 'sub'), { recursive: true });
+    const target = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, path.join(dir, tree, 'run1', 'sub', 'link'), 'junction');
+    const walked: string[] = [];
+    const readdir = (p: string): fs.Dirent[] => {
+      walked.push(p);
+      return fs.readdirSync(p, { withFileTypes: true });
+    };
+    expect(() => assertNoLinksInDataDir(dir, readdir)).not.toThrow();
+    expect(walked).toContain(path.resolve(dir));
+    expect(walked.some((p) => p.startsWith(path.join(dir, tree)))).toBe(false);
+  });
+
+  it.each(['undo-trash', 'staging'])('still refuses %s itself being a link', (tree) => {
+    const dir = path.join(tmp, 'data');
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, path.join(dir, tree), 'junction');
+    expect(() => assertNoLinksInDataDir(dir)).toThrow(DataDirIsLinkError);
   });
 });
 
@@ -619,6 +670,117 @@ describe('installShutdownHandlers — orphan guard', () => {
   });
 });
 
+// Review 2026-11-12 #160: an update, a reconfigure or `service stop` is not a
+// machine shutdown — the "beim Herunterfahren" jobs ran (and were cut off at
+// 13 s) on every one of them.
+describe('shouldRunShutdownJobs (#160)', () => {
+  it('skips them for a planned stop and for an orphan, runs them otherwise', async () => {
+    const { shouldRunShutdownJobs } = await import('./service-main.js');
+    const { writePlannedStopMarker } = await import('./planned-stop.js');
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(path.join(tmpdir(), 'sv-shutdown-jobs-'));
+    try {
+      expect(shouldRunShutdownJobs('ipc', dir)).toBe(true);
+      expect(shouldRunShutdownJobs('parent-lost', dir)).toBe(false);
+      writePlannedStopMarker(dir);
+      expect(shouldRunShutdownJobs('ipc', dir)).toBe(false);
+      // Consumed: the next (real) shutdown runs them again.
+      expect(shouldRunShutdownJobs('ipc', dir)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// Review 2026-11-12 #62 (owner decision R3 #62): as LocalSystem the service
+// hardens its own data dir (Set-Acl, icacls /T). An explicit
+// SYNCVAULT_DATA_DIR below a folder users may rename is refused first.
+describe('assertDataDirAncestorsSafe (#62)', () => {
+  const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const exposed = {
+    policyAllows: () => true,
+    lstat: () => dir,
+    realpath: (p: string) => p,
+    securityOf: (p: string) => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces: p === 'D:\\Daten' ? [{ sid: 'S-1-5-11', type: 'Allow', rights: 0x301bf }] : [],
+    }),
+  };
+
+  it('throws an ASCII refusal for an explicit data dir under an exposed parent', async () => {
+    const { assertDataDirAncestorsSafe } = await import('./service-main.js');
+    let caught: unknown;
+    try {
+      assertDataDirAncestorsSafe(
+        'D:\\Daten\\SyncVault',
+        { SYNCVAULT_DATA_DIR: 'D:\\Daten\\SyncVault' },
+        exposed,
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toMatch(/D:\\Daten\\SyncVault/);
+    // eslint-disable-next-line no-control-regex
+    expect(message).toMatch(/^[\x00-\x7f]*$/);
+  });
+
+  it('leaves the default data dir and the explicit trust escape alone', async () => {
+    const { assertDataDirAncestorsSafe } = await import('./service-main.js');
+    expect(() => assertDataDirAncestorsSafe('D:\\Daten\\SyncVault', {}, exposed)).not.toThrow();
+    expect(() =>
+      assertDataDirAncestorsSafe(
+        'D:\\Daten\\SyncVault',
+        { SYNCVAULT_DATA_DIR: 'D:\\Daten\\SyncVault', SYNCVAULT_TRUST_DATA_DIR: '1' },
+        exposed,
+      ),
+    ).not.toThrow();
+  });
+});
+
+// Review 2026-11-12 #56: the handlers came last in main(). A forked child
+// whose wrapper died DURING startup found the channel already closed, so no
+// 'disconnect' was ever registered — it bound 7432 and lived on as an orphan.
+describe('installShutdownHandlers — wrapper gone before the handlers (#56)', () => {
+  it("shuts down as 'parent-lost' when forked but already disconnected", async () => {
+    const { EventEmitter } = await import('node:events');
+    const { installShutdownHandlers } = await import('./service-main.js');
+    const proc = Object.assign(new EventEmitter(), { connected: false, send: () => true });
+    const reasons: string[] = [];
+    installShutdownHandlers(proc, (r) => reasons.push(r));
+    await Promise.resolve();
+    expect(reasons).toEqual(['parent-lost']);
+  });
+});
+
+// Review 2026-11-12 #56: a stop that arrives while the service is still
+// starting is remembered, ends the start, and is never dropped.
+describe('createStopLatch (#56)', () => {
+  it('remembers the first stop requested before the service is armed', async () => {
+    const { createStopLatch } = await import('./service-main.js');
+    const latch = createStopLatch();
+    latch.request('ipc');
+    latch.request('SIGTERM');
+    expect(latch.requested()).toBe('ipc');
+    const seen: string[] = [];
+    latch.arm((r) => seen.push(r));
+    // Armed with a stop pending: shut down at once, never sit on it.
+    expect(seen).toEqual(['ipc']);
+  });
+
+  it('passes stops straight through once armed', async () => {
+    const { createStopLatch } = await import('./service-main.js');
+    const latch = createStopLatch();
+    const seen: string[] = [];
+    latch.arm((r) => seen.push(r));
+    latch.request('parent-lost');
+    expect(seen).toEqual(['parent-lost']);
+  });
+});
+
 // A predecessor that is still shutting down (or an orphan the guard above is
 // about to end) holds the port for a few seconds; failing at once burned
 // node-windows' few restarts and left the service stopped.
@@ -650,6 +812,27 @@ describe('listenWithRetry', () => {
       ),
     ).rejects.toBe(inUse);
     expect(calls).toBeGreaterThan(1);
+  });
+
+  // Review 2026-11-12 #56: a stop during the wait ends the retrying.
+  it('stops retrying once shouldAbort says so', async () => {
+    const { listenWithRetry, StartupAbortedError } = await import('./service-main.js');
+    let calls = 0;
+    await expect(
+      listenWithRetry(
+        async () => {
+          calls++;
+          throw inUse;
+        },
+        {
+          timeoutMs: 10_000,
+          intervalMs: 1,
+          sleep: async () => undefined,
+          shouldAbort: () => calls >= 1,
+        },
+      ),
+    ).rejects.toBeInstanceOf(StartupAbortedError);
+    expect(calls).toBe(1);
   });
 
   it('does not retry other errors', async () => {
@@ -746,6 +929,155 @@ describe('verifyPreparedDataDir (virtual service account)', () => {
   });
 });
 
+// Review 2026-11-12 #94: an administrator set the service to log on as a
+// domain account (NAS access). Its token is not S-1-5-18, so the service took
+// the virtual-account path, refused the data dir and told the admin to run
+// reconfigure — which would replace that account. Owner decision: such an
+// account can run the service once the data dir lets it in.
+describe('a service running as another account (#94)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const DOMAIN = 'S-1-5-21-111-222-333-1105';
+  const sid = serviceSid();
+
+  it('classifies the process identity three ways', () => {
+    expect(classifyProcessIdentity('S-1-5-18')).toBe('localsystem');
+    expect(classifyProcessIdentity(sid)).toBe('virtual');
+    expect(classifyProcessIdentity(DOMAIN)).toBe('other');
+    // An unreadable identity keeps the strict virtual-account check.
+    expect(classifyProcessIdentity(null)).toBe('virtual');
+  });
+
+  it("accepts a prepared data dir that also lets the account's own SID in", () => {
+    const report = {
+      owner: 'S-1-5-32-544',
+      protected: true,
+      aces: [
+        { sid: 'S-1-5-18', type: 'Allow' },
+        { sid: 'S-1-5-32-544', type: 'Allow' },
+        { sid: DOMAIN, type: 'Allow', rights: 0x1301bf, inheritance: 3 },
+      ],
+    };
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => report }, DOMAIN),
+    ).not.toThrow();
+    // The same entry is a stranger's for the virtual account.
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => report }),
+    ).toThrow(DataDirNotPreparedError);
+  });
+
+  it('names the account and the grant that lets it in, not the virtual account', () => {
+    let message = '';
+    try {
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => null }, DOMAIN);
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toContain(DOMAIN);
+    expect(message).toContain(`*${DOMAIN}:(OI)(CI)M`);
+    expect(message).toContain('/L');
+    expect(message).not.toMatch(/\/T\b/);
+    expect(message).not.toContain('which may use but never');
+    // Read back from the winsw log: ASCII only.
+    expect(/^[\x20-\x7e]*$/.test(message)).toBe(true);
+  });
+});
+
+// Follow-up of #94: the check only ALLOWED the account's SID; a data dir
+// prepared for the virtual account passed for a domain account without any
+// entry, and the service then died at the DB open. And one remedy (the
+// grant) was printed for every reason, though it fixes only one of them.
+describe('a service running as another account: each reason has its own remedy', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const DOMAIN = 'S-1-5-21-111-222-333-1105';
+  const USERS = 'S-1-5-32-545';
+  const sid = serviceSid();
+  const base = {
+    owner: 'S-1-5-32-544',
+    protected: true,
+    aces: [
+      { sid: 'S-1-5-18', type: 'Allow', rights: 0x1f01ff, inheritance: 3 },
+      { sid: 'S-1-5-32-544', type: 'Allow', rights: 0x1f01ff, inheritance: 3 },
+    ],
+  };
+  const grant = `*${DOMAIN}:(OI)(CI)M`;
+
+  function messageOf(report: unknown, exists = true): string {
+    try {
+      verifyPreparedDataDir(
+        DIR,
+        { exists: () => exists, readAclReport: () => report as never },
+        DOMAIN,
+      );
+    } catch (err) {
+      expect(err).toBeInstanceOf(DataDirNotPreparedError);
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(/^[\x20-\x7e]*$/.test(msg)).toBe(true);
+      return msg;
+    }
+    return '';
+  }
+
+  it("refuses the virtual account's data dir that has no entry for the account, with the grant", () => {
+    const msg = messageOf({
+      ...base,
+      aces: [...base.aces, { sid, type: 'Allow', rights: 0x1301bf, inheritance: 3 }],
+    });
+    expect(msg).toMatch(/no entry for/);
+    expect(msg).toContain(grant);
+  });
+
+  it('refuses a read-only entry for the account (the database needs Modify)', () => {
+    const msg = messageOf({
+      ...base,
+      aces: [...base.aces, { sid: DOMAIN, type: 'Allow', rights: 0x1200a9, inheritance: 3 }],
+    });
+    expect(msg).toContain(grant);
+  });
+
+  it('accepts a Modify entry inherited by files and subfolders', () => {
+    expect(
+      messageOf({
+        ...base,
+        aces: [...base.aces, { sid: DOMAIN, type: 'Allow', rights: 0x1301bf, inheritance: 3 }],
+      }),
+    ).toBe('');
+  });
+
+  it('a missing dir is not fixed by a grant: it names the elevated reconfigure', () => {
+    const msg = messageOf(base, false);
+    expect(msg).toMatch(/does not exist/);
+    expect(msg).toContain('syncvault service reconfigure --force');
+    expect(msg).toContain('services.msc');
+    // The grant comes only after the folder exists again.
+    expect(msg.indexOf('reconfigure --force')).toBeLessThan(msg.indexOf(grant));
+  });
+
+  it('a foreign entry is named, with the command that removes it, not a grant', () => {
+    const msg = messageOf({
+      ...base,
+      aces: [
+        ...base.aces,
+        { sid: DOMAIN, type: 'Allow', rights: 0x1301bf, inheritance: 3 },
+        { sid: USERS, type: 'Allow', rights: 0x1200a9, inheritance: 3 },
+      ],
+    });
+    expect(msg).toContain(USERS);
+    expect(msg).toContain(`/remove:g "*${USERS}" /L`);
+    expect(msg).not.toContain(grant);
+  });
+
+  it('an unprotected dir is told to stop inheriting, not to add a grant', () => {
+    const msg = messageOf({
+      ...base,
+      protected: false,
+      aces: [...base.aces, { sid: DOMAIN, type: 'Allow', rights: 0x1301bf, inheritance: 3 }],
+    });
+    expect(msg).toContain('/inheritance:d /L');
+    expect(msg).not.toContain(grant);
+  });
+});
+
 // F11 (review 2026-10-04): the hardening refusal told the operator to "run
 // the service as LocalSystem (the default after syncvault service install)" —
 // a fresh install runs as the virtual account.
@@ -754,5 +1086,36 @@ describe('DataDirHardeningError message', () => {
     const msg = new DataDirHardeningError('C:\\ProgramData\\SyncVault', 'icacls', 'denied').message;
     expect(msg).not.toMatch(/default after/i);
     expect(msg).toMatch(/syncvault service reconfigure/);
+  });
+});
+
+// Review of fix run 4 (S4): a standard user who won the mkdir race could plant
+// a restore journal plus a `.pre-restore-*` file instead of syncvault.db; the
+// "database appeared during startup" check passed and the restore recovery
+// renamed the planted file into place for the SYSTEM service to adopt.
+describe('assertNothingPlantedDuringStartup', () => {
+  const dbPath = path.join('C:', 'ProgramData', 'SyncVault', 'syncvault.db');
+
+  it('refuses a restore journal that appeared during startup', () => {
+    const before = startupPlantSnapshot(dbPath, () => false);
+    const now = (p: string): boolean => p === `${dbPath}.restore-pending`;
+    expect(() =>
+      assertNothingPlantedDuringStartup(path.dirname(dbPath), dbPath, before, now),
+    ).toThrow(/restore journal appeared during startup/);
+  });
+
+  it('refuses a database that appeared during startup', () => {
+    const before = startupPlantSnapshot(dbPath, () => false);
+    expect(() =>
+      assertNothingPlantedDuringStartup(path.dirname(dbPath), dbPath, before, (p) => p === dbPath),
+    ).toThrow(/database appeared during startup/);
+  });
+
+  it('accepts a journal that was already there at the trust check', () => {
+    const journal = (p: string): boolean => p === `${dbPath}.restore-pending`;
+    const before = startupPlantSnapshot(dbPath, journal);
+    expect(() =>
+      assertNothingPlantedDuringStartup(path.dirname(dbPath), dbPath, before, journal),
+    ).not.toThrow();
   });
 });

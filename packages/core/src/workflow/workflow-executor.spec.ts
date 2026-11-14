@@ -182,8 +182,9 @@ describe('WorkflowExecutor — step-level events', () => {
       // setup. We'll test both success and make a simple error case.
 
       // Use a source with a file path (not directory) to cause scan to return []
-      // This doesn't actually throw. Let's test a pack step with missing destPath
-      // and ensure it returns inputPaths (success).
+      // This doesn't actually throw. (A pack step with no destination used to
+      // return its inputs as a success; since review 2026-11-12 #11 it fails
+      // with STEP_NO_DESTINATION — see workflow-executor.review3.spec.ts.)
 
       // For a real error test: create a step that depends on copy to a read-only
       // or invalid path. Actually, the simplest is a delete step with a file that
@@ -1385,6 +1386,8 @@ describe('backup + retention steps (Sicherung)', () => {
     const executor = new WorkflowExecutor();
     const logs: StepLogEvent[] = [];
     executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const completed: StepCompletedEvent[] = [];
+    executor.on('step:completed', (e: StepCompletedEvent) => completed.push(e));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1405,7 +1408,9 @@ describe('backup + retention steps (Sicherung)', () => {
     expect(result.success).toBe(false);
     const failure = logs.find((l) => l.code === 'BACKUP_WRITE_FAILED');
     expect(failure?.level).toBe('error');
-    expect(failure?.message).toContain('ENOSPC');
+    expect(failure?.message).toContain('ENOSPC'); // The failure event carries the code too — the run's reason is taken
+    // from it, not from whichever coded line an earlier attempt left.
+    expect(completed.find((e) => e.stepId === 'backup-1')?.code).toBe('BACKUP_WRITE_FAILED');
   });
 
   it('emits the error code of a failure raised before the step does any work', async () => {
@@ -1609,6 +1614,60 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  // Review 2026-11-12 #65: the exemption above saved only THIS run's backup.
+  // From the second run on, the previous run's backup sorted below the three
+  // future-dated rows and was deleted, run after run. The recording order
+  // decides now: three runs later, those three runs' backups are kept.
+  it('keeps the newest recorded backups after the clock was set back (#65)', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const future = Date.now() + 365 * 86_400_000;
+    const stale: string[] = [];
+    for (const [i, id] of ['f1', 'f2', 'f3'].entries()) {
+      const dir = join(dest, `sich_2027010${i + 1}`);
+      mkdirSync(dir, { recursive: true });
+      stale.push(dir);
+      ledger.insert(ledgerRow({ id, path: dir, createdAt: future + i, runId: 'wf-run-earlier' }));
+    }
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 3 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' },
+        { id: 'e2', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
+      ],
+    });
+
+    for (const run of ['run-1', 'run-2', 'run-3']) {
+      expect((await executor.execute(workflow, run)).success).toBe(true);
+    }
+
+    const rows = ledger.listByWorkflow('wf1');
+    expect(rows.map((r) => r.runId).sort()).toEqual(['run-1', 'run-2', 'run-3']);
+    for (const r of rows) expect(existsSync(join(r.path, 'srcA', 'one.txt'))).toBe(true);
+    for (const dir of stale) expect(existsSync(dir)).toBe(false);
+    db.close();
+  });
+
   // ── Retention ────────────────────────────────────────────────────────────
 
   it('retention deletes surplus artifacts and reports success even when a guard blocks', async () => {
@@ -1623,9 +1682,9 @@ describe('backup + retention steps (Sicherung)', () => {
     mkdirSync(keep, { recursive: true });
     mkdirSync(drop, { recursive: true });
     mkdirSync(outside, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
-    ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
     ledger.insert(ledgerRow({ id: 'outside', path: outside, createdAt: 50 }));
+    ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1672,10 +1731,10 @@ describe('backup + retention steps (Sicherung)', () => {
     const bNew = join(destB, 'sich_20260907');
     const bOld = join(destB, 'sich_20260906');
     for (const p of [aNew, aOld, bNew, bOld]) mkdirSync(p, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'a-new', path: aNew, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'a-old', path: aOld, createdAt: 100 }));
-    ledger.insert(ledgerRow({ id: 'b-new', path: bNew, destDir: destB, createdAt: 400 }));
+    ledger.insert(ledgerRow({ id: 'a-new', path: aNew, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'b-old', path: bOld, destDir: destB, createdAt: 300 }));
+    ledger.insert(ledgerRow({ id: 'b-new', path: bNew, destDir: destB, createdAt: 400 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1804,8 +1863,8 @@ describe('backup + retention steps (Sicherung)', () => {
     mkdirSync(artifact, { recursive: true });
     const older = join(dest, 'sich_20260904');
     mkdirSync(older, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'new', path: artifact, destDir: locked, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'old', path: older, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'new', path: artifact, destDir: locked, createdAt: 200 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1860,8 +1919,8 @@ describe('backup + retention steps (Sicherung)', () => {
     const b = join(dest, 'sich_20260904');
     mkdirSync(a, { recursive: true });
     mkdirSync(b, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'a', path: a, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'b', path: b, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'a', path: a, createdAt: 200 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1925,8 +1984,8 @@ describe('backup + retention steps (Sicherung)', () => {
     const drop = join(dest, 'sich_20260904');
     mkdirSync(keep, { recursive: true });
     mkdirSync(drop, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1999,8 +2058,8 @@ describe('backup + retention steps (Sicherung)', () => {
     const drop = join(dest, 'sich_20260904');
     mkdirSync(keep, { recursive: true });
     mkdirSync(drop, { recursive: true });
-    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
     ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
 
     // The artifact is locked by another process / open handle.
     const rmSpy = vi
@@ -2534,6 +2593,49 @@ describe('WorkflowExecutor — multi-predecessor join', () => {
     });
   }
 
+  // Review of #11: a throw outside a step's own try (here a step:started
+  // listener) rejects execute(). With Promise.all it did so while a sibling
+  // branch was still writing — the service then closed the run and freed
+  // the id under a branch that kept running.
+  it('rejects only after every sibling branch has settled', async () => {
+    const destB = join(tempDir, 'dest-b');
+    await mkdir(destB, { recursive: true });
+    const executor = new WorkflowExecutor([tempDir]);
+    executor.on('step:started', (e: StepStartedEvent) => {
+      if (e.stepId === 'dest-a') throw new Error('listener failed');
+    });
+    let siblingDone = false;
+    executor.on('step:completed', (e: StepCompletedEvent) => {
+      if (e.stepId === 'dest-b') siblingDone = true;
+    });
+    const workflow = makeWorkflow({
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'dest-a',
+          type: 'destination',
+          config: { path: destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-b',
+          type: 'destination',
+          config: { path: destB },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'dest-a', condition: 'always' },
+        { id: 'e2', from: 'source-1', to: 'dest-b', condition: 'always' },
+      ],
+    });
+
+    await expect(executor.execute(workflow, 'run-join-throw')).rejects.toThrow('listener failed');
+    expect(siblingDone).toBe(true);
+  });
+
   it('runs a two-predecessor step exactly once', async () => {
     const executor = new WorkflowExecutor([tempDir]);
     const starts: string[] = [];
@@ -2663,6 +2765,22 @@ describe('WorkflowExecutor — multi-predecessor join', () => {
     expect(result.success).toBe(false);
     expect(readdirSync(destDir)).toEqual([]);
   });
+
+  it('a workflow without steps is a failed run, not a green one (review 2026-11-12 #204)', async () => {
+    const executor = new WorkflowExecutor([tempDir]);
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    let finishedSuccess: boolean | undefined;
+    executor.onFinished((e) => {
+      finishedSuccess = e.success;
+    });
+
+    const result = await executor.execute(makeWorkflow({ steps: [], edges: [] }), 'run-empty');
+
+    expect(result.success).toBe(false);
+    expect(finishedSuccess).toBe(false);
+    expect(logs.some((l) => l.level === 'error' && l.code === 'WORKFLOW_EMPTY')).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2695,11 +2813,22 @@ describe('filter step — pattern semantics', () => {
   });
 
   /** Run `source → filter` and return the filter's output paths. */
-  async function filterOutputs(config: Record<string, unknown>): Promise<string[]> {
+  async function filterOutputs(
+    config: Record<string, unknown>,
+    sourcePath = src,
+    logs: StepLogEvent[] = [],
+  ): Promise<string[]> {
     const executor = new WorkflowExecutor();
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
     const workflow = makeWorkflow({
       steps: [
-        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: sourcePath },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
         {
           id: 'filter-1',
           type: 'filter',
@@ -2739,6 +2868,102 @@ describe('filter step — pattern semantics', () => {
   it('includes a whole folder named by an include pattern', async () => {
     const kept = await filterOutputs({ include: 'src' });
     expect(kept.sort()).toEqual(['src/app.js', 'src/notes.txt']);
+  });
+
+  // Review 2026-11-12 #66: the source step hands out CANONICAL paths (links
+  // followed), so the filter must match against the canonical root too.
+  // Against the configured link path no root contained the files, every
+  // pattern saw only a basename, and `node_modules` / `src/**` silently did
+  // nothing.
+  const itLinks = process.platform !== 'win32' ? it : it.skip;
+
+  itLinks('excludes a folder when the source is reached through a link', async () => {
+    const link = join(tempDir, 'verknuepfung');
+    symlinkSync(src, link, 'dir');
+    const kept = await filterOutputs({ exclude: 'node_modules' }, link);
+    expect(kept.sort()).toEqual(['scratch.tmp', 'src/app.js', 'src/notes.txt']);
+  });
+
+  itLinks('includes by a folder pattern when the source is reached through a link', async () => {
+    const link = join(tempDir, 'verknuepfung');
+    symlinkSync(src, link, 'dir');
+    const kept = await filterOutputs({ include: 'src/**' }, link);
+    expect(kept.sort()).toEqual(['src/app.js', 'src/notes.txt']);
+  });
+
+  it('keeps — and names — a file the size filter cannot read the size of', async () => {
+    const blocked = join(src, 'src', 'app.js');
+    const realStat = fsp.stat.bind(fsp);
+    const spy = vi
+      .spyOn(fsp, 'stat')
+      .mockImplementation((p: unknown, opts?: unknown) =>
+        p === blocked
+          ? Promise.reject(
+              Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+            )
+          : realStat(p as string, opts as undefined),
+      );
+    const logs: StepLogEvent[] = [];
+    try {
+      const kept = await filterOutputs({ maxSize: 1_000_000 }, src, logs);
+      // Kept, so the backup step reports it per file — never silently missing.
+      expect(kept).toContain('src/app.js');
+      expect(
+        logs.some(
+          (l) => l.stepId === 'filter-1' && l.level === 'warn' && l.message.includes('app.js'),
+        ),
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // A systematic stat failure must not write one warn line per file into
+  // the daily file log (rotated by day, not by size): per-file lines go out
+  // at info, with ONE bounded warn summary.
+  it('warns once, bounded, when the size filter cannot read many files', async () => {
+    const realStat = fsp.stat.bind(fsp);
+    const spy = vi
+      .spyOn(fsp, 'stat')
+      .mockImplementation((p: unknown, opts?: unknown) =>
+        String(p).startsWith(src + sep)
+          ? Promise.reject(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }))
+          : realStat(p as string, opts as undefined),
+      );
+    const logs: StepLogEvent[] = [];
+    try {
+      const kept = await filterOutputs({ maxSize: 1_000_000 }, src, logs);
+      expect(kept.length).toBeGreaterThan(3);
+      const warns = logs.filter((l) => l.stepId === 'filter-1' && l.level === 'warn');
+      expect(warns).toHaveLength(1);
+      expect(warns[0]?.message).toContain(String(kept.length));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('drops a file that vanished before the size filter, with a warning', async () => {
+    const gone = join(src, 'src', 'notes.txt');
+    const realStat = fsp.stat.bind(fsp);
+    const spy = vi
+      .spyOn(fsp, 'stat')
+      .mockImplementation((p: unknown, opts?: unknown) =>
+        p === gone
+          ? Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }))
+          : realStat(p as string, opts as undefined),
+      );
+    const logs: StepLogEvent[] = [];
+    try {
+      const kept = await filterOutputs({ maxSize: 1_000_000 }, src, logs);
+      expect(kept).not.toContain('src/notes.txt');
+      expect(
+        logs.some(
+          (l) => l.stepId === 'filter-1' && l.level === 'warn' && l.message.includes('notes.txt'),
+        ),
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -2841,6 +3066,28 @@ describe('transfer speed (backup)', () => {
     20_000,
   );
 
+  // Review 2026-11-12 #63: every file used to be announced before the one
+  // archive call, so the card read "N of N" (a full bar) for the whole pack.
+  it.each(['zip', 'tar.gz'] as const)(
+    '%s: the file counter is never complete while the archive is still being packed',
+    async (format) => {
+      for (let i = 0; i < 3; i++) await writeFile(join(src, `f${i}.txt`), `file ${i}`);
+      const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+      const { progress } = record(executor);
+
+      const result = await executor.execute(sicherung({ packed: true, format }), 'r-count');
+
+      expect(result.success).toBe(true);
+      const packing = progress.filter((e) => e.phase === 'pack');
+      expect(packing.length).toBeGreaterThan(0);
+      expect(packing.every((e) => (e.filesCopied ?? 0) < (e.filesTotal ?? 0))).toBe(true);
+      // …and it does end complete.
+      const last = progress.at(-1);
+      expect(last?.filesCopied).toBe(3);
+      expect(last?.filesTotal).toBe(3);
+    },
+  );
+
   it('copy phase reports bytes and a speed', async () => {
     await writeFile(join(src, 'a.bin'), randomBytes(300_000));
     const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
@@ -2861,7 +3108,9 @@ describe('transfer speed (backup)', () => {
     expect(lastCopy?.approximate).toBeUndefined();
   });
 
-  it('hash phase carries no speed', async () => {
+  // Review 2026-11-12 #34: the copy hashes what it sends; there is no
+  // separate pass that reads the whole local archive first.
+  it('emits no hash phase, and the confirm phase carries no speed', async () => {
     await writeFile(join(src, 'a.bin'), randomBytes(300_000));
     const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
     const { progress } = record(executor);
@@ -2869,9 +3118,7 @@ describe('transfer speed (backup)', () => {
     const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-hash');
 
     expect(result.success).toBe(true);
-    const hash = progress.filter((e) => e.phase === 'hash');
-    expect(hash.length).toBeGreaterThan(0);
-    expect(hash.every((e) => e.bytesPerSecond === undefined)).toBe(true);
+    expect(progress.filter((e) => e.phase === 'hash')).toEqual([]);
     const confirm = progress.filter((e) => e.phase === 'confirm');
     expect(confirm.every((e) => e.bytesPerSecond === undefined)).toBe(true);
   });
@@ -2999,7 +3246,7 @@ describe('transfer speed (backup)', () => {
     expect(progress.at(-1)?.runBytes).toBe(5000);
   });
 
-  it('staged zip pack adds its source bytes when the hash phase starts (R10)', async () => {
+  it('staged zip pack adds its source bytes when the copy phase starts (R10)', async () => {
     for (let i = 0; i < 5; i++) await writeFile(join(src, `f${i}.bin`), randomBytes(1000));
     const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
     const { progress } = record(executor);
@@ -3010,7 +3257,7 @@ describe('transfer speed (backup)', () => {
     const pack = progress.filter((e) => e.phase === 'pack');
     expect(pack.length).toBeGreaterThan(0);
     expect(pack.every((e) => (e.runBytes ?? 0) === 0)).toBe(true);
-    const firstAfter = progress.find((e) => e.phase === 'hash' || e.phase === 'copy');
+    const firstAfter = progress.find((e) => e.phase === 'copy');
     expect(firstAfter?.runBytes).toBe(5000);
   });
 
@@ -3155,6 +3402,45 @@ describe('transfer speed (copy steps)', () => {
       for (let i = 1; i < mine.length; i++) {
         expect(mine[i]!.runBytes ?? 0).toBeGreaterThanOrEqual(mine[i - 1]!.runBytes ?? 0);
       }
+    });
+  }
+
+  // Review 2026-11-12 #36: an unchanged rerun moves the bar through the files
+  // it leaves alone, instead of standing at 0 until the step ends.
+  for (const conflict of ['default', 'skip'] as const) {
+    it(`a rerun that writes nothing still reports progress per file (${conflict})`, async () => {
+      for (let i = 0; i < 10; i++) await writeFile(join(src, `f${i}.bin`), randomBytes(10));
+      const first = await new WorkflowExecutor().execute(pipeline('copy'), 'r-first');
+      expect(first.success).toBe(true);
+      if (conflict === 'skip') {
+        // Every destination file differs: only "skip" leaves them alone.
+        for (const name of readdirSync(dest)) await writeFile(join(dest, name), 'other');
+      }
+      const workflow = pipeline('copy');
+      const copyStep = workflow.steps[1];
+      if (conflict === 'skip' && copyStep !== undefined) {
+        copyStep.config = { ...copyStep.config, conflictResolution: 'skip' };
+      }
+      let clock = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => (clock += 150));
+      const executor = new WorkflowExecutor();
+      const progress: StepProgressEvent[] = [];
+      executor.on('step:progress', (e: StepProgressEvent) => progress.push(e));
+
+      try {
+        const result = await executor.execute(workflow, 'r-rerun');
+        expect(result.success).toBe(true);
+      } finally {
+        vi.restoreAllMocks();
+      }
+
+      const mine = progress.filter((e) => e.stepId === 'step-1');
+      const before = mine.slice(0, -1);
+      expect(before.some((e) => (e.filesCopied ?? 0) > 0 && (e.filesCopied ?? 0) < 13)).toBe(true);
+      for (let i = 1; i < mine.length; i++) {
+        expect(mine[i]!.filesCopied ?? 0).toBeGreaterThanOrEqual(mine[i - 1]!.filesCopied ?? 0);
+      }
+      expect(mine[mine.length - 1]).toMatchObject({ filesCopied: 13, bytesDone: 0 });
     });
   }
 

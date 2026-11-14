@@ -14,6 +14,11 @@ export interface ToastProps {
    * `t('common.close')`.
    */
   closeLabel?: string;
+  /**
+   * Review 2026-11-12 #120: a confirmation ("saved") is announced politely
+   * as a status; a problem interrupts as an alert (the default).
+   */
+  politeness?: 'assertive' | 'polite';
 }
 
 const TYPE_CONFIG: Record<ToastProps['type'], { icon: string; color: string; bg: string }> = {
@@ -74,16 +79,22 @@ export function Toast({
   type,
   onClose,
   closeLabel = 'Close notification',
+  politeness = 'assertive',
 }: ToastProps): React.JSX.Element {
   const config = TYPE_CONFIG[type];
 
   return (
     <div
-      role="alert"
-      aria-live="assertive"
+      role={politeness === 'polite' ? 'status' : 'alert'}
+      aria-live={politeness}
       style={{
         ...toastStyle,
-        background: config.bg,
+        // Review 2026-11-12 #43: the tint is 8–10 % opaque. On its own it let
+        // the page show through a sticky toast; an opaque base under it keeps
+        // the message readable wherever the toast floats. The card surface,
+        // because forced colours map it to ButtonFace (paired with ButtonText).
+        backgroundColor: 'var(--sv-surface-card)',
+        backgroundImage: `linear-gradient(${config.bg}, ${config.bg})`,
         color: 'var(--sv-text-primary)',
       }}
     >

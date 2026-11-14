@@ -1,60 +1,75 @@
 import { useCallback, useRef, useState } from 'react';
 
+/**
+ * Undo / redo history with explicit past / future stacks.
+ *
+ * Review 2026-11-12 #38: the caller records the state BEFORE each change
+ * (`push(prev)`) and hands the state on screen to `undo` / `redo`. The old
+ * hook kept only the pushed snapshots, so the first undo returned nothing,
+ * every later one went back two steps, and the newest state could not be
+ * redone.
+ */
 export interface UndoRedoApi<T> {
-  push: (state: T) => void;
-  undo: () => T | undefined;
-  redo: () => T | undefined;
+  /** Record the state as it was before a change. Clears the redo stack. */
+  push: (prev: T) => void;
+  /** Returns the state to show, or undefined when there is nothing to undo. */
+  undo: (current: T) => T | undefined;
+  /** Returns the state to show, or undefined when there is nothing to redo. */
+  redo: (current: T) => T | undefined;
   canUndo: boolean;
   canRedo: boolean;
 }
 
 export function useUndoRedo<T>(maxSize = 50): UndoRedoApi<T> {
-  const undoStack = useRef<T[]>([]);
-  const redoStack = useRef<T[]>([]);
+  const past = useRef<T[]>([]);
+  const future = useRef<T[]>([]);
   // Derived booleans stored in state so React re-renders on change
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
 
   const sync = useCallback(() => {
-    setCanUndo(undoStack.current.length > 1);
-    setCanRedo(redoStack.current.length > 0);
+    setCanUndo(past.current.length > 0);
+    setCanRedo(future.current.length > 0);
   }, []);
 
-  const push = useCallback(
+  const pushPast = useCallback(
     (state: T) => {
-      undoStack.current.push(state);
-      if (undoStack.current.length > maxSize) {
-        undoStack.current.shift();
-      }
-      redoStack.current = [];
-      sync();
+      past.current.push(state);
+      if (past.current.length > maxSize) past.current.shift();
     },
-    [maxSize, sync],
+    [maxSize],
   );
 
-  const undo = useCallback((): T | undefined => {
-    const state = undoStack.current.pop();
-    if (state !== undefined) {
-      redoStack.current.push(state);
-    }
-    sync();
-    return undoStack.current[undoStack.current.length - 1];
-  }, [sync]);
+  const push = useCallback(
+    (prev: T) => {
+      pushPast(prev);
+      future.current = [];
+      sync();
+    },
+    [pushPast, sync],
+  );
 
-  const redo = useCallback((): T | undefined => {
-    const state = redoStack.current.pop();
-    if (state !== undefined) {
-      undoStack.current.push(state);
-    }
-    sync();
-    return state;
-  }, [sync]);
+  const undo = useCallback(
+    (current: T): T | undefined => {
+      const state = past.current.pop();
+      if (state === undefined) return undefined;
+      future.current.push(current);
+      sync();
+      return state;
+    },
+    [sync],
+  );
 
-  return {
-    push,
-    undo,
-    redo,
-    canUndo,
-    canRedo,
-  };
+  const redo = useCallback(
+    (current: T): T | undefined => {
+      const state = future.current.pop();
+      if (state === undefined) return undefined;
+      pushPast(current);
+      sync();
+      return state;
+    },
+    [pushPast, sync],
+  );
+
+  return { push, undo, redo, canUndo, canRedo };
 }

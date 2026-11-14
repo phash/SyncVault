@@ -2,9 +2,11 @@
 // SyncVault — service-mode pairing helpers
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import {
+  ForeignOwnedAdminDirError,
+  prepareAdminOnlyDir,
   isUserSid,
   pairingDir,
   pairingFileAclArgs,
@@ -12,6 +14,7 @@ import {
   parsePairingRecord,
   preparePairingDir,
   verifyServiceIdentity,
+  IDENTITY_TIMEOUT_MS,
   type PairingDirDeps,
 } from './pairing.js';
 import type { AclReport } from './windows-acl.js';
@@ -107,6 +110,50 @@ describe('verifyServiceIdentity (SEC-10)', () => {
     }) as typeof fetch;
     expect(await verifyServiceIdentity('http://x', 'master', 'tok', down)).toBe('unreachable');
   });
+
+  // Review 2026-11-12 #17: a listener that accepts the connection and then
+  // says nothing held the app's start, its link and its token for minutes.
+  describe('a listener that never answers', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('is unreachable after the timeout', async () => {
+      const hanging = vi.fn(
+        (_input: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      ) as unknown as typeof fetch;
+      const settled = vi.fn();
+      void verifyServiceIdentity('http://x', 'master', 'tok', hanging).then(settled);
+      await vi.advanceTimersByTimeAsync(IDENTITY_TIMEOUT_MS - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith('unreachable');
+    });
+
+    it('is unreachable — not an impostor — when the body never arrives', async () => {
+      const halfAnswer = (async (_input: unknown, init?: RequestInit) => {
+        const res = new Response('', { status: 200 });
+        Object.defineProperty(res, 'json', {
+          value: () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+            }),
+        });
+        return res;
+      }) as unknown as typeof fetch;
+      const settled = vi.fn();
+      void verifyServiceIdentity('http://x', 'master', 'tok', halfAnswer).then(settled);
+      await vi.advanceTimersByTimeAsync(IDENTITY_TIMEOUT_MS);
+      expect(settled).toHaveBeenCalledWith('unreachable');
+    });
+  });
+
+  it('still calls a body that is not JSON a mismatch', async () => {
+    const garbage = (async () => new Response('<html>', { status: 200 })) as typeof fetch;
+    expect(await verifyServiceIdentity('http://x', 'master', 'tok', garbage)).toBe('mismatch');
+  });
 });
 
 // F8 (review 2026-10-04): `mkdirSync(pairingDir)` left the folder with
@@ -183,6 +230,45 @@ describe('preparePairingDir (F8)', () => {
 
     const stuck = deps({ securityOf: () => ({ ...locked, protected: false }) });
     expect(() => preparePairingDir(DIR, stuck.d)).toThrow(/protected/);
+  });
+
+  // Review 2026-11-12 #163: a standard user who creates the folder first
+  // blocks pairing for everyone. The refusal names the folder and the remedy
+  // — nothing is taken over automatically (that would cross the privilege
+  // boundary).
+  it('names a foreign-owned folder and the remedy in its own error', () => {
+    for (const owner of ['S-1-5-21-1-2-3-1001']) {
+      const { d } = deps({
+        securityOf: () => ({ owner, protected: false, aces: [] }),
+      });
+      let caught: unknown;
+      try {
+        prepareAdminOnlyDir(DIR, d);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ForeignOwnedAdminDirError);
+      const text = (caught as Error).message;
+      expect(text).toContain(DIR);
+      expect(text).toMatch(/rmdir/);
+      expect(text).toMatch(/\/setowner \*S-1-5-32-544/);
+    }
+  });
+
+  // Review of fix run 4: an owner that could not be READ (PowerShell
+  // failure) is not "another user created it" — that told the user to
+  // delete a folder that may be fine. It stays a generic failure.
+  it('an unreadable owner is a generic failure, not a foreign folder', () => {
+    const { d } = deps({ securityOf: () => null });
+    let caught: unknown;
+    try {
+      prepareAdminOnlyDir(DIR, d);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught).not.toBeInstanceOf(ForeignOwnedAdminDirError);
+    expect((caught as Error).message).toContain(DIR);
   });
 
   it('removes entries not created by SYSTEM/Administrators, and links, before writing', () => {

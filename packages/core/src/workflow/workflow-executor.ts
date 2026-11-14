@@ -5,11 +5,13 @@
 // per-step retry logic, and progress events.
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
-import { minimatch } from 'minimatch';
+import { Minimatch } from 'minimatch';
+import { wholeDirectoryExclude } from '../sync-engine/scan-patterns.js';
 import type {
   Workflow,
   WorkflowEdge,
@@ -22,24 +24,54 @@ import type {
   StepLogEvent,
   RunSummaryEvent,
 } from './workflow-types.js';
-import { copyFiles, CopyFailedError, CopyDestInsideSourceError } from './operations/copy.js';
+import {
+  copyFiles,
+  CopyFailedError,
+  CopyDestInsideSourceError,
+  CopyTargetCollisionError,
+  relativeToDeepestRoot,
+} from './operations/copy.js';
 import type { CopyOptions } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
 import { deleteFilesConditionally, DeleteFailedError } from './operations/delete-condition.js';
 import type { DeleteConditionError } from './operations/delete-condition.js';
-import { packFiles } from './operations/pack.js';
+import { packEntries } from './operations/pack.js';
+import { planEntryNames } from './operations/entry-name.js';
 import type { PackFormat } from './operations/pack.js';
 import { createBackup, sweepOrphanTempArtifacts, BackupEmptyError } from './operations/backup.js';
 import type { BackupArtifactResult } from './operations/backup.js';
 import { assertValidNameTemplate, nameTemplatePrefix } from './operations/backup-name.js';
 import { planRetention } from './operations/retention.js';
 import {
+  isOwnAppDataPath,
   isPathWithinRoot,
-  resolveSafePath,
-  resolveSafeWritePath,
+  PathNotAllowedError,
+  PathTraversalError,
+  createRunPathPolicy,
 } from '../models/file-path-policy.js';
+import type { PathPolicy } from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
-import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
+import {
+  SyncVaultError,
+  WorkflowAbortedError,
+  StepNoDestinationError,
+  DeleteStepOutputError,
+} from '../models/errors.js';
+import { deleteFedByStepOutput } from '../models/workflow-schemas.js';
+import { isAccessProbeName, isExecutorTempName } from '../sync-engine/temp-files.js';
+import {
+  copyFileNoFollow,
+  moveFileAcrossVolumes,
+  reserveFreePath,
+  type MoveFileOps,
+} from '../sync-engine/undo-move.js';
+import {
+  probeRoots as defaultProbeRoots,
+  probeUnlessAborted,
+  volumeRootOf,
+  RootUnreachableError,
+} from '../models/root-reachability.js';
+import type { RootProber, RootProbeResult } from '../models/root-reachability.js';
 import {
   BYTE_MOVING_PHASES,
   CoarseSpeedMeter,
@@ -73,6 +105,12 @@ export interface WorkflowExecutorEvents {
   'step:completed': (event: StepCompletedEvent) => void;
   'step:log': (event: StepLogEvent) => void;
   'run:summary': (event: RunSummaryEvent) => void;
+  /**
+   * A copy / move / destination step could not remove the staging file of a
+   * failed copy (a lock). The service queues the workflow's folders for its
+   * start-up temp sweep.
+   */
+  'temp:left-behind': (event: { stepId: string; path: string }) => void;
 }
 
 // ── Retry policy ──────────────────────────────────────────────────────────
@@ -103,13 +141,30 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'WORKFLOW_ABORTED',
   // The step is missing destDir / nameTemplate — a saved-config problem.
   'BACKUP_CONFIG_INCOMPLETE',
+  // Review 2026-11-12 #11 / #69: the saved graph is wrong; a retry is too.
+  'STEP_NO_DESTINATION',
+  'DELETE_STEP_OUTPUT',
   // A copy / move / destination target inside its own source. The layout is
   // the saved configuration; a retry would hit the same folders.
   'COPY_DEST_INSIDE_SOURCE',
   // The archive format is not one this build can write.
   'PACK_FORMAT_UNSUPPORTED',
+  // ZIP numeric limits (4 GiB, 65 535 entries; TAR has none since #107)
+  // against the selected files. The same files hit the same limit on the next
+  // attempt; the remedy is another format (7z) or less data per Sicherung.
+  'PACK_TOO_LARGE',
+  'PACK_TOO_MANY_ENTRIES',
+  // DELIBERATELY ABSENT: 'root-unreachable' (review 2026-11-12 #85). A drive
+  // that did not answer is asked again before every attempt
+  // (`refreshReachability`), so a NAS waking from hibernation after the
+  // run's first probe is used once it answers — the retry delay gives it
+  // the time.
   // The name template can never expand to a legal filename.
   'INVALID_NAME_TEMPLATE',
+  // Review 2026-11-12 #7: the path policy refused a destination, or every
+  // input of a step. Allow- and denylist do not change within a run.
+  'PATH_NOT_ALLOWED',
+  'PATH_TRAVERSAL',
   // All 999 name suffixes are taken. That is a property of the destination
   // folder's contents, and nothing about it changes within a run.
   'BACKUP_NAME_EXHAUSTED',
@@ -130,6 +185,10 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // (transferVerified); a step retry would rebuild it from the sources.
   'BACKUP_VERIFY_MISMATCH',
   'BACKUP_TRANSFER_FAILED',
+  // DELIBERATELY ABSENT: 'BACKUP_ALL_FILES_UNREADABLE'. Every file failing
+  // its open probe is also what a dropped share, a drive going to sleep or
+  // momentarily locked files look like after the listing succeeded — a retry
+  // can succeed (same reasoning as `assertDirectoryListable`).
   // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
   // — something already occupies the artifact's name — but it is the one
   // collision this feature has a mechanism for. `resolveArtifactName` consults
@@ -377,7 +436,7 @@ class CopyStepProgress {
   }
 
   /** The hooks `copyFiles` / `moveFiles` call. */
-  hooks(): Pick<CopyOptions, 'onFileStart' | 'onFileCopied'> {
+  hooks(): Pick<CopyOptions, 'onFileStart' | 'onFileCopied' | 'onFileSkipped'> {
     return {
       onFileStart: (src) => {
         this.started++;
@@ -387,6 +446,14 @@ class CopyStepProgress {
       onFileCopied: (_src, sizeBytes) => {
         const now = Date.now();
         this.bytes += sizeBytes;
+        this.sample.filesCopied = Math.max(this.sample.filesCopied, this.started);
+        this.emit(now, this.sample.filesCopied >= this.sample.filesTotal);
+      },
+      // Review 2026-11-12 #36: a file the copy left alone (identical, or kept
+      // by "skip") is done too. Without this an unchanged rerun showed 0 of N
+      // for minutes, then jumped to done. No bytes: nothing was written.
+      onFileSkipped: () => {
+        const now = Date.now();
         this.sample.filesCopied = Math.max(this.sample.filesCopied, this.started);
         this.emit(now, this.sample.filesCopied >= this.sample.filesTotal);
       },
@@ -431,6 +498,28 @@ function isBackupFormat(value: unknown): value is BackupFormat {
  */
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
+}
+
+/**
+ * The input paths of `stepId`: every predecessor's output, de-duplicated, in
+ * first-seen order.
+ *
+ * No argument spread (review 2026-11-12 #11): `push(...list)` passes every
+ * path as a call argument, and a source with ~120 000 files exceeds V8's
+ * argument limit ("Maximum call stack size exceeded"). Feeding a Set keeps the
+ * order and the de-duplication without that limit.
+ */
+function collectInputPaths(
+  edges: readonly WorkflowEdge[],
+  stepId: string,
+  outputs: ReadonlyMap<string, string[]>,
+): string[] {
+  const seen = new Set<string>();
+  for (const edge of edges) {
+    if (edge.to !== stepId) continue;
+    for (const p of outputs.get(edge.from) ?? []) seen.add(p);
+  }
+  return Array.from(seen);
 }
 
 /** True when retrying `err` would only repeat the same failure. */
@@ -522,12 +611,21 @@ interface RunContext {
   written: Map<string, { files: number; bytes: number; sourceBytes: number }>;
   /** Bytes each copy / move / destination step has copied so far (display only). */
   copied: Map<string, number>;
+  /**
+   * Review 2026-11-12 #4: every file a copy / move / destination step wrote in
+   * this run, keyed by the canonical target (case-folded where the
+   * filesystem folds), with the source that wrote it. Run-wide, so two steps
+   * writing into one folder are covered as well as two inputs of one step.
+   */
+  claims: Map<string, string>;
+  /** #46: undo-trash paths handed out in this run (case-folded keys). */
+  undoReserved: Set<string>;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
 
 /**
- * How many paths `safeAllYielding` validates before handing the event loop
+ * How many paths `safeInputsYielding` validates before handing the event loop
  * back (L12).
  *
  * `resolveSafePath` is synchronous by design — it realpaths every path, and
@@ -554,15 +652,89 @@ export async function validatePathsYielding(
   batch: number = PATH_VALIDATION_BATCH,
 ): Promise<string[]> {
   const out: string[] = [];
-  const width = Math.max(1, batch);
+  const yieldPoint = validationYieldPoint(batch);
   for (let i = 0; i < paths.length; i++) {
-    if (i > 0 && i % width === 0) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
+    await yieldPoint();
     // `noUncheckedIndexedAccess` — the loop bound guarantees this.
     out.push(validate(paths[i] as string));
   }
   return out;
+}
+
+/**
+ * Review 2026-11-12 #18: how long one synchronous validation slice may run.
+ * 500 paths are a moment on a local disk but seconds of blocking realpaths
+ * on a share, so a slice also ends after this many milliseconds.
+ */
+const PATH_VALIDATION_SLICE_MS = 16;
+
+/** Awaited before each path: hands the event loop back every `batch` paths or slice. */
+function validationYieldPoint(batch: number): () => Promise<void> {
+  const width = Math.max(1, batch);
+  let sinceYield = 0;
+  let sliceStart = performance.now();
+  return async () => {
+    if (sinceYield >= width || performance.now() - sliceStart >= PATH_VALIDATION_SLICE_MS) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sinceYield = 0;
+      sliceStart = performance.now();
+    }
+    sinceYield++;
+  };
+}
+
+/** One input the path policy refused, with the refusal's code. */
+export interface RefusedPath {
+  path: string;
+  code: string;
+  message: string;
+}
+
+/**
+ * Like {@link validatePathsYielding}, but a path the POLICY refuses
+ * (`PathNotAllowedError`, `PathTraversalError`) is set aside instead of
+ * failing the whole list (review 2026-11-12 #7). Any other error still
+ * throws. The policy itself is untouched: a refused path is never used.
+ */
+/** #2: the deepest of `roots` that strictly contains `p` (lexically), if any. */
+function deepestContainingRoot(p: string, roots: readonly string[]): string | undefined {
+  const resolved = path.resolve(p);
+  let best: string | undefined;
+  for (const root of roots) {
+    const rel = path.relative(path.resolve(root), resolved);
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    if (best === undefined || root.length > best.length) best = root;
+  }
+  return best;
+}
+
+/** True for a read-side refusal of `resolveSafeReadPath` (#2): a link. */
+function isLinkRefusal(message: string): boolean {
+  return message.includes('through a symbolic link') || message.includes('leaves the folder');
+}
+
+export async function partitionPathsYielding(
+  paths: readonly string[],
+  validate: (p: string) => string,
+  batch: number = PATH_VALIDATION_BATCH,
+): Promise<{ ok: string[]; refused: RefusedPath[] }> {
+  const ok: string[] = [];
+  const refused: RefusedPath[] = [];
+  const yieldPoint = validationYieldPoint(batch);
+  for (let i = 0; i < paths.length; i++) {
+    await yieldPoint();
+    const p = paths[i] as string;
+    try {
+      ok.push(validate(p));
+    } catch (err) {
+      if (err instanceof PathNotAllowedError || err instanceof PathTraversalError) {
+        refused.push({ path: p, code: err.code, message: err.message });
+        continue;
+      }
+      throw err;
+    }
+  }
+  return { ok, refused };
 }
 
 /**
@@ -595,6 +767,45 @@ export interface WorkflowExecutorOptions {
    * folder; unset keeps the legacy build-in-destination path.
    */
   stagingRoot?: string;
+  /**
+   * Asks, off the main thread, whether the drives a run needs are answering
+   * (review 2026-11-12 #0). Defaults to the real prober; a test passes its
+   * own to stand in for a mapped drive that is asleep.
+   */
+  probeRoots?: RootProber;
+  /**
+   * Review 2026-11-12 #46: the undo trash (`<data dir>/undo-trash`). With it,
+   * a copy / move / destination step that replaces an existing destination
+   * file first moves the previous version to `<undoDir>/<run id>/…` and
+   * emits `undo-backup-moved` — the sync engine's event, so the service
+   * writes the same undo row and the Undo page can restore it. A failed
+   * replace puts it back and emits `undo-backup-restored`. Without it the
+   * replace keeps no copy and says so in a warning.
+   */
+  undoDir?: string;
+}
+
+/** Step config fields that name a folder (see `workflow-schemas.ts`). */
+const STEP_PATH_FIELDS = ['path', 'localPath', 'destPath', 'destDir'] as const;
+
+/** Every folder a workflow's steps name, for the reachability probe. */
+function workflowFolderPaths(workflow: Workflow): string[] {
+  const paths: string[] = [];
+  for (const step of workflow.steps) {
+    for (const field of STEP_PATH_FIELDS) {
+      const value = step.config[field];
+      if (typeof value === 'string' && value.trim() !== '') paths.push(value);
+    }
+  }
+  return paths;
+}
+
+/** Destination files a copy / move / destination step kept or replaced. */
+interface ConflictReport {
+  kept: string[];
+  replaced: string[];
+  /** #46: replaced files went to the undo trash first. */
+  undoTrash: boolean;
 }
 
 export class WorkflowExecutor extends EventEmitter {
@@ -611,7 +822,28 @@ export class WorkflowExecutor extends EventEmitter {
   private upstreamCache: Map<string, WorkflowStep[]> = new Map();
 
   /**
-   * @param allowedRoots Optional allowlist of root directories passed through
+   * Review 2026-11-12 #18: the path policy of the CURRENT run (see
+   * `createRunPathPolicy`). The free `resolveSafe*` functions re-resolved
+   * every allowed root on every call — 10–45 blocking realpaths per copied
+   * file, over SMB for a NAS. Replaced at the start of every `execute`, so an
+   * allowlist change between runs takes effect.
+   */
+  private policy: PathPolicy = createRunPathPolicy();
+
+  /**
+   * The allowlist of the CURRENT run: the configured one minus every root on
+   * a drive that did not answer (review 2026-11-12 #0). The path policy
+   * canonicalises allowlist entries one by one until one matches, so a root
+   * on a sleeping network drive blocked runs that had nothing to do with it.
+   * Dropping entries only ever narrows what is allowed.
+   */
+  private allowedRoots: string[] | undefined;
+
+  /** What the drives answered when the current run started. */
+  private rootProbe: RootProbeResult | undefined;
+
+  /**
+   * @param configuredAllowedRoots Optional allowlist of root directories passed through
    *   to `resolveSafePath()`.
    *   - undefined (default): structural checks only (no allowlist)
    *   - [] (empty): reject all paths
@@ -622,11 +854,12 @@ export class WorkflowExecutor extends EventEmitter {
    * @param executorOptions See {@link WorkflowExecutorOptions}.
    */
   constructor(
-    private readonly allowedRoots?: string[],
+    private readonly configuredAllowedRoots?: string[],
     private readonly backupArtifacts?: BackupArtifactRepository,
     private readonly executorOptions: WorkflowExecutorOptions = {},
   ) {
     super();
+    this.allowedRoots = configuredAllowedRoots;
   }
 
   emitProgress(data: WorkflowProgressEvent): void {
@@ -659,6 +892,34 @@ export class WorkflowExecutor extends EventEmitter {
   ): Promise<WorkflowRunResult> {
     const startedAt = Date.now();
     this.upstreamCache.clear();
+    // Review 2026-11-12 #18: one path policy per run — each allowed root (and
+    // each mapped drive's share) is resolved once, the checked path's parent
+    // fresh on every call. Fails closed like the sync engine's (#28).
+    this.policy = createRunPathPolicy();
+
+    // Review 2026-11-12 #0: `resolveSafePath` is synchronous and must stay so.
+    // Ask every drive this run needs on the thread pool BEFORE the first
+    // policy call: a sleeping network drive is woken there, and one that does
+    // not answer fails its steps (`safe`) instead of freezing the caller's
+    // thread — in the desktop app, the whole window.
+    const probe = this.executorOptions.probeRoots ?? defaultProbeRoots;
+    // A cancel stops the wait (a silent drive takes up to the probe timeout).
+    // Nothing is reachable then: no step starts after a cancel anyway, and
+    // none may reach the synchronous policy call.
+    // Review 2026-11-12 #87: the allowed folders are optional — one on a dead
+    // NAS that no step uses gets a short wait instead of holding the run for
+    // the full timeout. Not answering in time only narrows the allowlist.
+    // Recorded destination folders of earlier runs that no step names (an
+    // old USB drive replaced since) are optional too: retention only skips a
+    // silent one, and as required folders they held every run for the full
+    // deadline.
+    const required = workflowFolderPaths(workflow);
+    const recorded = this.recordedDestDirs(workflow).filter((d) => !required.includes(d));
+    this.rootProbe = (await probeUnlessAborted(probe, required, signal, {
+      optional: [...(this.configuredAllowedRoots ?? []), ...recorded],
+    })) ?? { unreachable: [], isReachable: (): boolean => false };
+    const reachable = this.rootProbe;
+    this.allowedRoots = this.configuredAllowedRoots?.filter((root) => reachable.isReachable(root));
     const stepResults = new Map<string, StepResult>();
     // Map from step ID to list of output paths it produced
     const stepOutputs = new Map<string, string[]>();
@@ -673,6 +934,8 @@ export class WorkflowExecutor extends EventEmitter {
       partial: new Set(),
       written: new Map(),
       copied: new Map(),
+      claims: new Map(),
+      undoReserved: new Set(),
     };
 
     // Execute all roots and propagate through the DAG
@@ -702,8 +965,21 @@ export class WorkflowExecutor extends EventEmitter {
       this.emitStepLog(runId, step.id, message, 'error', 'WORKFLOW_CYCLE');
     }
 
+    // Review 2026-11-12 #204: `[].every(...)` is true, so a workflow without
+    // steps (a row stored before PATCH refused an empty list) was a green run
+    // that had backed up nothing. The routes refuse it; this is the backstop.
+    if (workflow.steps.length === 0) {
+      this.emitStepLog(
+        runId,
+        '',
+        'The workflow has no steps; nothing was backed up. Add steps and save it again.',
+        'error',
+        'WORKFLOW_EMPTY',
+      );
+    }
+
     const results = Array.from(stepResults.values());
-    const success = results.every((r) => r.success);
+    const success = results.length > 0 && results.every((r) => r.success);
     const partial = results.some((r) => r.partial === true);
     const finishedAt = Date.now();
 
@@ -795,6 +1071,84 @@ export class WorkflowExecutor extends EventEmitter {
     };
   }
 
+  /**
+   * The destination folders the backup ledger recorded for this workflow —
+   * the retention step dereferences each of them, and they need not match
+   * any step config (a Sicherung moved to another drive keeps its old rows).
+   * Only for a workflow with a retention step; a ledger that cannot be read
+   * adds nothing (the step itself reports that).
+   */
+  /**
+   * Review 2026-11-12 #85: before each attempt of `step`, ask again about the
+   * drives of its folders that did not answer so far. A NAS that needs 40 s
+   * to wake from hibernation misses the run's first 30 s probe; with the
+   * verdict fixed for the whole run, every later step failed although the
+   * drive had long answered.
+   *
+   * Asks on the thread pool, like the first probe, and stops waiting on a
+   * cancel. Only drives this step needs are asked, so a dead drive of
+   * another branch does not hold this step up. A drive that answers now is
+   * reachable again, and the configured allowed folders on it are allowed
+   * again — never more than the configured list.
+   */
+  private async refreshReachability(
+    step: WorkflowStep,
+    workflow: Workflow,
+    runId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const current = this.rootProbe;
+    if (current === undefined || current.unreachable.length === 0) return;
+    const silent = this.stepFolderPaths(step, workflow).filter((p) => !current.isReachable(p));
+    if (silent.length === 0) return;
+    const volumes = new Set(silent.map((p) => volumeRootOf(p)));
+    const allowedThere = (this.configuredAllowedRoots ?? []).filter((r) =>
+      volumes.has(volumeRootOf(r)),
+    );
+    const probe = this.executorOptions.probeRoots ?? defaultProbeRoots;
+    const fresh = await probeUnlessAborted(probe, [...silent, ...allowedThere], signal);
+    if (fresh === undefined) return;
+    const answers = (p: string): boolean => volumes.has(volumeRootOf(p)) && fresh.isReachable(p);
+    const back = silent.filter(answers);
+    if (back.length === 0) return;
+    // Merged into the state as it is NOW: a parallel branch may have merged
+    // another drive while this probe was waiting, and the snapshot taken
+    // before it would mark that drive silent again.
+    const latest = this.rootProbe ?? current;
+    this.rootProbe = {
+      unreachable: latest.unreachable.filter((v) => !answers(v)),
+      isReachable: (p) => latest.isReachable(p) || answers(p),
+    };
+    const merged = this.rootProbe;
+    this.allowedRoots = this.configuredAllowedRoots?.filter((root) => merged.isReachable(root));
+    this.emitStepLog(
+      runId,
+      step.id,
+      `The drive of ${[...new Set(back.map((p) => volumeRootOf(p)))].join(', ')} answers again`,
+    );
+  }
+
+  /** Every folder `step` reads or writes: its own and its upstream steps' config paths. */
+  private stepFolderPaths(step: WorkflowStep, workflow: Workflow): string[] {
+    const cone = [step, ...this.collectUpstreamSteps(step.id, workflow)];
+    const paths = workflowFolderPaths({ ...workflow, steps: cone });
+    if (step.type === 'copy' || step.type === 'move') {
+      const dest = this.resolveDestPath(step, workflow);
+      if (dest) paths.push(dest);
+    }
+    if (step.type === 'retention') paths.push(...this.recordedDestDirs(workflow));
+    return paths;
+  }
+
+  private recordedDestDirs(workflow: Workflow): string[] {
+    if (!this.backupArtifacts || !workflow.steps.some((s) => s.type === 'retention')) return [];
+    try {
+      return [...new Set(this.backupArtifacts.listByWorkflow(workflow.id).map((r) => r.destDir))];
+    } catch {
+      return [];
+    }
+  }
+
   private async executeSteps(
     steps: WorkflowStep[],
     workflow: Workflow,
@@ -805,12 +1159,18 @@ export class WorkflowExecutor extends EventEmitter {
     ctx: RunContext,
     signal?: AbortSignal,
   ): Promise<void> {
-    // Execute steps in parallel within the same "level"
-    await Promise.all(
+    // Execute steps in parallel within the same "level". allSettled, not
+    // all: a branch that throws must not reject the run while a sibling
+    // branch is still copying or packing — the service would close the run
+    // and free the id under it (review 2026-11-12, follow-up to #11). The
+    // first rejection is rethrown once every branch has settled.
+    const settled = await Promise.allSettled(
       steps.map((step) =>
         this.executeStep(step, workflow, results, outputs, runId, join, ctx, signal),
       ),
     );
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   private async executeStep(
@@ -842,7 +1202,9 @@ export class WorkflowExecutor extends EventEmitter {
         status: 'failed',
         attempt: 0,
       });
-      this.emitStepLog(runId, step.id, message, 'warn');
+      // Review 2026-11-12 #126: coded, so the run view shows the step as
+      // cancelled, not as a step that failed on its own.
+      this.emitStepLog(runId, step.id, message, 'warn', 'WORKFLOW_ABORTED');
       await this.followEdges(step.id, false, workflow, results, outputs, runId, join, ctx, signal);
       return;
     }
@@ -871,16 +1233,18 @@ export class WorkflowExecutor extends EventEmitter {
     // inside the backup step because handing any step the same file twice is
     // wrong for the same reasons everywhere (a `copy` step copies it twice, a
     // `delete` step unlinks a path that is already gone).
-    const inEdges = workflow.edges.filter((e) => e.to === step.id);
-    const collectedPaths: string[] = [];
-    for (const edge of inEdges) {
-      const predOutputs = outputs.get(edge.from) ?? [];
-      collectedPaths.push(...predOutputs);
-    }
-    const inputPaths = [...new Set(collectedPaths)];
+    //
+    // Collected inside the attempt's try (review 2026-11-12 #11): a throw here
+    // settles THIS step through the normal failure path. Before, it escaped to
+    // the predecessor's try, which re-marked an already finished source as
+    // failed — or retried and rescanned it and reported a green run.
 
     let attempt = 0;
     const maxAttempts = step.retryCount + 1;
+    // Set inside the try; the success path's edges are followed AFTER the
+    // try/catch, so a throw from a downstream step can never land in this
+    // step's catch and turn a finished step into a failed or repeated one.
+    let succeeded = false;
 
     while (attempt < maxAttempts) {
       attempt++;
@@ -904,6 +1268,11 @@ export class WorkflowExecutor extends EventEmitter {
         if (isAborted(signal)) {
           throw new SyncVaultError('Step not retried: the run was cancelled', 'WORKFLOW_ABORTED');
         }
+        await this.refreshReachability(step, workflow, runId, signal);
+        if (isAborted(signal)) {
+          throw new SyncVaultError('Step not started: the run was cancelled', 'WORKFLOW_ABORTED');
+        }
+        const inputPaths = collectInputPaths(workflow.edges, step.id, outputs);
         const outputPaths = await this.runStep(
           step,
           inputPaths,
@@ -940,9 +1309,8 @@ export class WorkflowExecutor extends EventEmitter {
           } satisfies StepCompletedEvent);
         }
 
-        // Follow outgoing edges on success
-        await this.followEdges(step.id, true, workflow, results, outputs, runId, join, ctx, signal);
-        return;
+        succeeded = true;
+        break;
       } catch (err) {
         // W2-8: ONE place where a failed step's error CODE reaches the live
         // log, for every step type and every attempt.
@@ -1001,6 +1369,7 @@ export class WorkflowExecutor extends EventEmitter {
               status: 'error',
               durationMs: Date.now() - stepStartTime,
               error,
+              ...(err instanceof SyncVaultError ? { code: err.code } : {}),
             } satisfies StepCompletedEvent);
           }
 
@@ -1024,6 +1393,11 @@ export class WorkflowExecutor extends EventEmitter {
         // attempt check at the top of the loop now settles the step.
         await sleep(step.retryDelayMs, signal);
       }
+    }
+
+    // Follow outgoing edges on success — outside the try, see `succeeded`.
+    if (succeeded) {
+      await this.followEdges(step.id, true, workflow, results, outputs, runId, join, ctx, signal);
     }
   }
 
@@ -1102,7 +1476,31 @@ export class WorkflowExecutor extends EventEmitter {
 
   /** Validate a single path against the allowedRoots policy. */
   private safe(p: string): string {
-    return resolveSafePath(p, { allowedRoots: this.allowedRoots });
+    // A path on a drive that did not answer never reaches the synchronous
+    // realpath (review 2026-11-12 #0). Thrown, so the step fails loudly with
+    // its code — never a quiet "0 files".
+    if (this.rootProbe !== undefined && !this.rootProbe.isReachable(p)) {
+      throw new RootUnreachableError(volumeRootOf(p));
+    }
+    return this.policy.resolveSafePath(p, { allowedRoots: this.allowedRoots });
+  }
+
+  /**
+   * Review 2026-11-12 #2 (workflow half): {@link safe} for a file a copy /
+   * move / destination step READS. `resolveSafePath` follows links, so a
+   * source folder swapped for a link after the scan used to hand the copy a
+   * canonical path outside the job. A file inside one of `roots` (the step's
+   * source roots, canonical like the walk's paths) goes through `resolveSafeReadPath`
+   * instead: parent resolved, a link at the leaf refused, the result required
+   * inside that root. Anything else (another step's product) as before.
+   */
+  private safeRead(p: string, roots: readonly string[]): string {
+    const root = deepestContainingRoot(p, roots);
+    if (root === undefined) return this.safe(p);
+    if (this.rootProbe !== undefined && !this.rootProbe.isReachable(p)) {
+      throw new RootUnreachableError(volumeRootOf(p));
+    }
+    return this.policy.resolveSafeReadPath(p, { allowedRoots: this.allowedRoots, root });
   }
 
   /**
@@ -1123,9 +1521,66 @@ export class WorkflowExecutor extends EventEmitter {
    * a health check answers and a Stop is noticed while a 200 000-file source
    * is being validated. Total CPU is identical; the wall-clock cost is one
    * macrotask per batch.
+   *
+   * Review 2026-11-12 #7: for a step's INPUT files, a file the policy
+   * refuses is left out instead of failing the step: a Sicherung of a whole
+   * profile lists the app's own data folder (and `.ssh`), and the first such
+   * file used to fail the step — retried, then no backup at all, every run.
+   *
+   * Never silent. The app's own data folders are left out by design (a live
+   * database cannot be backed up consistently anyway): one info line names
+   * them. Anything else is a Warning — the paths go to `scanErrors`, the step
+   * is partial, one warn line names the first few. A step with NOTHING left
+   * throws the first refusal, as before, instead of going green on nothing.
    */
-  private async safeAllYielding(paths: string[]): Promise<string[]> {
-    return validatePathsYielding(paths, (p) => this.safe(p));
+  private async safeInputsYielding(
+    paths: string[],
+    runId: string,
+    step: WorkflowStep,
+    ctx: RunContext,
+    readRoots?: readonly string[],
+  ): Promise<string[]> {
+    const { ok, refused } = await partitionPathsYielding(paths, (p) =>
+      readRoots === undefined ? this.safe(p) : this.safeRead(p, readRoots),
+    );
+    if (refused.length === 0) return ok;
+    const first = refused[0];
+    if (ok.length === 0 && first !== undefined) {
+      throw first.code === 'PATH_TRAVERSAL'
+        ? new PathTraversalError(first.message)
+        : new PathNotAllowedError(first.message);
+    }
+    const own = refused.filter((r) => isOwnAppDataPath(r.path));
+    const other = refused.filter((r) => !isOwnAppDataPath(r.path));
+    if (own.length > 0) {
+      const folders = [...new Set(own.map((r) => path.dirname(r.path)))];
+      const shown = folders.slice(0, 3).join('; ');
+      const more = folders.length > 3 ? ` (and ${folders.length - 3} more)` : '';
+      this.emitStepLog(
+        runId,
+        step.id,
+        `${own.length} file(s) in SyncVault's own data folder were left out by design: ${shown}${more}`,
+      );
+    }
+    if (other.length > 0) {
+      const described = other.map(
+        (r) =>
+          `${r.path} (${r.code === 'PATH_TRAVERSAL' ? 'unsupported name' : isLinkRefusal(r.message) ? 'reached through a link' : 'protected location'} — not copied)`,
+      );
+      const shown = described.slice(0, 3).join('; ');
+      const more = described.length > 3 ? ` (and ${described.length - 3} more)` : '';
+      ctx.scanErrors.set(step.id, [...(ctx.scanErrors.get(step.id) ?? []), ...described]);
+      ctx.partial.add(step.id);
+      this.emitStepLog(
+        runId,
+        step.id,
+        other.some((r) => isLinkRefusal(r.message))
+          ? `${other.length} file(s) are in a protected location, have a name Windows cannot use or were reached through a link put in place after the scan, and were left out: ${shown}${more}`
+          : `${other.length} file(s) are in a protected location or have a name Windows cannot use, and were left out: ${shown}${more}`,
+        'warn',
+      );
+    }
+    return ok;
   }
 
   /**
@@ -1138,7 +1593,7 @@ export class WorkflowExecutor extends EventEmitter {
    */
   private async safeDeleteTargetsYielding(paths: string[]): Promise<string[]> {
     return validatePathsYielding(paths, (p) =>
-      resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
+      this.policy.resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
     );
   }
 
@@ -1203,8 +1658,11 @@ export class WorkflowExecutor extends EventEmitter {
    * for backward compatibility with older workflows.
    */
   private resolveDestPath(step: WorkflowStep, workflow: Workflow): string {
-    // 1. Check step's own config (legacy / migration)
-    const own = cfgStr(step.config['destPath']);
+    // 1. Check step's own config (legacy / migration). A pack step's schema
+    // field is `destDir` (review 2026-11-12 #11: it was accepted, never read).
+    const own =
+      cfgStr(step.config['destPath']) ||
+      (step.type === 'pack' ? cfgStr(step.config['destDir']) : '');
     if (own) return own;
 
     // 2. Walk outgoing edges to find a successor destination step
@@ -1296,14 +1754,284 @@ export class WorkflowExecutor extends EventEmitter {
    * function of folder names an attacker with write access to the source can
    * choose, and of whatever already sits inside the destination.
    */
-  private copyOptions(signal: AbortSignal | undefined, progress?: CopyStepProgress): CopyOptions {
+  private copyOptions(
+    step: WorkflowStep,
+    signal: AbortSignal | undefined,
+    ctx: RunContext,
+    progress?: CopyStepProgress,
+    report?: ConflictReport,
+    undo?: { runId: string; destRoot: string },
+  ): CopyOptions {
+    // Review 2026-11-12 #69: the step's conflict setting. Absent (every
+    // workflow saved before it existed) means `overwrite-if-newer`: a file
+    // edited in the source since the last run is brought up to date instead
+    // of failing every rerun with EEXIST, while a destination file NEWER than
+    // the source — someone else's edit — still fails loudly.
+    const conflict = step.config['conflictResolution'];
+    const onFileKept =
+      report && ((_src: string, dest: string): void => void report.kept.push(dest));
+    const onFileReplaced =
+      report && ((_src: string, dest: string): void => void report.replaced.push(dest));
+    const policy: CopyOptions =
+      conflict === 'overwrite'
+        ? { overwrite: true, ...(onFileReplaced === undefined ? {} : { onFileReplaced }) }
+        : conflict === 'skip'
+          ? { skipExisting: true, ...(onFileKept === undefined ? {} : { onFileKept }) }
+          : { overwriteIfNewer: true, ...(onFileReplaced === undefined ? {} : { onFileReplaced }) };
+    const backupBeforeReplace =
+      undo === undefined ? undefined : this.undoBackupHook(undo.runId, undo.destRoot, ctx);
+    // Review 2026-11-12 #100: once per step, never per file, and never a
+    // failure — the copies are right, only every later run reads them twice.
+    let timesWarned = false;
+    const onTimesNotPreserved = (dest: string, err: unknown): void => {
+      if (timesWarned || undo === undefined) return;
+      timesWarned = true;
+      this.emitStepLog(
+        undo.runId,
+        step.id,
+        `The destination does not accept file times (${errnoCode(err) ?? (err instanceof Error ? err.message : String(err))}, first: ${dest}); unchanged files are compared by content on every run, which is slower`,
+        'warn',
+      );
+    };
     return {
+      onTimesNotPreserved,
       ...(progress === undefined ? {} : progress.hooks()),
+      ...policy,
+      ...(backupBeforeReplace === undefined ? {} : { backupBeforeReplace }),
       skipIdentical: true,
+      // Staging names carry the run id, so the service's live start-up sweep
+      // recognises this run's temps as active (security follow-up).
+      ...(undo === undefined ? {} : { tempId: undo.runId }),
       resolveTarget: (target, root) =>
-        resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
+        this.policy.resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
+      // #2: the read side gets the same rules, against the root it is read from.
+      resolveSource: (src, root) =>
+        this.policy.resolveSafeReadPath(src, { allowedRoots: this.allowedRoots, root }),
+      onTempLeftBehind: (tmp) => {
+        try {
+          this.emit('temp:left-behind', { stepId: step.id, path: tmp });
+        } catch {
+          // Reporting only: a throwing listener never fails the copy.
+        }
+      },
+      claimTarget: (src, target) => {
+        const key = foldForFs(target);
+        const first = ctx.claims.get(key);
+        if (first !== undefined && foldForFs(first) !== foldForFs(src)) {
+          throw new CopyTargetCollisionError(target, first, src);
+        }
+        ctx.claims.set(key, src);
+      },
       ...(signal === undefined ? {} : { signal }),
     };
+  }
+
+  /** A step's conflict report; #46: whether replaced files reach the trash. */
+  private conflictReport(runId: string): ConflictReport {
+    return {
+      kept: [],
+      replaced: [],
+      undoTrash: this.executorOptions.undoDir !== undefined && runId !== '',
+    };
+  }
+
+  /**
+   * Review 2026-11-12 #46: before a copy / move / destination step replaces
+   * `dest`, move the previous version into `<undoDir>/<runId>/<path below the
+   * step's destination>` — the canonical target `resolveSafeWritePath` gave
+   * the copy, never raw input — and announce it the moment it is there
+   * (`undo-backup-moved`, ENG-6: the service writes the undo row in that
+   * listener). The cross-volume move never follows a link (the undo trash
+   * is on C:, the destination often on a NAS). Returns how to put it back
+   * when the replace then fails (`undo-backup-restored` voids the row).
+   * A destination that is not a regular file is left to the replace, which
+   * fails on it as before.
+   */
+  private undoBackupHook(
+    runId: string,
+    destRoot: string,
+    ctx: RunContext,
+  ): CopyOptions['backupBeforeReplace'] {
+    const undoDir = this.executorOptions.undoDir;
+    if (undoDir === undefined || runId === '') return undefined;
+    const moveOps: MoveFileOps = {
+      rename: (from, to) => fs.rename(from, to),
+      copyNoFollow: (from, to) => copyFileNoFollow(from, to),
+      unlink: (p) => fs.unlink(p),
+    };
+    return async (dest) => {
+      const before = await fs.lstat(dest).catch(() => null);
+      if (before === null || !before.isFile()) return undefined;
+      const rel = path.relative(destRoot, dest);
+      const below = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+      const backupPath = await reserveFreePath(
+        path.join(undoDir, runId, below ? rel : path.basename(dest)),
+        ctx.undoReserved,
+        foldForFs,
+      );
+      await fs.mkdir(path.dirname(backupPath), { recursive: true });
+      await moveFileAcrossVolumes(dest, backupPath, moveOps);
+      // Review 2026-11-12 #95: the lstat above and the move are two steps; a
+      // link swapped in between must not stay in the service's undo trash.
+      const moved = await fs.lstat(backupPath);
+      if (moved.isSymbolicLink() || !moved.isFile()) {
+        try {
+          await fs.rename(backupPath, dest);
+        } catch {
+          // rm without `recursive` removes a link itself, never its target.
+          await fs.rm(backupPath, { force: true }).catch(() => undefined);
+        }
+        throw new SyncVaultError(
+          `Refusing to keep "${dest}" in the undo trash: it is not a regular file`,
+          'COPY_UNDO_NOT_A_FILE',
+          { path: dest },
+        );
+      }
+      this.emit('undo-backup-moved', {
+        runId,
+        originalPath: dest,
+        backupPath,
+        action: 'overwrite',
+        size: before.size,
+      });
+      return async () => {
+        await moveFileAcrossVolumes(backupPath, dest, moveOps);
+        this.emit('undo-backup-restored', { backupPath });
+      };
+    };
+  }
+
+  /**
+   * Review 2026-11-12 #6 (owner decision R3 #6): what a `delete-condition`
+   * step does with a matched file when the undo trash is configured — move
+   * it to `<undoDir>/<runId>/<path below its source root>` and announce it
+   * as `undo-backup-moved` with `action: 'delete'`, the moment it is there,
+   * so the service writes the undo row (ENG-6). `path` is the canonical
+   * write-policy result, never raw input. A link or a non-file is refused,
+   * which the step reports as a failed deletion.
+   */
+  private undoDeleteHook(
+    runId: string,
+    step: WorkflowStep,
+    workflow: Workflow,
+    ctx: RunContext,
+  ): ((filePath: string) => Promise<void>) | undefined {
+    const undoDir = this.executorOptions.undoDir;
+    if (undoDir === undefined || runId === '') return undefined;
+    const roots = this.resolveRelativeRoots(step, workflow);
+    const moveOps: MoveFileOps = {
+      rename: (from, to) => fs.rename(from, to),
+      copyNoFollow: (from, to) => copyFileNoFollow(from, to),
+      unlink: (p) => fs.unlink(p),
+    };
+    return async (filePath) => {
+      const before = await fs.lstat(filePath);
+      if (!before.isFile()) {
+        throw new SyncVaultError(
+          `Refusing to delete "${filePath}": it is not a regular file`,
+          'COPY_UNDO_NOT_A_FILE',
+          { path: filePath },
+        );
+      }
+      const backupPath = await reserveFreePath(
+        path.join(undoDir, runId, relativeToDeepestRoot(filePath, roots)),
+        ctx.undoReserved,
+        foldForFs,
+      );
+      await fs.mkdir(path.dirname(backupPath), { recursive: true });
+      await moveFileAcrossVolumes(filePath, backupPath, moveOps);
+      const moved = await fs.lstat(backupPath);
+      if (moved.isSymbolicLink() || !moved.isFile()) {
+        try {
+          await fs.rename(backupPath, filePath);
+        } catch {
+          // rm without `recursive` removes a link itself, never its target.
+          await fs.rm(backupPath, { force: true }).catch(() => undefined);
+        }
+        throw new SyncVaultError(
+          `Refusing to keep "${filePath}" in the undo trash: it is not a regular file`,
+          'COPY_UNDO_NOT_A_FILE',
+          { path: filePath },
+        );
+      }
+      this.emit('undo-backup-moved', {
+        runId,
+        originalPath: filePath,
+        backupPath,
+        action: 'delete',
+        size: before.size,
+      });
+    };
+  }
+
+  /**
+   * Review 2026-11-12 #69: refuse a delete / delete-condition step fed by the
+   * output of a copy, move, pack, backup or destination step — it would
+   * delete the copies or the archive just made. Before the first deletion.
+   */
+  private assertNotDeletingStepOutput(step: WorkflowStep, workflow: Workflow): void {
+    const producer = deleteFedByStepOutput(step.id, workflow.steps, workflow.edges);
+    if (producer !== undefined) throw new DeleteStepOutputError(step.id, producer);
+  }
+
+  /** The roots a filter step's patterns are relative to (see the filter case). */
+  private filterMatchRoots(step: WorkflowStep, workflow: Workflow): string[] {
+    return this.resolveSourceRoots(step, workflow).flatMap((r) => {
+      const lexical = path.resolve(r);
+      try {
+        const canonical = this.safe(r);
+        return canonical === lexical ? [canonical] : [canonical, lexical];
+      } catch {
+        return [lexical];
+      }
+    });
+  }
+
+  /**
+   * Review 2026-11-12 #5: a test for the source walk — true for a folder that
+   * EVERY step fed directly by `source` excludes as a whole, judged exactly
+   * as the filter step judges a file below it (`PathPatternMatcher` matches
+   * the folder or an ancestor, so every file below is dropped anyway).
+   * `undefined` — walk everything — as soon as one branch is not a filter
+   * with an exclude: that branch would otherwise silently lose files.
+   */
+  private excludedEverywhere(
+    source: WorkflowStep,
+    workflow: Workflow,
+  ): ((folder: string) => boolean) | undefined {
+    const out = workflow.edges.filter((e) => e.from === source.id);
+    if (out.length === 0) return undefined;
+    const tests: Array<(folder: string) => boolean> = [];
+    for (const edge of out) {
+      const next = workflow.steps.find((s) => s.id === edge.to);
+      if (next?.type !== 'filter') return undefined;
+      const patterns = cfgStr(next.config['exclude'])
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (patterns.length === 0) return undefined;
+      const matcher = new PathPatternMatcher(patterns);
+      // `<dir>/**` drops every file below a folder matching `<dir>`; minimatch
+      // does not match the folder itself against it, so the folder part is
+      // asked on its own — anchored as written (no basename matching, which
+      // would reach same-named folders the filter keeps).
+      const folderParts = patterns
+        .map((p) => wholeDirectoryExclude(p))
+        .filter((p): p is string => p !== undefined)
+        .map((p) => new Minimatch(p, { dot: true, nocase: true }));
+      const roots = this.filterMatchRoots(next, workflow);
+      tests.push((folder) => {
+        const rel = relativeToRoot(folder, roots);
+        if (matcher.matches(rel)) return true;
+        const segments = rel.split('/');
+        for (let i = segments.length; i > 0; i--) {
+          const candidate = segments.slice(0, i).join('/');
+          if (folderParts.some((m) => m.match(candidate))) return true;
+        }
+        return false;
+      });
+    }
+    return (folder) => tests.every((test) => test(folder));
   }
 
   /** Progress reporter for a copy / move / destination step. */
@@ -1335,22 +2063,71 @@ export class WorkflowExecutor extends EventEmitter {
     workflow: Workflow,
     signal: AbortSignal | undefined,
     progress: CopyStepProgress,
+    runId: string,
+    ctx: RunContext,
   ): Promise<string[]> {
     const failures: Array<{ path: string; message: string }> = [];
-    const result = await copyFiles(
-      safeInputs,
-      safeDest,
-      this.resolveRelativeRoots(step, workflow),
-      {
-        ...this.copyOptions(signal, progress),
-        onFileError: (file, err) => {
-          failures.push({ path: file, message: err instanceof Error ? err.message : String(err) });
+    const report = this.conflictReport(runId);
+    try {
+      const result = await copyFiles(
+        safeInputs,
+        safeDest,
+        this.resolveRelativeRoots(step, workflow),
+        {
+          ...this.copyOptions(step, signal, ctx, progress, report, { runId, destRoot: safeDest }),
+          onFileError: (file, err) => {
+            failures.push({
+              path: file,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          },
         },
-      },
-    );
-    if (failures.length > 0) throw new CopyFailedError(failures);
-    progress.finish(result.length);
-    return result;
+      );
+      if (failures.length > 0) throw new CopyFailedError(failures);
+      progress.finish(result.length);
+      return result;
+    } finally {
+      this.reportConflicts(runId, step.id, report);
+    }
+  }
+
+  /**
+   * One warning for the destination files a `skip` conflict setting left in
+   * place (review 2026-11-12 #69) — O(1) lines however many there were, with
+   * a short sample, so the run log says the destination may be older than
+   * the source — and one line for the files an overwrite replaced.
+   */
+  private reportConflicts(runId: string, stepId: string, report: ConflictReport): void {
+    const sample = (files: readonly string[]): string =>
+      files.slice(0, 3).join('; ') + (files.length > 3 ? ` (and ${files.length - 3} more)` : '');
+    if (report.kept.length > 0) {
+      this.emitStepLog(
+        runId,
+        stepId,
+        `Left ${report.kept.length} existing file(s) in the destination unchanged (setting: skip existing files): ${sample(report.kept)}`,
+        'warn',
+      );
+    }
+    // One line however many files. #46: with the undo trash, an older
+    // destination file brought up to date is the normal case (info) and the
+    // previous version is on the Undo page; without it nothing of the
+    // previous version is left, and that is a warning.
+    if (report.replaced.length > 0) {
+      if (report.undoTrash) {
+        this.emitStepLog(
+          runId,
+          stepId,
+          `Replaced ${report.replaced.length} existing file(s) in the destination; the previous versions can be restored on the Undo page: ${sample(report.replaced)}`,
+        );
+      } else {
+        this.emitStepLog(
+          runId,
+          stepId,
+          `Replaced ${report.replaced.length} existing file(s) in the destination; no copy of the previous version was kept: ${sample(report.replaced)}`,
+          'warn',
+        );
+      }
+    }
   }
 
   /**
@@ -1371,6 +2148,26 @@ export class WorkflowExecutor extends EventEmitter {
    */
   private resolveRelativeRoots(step: WorkflowStep, workflow: Workflow): string[] {
     const roots: string[] = [];
+    for (const p of this.configuredRelativeRoots(step, workflow)) {
+      try {
+        roots.push(this.safe(p));
+      } catch {
+        // See above: dropping a root can only flatten, never redirect.
+      }
+    }
+    return roots;
+  }
+
+  /**
+   * The roots of {@link resolveRelativeRoots} as configured, not resolved.
+   * NOT the form the source walk's paths start with — the walk lists the
+   * canonical form (`this.safe(sourcePath)`), so #2's read check matches
+   * against {@link resolveRelativeRoots}: a configured root through a link,
+   * a subst drive or an 8.3 name would match nothing and fall back to the
+   * link-following check.
+   */
+  private configuredRelativeRoots(step: WorkflowStep, workflow: Workflow): string[] {
+    const roots: string[] = [];
     for (const predecessor of this.collectUpstreamSteps(step.id, workflow)) {
       let p = '';
       if (predecessor.type === 'source') {
@@ -1380,12 +2177,7 @@ export class WorkflowExecutor extends EventEmitter {
       } else if (predecessor.type === 'copy' || predecessor.type === 'move') {
         p = this.resolveDestPath(predecessor, workflow);
       }
-      if (!p) continue;
-      try {
-        roots.push(this.safe(p));
-      } catch {
-        // See above: dropping a root can only flatten, never redirect.
-      }
+      if (p) roots.push(p);
     }
     return roots;
   }
@@ -1486,7 +2278,22 @@ export class WorkflowExecutor extends EventEmitter {
         // [], and a Sicherung of a tree with a single locked folder backed up
         // nothing — then took the "empty source" branch and went green, and
         // the retention step behind it pruned the last good backups.
-        const { files, errors, unsupported, links } = await walkDirectory(safeSourcePath, signal);
+        // Review 2026-11-12 #5: a folder every branch out of this source
+        // excludes is not walked — `System Volume Information`, another
+        // user's `$RECYCLE.BIN\S-1-…` — so it cannot make the run a Warning
+        // (and block retention) every night although the user excluded it.
+        const { files, errors, unsupported, links, skippedFolders } = await walkDirectory(
+          safeSourcePath,
+          signal,
+          this.excludedEverywhere(step, workflow),
+        );
+        if (skippedFolders > 0) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${skippedFolders} folder(s) excluded by the filter were not walked`,
+          );
+        }
         if (links.length > 0) {
           // ENG-3: links are deliberately not followed — said, not hidden.
           const shown = links.slice(0, 3).join('; ');
@@ -1543,11 +2350,19 @@ export class WorkflowExecutor extends EventEmitter {
 
       case 'copy': {
         const destPath = this.resolveDestPath(step, workflow);
-        if (!destPath || inputPaths.length === 0) return inputPaths;
+        if (inputPaths.length === 0) return inputPaths;
+        // Review 2026-11-12 #11: no target is a failure, not a pass-through.
+        if (!destPath) throw new StepNoDestinationError(step.id, step.type);
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(
+          inputPaths,
+          runId,
+          step,
+          ctx,
+          this.resolveRelativeRoots(step, workflow),
+        );
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
         const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
         const result = await this.copyStepFiles(
@@ -1557,6 +2372,8 @@ export class WorkflowExecutor extends EventEmitter {
           workflow,
           signal,
           progress,
+          runId,
+          ctx,
         );
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
         return result;
@@ -1564,27 +2381,41 @@ export class WorkflowExecutor extends EventEmitter {
 
       case 'move': {
         const destPath = this.resolveDestPath(step, workflow);
-        if (!destPath || inputPaths.length === 0) return inputPaths;
+        if (inputPaths.length === 0) return inputPaths;
+        if (!destPath) throw new StepNoDestinationError(step.id, step.type);
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(
+          inputPaths,
+          runId,
+          step,
+          ctx,
+          this.resolveRelativeRoots(step, workflow),
+        );
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
         // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
         const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
-        const result = await moveFiles(
-          safeInputs,
-          safeDest,
-          this.resolveRelativeRoots(step, workflow),
-          this.copyOptions(signal, progress),
-        );
+        const report = this.conflictReport(runId);
+        let result: string[];
+        try {
+          result = await moveFiles(
+            safeInputs,
+            safeDest,
+            this.resolveRelativeRoots(step, workflow),
+            this.copyOptions(step, signal, ctx, progress, report, { runId, destRoot: safeDest }),
+          );
+        } finally {
+          this.reportConflicts(runId, step.id, report);
+        }
         progress.finish(result.length);
         this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);
         return result;
       }
 
       case 'delete': {
+        this.assertNotDeletingStepOutput(step, workflow);
         this.emitStepLog(runId, step.id, `Deleting ${inputPaths.length} file(s)`);
         // SEC-C2: validate EVERY path before the first deletion — a policy
         // violation half-way through must not leave half the list deleted.
@@ -1614,6 +2445,7 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       case 'delete-condition': {
+        this.assertNotDeletingStepOutput(step, workflow);
         this.emitStepLog(
           runId,
           step.id,
@@ -1623,16 +2455,30 @@ export class WorkflowExecutor extends EventEmitter {
         // branch passed the raw upstream paths straight to `unlink`.
         const safePaths = await this.safeDeleteTargetsYielding(inputPaths);
         const failures: DeleteConditionError[] = [];
-        await deleteFilesConditionally(safePaths, {
+        // Review 2026-11-12 #6 (owner decision R3 #6): a matched file goes to
+        // the undo trash, not straight to `unlink`, so the Undo page can bring
+        // it back. Conditions are ANDed and 0 means "not set" (see
+        // `deleteFilesConditionally`); the name pattern ignores case on Windows.
+        const remove = this.undoDeleteHook(runId, step, workflow, ctx);
+        const deletedPaths = await deleteFilesConditionally(safePaths, {
           olderThanDays:
             typeof cfg['olderThanDays'] === 'number' ? cfg['olderThanDays'] : undefined,
           largerThanKb: typeof cfg['largerThanKb'] === 'number' ? cfg['largerThanKb'] : undefined,
           nameRegex: typeof cfg['nameRegex'] === 'string' ? cfg['nameRegex'] : undefined,
+          ...(remove === undefined ? {} : { remove }),
           // Wired at last: without it a matched file whose `unlink` failed
           // was dropped silently and the step reported success.
           onError: (failure) => failures.push(failure),
           ...(signal === undefined ? {} : { signal }),
         });
+        if (remove === undefined && deletedPaths.length > 0) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `Deleted ${deletedPaths.length} file(s); no copy was kept (no undo trash): ${deletedPaths.slice(0, 3).join('; ')}`,
+            'warn',
+          );
+        }
         if (failures.length > 0) throw new DeleteFailedError(failures);
         const remaining: string[] = [];
         for (const p of safePaths) {
@@ -1652,12 +2498,32 @@ export class WorkflowExecutor extends EventEmitter {
 
       case 'pack': {
         const destPath = this.resolveDestPath(step, workflow);
-        const outputName = cfgStr(cfg['outputName']) || 'archive';
+        // #11: `archiveName` is the schema's own field; `outputName` the editor's.
+        const outputName = cfgStr(cfg['outputName']) || cfgStr(cfg['archiveName']) || 'archive';
         const format = (typeof cfg['format'] === 'string' ? cfg['format'] : 'zip') as PackFormat;
-        if (!destPath || inputPaths.length === 0) return inputPaths;
+        if (inputPaths.length === 0) return inputPaths;
+        if (!destPath) throw new StepNoDestinationError(step.id, step.type);
+        // An archive inside its own source would be packed again next run.
+        this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        // Review 2026-11-12 #7: read like copy and move (no read through a link
+        // planted after the scan), and name every entry by its path below its
+        // source root — the step used to store bare basenames, so two
+        // `Angebot.docx` from different folders became two identical entries
+        // and one was lost on extraction, in a green run.
+        const roots = this.resolveRelativeRoots(step, workflow);
+        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx, roots);
+        const planned = planEntryNames(safeInputs, (f) => relativeToDeepestRoot(f, roots));
+        for (const entry of planned) {
+          if (entry.reason === null) continue;
+          this.emitStepLog(
+            runId,
+            step.id,
+            `Stored as ${entry.entryName}: ${entry.reason === 'duplicate' ? 'another file has the same name' : 'the name has characters an archive cannot hold'} (${entry.file})`,
+            'warn',
+          );
+        }
         this.emitStepLog(runId, step.id, `Packing ${safeInputs.length} file(s) as ${format}`);
         // CORE-6: the writer drops an input it cannot open (locked by
         // another process, permission denied) instead of failing the whole
@@ -1666,21 +2532,24 @@ export class WorkflowExecutor extends EventEmitter {
         // partial (CORE-19), so a downstream retention will not prune a
         // complete archive in its favour.
         const skipped: string[] = [];
-        const archivePath = await packFiles(safeInputs, {
-          format,
-          outputName,
-          destDir: safeDest,
-          onSkip: (file, err) => {
-            skipped.push(file);
-            this.emitStepLog(
-              runId,
-              step.id,
-              `Not in the archive: ${file} (${err instanceof Error ? err.message : String(err)})`,
-              'warn',
-            );
+        const archivePath = await packEntries(
+          planned.map((p) => ({ absolutePath: p.file, entryName: p.entryName })),
+          {
+            format,
+            outputName,
+            destDir: safeDest,
+            onSkip: (file, err) => {
+              skipped.push(file);
+              this.emitStepLog(
+                runId,
+                step.id,
+                `Not in the archive: ${file} (${err instanceof Error ? err.message : String(err)})`,
+                'warn',
+              );
+            },
+            ...(signal === undefined ? {} : { signal }),
           },
-          ...(signal === undefined ? {} : { signal }),
-        });
+        );
         if (skipped.length > 0) ctx.partial.add(step.id);
         this.emitStepLog(runId, step.id, `Created archive: ${archivePath}`);
         return [archivePath];
@@ -1737,7 +2606,7 @@ export class WorkflowExecutor extends EventEmitter {
         // must fail here rather than produce a surprising artifact name.
         assertValidNameTemplate(nameTemplate);
         const safeDest = await this.safeDestDir(destDir);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
         const sourceRoots = this.resolveSourceRoots(step, workflow).map((r) => this.safe(r));
         const packed = cfg['packed'] !== false;
         // Narrowed, not cast. The Zod enum already rejects anything else on
@@ -1830,6 +2699,21 @@ export class WorkflowExecutor extends EventEmitter {
         );
         /** The phase a file-by-file writer reports under. */
         const filePhase: TransferPhaseLabel = packed ? 'pack' : 'files';
+        /**
+         * zip / tar.gz (review 2026-11-12 #63): a file is announced when the
+         * writer STARTS it, so it counts as done only once the next one starts
+         * — the counter never reads "N of N" while the last (perhaps large)
+         * file is still being packed. It completes when the archive is built:
+         * at the first transfer phase, or at step end.
+         */
+        const countOnStart = packed && format !== '7z';
+        const archiveBuilt = (): boolean => {
+          if (!countOnStart || progressSample.filesCopied === progressSample.filesTotal) {
+            return false;
+          }
+          progressSample.filesCopied = progressSample.filesTotal;
+          return true;
+        };
 
         let result: BackupArtifactResult;
         try {
@@ -1891,7 +2775,7 @@ export class WorkflowExecutor extends EventEmitter {
               // 0/0 for however long the backup took. This is the only step
               // type that can report per-file progress at all.
               onFile: (file, index, total, sizeBytes) => {
-                progressSample.filesCopied = index + 1;
+                progressSample.filesCopied = countOnStart ? index : index + 1;
                 progressSample.filesTotal = total;
                 progressSample.currentFile = file;
                 const now = Date.now();
@@ -1905,17 +2789,16 @@ export class WorkflowExecutor extends EventEmitter {
               // §C: copy + read-back can take minutes over a network share —
               // said once per phase in the run log, kept alive on the card.
               onTransfer: (phase, bytesDone, bytesTotal) => {
+                archiveBuilt();
                 if (bytesDone === 0) {
                   this.emitStepLog(
                     runId,
                     step.id,
-                    phase === 'hash'
-                      ? 'Hashing the archive in the work folder'
-                      : phase === 'copy'
-                        ? `Copying the archive to the destination (${bytesTotal} bytes)`
-                        : phase === 'verify'
-                          ? 'Verifying the archive on the destination (reading it back)'
-                          : 'Checking the archive under its final name on the destination',
+                    phase === 'copy'
+                      ? `Copying the archive to the destination (${bytesTotal} bytes)`
+                      : phase === 'verify'
+                        ? 'Verifying the archive on the destination (reading it back)'
+                        : 'Checking the archive under its final name on the destination',
                   );
                 }
                 progressSample.currentFile = safeDest;
@@ -1966,6 +2849,13 @@ export class WorkflowExecutor extends EventEmitter {
           // written — no new entry in the list of backups the user can restore
           // from. The "last backup" date does not advance, so nothing here can
           // be mistaken for a backup that exists.
+          //
+          // Not GREEN either (review 2026-11-12 #65): the step is marked
+          // partial, so the run ends as a Warning — with this line as its
+          // reason in the run history and a mail in "problems only" mode —
+          // the same rule the classic sync path applies to an empty source
+          // (ENG-4). A nightly run that backed up nothing used to be listed
+          // as successful while the newest real backup silently aged.
           if (err instanceof BackupEmptyError) {
             // `createBackup` raises one error for two very different
             // situations, because it only knows that nothing reached the
@@ -1992,13 +2882,15 @@ export class WorkflowExecutor extends EventEmitter {
               'Found no files to back up — nothing was written and no backup was recorded. Check the source folder and the filters.',
               'warn',
             );
+            ctx.partial.add(step.id);
             return [];
           }
           throw err;
         }
         // Step end: an unpacked backup's last file / a zip pack is done, then the last
         // phase's summary line (finished phases only).
-        if (speed.completeStep(Date.now())) emitBackupProgress(true);
+        const counted = archiveBuilt();
+        if (speed.completeStep(Date.now()) || counted) emitBackupProgress(true);
         speed.finish(Date.now());
 
         // O(1) evidence that files were skipped, for an unattended run whose
@@ -2060,7 +2952,9 @@ export class WorkflowExecutor extends EventEmitter {
         if (this.backupArtifacts) {
           try {
             this.backupArtifacts.insert({
-              id: `ba-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              // Review 2026-11-12 #196: a UUID like every other table; a
+              // millisecond plus six random characters could collide.
+              id: `ba-${randomUUID()}`,
               workflowId: workflow.id,
               runId,
               path: result.path,
@@ -2148,7 +3042,7 @@ export class WorkflowExecutor extends EventEmitter {
           this.emitStepLog(
             runId,
             step.id,
-            `Retention skipped: this run's backup is partial (${partialUpstream.join(', ')}: skipped files or a copy that had to be repeated after a mismatch), so no older backup is removed in its favour.`,
+            `Retention skipped: this run did not produce a complete backup (${partialUpstream.join(', ')}: a partial backup — skipped files or a copy that had to be repeated after a mismatch — or nothing to back up), so no older backup is removed.`,
             'warn',
           );
           return inputPaths;
@@ -2228,7 +3122,7 @@ export class WorkflowExecutor extends EventEmitter {
                 // any file inside destDir, whatever its name, since the prefix
                 // guard looked at the raw ledger path. The write-path variant
                 // resolves the parent only and refuses a link leaf outright.
-                const canonicalPath = resolveSafeWritePath(artifactPath, {
+                const canonicalPath = this.policy.resolveSafeWritePath(artifactPath, {
                   allowedRoots: this.allowedRoots,
                 });
                 const rel = path.relative(canonicalDir, canonicalPath);
@@ -2331,7 +3225,7 @@ export class WorkflowExecutor extends EventEmitter {
             // to two adjacent calls — no API can close it, since nothing
             // removes a path atomically with respect to its own ancestors.
             assertPathUnchanged(canonicalPath, (p) =>
-              resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
+              this.policy.resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
             );
             await fs.rm(canonicalPath, {
               recursive: decision.artifact.kind === 'directory',
@@ -2370,11 +3264,22 @@ export class WorkflowExecutor extends EventEmitter {
         // anywhere downstream of its sources still knows what the paths are
         // relative to. A file under none of them falls back to its basename —
         // the old behaviour, for the case where there is nothing better.
-        const matchRoots = this.resolveSourceRoots(step, workflow).map((r) => path.resolve(r));
+        //
+        // Review 2026-11-12 #66: the source step hands out CANONICAL paths
+        // (`resolveSafePath` follows a junction, symlink or `subst` drive), so
+        // the root they are relative to must be the canonical one too — the
+        // policy's own answer, as in the backup case. The lexical form stays
+        // as a second candidate for a root the policy refuses here.
+        const matchRoots = this.filterMatchRoots(step, workflow);
         const relativeForMatch = new Map<string, string>();
         for (const p of filtered) relativeForMatch.set(p, relativeToRoot(p, matchRoots));
-        const matchesAny = (p: string, patterns: string[]): boolean =>
-          patternsMatchPath(relativeForMatch.get(p) ?? path.basename(p), patterns);
+        const relOf = (p: string): string => relativeForMatch.get(p) ?? path.basename(p);
+
+        // Review 2026-11-12 #1: each pattern list is compiled ONCE per step and
+        // the list is walked in batches that hand the event loop back and see
+        // a cancel. One `minimatch()` call per file × pattern × ancestor folder
+        // inside a synchronous `Array.filter` froze the process (in embedded
+        // mode the whole window) for seconds on a large source.
 
         // Include patterns (comma-separated globs)
         const includeRaw = cfgStr(cfg['include']);
@@ -2384,7 +3289,12 @@ export class WorkflowExecutor extends EventEmitter {
             .map((s) => s.trim())
             .filter(Boolean);
           if (patterns.length > 0) {
-            filtered = filtered.filter((p) => matchesAny(p, patterns));
+            const matcher = new PathPatternMatcher(patterns);
+            filtered = await filterPathsYielding(
+              filtered,
+              (p) => matcher.matches(relOf(p)),
+              signal,
+            );
           }
         }
 
@@ -2396,7 +3306,12 @@ export class WorkflowExecutor extends EventEmitter {
             .map((s) => s.trim())
             .filter(Boolean);
           if (patterns.length > 0) {
-            filtered = filtered.filter((p) => !matchesAny(p, patterns));
+            const matcher = new PathPatternMatcher(patterns);
+            filtered = await filterPathsYielding(
+              filtered,
+              (p) => !matcher.matches(relOf(p)),
+              signal,
+            );
           }
         }
 
@@ -2405,15 +3320,62 @@ export class WorkflowExecutor extends EventEmitter {
         const maxSize = typeof cfg['maxSize'] === 'number' ? cfg['maxSize'] : undefined;
         if (minSize !== undefined || maxSize !== undefined) {
           const sizeFiltered: string[] = [];
-          for (const p of filtered) {
-            try {
-              const stat = await fs.stat(p);
-              if (minSize !== undefined && stat.size < minSize) continue;
-              if (maxSize !== undefined && stat.size > maxSize) continue;
+          // Per-file lines at info, ONE bounded warn after the loop: every
+          // warn also goes to the daily file log, and a share whose stat fails
+          // for every file must not write one warn line per file there.
+          const gone: string[] = [];
+          const unmeasured: string[] = [];
+          // Review 2026-11-12 #30: the stats run a few at a time (a share
+          // answers each one a round trip later) and a cancel stops the loop.
+          // Their answers are judged below in input order, so the output and
+          // the log lines keep the order of the list.
+          const measured = await mapBounded(
+            filtered,
+            FS_PROBE_CONCURRENCY,
+            (p) =>
+              fs.stat(p).then(
+                (st): { size: number } | { err: unknown } => ({ size: st.size }),
+                (err: unknown) => ({ err }),
+              ),
+            signal,
+          );
+          for (const [i, p] of filtered.entries()) {
+            const outcome = measured[i];
+            if (outcome === undefined) continue;
+            if ('size' in outcome) {
+              if (minSize !== undefined && outcome.size < minSize) continue;
+              if (maxSize !== undefined && outcome.size > maxSize) continue;
               sizeFiltered.push(p);
-            } catch {
-              // Skip inaccessible files
+            } else {
+              // Review 2026-11-12 #66: never drop a file silently. One that is
+              // gone since the scan has nothing left to back up; any other
+              // failure (access denied, I/O error) keeps the file, so the step
+              // that reads it reports it per file instead of it quietly
+              // missing from a green backup.
+              const code = errnoCode(outcome.err);
+              if (code === 'ENOENT') {
+                this.emitStepLog(runId, step.id, `Size filter: ${p} no longer exists — left out`);
+                gone.push(p);
+                continue;
+              }
+              this.emitStepLog(
+                runId,
+                step.id,
+                `Size filter: could not read the size of ${p} (${code}) — kept, so the next step reports it if it cannot read it either`,
+              );
+              unmeasured.push(p);
+              sizeFiltered.push(p);
             }
+          }
+          if (gone.length + unmeasured.length > 0) {
+            const first = [...gone, ...unmeasured].slice(0, 3).join(', ');
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Size filter: ${gone.length + unmeasured.length} file(s) could not be measured — ` +
+                `${gone.length} gone since the scan (left out), ${unmeasured.length} kept; first: ${first}`,
+              'warn',
+            );
           }
           filtered = sizeFiltered;
         }
@@ -2421,7 +3383,16 @@ export class WorkflowExecutor extends EventEmitter {
         // Hidden files filter
         const includeHidden = Boolean(cfg['includeHidden']);
         if (!includeHidden) {
-          filtered = filtered.filter((p) => !path.basename(p).startsWith('.'));
+          // Review 2026-11-12 (3) #10: "files AND folders whose name starts
+          // with a dot", like the job scanner — every part of the path below
+          // the source root counts, so `.ssh/id_rsa` and `.git/config` are
+          // left out too, not only `.env`.
+          filtered = filtered.filter(
+            (p) =>
+              !relOf(p)
+                .split(/[\\/]/)
+                .some((part) => part.startsWith('.')),
+          );
         }
 
         this.emitStepLog(
@@ -2461,7 +3432,13 @@ export class WorkflowExecutor extends EventEmitter {
         // copy/move/pack branches so a standalone `destination` step cannot be
         // used to bypass the allowlist.
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(
+          inputPaths,
+          runId,
+          step,
+          ctx,
+          this.resolveRelativeRoots(step, workflow),
+        );
         this.emitStepLog(
           runId,
           step.id,
@@ -2475,6 +3452,8 @@ export class WorkflowExecutor extends EventEmitter {
           workflow,
           signal,
           progress,
+          runId,
+          ctx,
         );
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s) to destination`);
         return result;
@@ -2499,6 +3478,18 @@ export class WorkflowExecutor extends EventEmitter {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+/**
+ * A path as the filesystem compares it: case-folded on Windows and macOS
+ * (NTFS / default APFS), as is on Linux. Used for the run's write-target
+ * record (review 2026-11-12 #4), never for a policy decision.
+ */
+function foldForFs(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? resolved.toLowerCase()
+    : resolved;
+}
 
 /** Safely extract a string from an unknown config value. */
 function cfgStr(val: unknown): string {
@@ -2587,16 +3578,65 @@ function relativeToRoot(file: string, roots: string[]): string {
  * `matchBase` keeps bare `*.tmp` working against a nested path; `dot` lets a
  * pattern address hidden files (the separate `includeHidden` toggle still has
  * the last word); `nocase` matches the primary target platform.
+ *
+ * Review 2026-11-12 #1: the patterns are compiled once, and the verdict for an
+ * ancestor folder is remembered — files of one folder share their ancestors.
+ * `new Minimatch` answers exactly as `minimatch()` did (a `#` comment pattern
+ * matches nothing, an invalid one throws), it only stops compiling the same
+ * pattern again for every file.
  */
-function patternsMatchPath(relPath: string, patterns: string[]): boolean {
-  const segments = relPath.split('/');
-  const candidates = [relPath];
-  for (let i = segments.length - 1; i > 0; i--) candidates.push(segments.slice(0, i).join('/'));
-  return patterns.some((pattern) =>
-    candidates.some((candidate) =>
-      minimatch(candidate, pattern, { dot: true, matchBase: true, nocase: true }),
-    ),
-  );
+class PathPatternMatcher {
+  private readonly matchers: Minimatch[];
+  private readonly folderVerdicts = new Map<string, boolean>();
+
+  constructor(patterns: readonly string[]) {
+    this.matchers = patterns.map(
+      (pattern) => new Minimatch(pattern, { dot: true, matchBase: true, nocase: true }),
+    );
+  }
+
+  matches(relPath: string): boolean {
+    if (this.matchesOne(relPath)) return true;
+    const segments = relPath.split('/');
+    for (let i = segments.length - 1; i > 0; i--) {
+      const folder = segments.slice(0, i).join('/');
+      let verdict = this.folderVerdicts.get(folder);
+      if (verdict === undefined) {
+        verdict = this.matchesOne(folder);
+        this.folderVerdicts.set(folder, verdict);
+      }
+      if (verdict) return true;
+    }
+    return false;
+  }
+
+  private matchesOne(candidate: string): boolean {
+    return this.matchers.some((m) => m.match(candidate));
+  }
+}
+
+/**
+ * `paths.filter(keep)`, handing the event loop back every `batch` entries and
+ * stopping with {@link WorkflowAbortedError} at a batch boundary once the run
+ * is cancelled (review 2026-11-12 #1). Order is kept.
+ */
+async function filterPathsYielding(
+  paths: readonly string[],
+  keep: (p: string) => boolean,
+  signal: AbortSignal | undefined,
+  batch: number = PATH_VALIDATION_BATCH,
+): Promise<string[]> {
+  const out: string[] = [];
+  const width = Math.max(1, batch);
+  for (let i = 0; i < paths.length; i++) {
+    if (i > 0 && i % width === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (isAborted(signal)) throw new WorkflowAbortedError(i, paths.length);
+    }
+    const p = paths[i] as string;
+    if (keep(p)) out.push(p);
+  }
+  return out;
 }
 
 /** The errno string of a Node fs rejection, or `unknown` for anything else. */
@@ -2604,6 +3644,52 @@ function errnoCode(err: unknown): string {
   return err instanceof Error && 'code' in err && typeof err.code === 'string'
     ? err.code
     : 'unknown';
+}
+
+/**
+ * How many `readdir` / `stat` calls the source walk and the size filter keep in
+ * flight (review 2026-11-12 #30). On a network share every call costs a round
+ * trip; one at a time made a 20 000-folder listing take minutes. The legacy
+ * scanner's `FileScanner` keeps up to 32 in flight; half of that leaves room
+ * for a second run.
+ */
+const FS_PROBE_CONCURRENCY = 16;
+
+/**
+ * `items.map(task)` with at most `limit` tasks in flight, results in input
+ * order. A cancel stops the dispatch: the tasks already running settle, then
+ * {@link WorkflowAbortedError} names the first item that never started. A
+ * rejected task rejects the whole map once the running ones have settled.
+ */
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+  signal: AbortSignal | undefined,
+): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  // The first reason to stop (a cancel or a failed task); set from workers.
+  const stops: { error: unknown }[] = [];
+  const worker = async (): Promise<void> => {
+    while (stops.length === 0 && next < items.length) {
+      if (isAborted(signal)) {
+        stops.push({ error: new WorkflowAbortedError(next, items.length) });
+        return;
+      }
+      const index = next++;
+      try {
+        results[index] = await task(items[index] as T);
+      } catch (err) {
+        stops.push({ error: err });
+      }
+    }
+  };
+  const width = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: width }, () => worker()));
+  const stop = stops[0];
+  if (stop !== undefined) throw stop.error;
+  return results;
 }
 
 /** A folder the source walk could not list. */
@@ -2625,30 +3711,63 @@ interface WalkError {
  * so a link loop cannot make the walk run forever — the same set of files the
  * recursive form returned. Checks the abort signal per folder so a cancel is
  * not held up by a deep tree.
+ *
+ * Review 2026-11-12 #30: up to {@link FS_PROBE_CONCURRENCY} folders are listed
+ * at once, and every list comes back sorted, so the order (archive entries,
+ * log lines) does not depend on which folder answered first. A cancel never
+ * returns a partial list: it throws.
  */
 async function walkDirectory(
   dir: string,
   signal?: AbortSignal,
-): Promise<{ files: string[]; errors: WalkError[]; unsupported: string[]; links: string[] }> {
+  /** Review 2026-11-12 #5: a folder this answers true for is not walked. */
+  skipDir?: (folder: string) => boolean,
+): Promise<{
+  files: string[];
+  errors: WalkError[];
+  unsupported: string[];
+  links: string[];
+  skippedFolders: number;
+}> {
+  let skippedFolders = 0;
+  const descend = (folder: string): void => {
+    if (skipDir?.(folder) === true) skippedFolders++;
+    else pending.push(folder);
+  };
   const files: string[] = [];
   const errors: WalkError[] = [];
   const unsupported: string[] = [];
   const links: string[] = [];
   const pending: string[] = [dir];
-  for (;;) {
-    const current = pending.pop();
-    if (current === undefined) break;
-    if (isAborted(signal)) throw new WorkflowAbortedError(files.length, files.length);
+  let busy = 0;
+  // The first reason to stop (a cancel or an unexpected throw); set from workers.
+  const stops: { error: unknown }[] = [];
+  // Workers that ran out of folders wait here for one that is still listing.
+  let wake: (() => void)[] = [];
+  const wakeAll = (): void => {
+    const waiting = wake;
+    wake = [];
+    for (const w of waiting) w();
+  };
+
+  const visit = async (current: string): Promise<void> => {
     let entries;
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
     } catch (err) {
       errors.push({ path: current, code: errnoCode(err) });
-      continue;
+      return;
     }
     for (const entry of entries) {
       const full = path.join(current, entry.name);
-      if (entry.isDirectory()) pending.push(full);
+      if (entry.isDirectory()) descend(full);
+      // The engine's own staging files (`<name>.svtmp-<uuid>`), as the
+      // scanner skips them: a crash during a workflow copy leaves one in
+      // the destination, and a Sicherung over that folder must not archive
+      // the torn file as a real one.
+      else if (isExecutorTempName(entry.name)) continue;
+      // Nor a folder-check probe file that could not be removed (#115).
+      else if (isAccessProbeName(entry.name)) continue;
       else if (entry.isFile()) files.push(full);
       else {
         // ENG-3: never dropped silently. Windows types EVERY reparse point as
@@ -2664,13 +3783,54 @@ async function walkDirectory(
           continue;
         }
         if (st.isFile()) files.push(full);
-        else if (st.isDirectory()) pending.push(full);
+        else if (st.isDirectory()) descend(full);
         else if (st.isSymbolicLink()) links.push(full);
         else unsupported.push(full);
       }
     }
-  }
-  return { files, errors, unsupported, links };
+  };
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      if (stops.length > 0) return;
+      const current = pending.pop();
+      if (current === undefined) {
+        if (busy === 0) {
+          wakeAll();
+          return;
+        }
+        await new Promise<void>((resolve) => wake.push(resolve));
+        continue;
+      }
+      if (isAborted(signal)) {
+        stops.push({ error: new WorkflowAbortedError(files.length, files.length) });
+        wakeAll();
+        return;
+      }
+      busy++;
+      try {
+        await visit(current);
+      } catch (err) {
+        stops.push({ error: err });
+      } finally {
+        busy--;
+        wakeAll();
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: FS_PROBE_CONCURRENCY }, () => worker()));
+  const stop = stops[0];
+  if (stop !== undefined) throw stop.error;
+  const byPath = (a: WalkError, b: WalkError): number =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  return {
+    files: files.sort(),
+    errors: errors.sort(byPath),
+    unsupported: unsupported.sort(),
+    links: links.sort(),
+    skippedFolders,
+  };
 }
 
 /** Sleep `ms`, returning early when `signal` aborts (CORE-9). */

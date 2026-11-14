@@ -2,14 +2,14 @@
 // SyncVault — Path Policy Routes Tests (SEC-C2)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
-import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
+import { JobType, TriggerType, ConflictStrategy, isAccessProbeName } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
-import { probeAccess } from './path-policy-routes.js';
+import { probeAccess, probeFolder } from './path-policy-routes.js';
 
 // Use platform-appropriate absolute paths. On Windows `path.isAbsolute`
 // only accepts drive-letter prefixes; on Linux / macOS it only accepts
@@ -104,6 +104,32 @@ describe('Path Policy Routes', () => {
       });
 
       expect(res.statusCode).toBe(400);
+    });
+
+    // Review 2026-11-12 #107: the UI said only "could not be granted"; with a
+    // code it can say the list is full and where to tidy it up.
+    it('names a full list: code too-many-roots, max 32, stored list unchanged', async () => {
+      const good = [ABS('Keepme')];
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: good },
+      });
+      const tooMany = Array.from({ length: 33 }, (_, i) => ABS(`dir${i}`));
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: tooMany },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code?: string; max?: number }>()).toMatchObject({
+        code: 'too-many-roots',
+        max: 32,
+      });
+      const after = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' });
+      expect(after.json<{ data: string[] }>().data).toEqual(good);
     });
 
     it('rejects an array containing empty strings with 400', async () => {
@@ -286,6 +312,8 @@ describe('Path Policy Routes', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.json<{ data: { status: string } }>().data.status).toBe('denied');
+      // Review 2026-11-12 #52: the reason, so the UI can say what to do.
+      expect(res.json<{ data: { reason?: string } }>().data.reason).toBe('protected');
     });
 
     it('reports a UNC path as denied', async () => {
@@ -297,6 +325,16 @@ describe('Path Policy Routes', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.json<{ data: { status: string } }>().data.status).toBe('denied');
+      expect(res.json<{ data: { reason?: string } }>().data.reason).toBe('network-path');
+    });
+
+    it('gives an allowed path no reason', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: path.join(ABS('Allowed'), 'sub') },
+      });
+      expect(res.json<{ data: { reason?: string } }>().data.reason).toBeUndefined();
     });
 
     it('rejects a missing path with 400', async () => {
@@ -461,5 +499,182 @@ describe('probeAccess asks the filesystem, not the attribute bits', () => {
       fs.chmodSync(dir, 0o700);
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// Review 2026-11-12 #78: a source is only read in a one-way job, so a
+// listable but read-only source is fine there. The probe says which half
+// failed, and the check route passes both halves on.
+describe('probeFolder (read and write apart)', () => {
+  const itPosixUser = process.platform !== 'win32' && process.getuid?.() !== 0 ? it : it.skip;
+
+  it('reports a missing folder as not existing', async () => {
+    expect(await probeFolder(path.join(os.tmpdir(), 'sv-does-not-exist-7c1'))).toEqual({
+      exists: false,
+      readable: false,
+      writable: false,
+    });
+  });
+
+  it('reports a normal folder as readable and writable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-probe-'));
+    try {
+      expect(await probeFolder(dir)).toEqual({ exists: true, readable: true, writable: true });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  itPosixUser('reports a listable but read-only folder as readable and not writable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-probe-'));
+    fs.chmodSync(dir, 0o500);
+    try {
+      expect(await probeFolder(dir)).toEqual({ exists: true, readable: true, writable: false });
+    } finally {
+      fs.chmodSync(dir, 0o700);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('POST /api/settings/allowed-roots/check — read and write apart (#78)', () => {
+  let app: FastifyInstance;
+  let dir: string;
+
+  beforeEach(async () => {
+    app = await createTestServer();
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-check-'));
+    await app.inject({
+      method: 'PUT',
+      url: '/api/settings/allowed-roots',
+      payload: { roots: [dir] },
+    });
+  });
+
+  afterEach(async () => {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('returns readable and writable next to status and access', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/allowed-roots/check',
+      payload: { path: dir },
+    });
+    expect(res.json<{ data: unknown }>().data).toEqual({
+      status: 'allowed',
+      access: 'ok',
+      readable: true,
+      writable: true,
+    });
+  });
+
+  it('returns access missing and no probe halves for a folder that does not exist', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/allowed-roots/check',
+      payload: { path: path.join(dir, 'nope') },
+    });
+    expect(res.json<{ data: unknown }>().data).toEqual({ status: 'allowed', access: 'missing' });
+  });
+});
+
+// Review 2026-11-12 #153: the check created (and tried to remove) a probe
+// file in folders the user never granted, using the raw client path.
+describe('POST /api/settings/allowed-roots/check — nothing is written outside the allowlist (#153)', () => {
+  let app: FastifyInstance;
+  let allowed: string;
+  let outside: string;
+
+  beforeEach(async () => {
+    app = await createTestServer();
+    allowed = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-check-in-')));
+    outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-check-out-')));
+    await app.inject({
+      method: 'PUT',
+      url: '/api/settings/allowed-roots',
+      payload: { roots: [allowed] },
+    });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await app.close();
+    fs.rmSync(allowed, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  const probeOpens = (spy: { mock: { calls: unknown[][] } }): string[] =>
+    spy.mock.calls
+      .map(([p]) => (typeof p === 'string' ? p : ''))
+      .filter((p) => p.includes('.syncvault-access-probe-'));
+
+  it('only lists a folder outside the allowlist, never creates a file in it', async () => {
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/allowed-roots/check',
+      payload: { path: outside },
+    });
+    expect(res.json<{ data: unknown }>().data).toEqual({ status: 'not-allowed', readable: true });
+    expect(probeOpens(openSpy)).toEqual([]);
+  });
+
+  it('still says missing for a folder outside the allowlist that does not exist', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/allowed-roots/check',
+      payload: { path: path.join(outside, 'nope') },
+    });
+    expect(res.json<{ data: unknown }>().data).toEqual({
+      status: 'not-allowed',
+      access: 'missing',
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'probes the canonical folder, not the link the client named',
+    async () => {
+      const link = path.join(outside, 'link-into-allowed');
+      fs.symlinkSync(allowed, link);
+      const openSpy = vi.spyOn(fs.promises, 'open');
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: link },
+      });
+      expect(res.json<{ data: { status: string } }>().data.status).toBe('allowed');
+      const opens = probeOpens(openSpy);
+      expect(opens).toHaveLength(1);
+      expect(opens[0]?.startsWith(allowed + path.sep)).toBe(true);
+    },
+  );
+
+  it('probeFolder logs a probe file it could not remove', async () => {
+    vi.spyOn(fs.promises, 'unlink').mockRejectedValueOnce(
+      Object.assign(new Error('denied'), { code: 'EPERM' }),
+    );
+    const warn = vi.fn();
+    const probe = await probeFolder(allowed, { warn });
+    expect(probe.writable).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls[0])).toContain('EPERM');
+    // The leftover is ours to clean up in the test.
+    for (const n of fs.readdirSync(allowed)) fs.rmSync(path.join(allowed, n));
+  });
+
+  // Review 2026-11-12 #115: a leftover probe file is skipped by the scanner,
+  // the Sicherung walk and the watchers by NAME — the name the check writes
+  // must be the one core recognises.
+  it('names its probe file the way core recognises it', async () => {
+    vi.spyOn(fs.promises, 'unlink').mockRejectedValueOnce(
+      Object.assign(new Error('busy'), { code: 'EBUSY' }),
+    );
+    await probeFolder(allowed);
+    const left = fs.readdirSync(allowed);
+    expect(left).toHaveLength(1);
+    expect(isAccessProbeName(left[0] ?? '')).toBe(true);
+    for (const n of left) fs.rmSync(path.join(allowed, n));
   });
 });

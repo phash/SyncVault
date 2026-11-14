@@ -8,6 +8,8 @@ import type {
   JobOptions,
   JobType,
 } from '../../models/types.js';
+import { logDamagedRow, mapSkippingDamaged, parseColumn } from './damaged-row.js';
+import type { DamagedRowInfo, DamagedRowOptions } from './damaged-row.js';
 
 interface JobRow {
   id: string;
@@ -31,8 +33,8 @@ interface JobRow {
  */
 const LEGACY_JOB_OPTION_KEYS: readonly string[] = ['retryCount', 'retryDelayMs', 'versionBackup'];
 
-function parseJobOptions(json: string): JobOptions {
-  const raw = JSON.parse(json) as Record<string, unknown>;
+function parseJobOptions(id: string, json: string): JobOptions {
+  const raw = parseColumn('jobs', id, 'options', json) as Record<string, unknown>;
   for (const key of LEGACY_JOB_OPTION_KEYS) {
     delete raw[key];
   }
@@ -47,11 +49,11 @@ function rowToJob(row: JobRow): Job {
     name: row.name,
     description: row.description ?? '',
     type: row.type as JobType,
-    source: JSON.parse(row.source) as Location,
-    destination: JSON.parse(row.destination) as Location,
-    triggers: JSON.parse(row.triggers) as Trigger[],
-    filters: JSON.parse(row.filters) as FileFilter,
-    options: parseJobOptions(row.options),
+    source: parseColumn('jobs', row.id, 'source', row.source) as Location,
+    destination: parseColumn('jobs', row.id, 'destination', row.destination) as Location,
+    triggers: parseColumn('jobs', row.id, 'triggers', row.triggers) as Trigger[],
+    filters: parseColumn('jobs', row.id, 'filters', row.filters) as FileFilter,
+    options: parseJobOptions(row.id, row.options),
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -59,11 +61,20 @@ function rowToJob(row: JobRow): Job {
 }
 
 export class JobRepository {
-  constructor(private db: Database.Database) {}
+  private readonly reportDamaged: (info: DamagedRowInfo) => void;
+  private readonly damagedSeen = new Set<string>();
 
+  constructor(
+    private db: Database.Database,
+    opts: DamagedRowOptions = {},
+  ) {
+    this.reportDamaged = opts.onDamagedRow ?? logDamagedRow;
+  }
+
+  /** #195: a row whose JSON cannot be read is left out and reported. */
   findAll(): Job[] {
     const rows = this.db.prepare('SELECT * FROM jobs ORDER BY created_at DESC').all() as JobRow[];
-    return rows.map(rowToJob);
+    return mapSkippingDamaged(rows, rowToJob, this.reportDamaged, this.damagedSeen);
   }
 
   findById(id: string): Job | null {
@@ -168,6 +179,6 @@ export class JobRepository {
     const rows = this.db
       .prepare('SELECT * FROM jobs WHERE enabled = 1 ORDER BY created_at DESC')
       .all() as JobRow[];
-    return rows.map(rowToJob);
+    return mapSkippingDamaged(rows, rowToJob, this.reportDamaged, this.damagedSeen);
   }
 }

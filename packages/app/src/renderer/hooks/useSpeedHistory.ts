@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import { useEffect, useRef, useState } from 'react';
+import { isDocumentHidden } from '../utils/visibility.js';
 
 /** Samples kept per key: 3 minutes at one per second. */
 export const SPEED_HISTORY_SAMPLES = 180;
@@ -62,6 +63,10 @@ export function useSpeedHistory(key: string, bytesPerSecond: number | null): num
       previousKey.current = key;
     }
     const timer = setInterval(() => {
+      // Review 2026-11-12 #96: no samples while the window is hidden — the
+      // live speed is frozen then, and the quiet time was drawn as a stretch
+      // of 0 B/s that never happened. The hidden span drops out of the curve.
+      if (isDocumentHidden()) return;
       const buffer = bufferFor(key);
       const now = Date.now();
       if (now - buffer.lastSampleAt >= SPEED_HISTORY_INTERVAL_MS * 0.9) {

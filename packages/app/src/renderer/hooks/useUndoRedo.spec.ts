@@ -6,6 +6,11 @@ interface TestState {
   value: number;
 }
 
+const s = (value: number): TestState => ({ value });
+
+// Contract (review 2026-11-12 #38): `push(prev)` records the state BEFORE a
+// change; `undo(current)` / `redo(current)` take the state on screen and
+// return the one to show. The editor calls them exactly this way.
 describe('useUndoRedo', () => {
   it('starts with empty history', () => {
     const { result } = renderHook(() => useUndoRedo<TestState>());
@@ -13,65 +18,88 @@ describe('useUndoRedo', () => {
     expect(result.current.canRedo).toBe(false);
   });
 
-  it('pushes state and enables undo', () => {
+  it('one recorded change can be undone', () => {
     const { result } = renderHook(() => useUndoRedo<TestState>());
-    act(() => result.current.push({ value: 1 }));
-    act(() => result.current.push({ value: 2 }));
+    act(() => result.current.push(s(0)));
     expect(result.current.canUndo).toBe(true);
   });
 
-  it('undo returns previous state', () => {
+  it('undo returns the state before the LAST change, redo brings the current one back', () => {
     const { result } = renderHook(() => useUndoRedo<TestState>());
-    act(() => result.current.push({ value: 1 }));
-    act(() => result.current.push({ value: 2 }));
-    let undone: TestState | undefined;
+    act(() => result.current.push(s(0)));
+    act(() => result.current.push(s(1)));
+    // On screen: S2.
+    let got: TestState | undefined;
     act(() => {
-      undone = result.current.undo();
+      got = result.current.undo(s(2));
     });
-    expect(undone).toEqual({ value: 1 });
-    expect(result.current.canRedo).toBe(true);
+    expect(got).toEqual(s(1));
+    act(() => {
+      got = result.current.undo(s(1));
+    });
+    expect(got).toEqual(s(0));
+    expect(result.current.canUndo).toBe(false);
+    act(() => {
+      got = result.current.redo(s(0));
+    });
+    expect(got).toEqual(s(1));
+    act(() => {
+      got = result.current.redo(s(1));
+    });
+    expect(got).toEqual(s(2));
+    expect(result.current.canRedo).toBe(false);
+    expect(result.current.canUndo).toBe(true);
   });
 
-  it('redo returns next state', () => {
+  it('undo with nothing recorded returns undefined and arms no redo', () => {
     const { result } = renderHook(() => useUndoRedo<TestState>());
-    act(() => result.current.push({ value: 1 }));
-    act(() => result.current.push({ value: 2 }));
+    let got: TestState | undefined = s(99);
     act(() => {
-      result.current.undo();
+      got = result.current.undo(s(5));
     });
-    let redone: TestState | undefined;
-    act(() => {
-      redone = result.current.redo();
-    });
-    expect(redone).toEqual({ value: 2 });
-  });
-
-  it('push after undo clears redo stack', () => {
-    const { result } = renderHook(() => useUndoRedo<TestState>());
-    act(() => result.current.push({ value: 1 }));
-    act(() => result.current.push({ value: 2 }));
-    act(() => {
-      result.current.undo();
-    });
-    act(() => result.current.push({ value: 3 }));
+    expect(got).toBeUndefined();
     expect(result.current.canRedo).toBe(false);
   });
 
-  it('respects max history size', () => {
+  it('redo with nothing undone returns undefined', () => {
+    const { result } = renderHook(() => useUndoRedo<TestState>());
+    act(() => result.current.push(s(0)));
+    let got: TestState | undefined = s(99);
+    act(() => {
+      got = result.current.redo(s(1));
+    });
+    expect(got).toBeUndefined();
+    expect(result.current.canUndo).toBe(true);
+  });
+
+  it('push after undo clears the redo stack', () => {
+    const { result } = renderHook(() => useUndoRedo<TestState>());
+    act(() => result.current.push(s(0)));
+    act(() => result.current.push(s(1)));
+    act(() => {
+      result.current.undo(s(2));
+    });
+    act(() => result.current.push(s(1)));
+    expect(result.current.canRedo).toBe(false);
+  });
+
+  it('keeps at most maxSize past states, dropping the oldest', () => {
     const { result } = renderHook(() => useUndoRedo<TestState>(3));
-    act(() => result.current.push({ value: 1 }));
-    act(() => result.current.push({ value: 2 }));
-    act(() => result.current.push({ value: 3 }));
-    act(() => result.current.push({ value: 4 }));
+    act(() => result.current.push(s(1)));
+    act(() => result.current.push(s(2)));
+    act(() => result.current.push(s(3)));
+    act(() => result.current.push(s(4)));
+    const seen: Array<TestState | undefined> = [];
     act(() => {
-      result.current.undo();
+      seen.push(result.current.undo(s(5)));
     });
     act(() => {
-      result.current.undo();
+      seen.push(result.current.undo(s(4)));
     });
     act(() => {
-      result.current.undo();
+      seen.push(result.current.undo(s(3)));
     });
+    expect(seen).toEqual([s(4), s(3), s(2)]);
     expect(result.current.canUndo).toBe(false);
   });
 });

@@ -11,7 +11,27 @@
 // ---------------------------------------------------------------------------
 
 import type { Dispatcher } from 'undici';
-import { assertFetchOk } from './fetch-guard.js';
+import { assertFetchOk, readCappedText } from './fetch-guard.js';
+
+/**
+ * Review 2026-11-12 #110: how long one chat request may take, body included
+ * (the same as Ollama). The old 10 s cut off larger and self-hosted models
+ * mid-answer; Anthropic calls had no limit at all.
+ */
+export const AI_CHAT_TIMEOUT_MS = 120_000;
+/** A key / endpoint test ("Verbindung testen") answers sooner or fails. */
+export const AI_TEST_TIMEOUT_MS = 15_000;
+/**
+ * Review 2026-11-12 #178: the largest provider answer read. A chat answer is
+ * a few KB; a body past this is a broken or hostile endpoint and is refused
+ * instead of being buffered in the process that runs the syncs.
+ */
+export const AI_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+export interface AiCallOptions {
+  /** Defaults to {@link AI_CHAT_TIMEOUT_MS}. */
+  timeoutMs?: number;
+}
 
 export type AiProviderType = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
 
@@ -59,28 +79,39 @@ export const SYNCVAULT_SYSTEM_PROMPT = [
   '',
   '## App Pages',
   '- Dashboard: overview of all jobs, recent activity, status cards',
-  '- Jobs: list of configured backup/sync jobs with start/edit/delete',
-  '- Pipeline Editor: visual node-based editor to build workflows (drag & drop)',
+  '- Jobs: list of configured backup/sync jobs with start/edit/delete; the "Neuer Job" button opens the job form',
+  '- Erweiterter Pipeline-Editor: visual node-based editor, only for multi-step workflows the job form cannot express',
   '- Verlauf (History): run logs with timestamps, status, per-file details',
-  '- Einstellungen (Settings): AI provider config, language (DE/EN), notifications, service port',
+  '- Einstellungen (Settings) tabs: Allgemein (language DE/EN/IT/FR/ES, theme), Dienst, Benachrichtigungen (e-mail),',
+  '  Ordner & Zugriff (which folders SyncVault may use, work folder for archives), KI-Backend, Pipeline,',
+  '  Konfigurationssicherung, Info',
   '- FotoSync: EXIF-based photo organizer — reads date/camera from EXIF, sorts into folders (e.g. YYYY/MM)',
   '- Hilfe (Help): in-app user manual with screenshots',
   '',
-  '## Job Types',
-  '- Backup: one-way copy from source to destination (keeps originals)',
-  '- Einweg-Sync (one-way sync): mirror source → destination, deletes removed files',
-  '- Bidirektional (two-way sync): merge changes in both directions',
+  '## "Neuer Job" form (the normal way to create a job)',
+  '- Templates to start from: Kopieren nach Zeitplan, Kopieren bei Änderung, Abgleichen, Spiegeln, Sicherung, Eigener Job',
+  '- Modes (use these German names):',
+  '  - kopieren: add and update files in the target, never delete anything',
+  '  - spiegeln: target becomes an exact copy of the source — extra files in the target are deleted',
+  '  - abgleichen: two-way, new and changed files go both ways; deletions are not carried over',
+  '  - sichern: a dated archive (ZIP, 7z or tar.gz) per run, older ones cleaned up automatically (keeps the last N)',
+  '',
+  '## Folder access',
+  '- Documents, Pictures, Music, Videos and Desktop are allowed by default.',
+  '- A folder picked with "Durchsuchen" is allowed automatically; any other folder must be allowed under',
+  '  Einstellungen › Ordner & Zugriff (the job form also offers a button for it).',
+  '- Network shares only work as a mapped drive letter (e.g. M:\\); UNC paths (\\\\server\\share) are refused.',
   '',
   '## Workflow Steps (Pipeline Nodes)',
-  '- source: starting folder (local path or remote)',
+  '- source: starting folder (local path)',
   '- filter: include/exclude files by pattern (glob), size, date',
   '- copy: copy files to destination',
   '- move: move files to destination (removes from source)',
   '- delete: remove files from a location',
   '- delete-condition: conditional deletion (e.g. older than X days)',
-  '- pack: compress files (ZIP)',
+  '- pack: compress files (ZIP, 7z, tar.gz)',
   '- wait: pause execution for a duration',
-  '- destination: target folder (local path or remote adapter)',
+  '- destination: target folder (local path)',
   '',
   '## Not available as pipeline steps (common user questions)',
   '- encryption: not yet implemented as a pipeline step — do not propose `encrypt` in pipelines.',
@@ -110,13 +141,13 @@ export const SYNCVAULT_SYSTEM_PROMPT = [
   '- Backup verification: SHA-256 hash comparison',
   '- FotoSync: EXIF date/camera detection, automatic folder organization',
   '- Email notifications: SMTP-based alerts on job completion or failure',
-  '- VSS (Volume Shadow Copy): infrastructure exists; may not yet be invoked by running jobs.',
-  '- Multi-computer sync / relay: opt-in, disabled by default pending an identity-pairing flow.',
   '',
   '## Instructions',
-  '- Answer in the same language the user writes in (German or English).',
+  '- Answer in the same language the user writes in.',
   '- Keep answers concise and focused on SyncVault features.',
-  '- When suggesting a job configuration, describe the pipeline steps clearly.',
+  '- When suggesting a job, point to the "Neuer Job" form and name the matching template or mode first;',
+  '  suggest the pipeline editor only for multi-step workflows.',
+  '- If a folder is refused, point to Einstellungen › Ordner & Zugriff.',
   '- If unsure, ask clarifying questions rather than guessing.',
 ].join('\n');
 
@@ -134,18 +165,15 @@ export async function openAiCompatibleChat(
   model: string,
   messages: AiChatMessage[],
   dispatcher?: Dispatcher,
+  opts: AiCallOptions = {},
 ): Promise<string> {
   const chatMessages = [
     { role: 'system' as const, content: SYNCVAULT_SYSTEM_PROMPT },
     ...messages.filter((m) => m.role !== 'system'),
   ];
 
-  // SSRF-REBIND: for the custom provider the caller passes a `dispatcher`
-  // pinned (by url-safety.createPinnedDispatcher) to the addresses already
-  // validated as public, so the connection cannot be rebound to a private
-  // address between validation and connect. `dispatcher` is an undici-specific
-  // fetch option honoured by Node's global fetch at runtime.
-  const init: RequestInit & { dispatcher?: Dispatcher } = {
+  const url = `${baseUrl}/chat/completions`;
+  const init = {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -153,14 +181,28 @@ export async function openAiCompatibleChat(
     },
     body: JSON.stringify({ model, messages: chatMessages }),
     // SEC-C3: block public→private redirect bypass; enforce request timeout
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000),
+    redirect: 'error' as const,
+    signal: AbortSignal.timeout(opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
   };
-  if (dispatcher) {
-    init.dispatcher = dispatcher;
-  }
 
-  const res = await fetch(`${baseUrl}/chat/completions`, init);
+  // SSRF-REBIND: for the custom provider the caller passes a `dispatcher`
+  // pinned (by url-safety.createPinnedDispatcher) to the addresses already
+  // validated as public, so the connection cannot be rebound to a private
+  // address between validation and connect.
+  //
+  // Review 2026-11-12 #39: that Agent comes from our undici@8 dependency and
+  // must only ever go to undici@8's OWN fetch. The built-in fetch of the
+  // packaged app (Electron's Node 24, undici 7 inside) drives a dispatcher
+  // with legacy handlers that undici 8 refuses — every custom-provider call
+  // failed there, while the dev host (Node 26) never showed it.
+  // Review 2026-11-12 #16: undici is loaded only for such a call.
+  let res: Response;
+  if (dispatcher) {
+    const { fetch: undiciFetch } = await import('undici');
+    res = await undiciFetch(url, { ...init, dispatcher });
+  } else {
+    res = await fetch(url, init);
+  }
 
   await assertFetchOk(res, {
     readBody: true,
@@ -168,7 +210,7 @@ export async function openAiCompatibleChat(
     buildMessage: (status, body) => `Provider API error ${status}: ${body}`,
   });
 
-  const data = (await res.json()) as {
+  const data = JSON.parse(await readCappedText(res, AI_MAX_RESPONSE_BYTES)) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   return data.choices?.[0]?.message?.content ?? '';
@@ -191,6 +233,7 @@ export async function testOpenAiCompatible(
       model,
       [{ role: 'user', content: 'Say "ok"' }],
       dispatcher,
+      { timeoutMs: AI_TEST_TIMEOUT_MS },
     );
     return true;
   } catch {
@@ -209,9 +252,14 @@ export async function anthropicProviderChat(
   apiKey: string,
   model: string,
   messages: AiChatMessage[],
+  opts: AiCallOptions = {},
 ): Promise<string> {
   const chatMessages = messages.filter((m) => m.role !== 'system');
   const res = await fetch(ANTHROPIC_API_URL, {
+    // #110: a black-holed network or a stalled answer no longer keeps the
+    // chat locked for minutes; same redirect rule as every other provider.
+    redirect: 'error',
+    signal: AbortSignal.timeout(opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
     method: 'POST',
     headers: {
       'x-api-key': apiKey,
@@ -232,13 +280,17 @@ export async function anthropicProviderChat(
     buildMessage: (status, body) => `Anthropic API error ${status}: ${body}`,
   });
 
-  const data = (await res.json()) as { content: Array<{ type: string; text: string }> };
+  const data = JSON.parse(await readCappedText(res, AI_MAX_RESPONSE_BYTES)) as {
+    content: Array<{ type: string; text: string }>;
+  };
   return data.content.find((c) => c.type === 'text')?.text ?? '';
 }
 
 export async function testAnthropicProvider(apiKey: string, model: string): Promise<boolean> {
   try {
-    await anthropicProviderChat(apiKey, model, [{ role: 'user', content: 'Hi' }]);
+    await anthropicProviderChat(apiKey, model, [{ role: 'user', content: 'Hi' }], {
+      timeoutMs: AI_TEST_TIMEOUT_MS,
+    });
     return true;
   } catch {
     return false;

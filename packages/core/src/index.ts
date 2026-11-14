@@ -5,7 +5,14 @@ export * from './models/index.js';
 export { createConsoleLogger } from './logging/structured-logger.js';
 export type { StructuredLogger } from './logging/structured-logger.js';
 
-export { createDatabase } from './db/index.js';
+export {
+  createDatabase,
+  durableWrite,
+  LATEST_SCHEMA_VERSION,
+  markCleanShutdown,
+  reclaimFreePages,
+} from './db/index.js';
+export type { AutoVacuumResult, CreateDatabaseOptions } from './db/index.js';
 export type { Database } from './db/index.js';
 export {
   JobRepository,
@@ -18,7 +25,12 @@ export {
 } from './db/index.js';
 export type { CreateWorkflowData, UpdateWorkflowData, KnownHost } from './db/index.js';
 export { BackupArtifactRepository } from './db/repositories/index.js';
-export type { BackupArtifact, NewBackupArtifact } from './db/repositories/index.js';
+export type {
+  BackupArtifact,
+  NewBackupArtifact,
+  DamagedRowInfo,
+  DamagedRowOptions,
+} from './db/repositories/index.js';
 
 export {
   FileScanner,
@@ -26,16 +38,28 @@ export {
   getScanIssues,
   getFilteredPaths,
   DiffCalculator,
+  hashEqualSizePairs,
+  isDstShiftedPair,
   sweepExecutorTempFiles,
   isExecutorTempName,
   EXECUTOR_TEMP_INFIX,
+  isAccessProbeName,
+  ACCESS_PROBE_PREFIX,
   findSyncRootOverlap,
   assertSyncRootsDisjoint,
   describeOverlap,
   SyncRootsOverlapError,
   SYNC_ROOTS_OVERLAP_CODE,
+  buildComparePreview,
+  DEFAULT_COMPARE_PREVIEW_MAX_ITEMS,
 } from './sync-engine/index.js';
 export type {
+  ComparePreview,
+  ComparePreviewItem,
+  ComparePreviewKind,
+  ComparePreviewSide,
+  ComparePreviewTotals,
+  ComparePreviewOptions,
   ScanOptions,
   ScanError,
   ScanIssues,
@@ -48,28 +72,37 @@ export type {
 } from './sync-engine/index.js';
 
 export { SyncExecutor, PauseController } from './sync-engine/index.js';
+export {
+  openPlainFile,
+  setPlainFileMode,
+  NotAPlainFileError,
+  PERMISSION_BITS,
+} from './sync-engine/plain-file.js';
+export type { PlainFile, OpenPlainFileOptions } from './sync-engine/plain-file.js';
 export type {
   SyncExecutorOptions,
   SyncExecutorResult,
   SyncExecutorFsOps,
 } from './sync-engine/index.js';
 
-export { createAdapter } from './adapters/index.js';
-export type {
-  AdapterType,
-  FileSystemAdapter,
-  FileEntry,
-  FileStat,
-  FtpConfig,
-} from './adapters/index.js';
-
-export { JobScheduler } from './scheduler/index.js';
+export {
+  JobScheduler,
+  MISSED_RUN_TOLERANCE_MS,
+  lateRunCronOptions,
+  nextDstGapSlot,
+  startDstGapGuard,
+  createWorkflowWatchIgnore,
+  watchSourceRoots,
+} from './scheduler/index.js';
 export type {
   SchedulerEvents,
   JobTriggerEvent,
   JobStartedEvent,
   JobFinishedEvent,
   JobErrorEvent,
+  JobMissedEvent,
+  DstGapGuard,
+  DstGapGuardHandlers,
 } from './scheduler/index.js';
 
 export { ExifReader, PhotoOrganizer } from './photo-sync/index.js';
@@ -83,28 +116,13 @@ export type {
   PhotoOrganizerOptions,
 } from './photo-sync/index.js';
 
-export { BackupVerifier } from './verification/index.js';
-export type {
-  FileVerificationStatus,
-  FileVerificationResult,
-  VerificationReport,
-  VerificationProgress,
-  BackupVerifierEvents,
-  VerifyRunOptions,
-} from './verification/index.js';
-
-export { SyncConfigManager, SyncConfigError } from './multi-sync/index.js';
-export type {
-  PortableJobConfig,
-  ExportedConfig,
-  ImportConflict,
-  ImportResult,
-} from './multi-sync/index.js';
-
-export { RelayServer, RelayClient } from './relay/index.js';
-export type { RelayMessage } from './relay/index.js';
-
-export { ConfigBackupService, KEYRING_NOTE } from './backup/index.js';
+export {
+  ConfigBackupService,
+  KEYRING_NOTE,
+  RESTORE_RESET_SETTINGS,
+  sha256File,
+  restoreJournalPath,
+} from './backup/index.js';
 export type { BackupManifest, BackupResult, BackupEntry, RestoreResult } from './backup/index.js';
 
 export {
