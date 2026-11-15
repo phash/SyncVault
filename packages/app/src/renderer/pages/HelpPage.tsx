@@ -5,6 +5,7 @@
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PROJECT_HELP_URL } from '../../shared/project-links.js';
+import { ErrorReportDialog } from '../components/ErrorReportDialog.js';
 
 import dashboardUrl from '../../../docs/manual/screenshots/screen-01-dashboard.png?url';
 import jobsUrl from '../../../docs/manual/screenshots/screen-02-jobs.png?url';
@@ -45,6 +46,7 @@ export function HelpPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
 
   const [openFailed, setOpenFailed] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
 
   // Review 2026-11-12 #84: the bundled manual was a German file from March
   // 2026 that still described SFTP and encryption. The browser gets the
@@ -62,6 +64,7 @@ export function HelpPage(): React.JSX.Element {
 
   const tocItems: Array<{ id: string; label: string }> = [
     { id: 'intro', label: t('help.sections.intro') },
+    { id: 'report', label: t('errorReport.sectionTitle') },
     { id: 'dashboard', label: t('help.sections.dashboard') },
     { id: 'jobs', label: t('help.sections.jobs') },
     { id: 'create-job', label: t('help.sections.createJob') },
@@ -126,6 +129,20 @@ export function HelpPage(): React.JSX.Element {
             <h3>{t('help.sections.intro')}</h3>
             <p>{t('help.body.intro.p1')}</p>
             <p>{t('help.body.intro.p2')}</p>
+          </section>
+
+          {/* 0.11.2: one button sends the developer what a diagnosis needs. */}
+          <section id="report">
+            <h3>{t('errorReport.sectionTitle')}</h3>
+            <p>{t('errorReport.sectionIntro')}</p>
+            <button
+              type="button"
+              className="sv-btn sv-btn--primary"
+              data-testid="help-report-open"
+              onClick={() => setReportOpen(true)}
+            >
+              {t('errorReport.open')}
+            </button>
           </section>
 
           <section id="dashboard">
@@ -307,6 +324,7 @@ export function HelpPage(): React.JSX.Element {
           </section>
         </article>
       </div>
+      <ErrorReportDialog open={reportOpen} onClose={() => setReportOpen(false)} />
     </section>
   );
 }

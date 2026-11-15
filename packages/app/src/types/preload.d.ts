@@ -9,6 +9,31 @@ export interface UpdateStatusResult {
   message?: string;
 }
 
+/** 0.11.2: one entry of "Folgendes wird gesendet" (scrubbed preview text). */
+export interface ReportItemView {
+  id: string;
+  title: string;
+  available: boolean;
+  text: string;
+  truncated: boolean;
+  /** Why an unavailable item is missing: 'missing' | 'unreadable' | 'unreachable'. */
+  note?: string;
+}
+
+export interface ReportInput {
+  description: string;
+  contact?: string;
+  includedIds: string[];
+}
+
+export type ReportSendResult =
+  | { ok: true; id: string }
+  | {
+      ok: false;
+      reason: 'offline' | 'rate-limited' | 'too-large' | 'rejected' | 'server';
+      retryAfterSec?: number;
+    };
+
 export interface SyncVaultAPI {
   window: {
     minimize: () => Promise<void>;
@@ -145,6 +170,12 @@ export interface SyncVaultAPI {
       trackingLost?: boolean;
       notice?: string;
     }>;
+  };
+  /** 0.11.2 "Fehler an den Entwickler schicken" — main collects and sends. */
+  report: {
+    collect: () => Promise<ReportItemView[]>;
+    send: (input: ReportInput) => Promise<ReportSendResult>;
+    save: (input: ReportInput) => Promise<{ saved: boolean }>;
   };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
   removeAllListeners: (channel: string) => void;

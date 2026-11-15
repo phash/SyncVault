@@ -30,6 +30,7 @@ import { PROJECT_REPO_URL, PROJECT_WEBSITE_URL } from '../../shared/project-link
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { ErrorReportDialog } from '../components/ErrorReportDialog.js';
 import {
   HistoryRetentionCard,
   isHistoryRetentionDays,
@@ -190,6 +191,7 @@ export function SettingsPage(): React.JSX.Element {
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState(false);
   const [appVersion, setAppVersion] = useState<string>('');
+  const [reportOpen, setReportOpen] = useState(false);
 
   // Settings values
   const [language, setLanguage] = useState<string>(i18n.language);
@@ -2565,6 +2567,19 @@ export function SettingsPage(): React.JSX.Element {
                 <dd>MIT</dd>
               </div>
             </dl>
+
+            {/* 0.11.2: "Fehler an den Entwickler schicken" next to the version. */}
+            <div className="sv-form-group">
+              <button
+                type="button"
+                className="sv-btn sv-btn--secondary"
+                data-testid="settings-report-open"
+                onClick={() => setReportOpen(true)}
+              >
+                {t('errorReport.open')}
+              </button>
+            </div>
+            <ErrorReportDialog open={reportOpen} onClose={() => setReportOpen(false)} />
 
             {/* Buy Me A Coffee support block — opens via shell.openExternal
                 (https: allowlisted) instead of loading the official CDN widget,

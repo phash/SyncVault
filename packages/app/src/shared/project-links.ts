@@ -25,3 +25,6 @@ export function projectReleaseUrl(version: string): string {
 
 /** Where the "report a problem" dialog posts its error report. */
 export const PROJECT_REPORT_URL = `${PROJECT_WEBSITE_URL}api/report`;
+
+/** The privacy statement (its "Fehlerberichte aus der App" section). */
+export const PROJECT_PRIVACY_URL = `${PROJECT_WEBSITE_URL}datenschutz.html`;

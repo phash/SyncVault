@@ -252,4 +252,19 @@ describe('HelpPage', () => {
       await i18n.changeLanguage('de');
     }
   });
+
+  // 0.11.2: "Problem melden" opens the error report dialog.
+  it('"Fehler an den Entwickler schicken" opens the report dialog', async () => {
+    const collect = vi.fn().mockResolvedValue([]);
+    Object.assign(window.syncvault, {
+      report: { collect, send: vi.fn(), save: vi.fn() },
+    });
+    renderHelp();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Fehler an den Entwickler schicken' }));
+    expect(
+      await screen.findByRole('dialog', { name: 'Fehler an den Entwickler schicken' }),
+    ).toBeInTheDocument();
+    expect(collect).toHaveBeenCalledTimes(1);
+  });
 });

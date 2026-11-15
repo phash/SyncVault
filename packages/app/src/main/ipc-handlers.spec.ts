@@ -19,6 +19,7 @@ vi.mock('electron', () => ({
     quit: vi.fn(),
     exit: vi.fn(),
     getVersion: vi.fn().mockReturnValue('1.0.0'),
+    getLocale: vi.fn().mockReturnValue('de-DE'),
     getAppPath: vi.fn().mockReturnValue('/mock/app/path'),
     getPath: vi.fn(),
     setLoginItemSettings: vi.fn(),
@@ -31,7 +32,9 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: vi.fn().mockReturnValue(null) },
   dialog: {
     showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: ['/selected/path'] }),
+    showSaveDialog: vi.fn().mockResolvedValue({ canceled: true }),
   },
+  net: { fetch: vi.fn() },
 }));
 
 vi.mock('./update-state.js', () => ({
@@ -304,8 +307,8 @@ describe('registerIpcHandlers', () => {
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
     // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92),
     // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15),
-    // app:setUiLanguage (#54).
-    expect(ipcMain.handle).toHaveBeenCalledTimes(35);
+    // app:setUiLanguage (#54). 0.11.2: report:collect, report:send, report:save.
+    expect(ipcMain.handle).toHaveBeenCalledTimes(38);
   });
 
   // Review 2026-11-12 #54: the per-user UI language goes to startup-prefs,
@@ -1470,7 +1473,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(35);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(38);
   });
 
   it('removes each expected channel', async () => {
@@ -1502,9 +1505,118 @@ describe('removeIpcHandlers', () => {
       'update:setAutoCheck',
       'dialog:openDirectory',
       'backup:restore',
+      'report:collect',
+      'report:send',
+      'report:save',
     ];
     for (const ch of expected) {
       expect(channels).toContain(ch);
     }
+  });
+});
+
+// 0.11.2: "Fehler an den Entwickler schicken". Main collects, scrubs and
+// sends; the renderer only names the description, the contact and the ids.
+describe('report channels', () => {
+  const REPORT_INPUT = { description: 'Das Update bricht ab.', includedIds: ['meta'] };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const { app, net } = await import('electron');
+    vi.mocked(app.getPath).mockReturnValue(startupPrefsDir);
+    vi.mocked(net.fetch).mockResolvedValue(
+      new Response(JSON.stringify({ id: 'SV-20261115-7K3QXZ' }), { status: 201 }),
+    );
+    // Never reach a real service on 7432 from a unit test.
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no service in unit tests')));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('report:collect answers the preview items, meta first', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const items = (await (
+      await getHandler('report:collect')
+    )()) as Array<{
+      id: string;
+      text: string;
+    }>;
+    expect(items.map((i) => i.id)).toEqual([
+      'meta',
+      'app-log',
+      'setup-log',
+      'service-health',
+      'recent-runs',
+      'service-log',
+    ]);
+    expect(JSON.parse(items[0]!.text)).toMatchObject({ version: '1.0.0', mode: 'service' });
+  });
+
+  it('report:send posts through net.fetch to the project receiver in production', async () => {
+    const { net } = await import('electron');
+    const { PROJECT_REPORT_URL } = await import('../shared/project-links.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+      ...stubHooks,
+      runMode: { dev: false, e2e: false, skipDialogs: false },
+    });
+    expect(await (await getHandler('report:send'))(undefined, REPORT_INPUT)).toEqual({
+      ok: true,
+      id: 'SV-20261115-7K3QXZ',
+    });
+    expect(vi.mocked(net.fetch).mock.calls[0]![0]).toBe(PROJECT_REPORT_URL);
+  });
+
+  it('report:send uses the run mode override (unpackaged, loopback only)', async () => {
+    const { net } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+      ...stubHooks,
+      runMode: {
+        dev: false,
+        e2e: false,
+        skipDialogs: false,
+        reportUrl: 'http://127.0.0.1:4555/api/report',
+      },
+    });
+    await (
+      await getHandler('report:send')
+    )(undefined, REPORT_INPUT);
+    expect(vi.mocked(net.fetch).mock.calls[0]![0]).toBe('http://127.0.0.1:4555/api/report');
+  });
+
+  it('report:send refuses a malformed input without a request', async () => {
+    const { net } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('report:send'))(undefined, { description: 42 })).toEqual({
+      ok: false,
+      reason: 'rejected',
+    });
+    expect(net.fetch).not.toHaveBeenCalled();
+  });
+
+  it('report:save writes the payload where the user chose, saved:false on cancel', async () => {
+    const { dialog } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const save = await getHandler('report:save');
+    expect(await save(undefined, REPORT_INPUT)).toEqual({ saved: false });
+
+    const target = path.join(startupPrefsDir, 'bericht.json');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: target });
+    expect(await save(undefined, REPORT_INPUT)).toEqual({ saved: true });
+    const written = JSON.parse(await readFile(target, 'utf8')) as { schema: number };
+    expect(written.schema).toBe(1);
+    expect(vi.mocked(dialog.showSaveDialog).mock.calls[1]!.at(-1)).toMatchObject({
+      defaultPath: expect.stringMatching(/syncvault-bericht-\d{4}-\d{2}-\d{2}\.json$/),
+    });
+  });
+
+  it('an untrusted frame cannot collect a report', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const collect = await getHandler('report:collect');
+    expect(() => collect({ senderFrame: { url: 'https://evil.example/' } })).toThrow(/Untrusted/);
   });
 });

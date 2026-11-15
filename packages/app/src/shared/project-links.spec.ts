@@ -13,6 +13,7 @@ import path from 'node:path';
 import {
   PROJECT_DOWNLOAD_URL,
   PROJECT_HELP_URL,
+  PROJECT_PRIVACY_URL,
   PROJECT_REPO_URL,
   PROJECT_WEBSITE_URL,
   projectReleaseUrl,
@@ -35,6 +36,7 @@ describe('project links (#83)', () => {
     expect(PROJECT_WEBSITE_URL).toBe('https://syncvault.mr-development.de/');
     expect(PROJECT_DOWNLOAD_URL).toBe('https://syncvault.mr-development.de/download.html');
     expect(PROJECT_HELP_URL).toBe('https://syncvault.mr-development.de/hilfe.html');
+    expect(PROJECT_PRIVACY_URL).toBe('https://syncvault.mr-development.de/datenschutz.html');
     expect(PROJECT_REPO_URL).toBe('https://github.com/phash/SyncVault');
     expect(projectReleaseUrl('0.10.9')).toBe(
       'https://github.com/phash/SyncVault/releases/tag/v0.10.9',

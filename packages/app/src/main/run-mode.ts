@@ -17,6 +17,12 @@ export interface RunMode {
   readonly e2e: boolean;
   /** e2e: the folder picker answers "cancelled" without a dialog. */
   readonly skipDialogs: boolean;
+  /**
+   * 0.11.2 e2e: where "Fehler an den Entwickler schicken" posts instead of
+   * the project receiver. Only `SYNCVAULT_REPORT_URL` naming plain http on
+   * 127.0.0.1 with a port counts — a packaged app never redirects a report.
+   */
+  readonly reportUrl?: string;
 }
 
 export const PRODUCTION_RUN_MODE: RunMode = { dev: false, e2e: false, skipDialogs: false };
@@ -26,9 +32,27 @@ export function resolveRunMode(input: {
   env: Readonly<Record<string, string | undefined>>;
 }): RunMode {
   if (input.isPackaged) return PRODUCTION_RUN_MODE;
+  const reportUrl = loopbackReportUrl(input.env['SYNCVAULT_REPORT_URL']);
   return {
     dev: input.env['NODE_ENV'] === 'development',
     e2e: input.env['SYNCVAULT_E2E'] === '1',
     skipDialogs: input.env['SYNCVAULT_SKIP_DIALOGS'] === '1',
+    ...(reportUrl !== undefined ? { reportUrl } : {}),
   };
+}
+
+function loopbackReportUrl(raw: string | undefined): string | undefined {
+  if (raw === undefined || !raw.startsWith('http://127.0.0.1:')) return undefined;
+  try {
+    const url = new URL(raw);
+    const loopback =
+      url.protocol === 'http:' &&
+      url.hostname === '127.0.0.1' &&
+      url.port !== '' &&
+      url.username === '' &&
+      url.password === '';
+    return loopback ? raw : undefined;
+  } catch {
+    return undefined;
+  }
 }
