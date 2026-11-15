@@ -178,7 +178,11 @@ Third: `.win-test/probe-update-running.ps1` (base setup in `share/upd-base/`,
 new in `share/upd-new/`) updates over a RUNNING app, then makes the old
 uninstaller fail (deny-DELETE ACE) and checks the setup log
 (`C:\Program Files\SyncVault.setup-log\setup.log`) and its diagnosis →
-`UPDATE_VERDICT=`. Field "cannot be closed" WITHOUT a list = the old
+`UPDATE_VERDICT=`. Since 0.11.1 that R3 update SUCCEEDS (old version moved
+aside; electron-builder's own "cannot be closed" box still shows first). The
+moved copy keeps the deny ACE and outlives a VM restart: until it is gone the
+next failing update refuses the move — both probes `takeown`/`icacls /reset` it
+at start. Field "cannot be closed" WITHOUT a list = the old
 uninstaller failed: ask for that log first.
 Fourth: `.win-test/probe-old-uninstaller.ps1` (same `upd-base`/`upd-new`, plus
 `share/uninstaller-1223.exe` built from `.win-test/stub/uninstaller-1223.nsi` with

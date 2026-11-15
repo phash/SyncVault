@@ -96,7 +96,14 @@ if (Test-Path -LiteralPath $uninst) {
   $null = $u.WaitForExit(180000)
   Start-Sleep 20
 }
+# A leftover SyncVault.old-version may carry deny ACEs (probe-update-running
+# R3 runs first and leaves its copy for deletion at the next restart).
+if (Test-Path -LiteralPath $oldDir) {
+  & takeown.exe /f $oldDir /r /d y *> $null
+  & icacls.exe $oldDir /reset /t /c /q *> $null
+}
 Remove-Item -LiteralPath $appDir, $oldDir, 'C:\Program Files\SyncVault.setup-log' -Recurse -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $oldDir) { Log "ERROR: leftover $oldDir cannot be removed"; Log 'OLDUNINST_VERDICT=FAIL'; Log 'TEST_COMPLETE'; exit 1 }
 $null = Run-Silent 'base' $baseSetup
 Stop-App
 Log "[1] base install version=$(Get-AppVersion)"
