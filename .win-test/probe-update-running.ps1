@@ -248,6 +248,14 @@ function Start-App([string]$tag) {
 & icacls.exe (Join-Path $appDir 'locales\de.pak') /remove:d '*S-1-5-32-544' *> $null
 & icacls.exe (Join-Path $appDir 'locales') /remove:d '*S-1-5-32-544' *> $null
 Remove-Item -LiteralPath 'C:\Program Files\SyncVault.setup-log' -Recurse -Force -ErrorAction SilentlyContinue
+# A SyncVault.old-version left by an earlier run (R3 moves a copy with deny
+# ACEs aside) makes the setup refuse the move aside: lift the ACEs, delete it.
+$leftover = 'C:\Program Files\SyncVault.old-version'
+if (Test-Path -LiteralPath $leftover) {
+  & takeown.exe /f $leftover /r /d y *> $null
+  & icacls.exe $leftover /reset /t /c /q *> $null
+  Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction SilentlyContinue
+}
 Get-Process SyncVault -ErrorAction SilentlyContinue | Stop-Process -Force
 & sc.exe stop syncvault.exe *> $null
 Start-Sleep 3
@@ -302,26 +310,46 @@ Check ($l2 -match 'old uninstaller \(HKLM\) exit 0') 'Log-OldUninstallerOk' 'old
 Check ($l2 -match 'kill sent') 'Log-Kill' 'kill of the running app logged'
 
 # --- R3: old uninstaller cannot move a file (deny DELETE for Administrators)
+# Since 0.11.1 a failed HKLM uninstaller makes the setup move the old version
+# aside (one Rename of $INSTDIR) and install anyway; the copy with the file it
+# may not delete is removed at the next restart. A rename that fails is
+# probe-old-uninstaller.ps1 U4.
 Get-Process SyncVault -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 3
-Log '[R3] a file the old uninstaller may not move -> new setup must explain via setup.log'
+Log '[R3] a file the old uninstaller may not move -> setup moves the old version aside and installs'
+$oldDir = 'C:\Program Files\SyncVault.old-version'
 $lockDir = Join-Path $appDir 'locales'
 $lockFile = Join-Path $lockDir 'de.pak'
 & icacls.exe $lockFile /deny '*S-1-5-32-544:(DE)' | Out-Null
 & icacls.exe $lockDir /deny '*S-1-5-32-544:(DC)' | Out-Null
 $before = (Get-Item -LiteralPath $setupLog).Length
 $r3 = Invoke-Setup 'R3' $newSetup
-& icacls.exe $lockFile /remove:d '*S-1-5-32-544' | Out-Null
-& icacls.exe $lockDir /remove:d '*S-1-5-32-544' | Out-Null
 $l3 = (Read-SetupLog).Substring($before)
 Add-Content -LiteralPath $res -Value "  --- setup.log (R3 part) ---`r`n$l3" -Encoding UTF8
-Check (-not $r3.finished) 'R3-SetupStopped' "setup stopped (exit $($r3.exit))"
-Check (($r3.texts -join ' ') -match 'setup\.log') 'R3-MessageNamesLog' "failure message names the log: $($r3.texts -join ' || ')"
+Check $r3.finished 'R3-Finished' "setup reached its finish page (exit $($r3.exit))"
+# electron-builder's own retry loop still shows its "cannot be closed"
+# Retry/Cancel box while the old uninstaller fails (Retry reruns it; the
+# probe presses Retry three times, then Cancel). Either answer must end in
+# the move aside, never in "Failed to uninstall old application files".
+$retries3 = [int]$r3.retries
+Check (-not (($r3.texts -join ' ') -match 'Failed to uninstall')) 'R3-NoGiveUpBox' "no give-up box after $retries3 Retry/Cancel answer(s) (boxes: $($r3.texts -join ' || '))"
 Check ($l3 -match 'uninstaller FAILED \(aborted\)') 'R3-UninstallerLogged' 'old uninstaller logged its own abort'
 Check ($l3 -match 'old uninstaller \(HKLM\) FAILED with exit 2') 'R3-ExitLogged' 'setup logged exit 2'
 Check ($l3 -match 'cannot delete: locales\\de\.pak - UnauthorizedAccessException') 'R3-DiagNamesFile' 'diagnosis names the file and the reason'
 Check ($l3 -match 'uninstall entry LocalMachine Registry64') 'R3-DiagRegistry' 'diagnosis lists the uninstall entry'
-Check ((Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $lockFile)) 'R3-InstallIntact' 'old install still complete'
+Check ($l3 -match 'old version moved aside to C:\\Program Files\\SyncVault\.old-version') 'R3-MovedAside' 'move aside logged'
+Check ($l3 -match 'removed at the next restart') 'R3-RebootDelete' 'undeletable old copy scheduled for the next restart'
+$v3 = if (Test-Path -LiteralPath $app) { (Get-Item -LiteralPath $app).VersionInfo.ProductVersion } else { '' }
+Check ($v3 -like "$newVer*") 'R3-Updated' "installed version $v3, expected $newVer"
+Check (Test-Path -LiteralPath (Join-Path $appDir 'locales\de.pak')) 'R3-NewInstallComplete' 'new install has locales\de.pak'
+# The deny ACEs travelled with the moved copy: lift them and delete it, so
+# the next probe starts clean.
+if (Test-Path -LiteralPath $oldDir) {
+  & takeown.exe /f $oldDir /r /d y *> $null
+  & icacls.exe $oldDir /reset /t /c /q *> $null
+  Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+Check (-not (Test-Path -LiteralPath $oldDir)) 'R3-Cleanup' 'moved copy removed after lifting the ACEs'
 
 # --- R4: same setup again, nothing blocks
 Log '[R4] ACE removed -> setup again'

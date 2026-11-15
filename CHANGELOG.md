@@ -5,6 +5,17 @@ All notable changes to SyncVault are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.1] — 2026-11-15
+
+### Fixed
+
+- **Updates on a domain controller.** On Windows Server acting as a domain
+  controller the previous version's uninstaller refused to run (code 1223)
+  and every update stopped with "uninstall failed". The setup now moves the
+  previous version aside itself, installs, and deletes it afterwards; if the
+  install fails, the previous version is put back. The setup log also records
+  whether Windows counted the setup as administrator.
+
 ## [0.11.0] — 2026-11-13
 
 Three full reviews of the app, the sync engine and the Windows service, and

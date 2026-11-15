@@ -1011,7 +1011,9 @@ describe('build/installer.nsh service-mode update', () => {
     expect(body.match(/!insertmacro svRestoreAndQuit/g)?.length).toBeGreaterThanOrEqual(2);
     expect(macroBody('svRestoreAndQuit')).toMatch(/svRestoreDaemonAndService/);
     // …and on a failure later in the install.
-    expect(code).toMatch(/Function \.onInstFailed\s*\n\s*!insertmacro svRestoreDaemonAndService/);
+    expect(code).toMatch(
+      /Function \.onInstFailed\s*\n\s*!insertmacro svPutBackOldInstall\s*\n\s*!insertmacro svRestoreDaemonAndService/,
+    );
   });
 
   it('carries the daemon folder across the old uninstaller and restarts the service', () => {
@@ -1592,6 +1594,119 @@ describe('build/installer.nsh service-mode update', () => {
     });
   });
 
+  // 0.10.5 -> 0.10.8 and 0.10.8 -> 0.11.0 in the field (Windows Server 2019
+  // domain controller, built-in Administrator): the OLD uninstaller exited
+  // 1223 five times. Its un.onInit asks ${UAC_IsAdmin}, which said "no" in an
+  // elevated process; it relaunched itself through the UAC plugin, the inner
+  // instance said "no" again and both quit - before a single file was
+  // touched. The setup never asks that (perMachine), so only the update died,
+  // and every future update would too: the template is electron-builder's.
+  // The setup now moves the old per-machine install aside itself (one atomic
+  // Rename, no partial state), installs, and deletes it afterwards - or puts
+  // it back when the install fails.
+  describe('old uninstaller refuses to run (field DC, exit 1223)', () => {
+    const OLD = '${SV_OLD_INSTALL}';
+
+    it('keeps the old version next to the install folder, where only administrators write', () => {
+      // Not %TEMP%: an unelevated process could swap files the rollback puts
+      // back into Program Files (SEC-9).
+      expect(code).toContain('!define SV_OLD_INSTALL "$INSTDIR.old-version"');
+      expect(code).toMatch(/^Var SvOldSetAside$/m);
+    });
+
+    it('moves the old install aside only on a failed HKLM uninstaller, and then goes on', () => {
+      const check = macroBody('svUninstallCheck');
+      const fail = check.indexOf('${ElseIf} $R0 != 0');
+      const diagnose = check.indexOf('!insertmacro svDiagnose', fail);
+      const aside = check.indexOf('!insertmacro svSetAsideOldInstall', fail);
+      expect(aside).toBeGreaterThan(diagnose);
+      // A per-user entry points elsewhere: only the HKLM call may move $INSTDIR.
+      expect(check.slice(fail, aside)).toMatch(/!if "\$\{WHICH\}" == "HKLM"/);
+      const ok = check.indexOf('${If} $SvOldSetAside == "1"', aside);
+      expect(ok).toBeGreaterThan(aside);
+      // On success no box and no Quit before the ${Else} that keeps the old
+      // loud failure.
+      const orElse = check.indexOf('${Else}', ok);
+      expect(orElse).toBeGreaterThan(ok);
+      expect(check.slice(ok, orElse)).not.toMatch(/Quit|MessageBox/);
+      expect(check.slice(ok, orElse)).toMatch(/!insertmacro svLog "/);
+      const quit = check.indexOf('Quit', orElse);
+      expect(check.indexOf('MessageBox', orElse)).toBeGreaterThan(orElse);
+      expect(check.indexOf('!insertmacro svRestoreDaemonAndService', orElse)).toBeLessThan(quit);
+    });
+
+    it('refuses anything but the registered SyncVault folder', () => {
+      const aside = macroBody('svSetAsideOldInstall');
+      expect(aside).toMatch(/StrCpy \$SvOldSetAside "0"/);
+      expect(aside).toMatch(/\$\{FileExists\} "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"/);
+      expect(aside).toMatch(/ReadRegStr \$\d HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
+      // A link is never moved: the rollback would put back what it points at.
+      expect(aside).toMatch(/kernel32::GetFileAttributes/);
+      expect(aside).toMatch(/0x400/);
+      // Registers are borrowed and given back - it runs inside
+      // electron-builder's Function handleUninstallResult.
+      expect(aside.trim().startsWith('Push $0')).toBe(true);
+      expect(aside.trim()).toMatch(/Pop \$0$/);
+    });
+
+    it('moves it with one Rename, away from its own current directory, and logs the outcome', () => {
+      const aside = macroBody('svSetAsideOldInstall');
+      // The setup's current directory inside $INSTDIR blocks the rename; an
+      // admin-only folder replaces it (never the user's %TEMP%).
+      const cwd = aside.indexOf('SetOutPath "$WINDIR"');
+      const rename = aside.indexOf(`Rename "$INSTDIR" "${OLD}"`);
+      expect(cwd).toBeGreaterThan(-1);
+      expect(rename).toBeGreaterThan(cwd);
+      expect(aside).toMatch(
+        /ClearErrors\s*\n\s*Rename "\$INSTDIR" "\$\{SV_OLD_INSTALL\}"\s*\n\s*\$\{IfNot\} \$\{Errors\}/,
+      );
+      // A leftover from an earlier run is cleared first, or the rename fails.
+      const leftover = aside.indexOf(`RMDir /r "${OLD}"`);
+      expect(leftover).toBeGreaterThan(-1);
+      expect(leftover).toBeLessThan(rename);
+      expect(aside.slice(rename)).toMatch(/StrCpy \$SvOldSetAside "1"/);
+      expect(aside.match(/!insertmacro svLog "/g)?.length).toBeGreaterThanOrEqual(3);
+      // Never deleted in place: that leaves a half-removed install behind.
+      expect(aside).not.toMatch(/RMDir \/r "\$INSTDIR"/);
+    });
+
+    it('deletes the old version only after the new one is in place', () => {
+      const install = macroBody('customInstall');
+      const restore = install.indexOf('!insertmacro svRestoreDaemonAndService');
+      const drop = install.indexOf('!insertmacro svDropOldInstall');
+      expect(drop).toBeGreaterThan(restore);
+      const body = macroBody('svDropOldInstall');
+      expect(body).toMatch(/\$\{If\} \$SvOldSetAside == "1"/);
+      expect(body).toMatch(/RMDir \/r "\$\{SV_OLD_INSTALL\}"/);
+      expect(body).toMatch(/RMDir \/r \/REBOOTOK "\$\{SV_OLD_INSTALL\}"/);
+    });
+
+    it('puts the old version back when the install fails, before restarting the service', () => {
+      const failed = /Function \.onInstFailed\s*\n([\s\S]*?)FunctionEnd/.exec(code)?.[1] ?? '';
+      const back = failed.indexOf('!insertmacro svPutBackOldInstall');
+      expect(back).toBeGreaterThan(-1);
+      expect(back).toBeLessThan(failed.indexOf('!insertmacro svRestoreDaemonAndService'));
+      const body = macroBody('svPutBackOldInstall');
+      expect(body).toMatch(/\$\{If\} \$SvOldSetAside == "1"/);
+      const cwd = body.indexOf('SetOutPath "$WINDIR"');
+      const clear = body.indexOf('RMDir /r "$INSTDIR"');
+      const rename = body.indexOf(`Rename "${OLD}" "$INSTDIR"`);
+      expect(cwd).toBeGreaterThan(-1);
+      expect(clear).toBeGreaterThan(cwd);
+      expect(rename).toBeGreaterThan(clear);
+      // A failed rollback names the folder that holds the old version.
+      expect(body).toMatch(/MessageBox[^\n]*\$\{SV_OLD_INSTALL\}[^\n]*\/SD IDOK/);
+    });
+
+    it('records in the diagnosis whether the token counts as administrator', () => {
+      const m = /!define SV_DIAG_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+      const ps = Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+      expect(ps).toContain('[System.Security.Principal.WindowsIdentity]::GetCurrent()');
+      expect(ps).toContain('[System.Security.Principal.WindowsBuiltInRole]::Administrator');
+      expect(ps).toContain("'S-1-16-12288'");
+    });
+  });
+
   // 0.10.2 → 0.10.5 in the field (domain controller over RDP): the update
   // stopped at electron-builder's own "SyncVault kann nicht geschlossen
   // werden" — no list, nothing running, every file in place — and the VM
@@ -2149,6 +2264,7 @@ describe('build/installer.nsh compiles with makensis', () => {
     '!addincludedir "${BUILDER_INCLUDE}"',
     '!define APP_EXECUTABLE_FILENAME "SyncVault.exe"',
     '!define VERSION "0.0.0-test"',
+    '!define INSTALL_REGISTRY_KEY "Software\\test-guid"',
     '!define INSTALL_MODE_PER_ALL_USERS',
     'LoadLanguageFile "${NSISDIR}\\Contrib\\Language files\\English.nlf"',
     'LangString appRunning ${LANG_ENGLISH} "running"',
