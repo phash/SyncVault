@@ -63,7 +63,7 @@ website/
 npm install              # Install all deps (no peer-deps flag needed — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 7266 tests
+npm test                 # Run all tests (vitest) — 7399 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -80,11 +80,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit (MODERATE+ in shipped deps) + (optional) semgrep
-npm run ci:local:e2e       # Playwright e2e (128 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (129 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 128 Electron e2e tests
+npm run e2e              # Run all 129 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -915,8 +915,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.11.1** on `master`. **7266 vitest tests** +
-**128 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.11.2** on `master`. **7399 vitest tests** +
+**129 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the
