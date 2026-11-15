@@ -52,6 +52,9 @@ packages/
                (`logger-config.ts`)
   app/       — Electron main process + React UI
                (i18n: de, en, it, fr, es)
+website/
+  report-api/ — error-report receiver, standalone Node package (not a
+                workspace), deployed to the VPS
 ```
 
 ## Commands
@@ -805,6 +808,11 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
 - **Workflow step configs** are validated via a discriminated Zod union
   in `packages/core/src/models/workflow-schemas.ts`. `nameRegex` max 100
   chars + `safe-regex2` runtime check (ReDoS prevention).
+- **Error reports are built and sent by Electron main only**
+  (`error-report.ts` / `error-report-session.ts`). Text is scrubbed when
+  collected, so the preview equals what is sent; the renderer never fetches
+  the internet and never supplies log text. `website/report-api/validate.mjs`
+  is the contract — `error-report.contract.spec.ts` ties the two together.
 - **Rate limiting** is global at 100/min via `@fastify/rate-limit`. Sensitive
   routes override with stricter limits (AI chat 10/min, test-email 5/min,
   job run 20/min). Pagination handlers clamp `limit` to `MAX_PAGE_LIMIT = 200`.

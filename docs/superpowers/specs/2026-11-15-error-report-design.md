@@ -62,7 +62,7 @@ leaves the machine and nothing leaves without their tick).
 
 ### What is collected (Electron main, `src/main/error-report.ts`)
 
-Collected only when the dialog opens (and re-collected on "Aktualisieren"):
+Collected only when the dialog opens:
 
 | Item             | Source                                                                                                                                  | Limit       |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
@@ -134,7 +134,7 @@ All strings in de/en/it/fr/es (`_many` forms where plurals).
   `POST /api/report` only; everything else 404. `GET /api/report/health`
   → 200 for checks.
 - Limits: `Content-Type: application/json`; body ≤ 3 MB (counted while
-  streaming, 413 beyond, connection closed); 10 s body timeout.
+  streaming, 413 beyond, connection closed); 45 s body timeout (longer than the app's 30 s send timeout, so a slow uplink is not cut off).
 - Schema (hand-written validator, no deps): `{schema:1, description:string
 10..5000, contact?: string ≤ 200 matching a simple e-mail regex,
 meta: object (≤ 30 string/number fields, each ≤ 500 chars),
