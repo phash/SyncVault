@@ -1571,7 +1571,7 @@
     "copyId": "Copier le numéro",
     "copied": "Copié",
     "errOffline": "Le serveur est injoignable. Vérifiez la connexion Internet ou enregistrez le rapport dans un fichier.",
-    "errRateLimited": "Trop de rapports – veuillez réessayer plus tard.",
+    "errRateLimited": "Trop de rapports – veuillez réessayer dans {{minutes}} min.",
     "errTooLarge": "Le rapport est trop volumineux. Omettez un journal ou enregistrez-le dans un fichier.",
     "errRejected": "Le rapport a été refusé. Vérifiez la description et l'adresse e-mail.",
     "errServer": "Erreur du serveur – veuillez réessayer plus tard ou enregistrer le rapport dans un fichier.",

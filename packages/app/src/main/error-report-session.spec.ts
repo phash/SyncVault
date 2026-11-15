@@ -251,6 +251,27 @@ describe('buildReportMeta', () => {
   });
 });
 
+describe('buildReportMeta mode', () => {
+  const base = {
+    version: '1',
+    platform: 'linux',
+    osRelease: '',
+    arch: 'x64',
+    electron: '',
+    locale: '',
+    uptimeSec: 0,
+  };
+  it.each([
+    ['embedded', 'app'],
+    ['paired', 'service'],
+    ['unreachable', 'unreachable'],
+    ['needs-pairing', 'needs-pairing'],
+    ['foreign', 'foreign'],
+  ])('link %s -> mode %s', (link, mode) => {
+    expect(buildReportMeta({ ...base, link })['mode']).toBe(mode);
+  });
+});
+
 describe('reportFileName', () => {
   it('uses the local date', () => {
     expect(reportFileName(new Date(2026, 0, 5, 23, 59))).toBe('syncvault-bericht-2026-01-05.json');

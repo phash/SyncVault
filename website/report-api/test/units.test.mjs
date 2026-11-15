@@ -166,3 +166,12 @@ test('transport timeouts are 5 s', async () => {
   assert.equal(t.options.greetingTimeout, 5000);
   assert.equal(t.options.socketTimeout, 5000);
 });
+
+test('body and request timeouts outlast the app 30 s send timeout (45 s)', async () => {
+  const { applyTimeouts, BODY_TIMEOUT_MS } = await import('../server.mjs');
+  assert.equal(BODY_TIMEOUT_MS, 45_000);
+  const server = { headersTimeout: 0, requestTimeout: 0 };
+  applyTimeouts(server);
+  assert.equal(server.requestTimeout, 45_000);
+  assert.ok(server.headersTimeout > 0 && server.headersTimeout < server.requestTimeout);
+});

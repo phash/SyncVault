@@ -178,6 +178,22 @@ describe('ErrorReportDialog', () => {
     expect(screen.getByRole('button', { name: 'Als Datei speichern' })).toBeEnabled();
   });
 
+  it.each([
+    [1, /in 1 Min\./],
+    [61, /in 2 Min\./],
+    [600, /in 10 Min\./],
+  ])('rate-limited names the wait (%i s)', async (sec, re) => {
+    const user = userEvent.setup();
+    stubReport({
+      send: vi.fn().mockResolvedValue({ ok: false, reason: 'rate-limited', retryAfterSec: sec }),
+    });
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await fillValid(user);
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(re);
+  });
+
   it('an excluded item is not in includedIds; Save sends the same input', async () => {
     const user = userEvent.setup();
     const report = stubReport();

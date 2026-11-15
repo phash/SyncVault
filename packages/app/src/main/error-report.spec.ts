@@ -195,7 +195,6 @@ describe('collectReportItems', () => {
               {
                 id: 'r1',
                 jobId: 'j1',
-                jobName: 'Praxis',
                 status: 'error',
                 errorCode: 'E1',
                 errorMessage: 'boom a@b.de',
@@ -232,8 +231,9 @@ describe('collectReportItems', () => {
     expect(serviceGet).toHaveBeenCalledWith('/api/runs?limit=20');
     const runs = JSON.parse(byId['recent-runs']?.text ?? '[]') as Array<Record<string, unknown>>;
     expect(Object.keys(runs[0] ?? {}).sort()).toEqual(
-      ['errorCode', 'errorMessage', 'finishedAt', 'jobName', 'startedAt', 'status'].sort(),
+      ['errorCode', 'errorMessage', 'finishedAt', 'kind', 'ownerId', 'startedAt', 'status'].sort(),
     );
+    expect(runs[0]).toMatchObject({ ownerId: 'j1', kind: 'job' });
     expect(byId['recent-runs']?.text).not.toContain('a@b.de');
     expect(byId['recent-runs']?.text).not.toContain('SECRET');
   });
@@ -358,6 +358,7 @@ describe('sendReport', () => {
     [429, { ok: false, reason: 'rate-limited', retryAfterSec: 120 }],
     [413, { ok: false, reason: 'too-large' }],
     [400, { ok: false, reason: 'rejected' }],
+    [408, { ok: false, reason: 'offline' }],
     [500, { ok: false, reason: 'server' }],
   ])('maps status %i', async (status, expected) => {
     const f = async () => res(status, {}, { 'retry-after': '120' });
@@ -372,5 +373,33 @@ describe('sendReport', () => {
       ok: false,
       reason: 'offline',
     });
+  });
+});
+
+describe('control characters (receiver contract)', () => {
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  const CTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+  it('replaces C0 controls in description and contact, keeps tab, LF, CR', () => {
+    const p = buildReportPayload([], [], 'se\u001b[31mrious\fproblem\v\tx\r\ny', undefined, {});
+    expect(p.description).toBe('se [31mrious problem \tx\r\ny');
+    expect(CTRL.test(p.description)).toBe(false);
+  });
+  it('controls are replaced BEFORE the length check (blank after trim is too short)', () => {
+    expect(() => buildReportPayload([], [], '\u0001'.repeat(9) + 'ab', undefined, {})).toThrow(
+      ReportInputError,
+    );
+  });
+  it('a control inside the contact becomes a space and the address is refused', () => {
+    expect(() => buildReportPayload([], [], 'something went wrong', 'a\u0007@b.de', {})).toThrow(
+      ReportInputError,
+    );
+  });
+  it('item titles and meta strings carry no controls', () => {
+    const it1 = { ...item('a', 'x'), title: 'Ti\u001btle' };
+    const p = buildReportPayload([it1], ['a'], 'something went wrong', undefined, {
+      k: 'v\u0000al',
+    });
+    expect(p.items[0]?.title).toBe('Ti tle');
+    expect(p.meta['k']).toBe('v al');
   });
 });

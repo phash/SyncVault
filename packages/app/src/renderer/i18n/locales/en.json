@@ -1550,7 +1550,7 @@
     "copyId": "Copy number",
     "copied": "Copied",
     "errOffline": "The server cannot be reached. Check the internet connection or save the report as a file.",
-    "errRateLimited": "Too many reports – please try again later.",
+    "errRateLimited": "Too many reports – please try again in {{minutes}} min.",
     "errTooLarge": "The report is too large. Leave out a log or save it as a file.",
     "errRejected": "The report was rejected. Check the description and the e-mail address.",
     "errServer": "Server error – please try again later or save the report as a file.",

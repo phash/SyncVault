@@ -1571,7 +1571,7 @@
     "copyId": "Copiar número",
     "copied": "Copiado",
     "errOffline": "No se puede acceder al servidor. Comprueba la conexión a Internet o guarda el informe como archivo.",
-    "errRateLimited": "Demasiados informes: inténtalo de nuevo más tarde.",
+    "errRateLimited": "Demasiados informes: inténtalo de nuevo en {{minutes}} min.",
     "errTooLarge": "El informe es demasiado grande. Quita un registro o guárdalo como archivo.",
     "errRejected": "El informe fue rechazado. Comprueba la descripción y la dirección de correo.",
     "errServer": "Error del servidor: inténtalo de nuevo más tarde o guarda el informe como archivo.",

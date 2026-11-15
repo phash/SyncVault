@@ -36,6 +36,14 @@ const CONTACT_MAX = 200;
 const RUN_ROWS = 20;
 const SEND_TIMEOUT_MS = 30_000;
 
+// C0 controls except \t \n \r, and DEL: the receiver refuses them (validate.mjs).
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+
+function stripControls(s: string): string {
+  return s.replace(CONTROL_CHARS, ' ');
+}
+
 export class ReportInputError extends Error {
   constructor(message: string) {
     super(message);
@@ -253,9 +261,12 @@ async function fileItem(
 
 function pick(row: unknown): Record<string, unknown> {
   const r = isRecord(row) ? row : {};
-  // The run API carries `jobId`; a `jobName` is used when a service sends one.
+  // A run belongs to a job OR a workflow: `ownerId` is that UUID (not a name).
+  const workflowId = r['workflowId'];
+  const hasWorkflow = typeof workflowId === 'string' && workflowId !== '';
   return {
-    jobName: r['jobName'] ?? r['jobId'] ?? null,
+    ownerId: hasWorkflow ? workflowId : (r['jobId'] ?? null),
+    kind: hasWorkflow ? 'workflow' : 'job',
     status: r['status'] ?? null,
     errorCode: r['errorCode'] ?? null,
     errorMessage: r['errorMessage'] ?? null,
@@ -329,7 +340,7 @@ export async function collectReportItems(deps: CollectDeps): Promise<ReportItem[
 function clampMeta(meta: Record<string, string | number>): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   for (const [k, v] of Object.entries(meta).slice(0, META_MAX_FIELDS)) {
-    out[k] = typeof v === 'string' ? v.slice(0, META_MAX_VALUE) : v;
+    out[stripControls(k)] = typeof v === 'string' ? stripControls(v.slice(0, META_MAX_VALUE)) : v;
   }
   return out;
 }
@@ -357,13 +368,13 @@ export function buildReportPayload(
   contact: string | undefined,
   meta: Record<string, string | number>,
 ): ReportPayload {
-  const desc = description.trim();
+  const desc = stripControls(description).trim();
   if (desc.length < DESCRIPTION_MIN || desc.length > DESCRIPTION_MAX) {
     throw new ReportInputError(
       `description must be ${DESCRIPTION_MIN}-${DESCRIPTION_MAX} characters`,
     );
   }
-  const mail = contact?.trim();
+  const mail = contact === undefined ? undefined : stripControls(contact).trim();
   if (mail !== undefined && mail !== '' && (mail.length > CONTACT_MAX || !CONTACT_RE.test(mail))) {
     throw new ReportInputError('contact is not a valid e-mail address');
   }
@@ -380,7 +391,11 @@ export function buildReportPayload(
         const text = scrubReportText(i.text, keep);
         const over = Buffer.byteLength(text, 'utf8') - ITEM_TAIL_BYTES;
         // Every item is capped like a log tail: the receiver refuses larger ones.
-        return { id: i.id, title: i.title, text: over > 0 ? trimOldest(text, over) : text };
+        return {
+          id: i.id,
+          title: stripControls(i.title),
+          text: over > 0 ? trimOldest(text, over) : text,
+        };
       }),
   };
 
@@ -445,6 +460,8 @@ export async function sendReport(
       : { ok: false, reason: 'rate-limited' };
   }
   if (res.status === 413) return { ok: false, reason: 'too-large' };
+  // The receiver's body timeout: a slow uplink, not a bad report.
+  if (res.status === 408) return { ok: false, reason: 'offline' };
   if (res.status >= 400 && res.status < 500) return { ok: false, reason: 'rejected' };
   return { ok: false, reason: 'server' };
 }

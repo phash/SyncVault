@@ -1571,7 +1571,7 @@
     "copyId": "Copia numero",
     "copied": "Copiato",
     "errOffline": "Il server non è raggiungibile. Controlla la connessione a Internet o salva la segnalazione come file.",
-    "errRateLimited": "Troppe segnalazioni: riprova più tardi.",
+    "errRateLimited": "Troppe segnalazioni: riprova tra {{minutes}} min.",
     "errTooLarge": "La segnalazione è troppo grande. Togli un log o salvala come file.",
     "errRejected": "La segnalazione è stata rifiutata. Controlla la descrizione e l'indirizzo e-mail.",
     "errServer": "Errore del server: riprova più tardi o salva la segnalazione come file.",

@@ -7,7 +7,9 @@ import { storeReport, sweepOld } from './store.mjs';
 import { createNotifier, createTransport } from './notify.mjs';
 
 export const MAX_BODY = 3 * 1024 * 1024;
-const BODY_TIMEOUT_MS = 10_000;
+// Longer than the app's 30 s send timeout: 1 MB at 0.5 Mbit/s takes ~16 s.
+export const BODY_TIMEOUT_MS = 45_000;
+export const HEADERS_TIMEOUT_MS = 10_000;
 
 function send(res, status, body, headers = {}) {
   const data = body === undefined ? '' : JSON.stringify(body);
@@ -44,6 +46,11 @@ function isPrivate(ip) {
  * the address they saw, so take the rightmost entry that is not a private,
  * loopback or link-local address; fall back to the socket address.
  */
+export function applyTimeouts(server) {
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
+  server.requestTimeout = BODY_TIMEOUT_MS;
+}
+
 export function clientIp(req) {
   const xff = req.headers['x-forwarded-for'];
   const list = (Array.isArray(xff) ? xff.join(',') : (xff ?? ''))
@@ -201,8 +208,7 @@ async function main() {
   sweep();
   setInterval(sweep, 86400_000).unref();
   const server = http.createServer(createApp({ reportsDir, notify }));
-  server.headersTimeout = 10_000;
-  server.requestTimeout = BODY_TIMEOUT_MS;
+  applyTimeouts(server);
   server.listen(port, '0.0.0.0', () => console.log(`report-api listening on :${port}`));
 }
 

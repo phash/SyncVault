@@ -54,6 +54,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   const [saving, setSaving] = useState(false);
   const [sentId, setSentId] = useState<string | null>(null);
   const [failure, setFailure] = useState<FailureReason | null>(null);
+  const [retryMinutes, setRetryMinutes] = useState(1);
   const [saveState, setSaveState] = useState<'saved' | 'invalid' | 'failed' | null>(null);
   const [copied, setCopied] = useState(false);
   // State updates are async: a second click before the re-render must not
@@ -98,7 +99,11 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
     try {
       const result = await window.syncvault.report.send(input());
       if (result.ok) setSentId(result.id);
-      else setFailure(result.reason);
+      else {
+        if (result.reason === 'rate-limited')
+          setRetryMinutes(Math.max(1, Math.ceil((result.retryAfterSec ?? 60) / 60)));
+        setFailure(result.reason);
+      }
     } catch {
       setFailure('offline');
     } finally {
@@ -312,7 +317,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
       {failure !== null && (
         <div className="sv-status-message sv-status-message--error" role="alert">
           <span aria-hidden="true">✗ </span>
-          {t(FAILURE_KEYS[failure])}
+          {t(FAILURE_KEYS[failure], { minutes: retryMinutes })}
         </div>
       )}
       {saveState === 'saved' && (

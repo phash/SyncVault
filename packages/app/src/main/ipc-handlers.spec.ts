@@ -1549,7 +1549,7 @@ describe('report channels', () => {
       'recent-runs',
       'service-log',
     ]);
-    expect(JSON.parse(items[0]!.text)).toMatchObject({ version: '1.0.0', mode: 'service' });
+    expect(JSON.parse(items[0]!.text)).toMatchObject({ version: '1.0.0', mode: 'needs-pairing' });
   });
 
   it('report:send posts through net.fetch to the project receiver in production', async () => {

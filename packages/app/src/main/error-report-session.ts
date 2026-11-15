@@ -191,7 +191,8 @@ export function buildReportMeta(input: ReportMetaInput): Record<string, string |
     osRelease: input.osRelease,
     arch: input.arch,
     electron: input.electron,
-    mode: input.link === 'embedded' ? 'app' : 'service',
+    // `paired` is the only verified service link; any other state is named as is.
+    mode: input.link === 'embedded' ? 'app' : input.link === 'paired' ? 'service' : input.link,
     link: input.link,
     locale: input.locale,
     uptimeSec: Math.round(input.uptimeSec),
