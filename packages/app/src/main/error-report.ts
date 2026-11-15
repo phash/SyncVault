@@ -60,9 +60,12 @@ const AUTH_HEADER =
 const BEARER = /\bBearer\s+[\w.~+/=-]+/gi;
 // Keys and quotes may sit inside escaped JSON (`\"password\":\"x\"`), so a
 // backslash is allowed before each quote. Value alternatives, in order:
-// escaped-quoted, quoted (with escapes), single-quoted, bare.
+// escaped-quoted (ends at an escaped quote followed by a delimiter, else at the line end so the
+// scan always succeeds and stays linear; so an
+// escaped backslash or quote inside the value cannot end it early), quoted
+// (with escapes), single-quoted, bare (backslashes allowed: C:\temp\x).
 const SECRET_PAIR =
-  /(\\?["']?\b[\w.-]*(?:token|password|passwd|passphrase|pass|secret|key)\\?["']?\s*[:=]\s*)(\\"(?:[^"\\]|\\(?!"))*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;}&"'\\]+)/gi;
+  /(\\?["']?\b[\w.-]*(?:token|password|passwd|passphrase|pass|secret|key)\\?["']?\s*[:=]\s*)(\\"[^\n]*?(?:\\"(?=[\s,;}\]]|$)|(?=\n|$))|"(?:[^"\\]|\\.)*"|'[^']*'|(?:[^\s,;}&"'\\]|\\(?!"))+)/gi;
 // The client / master token format: 32 random bytes as hex.
 const HEX_TOKEN = /\b[a-f0-9]{64}\b/gi;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;

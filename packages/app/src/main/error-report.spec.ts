@@ -52,6 +52,30 @@ describe('scrubReportText', () => {
     expect(nested).toContain('login');
   });
 
+  it('redacts values containing backslashes completely', () => {
+    expect(scrubReportText('password=ab\\cd')).not.toContain('cd');
+    const win = scrubReportText('smtp_pass=C:\\temp\\x');
+    expect(win).toBe('smtp_pass=[entfernt]');
+    const nested = scrubReportText(String.raw`{"msg":"x {\"password\":\"Zq9\\x7\\\"Y8w\"}"}`);
+    for (const frag of ['Zq9', 'x7', 'Y8w']) expect(nested).not.toContain(frag);
+  });
+
+  it('scrubs adversarial backslash/quote input quickly', () => {
+    const inputs = [
+      '\\"'.repeat(100_000),
+      'password:\\"'.repeat(18_000),
+      'password=\\'.repeat(25_000),
+      'password:\\"x '.repeat(15_000),
+      'password:\\"x\\"y'.repeat(14_000),
+      ('password:\\"' + 'q'.repeat(20)).repeat(9_000),
+    ];
+    for (const input of inputs) {
+      const t0 = performance.now();
+      scrubReportText(input);
+      expect(performance.now() - t0).toBeLessThan(50);
+    }
+  });
+
   it('keeps paths and account names', () => {
     const t = 'copy D:\\praxisdaten\\file.txt as PRAXIS\\Administrator';
     expect(scrubReportText(t)).toBe(t);
