@@ -42,6 +42,16 @@ describe('scrubReportText', () => {
     expect(out).toContain('[entfernt]');
   });
 
+  it('removes secrets inside escaped JSON and values with escaped quotes', () => {
+    expect(scrubReportText('{"m":"{\\"password\\":\\"hunter2\\"}"}')).not.toContain('hunter2');
+    const q = scrubReportText('{"password":"a\\"b-hunter2"}');
+    expect(q).not.toContain('hunter2');
+    expect(q).not.toContain('b-');
+    const nested = scrubReportText('{"msg":"login {\\"smtp_pass\\":\\"hunter2\\"}"}');
+    expect(nested).not.toContain('hunter2');
+    expect(nested).toContain('login');
+  });
+
   it('keeps paths and account names', () => {
     const t = 'copy D:\\praxisdaten\\file.txt as PRAXIS\\Administrator';
     expect(scrubReportText(t)).toBe(t);
@@ -85,6 +95,26 @@ describe('readTail', () => {
     expect(content.endsWith(r.text)).toBe(true);
     expect(positions.length).toBeGreaterThan(0);
     for (const p of positions) expect(p).toBeGreaterThanOrEqual(size - ITEM_TAIL_BYTES);
+  });
+
+  it('keeps multi-byte characters valid across the cut', async () => {
+    const dir = await tmp();
+    const file = path.join(dir, 'u.log');
+    const line = 'ä€😀ä€😀ä€😀\n';
+    await fs.promises.writeFile(file, line.repeat(500));
+    for (const max of [1001, 1002, 1003, 1004, 1005]) {
+      const r = await readTail(file, max);
+      expect(r.truncated).toBe(true);
+      expect(r.text).not.toContain('\uFFFD');
+      expect(r.text.length % line.length).toBe(0);
+    }
+  });
+
+  it('returns empty text, truncated, for one line longer than the limit', async () => {
+    const dir = await tmp();
+    const file = path.join(dir, 'one.log');
+    await fs.promises.writeFile(file, 'z'.repeat(5000));
+    expect(await readTail(file, 1000)).toEqual({ text: '', truncated: true });
   });
 
   it('returns a small file whole and not truncated', async () => {
@@ -225,6 +255,17 @@ describe('buildReportPayload', () => {
     expect(b?.text.startsWith('…[gekürzt]')).toBe(true);
     expect(b?.text.endsWith('line 29999 ' + 'y'.repeat(90))).toBe(true);
     expect(p.items.find((i) => i.id === 'small')?.text).toBe('tiny');
+  });
+
+  it('caps every included item at 200 KB, marked', () => {
+    const rows = Array.from({ length: 12000 }, (_, i) => `{"row":${i},"pad":"${'p'.repeat(110)}"}`);
+    const big = rows.join('\n');
+    expect(Buffer.byteLength(big)).toBeGreaterThan(1_400_000);
+    const p = buildReportPayload([item('recent-runs', big)], ['recent-runs'], desc, undefined, {});
+    const t = p.items[0]?.text ?? '';
+    expect(Buffer.byteLength(t)).toBeLessThanOrEqual(ITEM_TAIL_BYTES);
+    expect(t.startsWith('…[gekürzt]')).toBe(true);
+    expect(t.endsWith(rows[rows.length - 1] ?? 'x')).toBe(true);
   });
 
   it('rejects bad description and contact, clamps meta', () => {

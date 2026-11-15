@@ -43,6 +43,14 @@ export class ReportInputError extends Error {
   }
 }
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function errnoCode(err: unknown): string | undefined {
+  return isRecord(err) && typeof err['code'] === 'string' ? err['code'] : undefined;
+}
+
 // ── Scrub ───────────────────────────────────────────────────────────────────
 
 // Mirrors the key classes of logger-config.ts (LOGGER_REDACT_PATHS) and
@@ -50,8 +58,11 @@ export class ReportInputError extends Error {
 const AUTH_HEADER =
   /(authorization["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer|Token)\s+)?[^\s"',;}]+/gi;
 const BEARER = /\bBearer\s+[\w.~+/=-]+/gi;
+// Keys and quotes may sit inside escaped JSON (`\"password\":\"x\"`), so a
+// backslash is allowed before each quote. Value alternatives, in order:
+// escaped-quoted, quoted (with escapes), single-quoted, bare.
 const SECRET_PAIR =
-  /(["']?\b[\w.-]*(?:token|password|passwd|passphrase|pass|secret|key)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}&"']+)/gi;
+  /(\\?["']?\b[\w.-]*(?:token|password|passwd|passphrase|pass|secret|key)\\?["']?\s*[:=]\s*)(\\"(?:[^"\\]|\\(?!"))*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;}&"'\\]+)/gi;
 // The client / master token format: 32 random bytes as hex.
 const HEX_TOKEN = /\b[a-f0-9]{64}\b/gi;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
@@ -62,11 +73,13 @@ export function scrubReportText(text: string, keepEmail?: string): string {
     .replace(AUTH_HEADER, (_m, head: string) => `${head}${REDACTED}`)
     .replace(BEARER, `Bearer ${REDACTED}`)
     .replace(SECRET_PAIR, (_m, head: string, value: string) =>
-      value.startsWith('"')
-        ? `${head}"${REDACTED}"`
-        : value.startsWith("'")
-          ? `${head}'${REDACTED}'`
-          : `${head}${REDACTED}`,
+      value.startsWith('\\"')
+        ? `${head}\\"${REDACTED}\\"`
+        : value.startsWith('"')
+          ? `${head}"${REDACTED}"`
+          : value.startsWith("'")
+            ? `${head}'${REDACTED}'`
+            : `${head}${REDACTED}`,
     )
     .replace(HEX_TOKEN, REDACTED)
     .replace(EMAIL, (m) => (keep !== undefined && m.toLowerCase() === keep ? m : '[e-mail]'));
@@ -148,13 +161,13 @@ async function fileItem(
     const { text, truncated } = await readTail(file, ITEM_TAIL_BYTES);
     return { id, title, available: true, text: scrubReportText(text), truncated };
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
+    const code = errnoCode(err);
     return unavailable(id, title, code === 'ENOENT' ? 'missing' : 'unreadable');
   }
 }
 
 function pick(row: unknown): Record<string, unknown> {
-  const r = typeof row === 'object' && row !== null ? (row as Record<string, unknown>) : {};
+  const r = isRecord(row) ? row : {};
   // The run API carries `jobId`; a `jobName` is used when a service sends one.
   return {
     jobName: r['jobName'] ?? r['jobId'] ?? null,
@@ -200,7 +213,7 @@ export async function collectReportItems(deps: CollectDeps): Promise<ReportItem[
   let runs: ReportItem;
   try {
     const body = await deps.serviceGet(`/api/runs?limit=${RUN_ROWS}`);
-    const data = (body as { data?: unknown } | null)?.data;
+    const data = isRecord(body) ? body['data'] : undefined;
     const rows = Array.isArray(data) ? data.slice(0, RUN_ROWS).map(pick) : [];
     runs = {
       id: 'recent-runs',
@@ -278,7 +291,12 @@ export function buildReportPayload(
     meta: clampMeta(meta),
     items: items
       .filter((i) => includedIds.includes(i.id) && i.available)
-      .map((i) => ({ id: i.id, title: i.title, text: scrubReportText(i.text, keep) })),
+      .map((i) => {
+        const text = scrubReportText(i.text, keep);
+        const over = Buffer.byteLength(text, 'utf8') - ITEM_TAIL_BYTES;
+        // Every item is capped like a log tail: the receiver refuses larger ones.
+        return { id: i.id, title: i.title, text: over > 0 ? trimOldest(text, over) : text };
+      }),
   };
 
   for (let guard = 0; guard < 50; guard++) {
@@ -328,7 +346,7 @@ export async function sendReport(
   if (res.status === 201 || res.status === 200) {
     try {
       const body: unknown = await res.json();
-      const id = (body as { id?: unknown } | null)?.id;
+      const id = isRecord(body) ? body['id'] : undefined;
       if (typeof id === 'string') return { ok: true, id };
     } catch {
       /* fall through */
