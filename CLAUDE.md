@@ -180,6 +180,15 @@ uninstaller fail (deny-DELETE ACE) and checks the setup log
 (`C:\Program Files\SyncVault.setup-log\setup.log`) and its diagnosis →
 `UPDATE_VERDICT=`. Field "cannot be closed" WITHOUT a list = the old
 uninstaller failed: ask for that log first.
+Fourth: `.win-test/probe-old-uninstaller.ps1` (same `upd-base`/`upd-new`, plus
+`share/uninstaller-1223.exe` built from `.win-test/stub/uninstaller-1223.nsi` with
+the cached makensis) replaces the installed uninstaller by a stub that exits 1223
+→ `OLDUNINST_VERDICT=`. On a domain controller electron-builder's uninstaller
+asks `UAC_IsAdmin`, gets "no" while elevated and exits 1223 without touching a
+file; a failed HKLM uninstaller now makes the setup `Rename` `$INSTDIR` to
+`SyncVault.old-version` (one atomic move, put back by `.onInstFailed`, deleted
+after `customInstall`). Never replace that with `RMDir /r "$INSTDIR"`: a
+half-deleted install is the state the rename exists to avoid.
 `installer.nsh` traps: a `Function` there is compiled before electron-builder
 adds its plugin folder — no `${isUpdated}`/StdUtils in it ("Plugin not found",
 only the Windows build sees it). nsExec runs the 32-bit PowerShell: `HKLM:\SOFTWARE`
