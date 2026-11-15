@@ -60,11 +60,27 @@ describe('scrubReportText', () => {
     for (const frag of ['Zq9', 'x7', 'Y8w']) expect(nested).not.toContain(frag);
   });
 
+  it('ends values with an escape-aware scan', () => {
+    const a = scrubReportText(String.raw`pass=\"a\\\" rest, tail\"`);
+    expect(a).not.toContain('rest');
+    expect(a).not.toContain('tail');
+    expect(scrubReportText(String.raw`token='a\'b'`)).not.toContain('b');
+    const kept = scrubReportText(String.raw`{"apiKey":"x\\\\", "other":"keep"}`);
+    expect(kept).toContain('"other":"keep"');
+    expect(kept).not.toContain('x\\');
+    expect(scrubReportText('password="never closed\nnext line')).toBe(
+      'password="[entfernt]"\nnext line',
+    );
+  });
+
   it('scrubs adversarial backslash/quote input quickly', () => {
     const inputs = [
       '\\"'.repeat(100_000),
       'password:\\"'.repeat(18_000),
       'password=\\'.repeat(25_000),
+      'a.'.repeat(100_000),
+      'a@a.'.repeat(50_000),
+      ('x@' + '-'.repeat(255)).repeat(780),
       'password:\\"x '.repeat(15_000),
       'password:\\"x\\"y'.repeat(14_000),
       ('password:\\"' + 'q'.repeat(20)).repeat(9_000),

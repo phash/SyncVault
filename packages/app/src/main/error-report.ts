@@ -58,34 +58,115 @@ function errnoCode(err: unknown): string | undefined {
 const AUTH_HEADER =
   /(authorization["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer|Token)\s+)?[^\s"',;}]+/gi;
 const BEARER = /\bBearer\s+[\w.~+/=-]+/gi;
-// Keys and quotes may sit inside escaped JSON (`\"password\":\"x\"`), so a
-// backslash is allowed before each quote. Value alternatives, in order:
-// escaped-quoted (ends at an escaped quote followed by a delimiter, else at the line end so the
-// scan always succeeds and stays linear; so an
-// escaped backslash or quote inside the value cannot end it early), quoted
-// (with escapes), single-quoted, bare (backslashes allowed: C:\temp\x).
-const SECRET_PAIR =
-  /(\\?["']?\b[\w.-]*(?:token|password|passwd|passphrase|pass|secret|key)\\?["']?\s*[:=]\s*)(\\"[^\n]*?(?:\\"(?=[\s,;}\]]|$)|(?=\n|$))|"(?:[^"\\]|\\.)*"|'[^']*'|(?:[^\s,;}&"'\\]|\\(?!"))+)/gi;
+// The regex only FINDS a secret key and its `:`/`=` separator (a backslash is
+// allowed before each quote: escaped JSON `\"password\":\"x\"`). Where the
+// value ENDS is decided by `valueEnd`, a linear escape-aware scan.
+const SECRET_KEY =
+  /\\?["']?\b[\w.-]{0,32}?(?:token|password|passwd|passphrase|pass|secret|key)\\?["']?\s*[:=]\s*/gi;
+
+/** End (exclusive) of the secret value starting at `i`, and its quote. */
+function valueEnd(text: string, i: number): { end: number; quote: string } {
+  const n = text.length;
+  const c = text[i];
+  if (c === '"' || c === "'") {
+    let j = i + 1;
+    while (j < n) {
+      const d = text[j];
+      if (d === '\\') j += 2;
+      else if (d === c) return { end: j + 1, quote: c };
+      else if (d === '\n') return { end: j, quote: c };
+      else j++;
+    }
+    return { end: Math.min(j, n), quote: c };
+  }
+  if (c === '\\' && text[i + 1] === '"') {
+    // One escape level: the value closes at a quote preceded by exactly ONE
+    // backslash; a longer run (`\\\"`) is an escaped quote inside the value.
+    let j = i + 2;
+    while (j < n) {
+      const d = text[j];
+      if (d === '\n') return { end: j, quote: '\\"' };
+      if (d !== '\\') {
+        j++;
+        continue;
+      }
+      let k = j;
+      while (text[k] === '\\') k++;
+      if (text[k] === '"') {
+        if (k - j === 1) return { end: k + 1, quote: '\\"' };
+        j = k + 1;
+      } else j = k;
+    }
+    return { end: n, quote: '\\"' };
+  }
+  let j = i;
+  while (j < n) {
+    const d = text[j];
+    if (d === undefined || /[\s,;}&"']/.test(d)) break;
+    if (d === '\\' && (text[j + 1] === '"' || text[j + 1] === "'")) break;
+    j++;
+  }
+  return { end: j, quote: '' };
+}
+
+function scrubSecretPairs(text: string): string {
+  if (!/token|pass|secret|key/i.test(text)) return text; // cheap exit: linear
+  SECRET_KEY.lastIndex = 0;
+  let out = '';
+  let last = 0;
+  for (let m = SECRET_KEY.exec(text); m !== null; m = SECRET_KEY.exec(text)) {
+    const start = m.index + m[0].length;
+    const { end, quote } = valueEnd(text, start);
+    if (end <= start) continue;
+    out += `${text.slice(last, start)}${quote}${REDACTED}${quote}`;
+    last = end;
+    SECRET_KEY.lastIndex = end;
+  }
+  return out + text.slice(last);
+}
+
 // The client / master token format: 32 random bytes as hex.
 const HEX_TOKEN = /\b[a-f0-9]{64}\b/gi;
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const EMAIL_LOCAL = /[A-Za-z0-9._%+-]/;
+
+/**
+ * Replaces e-mail addresses (except `keep`). Anchored on each `@` and scanning
+ * outwards, so the cost is linear (a single regex over `a.a.a.…` is quadratic).
+ */
+function scrubEmails(text: string, keep: string | undefined): string {
+  let out = '';
+  let last = 0;
+  for (let at = text.indexOf('@'); at !== -1; at = text.indexOf('@', at + 1)) {
+    let s = at;
+    while (s > last && at - s < 64 && EMAIL_LOCAL.test(text.charAt(s - 1))) s--;
+    let e = at + 1;
+    while (e < text.length && e - at <= 255 && /[A-Za-z0-9.-]/.test(text.charAt(e))) e++;
+    if (s === at) continue;
+    // The address ends after the TLD: the last dot followed by 2+ letters.
+    let domainEnd = -1;
+    for (let d = e - 1; d > at + 1 && domainEnd === -1; d--) {
+      if (text.charAt(d) !== '.') continue;
+      let t = d + 1;
+      while (t < e && /[A-Za-z]/.test(text.charAt(t))) t++;
+      if (t - d - 1 >= 2) domainEnd = t;
+    }
+    if (domainEnd === -1) continue;
+    const addr = text.slice(s, domainEnd);
+    out +=
+      text.slice(last, s) + (keep !== undefined && addr.toLowerCase() === keep ? addr : '[e-mail]');
+    last = domainEnd;
+  }
+  return out + text.slice(last);
+}
 
 export function scrubReportText(text: string, keepEmail?: string): string {
   const keep = keepEmail?.trim().toLowerCase();
-  return text
-    .replace(AUTH_HEADER, (_m, head: string) => `${head}${REDACTED}`)
-    .replace(BEARER, `Bearer ${REDACTED}`)
-    .replace(SECRET_PAIR, (_m, head: string, value: string) =>
-      value.startsWith('\\"')
-        ? `${head}\\"${REDACTED}\\"`
-        : value.startsWith('"')
-          ? `${head}"${REDACTED}"`
-          : value.startsWith("'")
-            ? `${head}'${REDACTED}'`
-            : `${head}${REDACTED}`,
-    )
-    .replace(HEX_TOKEN, REDACTED)
-    .replace(EMAIL, (m) => (keep !== undefined && m.toLowerCase() === keep ? m : '[e-mail]'));
+  const withoutSecrets = scrubSecretPairs(
+    text
+      .replace(AUTH_HEADER, (_m, head: string) => `${head}${REDACTED}`)
+      .replace(BEARER, `Bearer ${REDACTED}`),
+  ).replace(HEX_TOKEN, REDACTED);
+  return scrubEmails(withoutSecrets, keep);
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────────
