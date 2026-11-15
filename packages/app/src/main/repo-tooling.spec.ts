@@ -1756,8 +1756,19 @@ describe('build/installer.nsh service-mode update', () => {
       expect(body.slice(body.indexOf('${LoopUntil}'))).toContain('Delete "${SV_PRE_UNINSTALLER}"');
       const err = body.indexOf('${If} ${Errors}', copy);
       expect(err).toBeGreaterThan(copy);
-      expect(body.slice(err, body.indexOf('ExecWait'))).toMatch(/!insertmacro svLog "/);
+      const errBranch = body.slice(err, body.indexOf('ExecWait'));
+      expect(errBranch).toMatch(/!insertmacro svLog "/);
+      // A partial copy does not stay behind in Program Files.
+      expect(errBranch).toContain('Delete "${SV_PRE_UNINSTALLER}"');
       expect(body.indexOf('ExecWait')).toBeGreaterThan(err);
+    });
+
+    it('logs a copy it could not delete after the run', () => {
+      const body = pre();
+      const after = body.slice(body.indexOf('${LoopUntil}'));
+      expect(after).toMatch(
+        /ClearErrors\s*\n\s*Delete "\$\{SV_PRE_UNINSTALLER\}"\s*\n\s*\$\{If\} \$\{Errors\}\s*\n\s*!insertmacro svLog "/,
+      );
     });
 
     it('passes the same arguments as electron-builder', () => {
@@ -1810,6 +1821,66 @@ describe('build/installer.nsh service-mode update', () => {
         /\$\{If\} \$SvOldSetAside == "1"\s*\n\s*!insertmacro svLog "old uninstaller \(\$\{WHICH\}\) not launched - expected, moved aside by the pre-run"/,
       );
       expect(branch).not.toMatch(/Quit|MessageBox/);
+    });
+
+    it('says the setup goes on without the old uninstaller after its own move aside', () => {
+      const body = pre();
+      const aside = body.indexOf('!insertmacro svSetAsideOldInstall');
+      const ok = body.indexOf('${If} $SvOldSetAside == "1"', aside);
+      expect(ok).toBeGreaterThan(aside);
+      expect(body.slice(ok)).toMatch(
+        /\$\{If\} \$SvOldSetAside == "1"\s*\n\s*!insertmacro svLog "installing over the old version without its uninstaller"/,
+      );
+    });
+
+    // After the pre-run the old uninstaller has deleted its registry keys (or
+    // the old version is moved aside), so electron-builder computes
+    // $keepShortcuts = "false" and addDesktopLink recreates a desktop link the
+    // user had deleted - on every update. The setup remembers what the old
+    // version kept and removes a link that was not there before.
+    it('records KeepShortcuts and the desktop link before the pre-run runs the uninstaller', () => {
+      const body = pre();
+      const keep = body.indexOf('StrCpy $SvKeepShortcuts "1"');
+      const link = body.indexOf('${If} ${FileExists} "$newDesktopLink"');
+      const exec = body.indexOf('ExecWait');
+      expect(body).toMatch(/StrCpy \$SvKeepShortcuts "0"/);
+      expect(body).toMatch(/StrCpy \$SvDesktopLinkBefore "0"/);
+      expect(keep).toBeGreaterThan(-1);
+      expect(link).toBeGreaterThan(-1);
+      expect(keep).toBeLessThan(exec);
+      expect(link).toBeLessThan(exec);
+      expect(body.slice(link, exec)).toMatch(/StrCpy \$SvDesktopLinkBefore "1"/);
+      expect(code).toMatch(/^Var SvKeepShortcuts$/m);
+      expect(code).toMatch(/^Var SvDesktopLinkBefore$/m);
+    });
+
+    it('deletes a recreated desktop link the user had removed, after the links exist', () => {
+      // electron-builder's installSection runs addDesktopLink BEFORE customInstall.
+      const section = readFileSync(
+        path.join(
+          REPO_ROOT,
+          'node_modules',
+          'app-builder-lib',
+          'templates',
+          'nsis',
+          'installSection.nsh',
+        ),
+        'utf8',
+      );
+      expect(section.indexOf('addDesktopLink')).toBeGreaterThan(-1);
+      expect(section.indexOf('addDesktopLink')).toBeLessThan(
+        section.indexOf('!insertmacro customInstall'),
+      );
+      const install = macroBody('customInstall');
+      expect(install).toContain('!insertmacro svDropRecreatedDesktopLink');
+      const drop = macroBody('svDropRecreatedDesktopLink');
+      expect(drop).toMatch(
+        /\$\{If\} \$SvKeepShortcuts == "1"\s*\n\s*\$\{AndIf\} \$SvDesktopLinkBefore == "0"\s*\n\s*\$\{AndIf\} \$\{FileExists\} "\$newDesktopLink"/,
+      );
+      expect(drop).toContain('Delete "$newDesktopLink"');
+      expect(drop).toMatch(/!insertmacro svLog "/);
+      // Start-menu links are recreated at the same path: accepted.
+      expect(drop).not.toMatch(/StartMenu/);
     });
   });
 
@@ -2402,6 +2473,8 @@ describe('build/installer.nsh compiles with makensis', () => {
     '  WriteUninstaller "$TEMP\\u.exe"',
     'SectionEnd',
     '!else',
+    // Declared by electron-builder's installer.nsi, set by setLinkVars.
+    'Var newDesktopLink',
     // electron-builder runs customUnInstallCheck inside its Function
     // handleUninstallResult, with the old uninstaller's exit code in $R0.
     'Function stubHandleUninstallResult',
@@ -2411,6 +2484,7 @@ describe('build/installer.nsh compiles with makensis', () => {
     'Section "x"',
     '  StrCpy $installMode all',
     '  InitPluginsDir',
+    '  StrCpy $newDesktopLink "$DESKTOP\\SyncVault.lnk"',
     '  !insertmacro CHECK_APP_RUNNING',
     '  Call stubHandleUninstallResult',
     '  !insertmacro customInstall',

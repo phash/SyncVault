@@ -297,13 +297,18 @@ Check ($h1 -ne '') 'U1-AppRuns' "new app answers /health: $h1"
 Stop-App
 
 # --- U2: normal update, real uninstaller ------------------------------------
-Log '[U2] new over new, real uninstaller'
+Log '[U2] new over new, real uninstaller, desktop link deleted by the user'
+# A per-machine install puts the link on the Public desktop; the user's own
+# desktop is checked too. A link the user deleted must not come back.
+$desktopLinks = @((Join-Path $env:PUBLIC 'Desktop\SyncVault.lnk'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'SyncVault.lnk'))
+Remove-Item -LiteralPath $desktopLinks -Force -ErrorAction SilentlyContinue
 $before = Log-Length
 $e2 = Run-Silent 'U2' $newSetup
 $l2 = (Read-SetupLog).Substring($before)
 Check ($e2 -eq 0) 'U2-SetupOk' "setup exit $e2"
 Check ($l2 -match 'old uninstaller \(HKLM\) exit 0') 'U2-UninstallerRan' 'real uninstaller exit 0'
 Check ($l2 -match 'pre-run: old version uninstalled') 'U2-PreRunOk' 'the pre-run uninstalled the old version'
+Check ((@($desktopLinks | Where-Object { Test-Path -LiteralPath $_ })).Count -eq 0) 'U2-DesktopLinkStaysGone' "deleted desktop link not recreated ($($desktopLinks -join ', '))"
 Check ($l2 -notmatch 'moved aside') 'U2-NothingMoved' 'no move aside on the normal path'
 Check ((Get-AppVersion) -like "$newVer*") 'U2-Version' "installed version $(Get-AppVersion)"
 

@@ -899,6 +899,13 @@ Var SvOldSetAside
 ; could swap the exe between the copy and the elevated ExecWait (SEC-9).
 ; Borrows and restores $0-$5.
 !define SV_PRE_UNINSTALLER "$INSTDIR.old-uninstaller.exe"
+; What the old version kept, recorded before the pre-run runs its uninstaller
+; (svDropRecreatedDesktopLink): "1" when it registered KeepShortcuts=true /
+; when the desktop link existed. Afterwards electron-builder computes
+; $keepShortcuts from a registry the uninstaller deleted (or an $appExe that
+; was moved aside) and recreates a desktop link the user had removed.
+Var SvKeepShortcuts
+Var SvDesktopLinkBefore
 !macro svPreRunOldUninstaller
   Push $0
   Push $1
@@ -906,6 +913,8 @@ Var SvOldSetAside
   Push $3
   Push $4
   Push $5
+  StrCpy $SvKeepShortcuts "0"
+  StrCpy $SvDesktopLinkBefore "0"
   ReadRegStr $0 HKLM "${UNINSTALL_REGISTRY_KEY}" UninstallString
   ReadRegStr $1 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
   ; The uninstaller is the quoted head of UninstallString
@@ -939,14 +948,21 @@ Var SvOldSetAside
     ReadRegStr $4 HKLM "${INSTALL_REGISTRY_KEY}" KeepShortcuts
     ${If} $4 == "true"
       StrCpy $4 " --keep-shortcuts"
+      StrCpy $SvKeepShortcuts "1"
     ${Else}
       StrCpy $4 ""
     ${EndIf}
+    ; $newDesktopLink: electron-builder's setLinkVars, run before this check.
+    ${If} ${FileExists} "$newDesktopLink"
+      StrCpy $SvDesktopLinkBefore "1"
+    ${EndIf}
+    !insertmacro svLog "pre-run: KeepShortcuts $SvKeepShortcuts, desktop link present $SvDesktopLinkBefore"
     ; A leftover of an interrupted run is our own file (admin-only folder).
     Delete "${SV_PRE_UNINSTALLER}"
     ClearErrors
     CopyFiles /SILENT "$2" "${SV_PRE_UNINSTALLER}"
     ${If} ${Errors}
+      Delete "${SV_PRE_UNINSTALLER}"
       !insertmacro svLog "pre-run skipped: could not copy $2 to ${SV_PRE_UNINSTALLER}"
     ${Else}
       StrCpy $3 0
@@ -967,7 +983,11 @@ Var SvOldSetAside
         ${EndIf}
         Sleep 2000
       ${LoopUntil} $3 >= 3
+      ClearErrors
       Delete "${SV_PRE_UNINSTALLER}"
+      ${If} ${Errors}
+        !insertmacro svLog "pre-run: could not delete ${SV_PRE_UNINSTALLER}"
+      ${EndIf}
       ${If} $1 == 0
         !insertmacro svLog "pre-run: old version uninstalled"
       ${ElseIf} $1 == "not-launched"
@@ -977,6 +997,9 @@ Var SvOldSetAside
         !insertmacro svLog "pre-run failed, moving the old version aside"
         !insertmacro svDiagnose
         !insertmacro svSetAsideOldInstall
+        ${If} $SvOldSetAside == "1"
+          !insertmacro svLog "installing over the old version without its uninstaller"
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -986,6 +1009,19 @@ Var SvOldSetAside
   Pop $2
   Pop $1
   Pop $0
+!macroend
+
+; After addDesktopLink (installSection runs it before customInstall): a
+; desktop link the old version kept away (KeepShortcuts, the user deleted it)
+; and electron-builder recreated because the pre-run removed what it reads is
+; deleted again. Start-menu links come back at the same path: accepted.
+!macro svDropRecreatedDesktopLink
+  ${If} $SvKeepShortcuts == "1"
+  ${AndIf} $SvDesktopLinkBefore == "0"
+  ${AndIf} ${FileExists} "$newDesktopLink"
+    Delete "$newDesktopLink"
+    !insertmacro svLog "desktop link removed again: the user had deleted it"
+  ${EndIf}
 !macroend
 !endif
 
@@ -1080,6 +1116,7 @@ FunctionEnd
   !insertmacro svRestoreDaemonAndService
   !insertmacro svRelocateDesktopServiceBackups
   !insertmacro svDropOldInstall
+  !insertmacro svDropRecreatedDesktopLink
 !macroend
 
 ; The 0.10.0 uninstaller — which runs during this very update — copied the
