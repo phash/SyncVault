@@ -20,10 +20,45 @@ function send(res, status, body, headers = {}) {
   res.end(data);
 }
 
-function clientIp(req) {
+function isPrivate(ip) {
+  let a = ip.toLowerCase();
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(a);
+  if (mapped) a = mapped[1];
+  const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(a);
+  if (v4) {
+    const [x, y] = [Number(v4[1]), Number(v4[2])];
+    return (
+      x === 10 ||
+      x === 127 ||
+      (x === 172 && y >= 16 && y <= 31) ||
+      (x === 192 && y === 168) ||
+      (x === 169 && y === 254)
+    );
+  }
+  if (a === '::1' || a === '::') return true;
+  return /^f[cd][0-9a-f]{2}:/.test(a) || /^fe[89ab][0-9a-f]:/.test(a);
+}
+
+/**
+ * The leftmost X-Forwarded-For entry is client-controlled. Our proxies append
+ * the address they saw, so take the rightmost entry that is not a private,
+ * loopback or link-local address; fall back to the socket address.
+ */
+export function clientIp(req) {
   const xff = req.headers['x-forwarded-for'];
-  const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim();
-  return first || req.socket.remoteAddress || 'unknown';
+  const list = (Array.isArray(xff) ? xff.join(',') : (xff ?? ''))
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+  for (let i = list.length - 1; i >= 0; i--) if (!isPrivate(list[i])) return list[i];
+  return req.socket.remoteAddress || 'unknown';
+}
+
+/** Answers, then drops the connection once the response is flushed (destroying first can lose it). */
+function sendAndClose(req, res, status, body) {
+  send(res, status, body, { connection: 'close' });
+  res.on('finish', () => req.destroy());
+  setTimeout(() => req.destroy(), 2000).unref();
 }
 
 /** Reads the body, counting while streaming. Resolves a string, or { tooLarge } / { timeout }. */
@@ -58,6 +93,7 @@ export function createApp({
   notify = async () => {},
   now = () => new Date(),
   limits = {},
+  newId = newReportId,
 } = {}) {
   const limiter = createRateLimiter({ ...limits, now: limits.now ?? (() => now().getTime()) });
 
@@ -74,6 +110,7 @@ export function createApp({
         .toLowerCase();
       if (ct !== 'application/json') return send(res, 415, { error: 'unsupported media type' });
 
+      // Counts invalid requests on purpose: it stops floods of unparsed 3 MB bodies.
       const rl = limiter.check(clientIp(req));
       if (!rl.ok)
         return send(
@@ -85,19 +122,13 @@ export function createApp({
 
       const declared = Number(req.headers['content-length']);
       if (Number.isFinite(declared) && declared > MAX_BODY) {
-        send(res, 413, { error: 'too large' }, { connection: 'close' });
-        req.destroy();
+        sendAndClose(req, res, 413, { error: 'too large' });
         return;
       }
       const raw = await readBody(req);
       if (typeof raw !== 'string') {
-        if (raw.tooLarge) {
-          send(res, 413, { error: 'too large' }, { connection: 'close' });
-          req.destroy();
-        } else {
-          send(res, 408, { error: 'timeout' }, { connection: 'close' });
-          req.destroy();
-        }
+        if (raw.tooLarge) sendAndClose(req, res, 413, { error: 'too large' });
+        else sendAndClose(req, res, 408, { error: 'timeout' });
         return;
       }
 
@@ -111,29 +142,39 @@ export function createApp({
       if (!v.ok) return send(res, 400, { error: 'invalid report' });
 
       const date = now();
-      const id = newReportId(date);
       const header = req.headers['x-syncvault-version'];
-      const stored = {
-        ...v.value,
-        id,
-        receivedAt: date.toISOString(),
-        appVersionHeader: typeof header === 'string' ? header.slice(0, 50) : null,
-      };
-      const dir = storeReport(reportsDir, id, stored, date);
-
-      try {
-        await notify({
+      let id;
+      let dir;
+      for (let attempt = 0; ; attempt++) {
+        id = newId(date);
+        const stored = {
+          ...v.value,
           id,
-          version: v.value.meta.version ?? v.value.meta.appVersion ?? header,
-          platform: v.value.meta.platform,
-          mode: v.value.meta.mode,
-          contact: v.value.contact,
-          description: v.value.description,
-          path: dir,
-        });
-      } catch (e) {
-        console.error(`[notify] failed for ${id}: ${e?.message ?? e}`);
+          receivedAt: date.toISOString(),
+          appVersionHeader: typeof header === 'string' ? header.slice(0, 50) : null,
+        };
+        try {
+          dir = storeReport(reportsDir, id, stored, date);
+          break;
+        } catch (e) {
+          if (e?.code !== 'EEXIST' || attempt >= 2) throw e;
+        }
       }
+
+      // Answer first: SMTP can be slow and the app gives up after 30 s (a retry would duplicate).
+      Promise.resolve()
+        .then(() =>
+          notify({
+            id,
+            version: v.value.meta.version ?? v.value.meta.appVersion ?? header,
+            platform: v.value.meta.platform,
+            mode: v.value.meta.mode,
+            contact: v.value.contact,
+            description: v.value.description,
+            path: dir,
+          }),
+        )
+        .catch((e) => console.error(`[notify] failed for ${id}: ${e?.message ?? e}`));
       return send(res, 201, { id });
     } catch (e) {
       console.error(`[report] ${e?.message ?? e}`);

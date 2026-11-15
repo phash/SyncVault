@@ -9,6 +9,9 @@ export function createTransport(env) {
     host: 'mail.mr-development.de',
     port: 465,
     secure: true,
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 5000,
     auth: { user: env.SMTP_USER, pass: env.SMTP_PASS },
     tls: { rejectUnauthorized: true },
   });

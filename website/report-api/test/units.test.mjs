@@ -134,3 +134,35 @@ test('notifier: capped at 50/day, skipped without SMTP env', async () => {
   const none = createNotifier({}, { sendMail: async () => assert.fail('sent') });
   await none(summary());
 });
+
+test('validator: control chars refused in description/contact/meta/title, kept in item text', () => {
+  const bad = '\u001b[31m';
+  assert.equal(validateReport(validReport({ description: 'abcdefghij' + bad })).ok, false);
+  assert.equal(validateReport(validReport({ description: 'abcdefghij\nzeile\t2\r\n' })).ok, true);
+  assert.equal(validateReport(validReport({ contact: 'a@b.de' + '\u0000' })).ok, false);
+  assert.equal(validateReport(validReport({ meta: { version: '1' + bad } })).ok, false);
+  assert.equal(validateReport(validReport({ meta: { ['k' + bad]: 'v' } })).ok, false);
+  assert.equal(
+    validateReport(validReport({ items: [{ id: 'a', title: 'x' + bad, text: '' }] })).ok,
+    false,
+  );
+  assert.equal(
+    validateReport(validReport({ items: [{ id: 'a', title: 't', text: 'log ' + bad }] })).ok,
+    true,
+  );
+});
+
+test('storeReport refuses to overwrite an existing id (EEXIST)', () => {
+  const dir = tmpDir();
+  const d = new Date('2026-11-15T10:00:00Z');
+  storeReport(dir, 'SV-20261115-ABCDEF', validReport(), d);
+  assert.throws(() => storeReport(dir, 'SV-20261115-ABCDEF', validReport(), d), { code: 'EEXIST' });
+});
+
+test('transport timeouts are 5 s', async () => {
+  const { createTransport } = await import('../notify.mjs');
+  const t = createTransport({ SMTP_USER: 'u', SMTP_PASS: 'p' });
+  assert.equal(t.options.connectionTimeout, 5000);
+  assert.equal(t.options.greetingTimeout, 5000);
+  assert.equal(t.options.socketTimeout, 5000);
+});

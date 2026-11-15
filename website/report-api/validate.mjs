@@ -14,6 +14,9 @@ export const LIMITS = {
   text: 1024 * 1024,
 };
 
+// C0 controls except \t \n \r, and DEL: the admin reads these in a terminal and mail.
+const CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const fail = (error) => ({ ok: false, error });
 
@@ -29,6 +32,7 @@ export function validateReport(obj) {
     description.length > LIMITS.descMax
   )
     return fail('description length');
+  if (CTRL_RE.test(description)) return fail('description control characters');
 
   let keptContact;
   if (contact !== undefined && contact !== '') {
@@ -38,16 +42,19 @@ export function validateReport(obj) {
       !CONTACT_RE.test(contact)
     )
       return fail('contact');
+    if (CTRL_RE.test(contact)) return fail('contact');
     keptContact = contact;
   }
 
   if (!isRecord(meta)) return fail('meta');
   const entries = Object.entries(meta);
   if (entries.length > LIMITS.metaFields) return fail('meta has too many fields');
-  for (const [, v] of entries) {
+  for (const [k, v] of entries) {
+    if (CTRL_RE.test(k)) return fail('meta key');
     if (typeof v === 'number') {
       if (!Number.isFinite(v)) return fail('meta value');
-    } else if (typeof v !== 'string' || v.length > LIMITS.metaValue) return fail('meta value');
+    } else if (typeof v !== 'string' || v.length > LIMITS.metaValue || CTRL_RE.test(v))
+      return fail('meta value');
   }
 
   if (!Array.isArray(items) || items.length > LIMITS.items) return fail('items');
@@ -58,7 +65,8 @@ export function validateReport(obj) {
     if (typeof it.id !== 'string' || !ITEM_ID_RE.test(it.id)) return fail('item id');
     if (seen.has(it.id)) return fail('duplicate item id');
     seen.add(it.id);
-    if (typeof it.title !== 'string' || it.title.length > LIMITS.title) return fail('item title');
+    if (typeof it.title !== 'string' || it.title.length > LIMITS.title || CTRL_RE.test(it.title))
+      return fail('item title');
     if (typeof it.text !== 'string' || it.text.length > LIMITS.text) return fail('item text');
   }
 

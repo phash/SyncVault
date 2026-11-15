@@ -9,7 +9,7 @@ function mkdir700(p) {
 }
 
 function write600(p, data) {
-  fs.writeFileSync(p, data, { mode: 0o600 });
+  fs.writeFileSync(p, data, { mode: 0o600, flag: 'wx' });
   fs.chmodSync(p, 0o600);
 }
 
@@ -20,7 +20,8 @@ export function storeReport(dir, id, report, date = new Date()) {
   const target = path.join(dayDir, id);
   mkdir700(dir);
   mkdir700(dayDir);
-  mkdir700(target);
+  fs.mkdirSync(target, { mode: 0o700 }); // not recursive: EEXIST on an id collision
+  fs.chmodSync(target, 0o700);
   mkdir700(path.join(target, 'items'));
   for (const it of report.items ?? []) {
     write600(path.join(target, 'items', `${it.id}.txt`), it.text);

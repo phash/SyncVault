@@ -68,8 +68,8 @@ run_step "Native module ABI → host Node (for vitest)" bash -c 'npm rebuild bet
 
 run_step       "Unit tests (vitest)" npm test
 
-# Standalone package (not a workspace): install its own deps when missing.
-[[ -d website/report-api/node_modules ]] || npm --prefix website/report-api ci
+# Standalone package (not a workspace): install its own deps every time.
+run_step       "Report receiver install" npm --prefix website/report-api ci
 run_step       "Report receiver tests" npm --prefix website/report-api test
 
 # Switch back to Electron ABI so subsequent e2e runs + dev sessions work.
