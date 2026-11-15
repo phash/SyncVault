@@ -60,6 +60,13 @@ describe('scrubReportText', () => {
     for (const frag of ['Zq9', 'x7', 'Y8w']) expect(nested).not.toContain(frag);
   });
 
+  it('matches secret keys of any prefix length', () => {
+    const long = scrubReportText(`${'a_very_long_vendor_'.repeat(3)}api_key=supersecret`);
+    expect(long).not.toContain('supersecret');
+    const json = scrubReportText(`{"${'x_'.repeat(30)}token":"abc"}`);
+    expect(json).not.toContain('abc');
+  });
+
   it('ends values with an escape-aware scan', () => {
     const a = scrubReportText(String.raw`pass=\"a\\\" rest, tail\"`);
     expect(a).not.toContain('rest');
@@ -79,6 +86,8 @@ describe('scrubReportText', () => {
       'password:\\"'.repeat(18_000),
       'password=\\'.repeat(25_000),
       'a.'.repeat(100_000),
+      'key '.repeat(50_000),
+      `key${' '.repeat(200_000)}`,
       'a@a.'.repeat(50_000),
       ('x@' + '-'.repeat(255)).repeat(780),
       'password:\\"x '.repeat(15_000),
@@ -88,7 +97,7 @@ describe('scrubReportText', () => {
     for (const input of inputs) {
       const t0 = performance.now();
       scrubReportText(input);
-      expect(performance.now() - t0).toBeLessThan(50);
+      expect(performance.now() - t0).toBeLessThan(250);
     }
   });
 

@@ -58,11 +58,12 @@ function errnoCode(err: unknown): string | undefined {
 const AUTH_HEADER =
   /(authorization["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer|Token)\s+)?[^\s"',;}]+/gi;
 const BEARER = /\bBearer\s+[\w.~+/=-]+/gi;
-// The regex only FINDS a secret key and its `:`/`=` separator (a backslash is
-// allowed before each quote: escaped JSON `\"password\":\"x\"`). Where the
-// value ENDS is decided by `valueEnd`, a linear escape-aware scan.
-const SECRET_KEY =
-  /\\?["']?\b[\w.-]{0,32}?(?:token|password|passwd|passphrase|pass|secret|key)\\?["']?\s*[:=]\s*/gi;
+// The regex only FINDS a secret keyword and its `:`/`=` separator; the key's own
+// prefix is irrelevant (no `\b`, no length cap: `monkey=` is over-scrubbed on
+// purpose). A backslash is allowed before each quote (escaped JSON
+// `\"password\":\"x\"`). Where the value ENDS is decided by `valueEnd`, a
+// linear escape-aware scan.
+const SECRET_KEY = /(?:token|password|passwd|passphrase|pass|secret|key)\\?["']?\s*[:=]\s*/gi;
 
 /** End (exclusive) of the secret value starting at `i`, and its quote. */
 function valueEnd(text: string, i: number): { end: number; quote: string } {
