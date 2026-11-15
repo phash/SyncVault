@@ -1707,6 +1707,112 @@ describe('build/installer.nsh service-mode update', () => {
     });
   });
 
+  // 0.11.1 in the field (same DC): the move aside worked, but only after
+  // electron-builder's own loop had run the refusing uninstaller five times
+  // and shown "cannot be closed" - the user had to press Cancel to reach the
+  // fallback. The setup now runs the old uninstaller itself first, at the end
+  // of customCheckAppRunning; when it fails, the old version is moved aside
+  // there, electron-builder's loop finds no uninstaller to launch and its
+  // ${Errors} branch goes on.
+  describe('pre-run of the old uninstaller (0.11.2)', () => {
+    const pre = (): string => macroBody('svPreRunOldUninstaller');
+
+    it('runs at the end of the check, after the daemon stash and before "check done"', () => {
+      const check = macroBody('customCheckAppRunning');
+      const stash = check.indexOf('!insertmacro svLog "daemon folder stashed"');
+      const run = check.indexOf('!insertmacro svPreRunOldUninstaller');
+      const done = check.indexOf('!insertmacro svLog "check done');
+      expect(stash).toBeGreaterThan(-1);
+      expect(run).toBeGreaterThan(stash);
+      expect(done).toBeGreaterThan(run);
+      // The setup only: the uninstaller's own check must not run itself.
+      const guard = check.lastIndexOf('!ifndef BUILD_UNINSTALLER', run);
+      expect(guard).toBeGreaterThan(-1);
+      expect(check.indexOf('!endif', guard)).toBeGreaterThan(run);
+      expect(code).toMatch(/!ifndef BUILD_UNINSTALLER[\s\S]*?!macro svPreRunOldUninstaller\b/);
+    });
+
+    it('runs only the registered per-machine uninstaller of this very folder', () => {
+      const body = pre();
+      expect(body).toMatch(/ReadRegStr \$\d HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString/);
+      expect(body).toMatch(/ReadRegStr \$\d HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
+      expect(body).toMatch(/\$\d != "\$INSTDIR"/);
+      expect(body).toMatch(/\$\{(Else)?IfNot\} \$\{FileExists\} "\$\d"/);
+      // Borrowed registers come back.
+      expect(body.trim().startsWith('Push $0')).toBe(true);
+      expect(body.trim()).toMatch(/Pop \$0$/);
+    });
+
+    it('runs a copy where only administrators write and skips the pre-run when the copy fails', () => {
+      const body = pre();
+      // Not $PLUGINSDIR (the user's %TEMP%): an unelevated process could swap
+      // the exe before the elevated ExecWait (SEC-9).
+      expect(code).toContain('!define SV_PRE_UNINSTALLER "$INSTDIR.old-uninstaller.exe"');
+      expect(body).not.toContain('$PLUGINSDIR');
+      const copy = body.indexOf('CopyFiles /SILENT');
+      expect(body).toMatch(
+        /ClearErrors\s*\n\s*CopyFiles \/SILENT "\$\d" "\$\{SV_PRE_UNINSTALLER\}"/,
+      );
+      expect(body.slice(body.indexOf('${LoopUntil}'))).toContain('Delete "${SV_PRE_UNINSTALLER}"');
+      const err = body.indexOf('${If} ${Errors}', copy);
+      expect(err).toBeGreaterThan(copy);
+      expect(body.slice(err, body.indexOf('ExecWait'))).toMatch(/!insertmacro svLog "/);
+      expect(body.indexOf('ExecWait')).toBeGreaterThan(err);
+    });
+
+    it('passes the same arguments as electron-builder', () => {
+      const body = pre();
+      const exec = /ExecWait '([^\n]*)' \$\d/.exec(body)?.[1] ?? '';
+      expect(exec).toContain('"${SV_PRE_UNINSTALLER}"');
+      expect(exec).toContain('/S /KEEP_APP_DATA /allusers --updated');
+      expect(exec).toContain('_?=$INSTDIR');
+      expect(exec).not.toContain('--keep-shortcuts');
+      // --keep-shortcuts only when the old version says it understands it.
+      expect(body).toMatch(/ReadRegStr \$\d HKLM "\$\{INSTALL_REGISTRY_KEY\}" KeepShortcuts/);
+      expect(body).toMatch(/\$\{If\} \$\d == "true"\s*\n\s*StrCpy \$\d " --keep-shortcuts"/);
+    });
+
+    it('tries at most three times, 2 s apart, and never retries a UAC refusal (1223)', () => {
+      const body = pre();
+      const loop = body.slice(body.indexOf('${Do}'), body.indexOf('${LoopUntil}') + 40);
+      expect(loop).toMatch(/\$\{LoopUntil\} \$\d >= 3/);
+      expect(loop).toContain('Sleep 2000');
+      expect(loop).toMatch(/\$\{If\} \$\d == 1223\s*\n\s*\$\{Break\}/);
+      expect(loop).toMatch(
+        /!insertmacro svLog "pre-run of the old uninstaller \(attempt \$\d\) exit \$\d"/,
+      );
+      // 1223 and success leave before the pause.
+      expect(loop.indexOf('== 1223')).toBeLessThan(loop.indexOf('Sleep 2000'));
+    });
+
+    it('moves the old version aside after a diagnosis when the pre-run fails', () => {
+      const body = pre();
+      expect(body).toContain('!insertmacro svLog "pre-run: old version uninstalled"');
+      const fail = body.indexOf(
+        '!insertmacro svLog "pre-run failed, moving the old version aside"',
+      );
+      const diag = body.indexOf('!insertmacro svDiagnose', fail);
+      const aside = body.indexOf('!insertmacro svSetAsideOldInstall', diag);
+      expect(fail).toBeGreaterThan(-1);
+      expect(diag).toBeGreaterThan(fail);
+      expect(aside).toBeGreaterThan(diag);
+      // Never the stock box, never a Quit: what the pre-run cannot do is
+      // left to electron-builder's loop and the 0.11.1 fallback.
+      expect(body).not.toMatch(/MessageBox|Quit/);
+    });
+
+    it("treats the uninstaller it moved away as expected in electron-builder's check", () => {
+      const check = macroBody('svUninstallCheck');
+      const errors = check.indexOf('${If} ${Errors}');
+      const next = check.indexOf('${ElseIf} $R0 != 0');
+      const branch = check.slice(errors, next);
+      expect(branch).toMatch(
+        /\$\{If\} \$SvOldSetAside == "1"\s*\n\s*!insertmacro svLog "old uninstaller \(\$\{WHICH\}\) not launched - expected, moved aside by the pre-run"/,
+      );
+      expect(branch).not.toMatch(/Quit|MessageBox/);
+    });
+  });
+
   // 0.10.2 → 0.10.5 in the field (domain controller over RDP): the update
   // stopped at electron-builder's own "SyncVault kann nicht geschlossen
   // werden" — no list, nothing running, every file in place — and the VM
@@ -2265,6 +2371,7 @@ describe('build/installer.nsh compiles with makensis', () => {
     '!define APP_EXECUTABLE_FILENAME "SyncVault.exe"',
     '!define VERSION "0.0.0-test"',
     '!define INSTALL_REGISTRY_KEY "Software\\test-guid"',
+    '!define UNINSTALL_REGISTRY_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\test-guid"',
     '!define INSTALL_MODE_PER_ALL_USERS',
     'LoadLanguageFile "${NSISDIR}\\Contrib\\Language files\\English.nlf"',
     'LangString appRunning ${LANG_ENGLISH} "running"',

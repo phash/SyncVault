@@ -193,6 +193,10 @@ file; a failed HKLM uninstaller now makes the setup `Rename` `$INSTDIR` to
 `SyncVault.old-version` (one atomic move, put back by `.onInstFailed`, deleted
 after `customInstall`). Never replace that with `RMDir /r "$INSTDIR"`: a
 half-deleted install is the state the rename exists to avoid.
+Since 0.11.2 the setup runs the old uninstaller itself first (`svPreRunOldUninstaller`,
+end of `customCheckAppRunning`; ≤3 tries, 1223 never retried, copy in the admin-only
+`$INSTDIR.old-uninstaller.exe`, never `$PLUGINSDIR`) and moves aside on failure, so
+electron-builder's "cannot be closed" box only stays when the move aside fails.
 `installer.nsh` traps: a `Function` there is compiled before electron-builder
 adds its plugin folder — no `${isUpdated}`/StdUtils in it ("Plugin not found",
 only the Windows build sees it). nsExec runs the 32-bit PowerShell: `HKLM:\SOFTWARE`
