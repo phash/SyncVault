@@ -201,6 +201,14 @@ there is WOW6432Node — read the registry via `RegistryKey.OpenBaseKey(…, Reg
 runs the previous code. One VM at a time (host RAM): a VM that hangs with no
 progress is usually host swap — stop it and rerun; give every wait loop a
 `timeout`.
+Gate result files mix UTF-16 output (NUL bytes): plain `grep` finds no
+`VERDICT` — use `tr -d '\000' < share/<x>-result.txt | grep -a VERDICT`.
+Waiters also watch for a stall: no growth of `share/*-result.txt` for 20 min
+= hung VM (seen after `service install`) → `docker stop`, set the partial
+result aside, `docker start` (the chain restarts from the top).
+Rerun one probe only: write a temporary `share/run-test.bat` (CRLF) with just
+that `powershell -File "\\host.lan\Data\probe-….ps1" <nul` line; the VM state
+persists between runs, so every probe must clean its own leftovers at start.
 Build and VM-gate the release BRANCH before merge + tag (same tree): 0.10.3's
 first VM build failed in afterPack, before anything was tagged or pushed.
 A VM "hang" that ends as `Exited (137)` with `OOMKilled=false` was
