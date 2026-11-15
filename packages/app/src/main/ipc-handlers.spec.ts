@@ -1601,7 +1601,7 @@ describe('report channels', () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const save = await getHandler('report:save');
-    expect(await save(undefined, REPORT_INPUT)).toEqual({ saved: false });
+    expect(await save(undefined, REPORT_INPUT)).toEqual({ saved: false, reason: 'cancelled' });
 
     const target = path.join(startupPrefsDir, 'bericht.json');
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: target });

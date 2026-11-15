@@ -139,8 +139,11 @@ describe('ErrorReportDialog', () => {
     const send = screen.getByRole('button', { name: 'Senden' });
     await user.click(send);
     const pending = screen.getByRole('button', { name: /Wird gesendet/ });
-    expect(pending).toBeDisabled();
+    expect(pending).toHaveAttribute('aria-disabled', 'true');
+    // Focus stays in the dialog while sending (a disabled button drops it).
+    expect(pending).toHaveFocus();
     await user.click(pending);
+    await user.keyboard('{Enter}');
     expect(report.send).toHaveBeenCalledTimes(1);
     finish({ ok: true, id: 'SV-20261115-7K3QXZ' });
     expect(await screen.findByText(/SV-20261115-7K3QXZ/)).toBeInTheDocument();
@@ -157,6 +160,9 @@ describe('ErrorReportDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Senden' }));
     const status = await screen.findByRole('status');
     expect(status).toHaveTextContent('SV-20261115-7K3QXZ');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Nummer kopieren/ })).toHaveFocus(),
+    );
     await user.click(screen.getByRole('button', { name: /Nummer kopieren/ }));
     expect(writeText).toHaveBeenCalledWith('SV-20261115-7K3QXZ');
   });
@@ -205,5 +211,76 @@ describe('ErrorReportDialog', () => {
     const { container } = renderOpen();
     await screen.findByLabelText(/Programm-Protokoll/);
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('an overlay click with typed text keeps the dialog and the text (I1)', async () => {
+    const user = userEvent.setup();
+    stubReport();
+    const onClose = vi.fn();
+    renderOpen(onClose);
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await fillValid(user);
+    await user.click(screen.getByTestId('modal-overlay'));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/Was ist passiert/)).toHaveValue('Das Update bricht ab.');
+  });
+
+  it('an overlay click on the untouched form still closes', async () => {
+    const user = userEvent.setup();
+    stubReport();
+    const onClose = vi.fn();
+    renderOpen(onClose);
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await user.click(screen.getByTestId('modal-overlay'));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('Save with an input main refuses says so (M3)', async () => {
+    const user = userEvent.setup();
+    stubReport({ save: vi.fn().mockResolvedValue({ saved: false, reason: 'invalid' }) });
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await fillValid(user);
+    await user.click(screen.getByRole('button', { name: 'Als Datei speichern' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/abgelehnt/);
+  });
+
+  it('a cancelled save shows nothing', async () => {
+    const user = userEvent.setup();
+    stubReport({ save: vi.fn().mockResolvedValue({ saved: false, reason: 'cancelled' }) });
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await fillValid(user);
+    await user.click(screen.getByRole('button', { name: 'Als Datei speichern' }));
+    await Promise.resolve();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('while a save runs, Send and Save do nothing (M4)', async () => {
+    const user = userEvent.setup();
+    let finish!: (r: unknown) => void;
+    const report = stubReport({
+      save: vi.fn().mockReturnValue(
+        new Promise((r) => {
+          finish = r;
+        }),
+      ),
+    });
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await fillValid(user);
+    const save = screen.getByRole('button', { name: 'Als Datei speichern' });
+    await user.click(save);
+    const send = screen.getByRole('button', { name: 'Senden' });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(send).toHaveAttribute('aria-disabled', 'true');
+    await user.click(send);
+    await user.click(save);
+    expect(report.send).not.toHaveBeenCalled();
+    expect(report.save).toHaveBeenCalledTimes(1);
+    finish({ saved: true });
+    expect(await screen.findByRole('status')).toHaveTextContent(/gespeichert/);
+    expect(save).toHaveAttribute('aria-disabled', 'false');
   });
 });

@@ -258,7 +258,8 @@ contextBridge.exposeInMainWorld('syncvault', {
       description: string;
       contact?: string;
       includedIds: string[];
-    }): Promise<{ saved: boolean }> => ipcRenderer.invoke('report:save', input),
+    }): Promise<{ saved: true } | { saved: false; reason: 'cancelled' | 'invalid' }> =>
+      ipcRenderer.invoke('report:save', input),
   },
 
   // Event listeners — only allow whitelisted channels

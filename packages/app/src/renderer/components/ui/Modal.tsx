@@ -7,6 +7,12 @@ export interface ModalProps {
   onClose: () => void;
   title: string;
   children: React.ReactNode;
+  /**
+   * Whether a click on the backdrop closes the dialog (default true). A form
+   * holding typed text passes false: a stray click must not discard it.
+   * Escape and the close button still close.
+   */
+  dismissOnOverlay?: boolean;
 }
 
 const overlayStyle: React.CSSProperties = {
@@ -61,7 +67,13 @@ const closeButtonStyle: React.CSSProperties = {
   minHeight: '28px',
 };
 
-export function Modal({ open, onClose, title, children }: ModalProps): React.JSX.Element | null {
+export function Modal({
+  open,
+  onClose,
+  title,
+  children,
+  dismissOnOverlay = true,
+}: ModalProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = `modal-title-${title.replace(/\s+/g, '-').toLowerCase()}`;
@@ -90,7 +102,11 @@ export function Modal({ open, onClose, title, children }: ModalProps): React.JSX
 
   return (
     // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- overlay backdrop dismiss is supplementary to Escape key
-    <div style={overlayStyle} onClick={onClose} data-testid="modal-overlay">
+    <div
+      style={overlayStyle}
+      onClick={dismissOnOverlay ? onClose : undefined}
+      data-testid="modal-overlay"
+    >
       {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- stopPropagation prevents overlay dismiss */}
       <div
         ref={dialogRef}

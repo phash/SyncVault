@@ -63,10 +63,13 @@ export interface ReportSessionDeps {
   now?: () => Date;
 }
 
+/** `invalid`: the input failed validation (e.g. the reply address). */
+export type SaveResult = { saved: true } | { saved: false; reason: 'cancelled' | 'invalid' };
+
 export interface ReportSession {
   collect: () => Promise<ReportItem[]>;
   send: (input: unknown) => Promise<SendResult>;
-  save: (input: unknown) => Promise<{ saved: boolean }>;
+  save: (input: unknown) => Promise<SaveResult>;
 }
 
 /** `syncvault-bericht-YYYY-MM-DD.json`, local date. */
@@ -127,11 +130,11 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     return run;
   }
 
-  async function save(input: unknown): Promise<{ saved: boolean }> {
+  async function save(input: unknown): Promise<SaveResult> {
     const payload = await payloadFor(input);
-    if (payload === null) return { saved: false };
+    if (payload === null) return { saved: false, reason: 'invalid' };
     const file = await deps.chooseSaveFile(reportFileName(deps.now?.() ?? new Date()));
-    if (file === null) return { saved: false };
+    if (file === null) return { saved: false, reason: 'cancelled' };
     await deps.writeFile(file, JSON.stringify(payload, null, 2));
     return { saved: true };
   }

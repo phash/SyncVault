@@ -924,7 +924,8 @@
   outline-offset: 2px;
 }
 
-.sv-btn:disabled {
+.sv-btn:disabled,
+.sv-btn[aria-disabled='true'] {
   opacity: 0.5;
   cursor: not-allowed;
   box-shadow: none;

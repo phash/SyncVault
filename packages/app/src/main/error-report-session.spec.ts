@@ -162,10 +162,17 @@ describe('createReportSession', () => {
     expect(deps.fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('save answers saved:false when the dialog is cancelled or the input is invalid', async () => {
+  it('save says whether the dialog was cancelled or the input was invalid', async () => {
     const { session, deps } = makeSession((d) => d.chooseSaveFile.mockResolvedValue(null));
-    expect(await session.save(INPUT)).toEqual({ saved: false });
-    expect(await session.save({ description: 'x', includedIds: [] })).toEqual({ saved: false });
+    expect(await session.save(INPUT)).toEqual({ saved: false, reason: 'cancelled' });
+    expect(await session.save({ description: 'x', includedIds: [] })).toEqual({
+      saved: false,
+      reason: 'invalid',
+    });
+    expect(await session.save({ ...INPUT, contact: 'keine-adresse' })).toEqual({
+      saved: false,
+      reason: 'invalid',
+    });
     expect(deps.writeFile).not.toHaveBeenCalled();
   });
 });

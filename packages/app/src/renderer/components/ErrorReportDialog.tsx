@@ -51,13 +51,15 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   const [contact, setContact] = useState('');
   const [consent, setConsent] = useState(false);
   const [sending, setSending] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [sentId, setSentId] = useState<string | null>(null);
   const [failure, setFailure] = useState<FailureReason | null>(null);
-  const [saveState, setSaveState] = useState<'saved' | 'failed' | null>(null);
+  const [saveState, setSaveState] = useState<'saved' | 'invalid' | 'failed' | null>(null);
   const [copied, setCopied] = useState(false);
   // State updates are async: a second click before the re-render must not
   // send again.
   const busy = useRef(false);
+  const copyRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -108,14 +110,18 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   const handleSave = useCallback(async () => {
     if (busy.current || !ready) return;
     busy.current = true;
+    setSaving(true);
     setSaveState(null);
+    setFailure(null);
     try {
-      const { saved } = await window.syncvault.report.save(input());
-      if (saved) setSaveState('saved');
+      const result = await window.syncvault.report.save(input());
+      if (result.saved) setSaveState('saved');
+      else if (result.reason === 'invalid') setSaveState('invalid');
     } catch {
       setSaveState('failed');
     } finally {
       busy.current = false;
+      setSaving(false);
     }
   }, [input, ready]);
 
@@ -129,6 +135,11 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
     }
   }, [sentId]);
 
+  // The form that had focus is gone: the success view takes it (M1).
+  useEffect(() => {
+    if (sentId !== null) copyRef.current?.focus();
+  }, [sentId]);
+
   const toggle = (id: string): void => {
     setExcluded((prev) => {
       const next = new Set(prev);
@@ -139,6 +150,11 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   };
 
   const title = t('errorReport.title');
+  // A stray backdrop click must not discard what the user typed (I1).
+  const touched = description !== '' || contact !== '' || consent;
+  // While a send or save runs both buttons stay focusable (a disabled button
+  // drops focus to <body>) but do nothing: aria-disabled + the busy guard.
+  const pending = sending || saving;
 
   if (sentId !== null) {
     return (
@@ -150,6 +166,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
         <p className="sv-help-text">{t('errorReport.successHint')}</p>
         <div className="sv-btn-group sv-report-actions">
           <button
+            ref={copyRef}
             type="button"
             className="sv-btn sv-btn--secondary"
             onClick={() => void handleCopy()}
@@ -170,7 +187,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   const contactHintId = `${uid}-contact-hint`;
 
   return (
-    <Modal open onClose={onClose} title={title}>
+    <Modal open onClose={onClose} title={title} dismissOnOverlay={!touched}>
       <div className="sv-form-group">
         <label htmlFor={descId} className="sv-label">
           {t('errorReport.describe')} <span aria-hidden="true">*</span>
@@ -304,6 +321,12 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
           {t('errorReport.saved')}
         </div>
       )}
+      {saveState === 'invalid' && (
+        <div className="sv-status-message sv-status-message--error" role="alert">
+          <span aria-hidden="true">✗ </span>
+          {t('errorReport.errRejected')}
+        </div>
+      )}
       {saveState === 'failed' && (
         <div className="sv-status-message sv-status-message--error" role="alert">
           <span aria-hidden="true">✗ </span>
@@ -315,7 +338,8 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
         <button
           type="button"
           className="sv-btn sv-btn--secondary"
-          disabled={!ready || sending}
+          disabled={!ready}
+          aria-disabled={pending}
           onClick={() => void handleSave()}
         >
           {t('errorReport.save')}
@@ -326,7 +350,8 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
         <button
           type="button"
           className="sv-btn sv-btn--primary"
-          disabled={!ready || sending}
+          disabled={!ready}
+          aria-disabled={pending}
           aria-busy={sending}
           onClick={() => void handleSend()}
         >

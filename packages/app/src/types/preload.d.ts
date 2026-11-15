@@ -34,6 +34,8 @@ export type ReportSendResult =
       retryAfterSec?: number;
     };
 
+export type ReportSaveResult = { saved: true } | { saved: false; reason: 'cancelled' | 'invalid' };
+
 export interface SyncVaultAPI {
   window: {
     minimize: () => Promise<void>;
@@ -175,7 +177,8 @@ export interface SyncVaultAPI {
   report: {
     collect: () => Promise<ReportItemView[]>;
     send: (input: ReportInput) => Promise<ReportSendResult>;
-    save: (input: ReportInput) => Promise<{ saved: boolean }>;
+    /** `invalid`: main refused the input (e.g. the reply address). */
+    save: (input: ReportInput) => Promise<ReportSaveResult>;
   };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
   removeAllListeners: (channel: string) => void;
