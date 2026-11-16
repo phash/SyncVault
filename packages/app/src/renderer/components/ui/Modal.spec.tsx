@@ -113,6 +113,20 @@ describe('Modal', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it('dismissOnOverlay={false}: an overlay click keeps it open, Escape still closes', async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      render(
+        <Modal open onClose={onClose} title="Dialog" dismissOnOverlay={false}>
+          <p>Content</p>
+        </Modal>,
+      );
+      await user.click(screen.getByTestId('modal-overlay'));
+      expect(onClose).not.toHaveBeenCalled();
+      await user.keyboard('{Escape}');
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
     it('should not call onClose when clicking inside dialog', async () => {
       const user = userEvent.setup();
       const onClose = vi.fn();

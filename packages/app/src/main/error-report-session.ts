@@ -1,0 +1,200 @@
+// ---------------------------------------------------------------------------
+// Error report session (0.11.2): what `report:collect|send|save` run.
+// ---------------------------------------------------------------------------
+// Main keeps the last collected items and the meta taken with them. `send`
+// and `save` build the payload from that snapshot — the renderer names only
+// the description, the reply address and which collected items to include,
+// never any log text. Electron-free: the IPC layer injects `net.fetch`, the
+// save dialog and the service client.
+// ---------------------------------------------------------------------------
+
+import {
+  buildReportPayload,
+  ReportInputError,
+  sendReport,
+  type ReportItem,
+  type ReportPayload,
+  type SendResult,
+} from './error-report.js';
+
+export interface ReportInput {
+  description: string;
+  contact?: string;
+  includedIds: string[];
+}
+
+/** Generous bounds: `buildReportPayload` enforces the real limits. */
+const MAX_DESCRIPTION_INPUT = 10_000;
+const MAX_CONTACT_INPUT = 1_000;
+const MAX_IDS = 32;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * The renderer's input, or null when its shape is wrong. Ids that were not
+ * collected are dropped — the renderer can only pick from main's snapshot.
+ */
+export function parseReportInput(input: unknown, items: ReportItem[]): ReportInput | null {
+  if (!isRecord(input)) return null;
+  const { description, contact, includedIds } = input;
+  if (typeof description !== 'string' || description.length > MAX_DESCRIPTION_INPUT) return null;
+  if (contact !== undefined && (typeof contact !== 'string' || contact.length > MAX_CONTACT_INPUT))
+    return null;
+  if (!Array.isArray(includedIds) || includedIds.length > MAX_IDS) return null;
+  if (!includedIds.every((id): id is string => typeof id === 'string')) return null;
+  const known = new Set(items.map((i) => i.id));
+  return {
+    description,
+    ...(contact !== undefined ? { contact } : {}),
+    includedIds: [...new Set(includedIds)].filter((id) => known.has(id)),
+  };
+}
+
+export interface ReportSessionDeps {
+  collect: () => Promise<ReportItem[]>;
+  meta: () => Record<string, string | number>;
+  fetchImpl: typeof fetch;
+  url: string;
+  /** The save dialog: the chosen file, or null when cancelled. */
+  chooseSaveFile: (defaultName: string) => Promise<string | null>;
+  writeFile: (file: string, text: string) => Promise<void>;
+  now?: () => Date;
+}
+
+/** `invalid`: the input failed validation (e.g. the reply address). */
+export type SaveResult = { saved: true } | { saved: false; reason: 'cancelled' | 'invalid' };
+
+export interface ReportSession {
+  collect: () => Promise<ReportItem[]>;
+  send: (input: unknown) => Promise<SendResult>;
+  save: (input: unknown) => Promise<SaveResult>;
+}
+
+/** `syncvault-bericht-YYYY-MM-DD.json`, local date. */
+export function reportFileName(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `syncvault-bericht-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}.json`;
+}
+
+export function createReportSession(deps: ReportSessionDeps): ReportSession {
+  let snapshot: { items: ReportItem[]; meta: Record<string, string | number> } | null = null;
+  let inFlight: Promise<SendResult> | null = null;
+
+  async function collect(): Promise<ReportItem[]> {
+    // The meta shown in the preview is the meta that is sent.
+    const meta = deps.meta();
+    const items = await deps.collect();
+    snapshot = { items, meta };
+    return items;
+  }
+
+  async function payloadFor(input: unknown): Promise<ReportPayload | null> {
+    if (snapshot === null) await collect();
+    const snap = snapshot;
+    if (snap === null) return null;
+    const parsed = parseReportInput(input, snap.items);
+    if (parsed === null) return null;
+    try {
+      return buildReportPayload(
+        snap.items,
+        parsed.includedIds,
+        parsed.description,
+        parsed.contact,
+        snap.meta,
+      );
+    } catch (err) {
+      if (err instanceof ReportInputError) return null;
+      throw err;
+    }
+  }
+
+  function send(input: unknown): Promise<SendResult> {
+    // One click = one request: a second send while one runs shares its answer.
+    if (inFlight !== null) return inFlight;
+    const run = (async (): Promise<SendResult> => {
+      const payload = await payloadFor(input);
+      if (payload === null) return { ok: false, reason: 'rejected' };
+      return sendReport(payload, deps.fetchImpl, deps.url);
+    })();
+    inFlight = run;
+    void run.then(
+      () => {
+        inFlight = null;
+      },
+      () => {
+        inFlight = null;
+      },
+    );
+    return run;
+  }
+
+  async function save(input: unknown): Promise<SaveResult> {
+    const payload = await payloadFor(input);
+    if (payload === null) return { saved: false, reason: 'invalid' };
+    const file = await deps.chooseSaveFile(reportFileName(deps.now?.() ?? new Date()));
+    if (file === null) return { saved: false, reason: 'cancelled' };
+    await deps.writeFile(file, JSON.stringify(payload, null, 2));
+    return { saved: true };
+  }
+
+  return { collect, send, save };
+}
+
+const SERVICE_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * GET against the local service for the report items. Nothing is asked
+ * without a token for a VERIFIED link (`currentServiceToken`: the embedded
+ * server's own token, or a paired client whose listener passed the HMAC
+ * challenge) — so `/health` is read from the proven listener only, and, as
+ * everywhere, `/health` is never sent the credential itself.
+ */
+export function createReportServiceGet(
+  baseUrl: string,
+  token: () => Promise<string | null>,
+  fetchImpl: typeof fetch = fetch,
+): (path: string) => Promise<unknown> {
+  return async (path) => {
+    const current = await token();
+    if (current === null) throw new Error('no verified service link');
+    const headers: Record<string, string> =
+      path === '/health' ? {} : { Authorization: `Bearer ${current}` };
+    const res = await fetchImpl(`${baseUrl}${path}`, {
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`service answered ${res.status}`);
+    const body: unknown = await res.json();
+    return body;
+  };
+}
+
+export interface ReportMetaInput {
+  version: string;
+  platform: string;
+  osRelease: string;
+  arch: string;
+  electron: string;
+  /** The service link state (`auth-state.ts`). */
+  link: string;
+  locale: string;
+  uptimeSec: number;
+}
+
+export function buildReportMeta(input: ReportMetaInput): Record<string, string | number> {
+  return {
+    version: input.version,
+    platform: input.platform,
+    osRelease: input.osRelease,
+    arch: input.arch,
+    electron: input.electron,
+    // `paired` is the only verified service link; any other state is named as is.
+    mode: input.link === 'embedded' ? 'app' : input.link === 'paired' ? 'service' : input.link,
+    link: input.link,
+    locale: input.locale,
+    uptimeSec: Math.round(input.uptimeSec),
+  };
+}

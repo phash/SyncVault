@@ -311,7 +311,8 @@ Check ($l2 -match 'kill sent') 'Log-Kill' 'kill of the running app logged'
 
 # --- R3: old uninstaller cannot move a file (deny DELETE for Administrators)
 # Since 0.11.1 a failed HKLM uninstaller makes the setup move the old version
-# aside (one Rename of $INSTDIR) and install anyway; the copy with the file it
+# aside (one Rename of $INSTDIR) and install anyway (0.11.2: right after its
+# own pre-run of the old uninstaller, before electron-builder's loop); the copy with the file it
 # may not delete is removed at the next restart. A rename that fails is
 # probe-old-uninstaller.ps1 U4.
 Get-Process SyncVault -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -327,14 +328,14 @@ $r3 = Invoke-Setup 'R3' $newSetup
 $l3 = (Read-SetupLog).Substring($before)
 Add-Content -LiteralPath $res -Value "  --- setup.log (R3 part) ---`r`n$l3" -Encoding UTF8
 Check $r3.finished 'R3-Finished' "setup reached its finish page (exit $($r3.exit))"
-# electron-builder's own retry loop still shows its "cannot be closed"
-# Retry/Cancel box while the old uninstaller fails (Retry reruns it; the
-# probe presses Retry three times, then Cancel). Either answer must end in
-# the move aside, never in "Failed to uninstall old application files".
-$retries3 = [int]$r3.retries
-Check (-not (($r3.texts -join ' ') -match 'Failed to uninstall')) 'R3-NoGiveUpBox' "no give-up box after $retries3 Retry/Cancel answer(s) (boxes: $($r3.texts -join ' || '))"
+# Since 0.11.2 the setup runs the old uninstaller itself first (three
+# attempts: a deny ACE is no UAC refusal), moves the old version aside when it
+# fails, and electron-builder's own loop - with its "cannot be closed"
+# Retry/Cancel box - finds nothing left to launch.
+Check (-not $r3.retryBox) 'R3-NoCannotClose' "no Retry/Cancel box (boxes: $($r3.texts -join ' || '))"
 Check ($l3 -match 'uninstaller FAILED \(aborted\)') 'R3-UninstallerLogged' 'old uninstaller logged its own abort'
-Check ($l3 -match 'old uninstaller \(HKLM\) FAILED with exit 2') 'R3-ExitLogged' 'setup logged exit 2'
+Check ($l3 -match 'pre-run of the old uninstaller \(attempt 3\) exit 2') 'R3-PreRunLogged' 'pre-run tried three times, exit 2 logged'
+Check ($l3 -match 'old uninstaller \(HKLM\) not launched - expected, moved aside by the pre-run') 'R3-BuilderLoopSkipped' "electron-builder's loop found nothing to launch"
 Check ($l3 -match 'cannot delete: locales\\de\.pak - UnauthorizedAccessException') 'R3-DiagNamesFile' 'diagnosis names the file and the reason'
 Check ($l3 -match 'uninstall entry LocalMachine Registry64') 'R3-DiagRegistry' 'diagnosis lists the uninstall entry'
 Check ($l3 -match 'old version moved aside to C:\\Program Files\\SyncVault\.old-version') 'R3-MovedAside' 'move aside logged'

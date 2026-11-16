@@ -35,9 +35,37 @@ describe('resolveRunMode', () => {
   });
 });
 
+describe('report URL override (0.11.2)', () => {
+  const LOOPBACK = { SYNCVAULT_REPORT_URL: 'http://127.0.0.1:45678/api/report' };
+
+  it('a packaged app never takes it', () => {
+    expect(resolveRunMode({ isPackaged: true, env: LOOPBACK }).reportUrl).toBeUndefined();
+  });
+
+  it('an unpackaged app takes a loopback http URL', () => {
+    expect(resolveRunMode({ isPackaged: false, env: LOOPBACK }).reportUrl).toBe(
+      'http://127.0.0.1:45678/api/report',
+    );
+  });
+
+  it.each([
+    'https://evil.example/api/report',
+    'http://localhost:4000/api/report',
+    'http://127.0.0.1.evil.example/x',
+    'http://127.0.0.1@evil.example/x',
+    'file:///etc/passwd',
+  ])('refuses %s', (url) => {
+    expect(
+      resolveRunMode({ isPackaged: false, env: { SYNCVAULT_REPORT_URL: url } }).reportUrl,
+    ).toBeUndefined();
+  });
+});
+
 describe('the developer flags are read in run-mode.ts only', () => {
   it.each(['electron-main.ts', 'ipc-handlers.ts'])('%s reads none of them itself', (file) => {
     const source = readFileSync(path.join(__dirname, file), 'utf8');
-    expect(source).not.toMatch(/NODE_ENV|SYNCVAULT_E2E|SYNCVAULT_SKIP_DIALOGS/);
+    expect(source).not.toMatch(
+      /NODE_ENV|SYNCVAULT_E2E|SYNCVAULT_SKIP_DIALOGS|SYNCVAULT_REPORT_URL/,
+    );
   });
 });

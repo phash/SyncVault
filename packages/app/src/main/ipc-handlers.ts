@@ -1,4 +1,4 @@
-import { ipcMain, app, dialog, shell, BrowserWindow } from 'electron';
+import { ipcMain, app, dialog, net, shell, BrowserWindow } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { isTrustedSender } from './renderer-trust.js';
 import type { RendererTrust } from './renderer-trust.js';
@@ -6,10 +6,11 @@ import { JobsRunningError } from './shutdown-drain.js';
 import { RestoreStartFailedError } from './restore-config.js';
 import { isMainLocale, mt } from './main-i18n.js';
 import type { MainLocale, MainStringKey } from './main-i18n.js';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync, createWriteStream } from 'node:fs';
-import { lstat, mkdir, open, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import type { ServiceManager } from './service-manager.js';
 import {
@@ -50,6 +51,13 @@ import {
   updateStartupPrefs,
 } from './startup-mode.js';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
+import { PROJECT_REPORT_URL } from '../shared/project-links.js';
+import { collectReportItems } from './error-report.js';
+import {
+  buildReportMeta,
+  createReportServiceGet,
+  createReportSession,
+} from './error-report-session.js';
 import { PRODUCTION_RUN_MODE } from './run-mode.js';
 import type { RunMode } from './run-mode.js';
 import { isUpdateInstallInProgress } from './update-state.js';
@@ -116,6 +124,9 @@ const CHANNELS = [
   'dialog:openDirectory',
   'fs:existsForUser',
   'backup:restore',
+  'report:collect',
+  'report:send',
+  'report:save',
 ] as const;
 
 type Channel = (typeof CHANNELS)[number];
@@ -601,6 +612,37 @@ export function registerIpcHandlers(
     return result;
   });
 
+  // 0.11.2 "Fehler an den Entwickler schicken": main collects, scrubs and
+  // sends; the renderer names only description, contact and item ids.
+  const reportSession = createReportSession({
+    collect: () =>
+      collectReportItems({
+        appLogDir: path.join(app.getPath('userData'), 'logs'),
+        setupLogPath: setupLogPath(),
+        serviceGet: createReportServiceGet(SERVICE_BASE_URL, () =>
+          currentServiceToken(SERVICE_BASE_URL),
+        ),
+        meta: reportMeta,
+        serviceLogDir: serviceLogDir(),
+      }),
+    meta: reportMeta,
+    // net.fetch follows the system (Windows) proxy; Node's fetch does not.
+    fetchImpl: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
+    url: runMode.reportUrl ?? PROJECT_REPORT_URL,
+    chooseSaveFile: async (defaultName) => {
+      const result = await dialog.showSaveDialog(mainWindow, {
+        defaultPath: path.join(app.getPath('documents'), defaultName),
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      return result.canceled || !result.filePath ? null : result.filePath;
+    },
+    writeFile: (file, text) => writeFile(file, text, 'utf8'),
+  });
+
+  ipcMainHandle('report:collect', () => reportSession.collect());
+  ipcMainHandle('report:send', (_event, input: unknown) => reportSession.send(input));
+  ipcMainHandle('report:save', (_event, input: unknown) => reportSession.save(input));
+
   async function restoreFrom(canonical: string): Promise<RestoreAnswer> {
     try {
       const outcome = await hooks.restoreConfig(canonical);
@@ -855,4 +897,36 @@ export function removeIpcHandlers(): void {
   // only need to be added in one place. Fixes pattern 2F from the final
   // code review (parallel hand-maintained lists).
   for (const ch of CHANNELS) ipcMain.removeHandler(ch);
+}
+
+// ── Error report sources (0.11.2) ───────────────────────────────────────────
+
+function reportMeta(): Record<string, string | number> {
+  return buildReportMeta({
+    version: app.getVersion(),
+    platform: process.platform,
+    osRelease: os.release(),
+    arch: process.arch,
+    electron: process.versions.electron ?? '',
+    link: getServiceLinkState(),
+    locale: app.getLocale(),
+    uptimeSec: process.uptime(),
+  });
+}
+
+/** Windows: the installer's own log (`installer.nsh`), null elsewhere. */
+function setupLogPath(): string | null {
+  if (process.platform !== 'win32') return null;
+  const programFiles = process.env['ProgramFiles'] ?? 'C:\\Program Files';
+  return path.win32.join(programFiles, 'SyncVault.setup-log', 'setup.log');
+}
+
+/**
+ * Service mode on Windows: the service's log folder. It is usually
+ * admin-only; the item then says "nicht lesbar".
+ */
+function serviceLogDir(): string | null {
+  if (process.platform !== 'win32' || getServiceLinkState() === 'embedded') return null;
+  const programData = process.env['ProgramData'] ?? 'C:\\ProgramData';
+  return path.win32.join(programData, 'SyncVault', 'logs');
 }

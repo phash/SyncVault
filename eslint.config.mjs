@@ -11,7 +11,7 @@ export default defineConfig(
   // specs stay ignored: no tsconfig covers them, so the type-checked rules
   // cannot run there.
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/e2e/**', '.remember/**', '.win-build/**', '.win-test/**', '.claude/**'],
+    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/e2e/**', '.remember/**', '.win-build/**', '.win-test/**', '.claude/**', 'website/report-api/**'],
   },
 
   // Base config for all TS files

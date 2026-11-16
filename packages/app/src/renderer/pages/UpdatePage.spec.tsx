@@ -156,6 +156,32 @@ describe('UpdatePage', () => {
     expect(inCard().getByText('Network error occurred')).toBeInTheDocument();
   });
 
+  // 0.11.2: update failures are the main reason to send a report.
+  it('the error state offers the error report dialog', async () => {
+    const collect = vi.fn().mockResolvedValue([]);
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock(
+        { kind: 'error', message: 'Network error occurred' },
+        { report: { collect, send: vi.fn(), save: vi.fn() } },
+      ),
+    );
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await inCard().findByText('Update fehlgeschlagen');
+    fireEvent.click(screen.getByRole('button', { name: 'Fehler an den Entwickler schicken' }));
+    expect(
+      await screen.findByRole('dialog', { name: 'Fehler an den Entwickler schicken' }),
+    ).toBeInTheDocument();
+    expect(collect).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no report button outside the error state', async () => {
+    vi.stubGlobal('syncvault', makeSyncvaultMock({ kind: 'not-available' }));
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await inCard().findByText(/Sie sind aktuell/i);
+    expect(screen.queryByRole('button', { name: 'Fehler an den Entwickler schicken' })).toBeNull();
+  });
+
   it('should show available state when getStatus returns available', async () => {
     vi.stubGlobal(
       'syncvault',

@@ -229,6 +229,39 @@ contextBridge.exposeInMainWorld('syncvault', {
     }> => ipcRenderer.invoke('backup:restore', source),
   },
 
+  // 0.11.2 "Fehler an den Entwickler schicken": main collects and sends; the
+  // renderer passes only the description, the reply address and item ids.
+  report: {
+    collect: (): Promise<
+      Array<{
+        id: string;
+        title: string;
+        available: boolean;
+        text: string;
+        truncated: boolean;
+        note?: string;
+      }>
+    > => ipcRenderer.invoke('report:collect'),
+    send: (input: {
+      description: string;
+      contact?: string;
+      includedIds: string[];
+    }): Promise<
+      | { ok: true; id: string }
+      | {
+          ok: false;
+          reason: 'offline' | 'rate-limited' | 'too-large' | 'rejected' | 'server';
+          retryAfterSec?: number;
+        }
+    > => ipcRenderer.invoke('report:send', input),
+    save: (input: {
+      description: string;
+      contact?: string;
+      includedIds: string[];
+    }): Promise<{ saved: true } | { saved: false; reason: 'cancelled' | 'invalid' }> =>
+      ipcRenderer.invoke('report:save', input),
+  },
+
   // Event listeners — only allow whitelisted channels
   on: (channel: string, callback: (...args: unknown[]) => void): void => {
     if (isValidChannel(channel)) {

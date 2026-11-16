@@ -357,3 +357,38 @@ describe('preload update auto-check bridge', () => {
     expect(ipc.invoke).toHaveBeenLastCalledWith('update:setAutoCheck', false);
   });
 });
+
+// 0.11.2: "Fehler an den Entwickler schicken". Component specs stub the
+// bridge, so a method missing here would never surface there.
+describe('preload report bridge', () => {
+  const INPUT = { description: 'Das Update bricht ab.', includedIds: ['meta'] };
+
+  beforeEach(async () => {
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+  });
+
+  it.each([
+    ['collect', 'report:collect', []],
+    ['send', 'report:send', [INPUT]],
+    ['save', 'report:save', [INPUT]],
+  ] as const)('report.%s invokes %s', async (method, channel, args) => {
+    const report = (ipc.exposed.value as { report?: Record<string, unknown> }).report;
+    const fn = report?.[method];
+    expect(typeof fn, `report.${method} is not exposed`).toBe('function');
+    await (fn as (...a: unknown[]) => unknown)(...args);
+    expect(ipc.invoke).toHaveBeenCalledWith(channel, ...args);
+  });
+
+  it('exposes exactly the methods preload.d.ts declares', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /\n {2}report: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    const declared = [...block.matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]).sort();
+    const report = (ipc.exposed.value as { report?: Record<string, unknown> }).report ?? {};
+    expect(declared).toEqual(['collect', 'save', 'send']);
+    expect(Object.keys(report).sort()).toEqual(declared);
+  });
+});

@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1365 keys per locale;
+i18n: German (default), English, Italian, French, Spanish (1409 keys per locale;
 it/fr/es add a `_many` plural form next to each of the 21 `_other` keys).
 
 ## Monorepo Structure
@@ -52,6 +52,9 @@ packages/
                (`logger-config.ts`)
   app/       — Electron main process + React UI
                (i18n: de, en, it, fr, es)
+website/
+  report-api/ — error-report receiver, standalone Node package (not a
+                workspace), deployed to the VPS
 ```
 
 ## Commands
@@ -60,7 +63,7 @@ packages/
 npm install              # Install all deps (no peer-deps flag needed — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 7266 tests
+npm test                 # Run all tests (vitest) — 7399 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -77,11 +80,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit (MODERATE+ in shipped deps) + (optional) semgrep
-npm run ci:local:e2e       # Playwright e2e (128 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (129 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 128 Electron e2e tests
+npm run e2e              # Run all 129 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -193,6 +196,10 @@ file; a failed HKLM uninstaller now makes the setup `Rename` `$INSTDIR` to
 `SyncVault.old-version` (one atomic move, put back by `.onInstFailed`, deleted
 after `customInstall`). Never replace that with `RMDir /r "$INSTDIR"`: a
 half-deleted install is the state the rename exists to avoid.
+Since 0.11.2 the setup runs the old uninstaller itself first (`svPreRunOldUninstaller`,
+end of `customCheckAppRunning`; ≤3 tries, 1223 never retried, copy in the admin-only
+`$INSTDIR.old-uninstaller.exe`, never `$PLUGINSDIR`) and moves aside on failure, so
+electron-builder's "cannot be closed" box only stays when the move aside fails.
 `installer.nsh` traps: a `Function` there is compiled before electron-builder
 adds its plugin folder — no `${isUpdated}`/StdUtils in it ("Plugin not found",
 only the Windows build sees it). nsExec runs the 32-bit PowerShell: `HKLM:\SOFTWARE`
@@ -201,6 +208,14 @@ there is WOW6432Node — read the registry via `RegistryKey.OpenBaseKey(…, Reg
 runs the previous code. One VM at a time (host RAM): a VM that hangs with no
 progress is usually host swap — stop it and rerun; give every wait loop a
 `timeout`.
+Gate result files mix UTF-16 output (NUL bytes): plain `grep` finds no
+`VERDICT` — use `tr -d '\000' < share/<x>-result.txt | grep -a VERDICT`.
+Waiters also watch for a stall: no growth of `share/*-result.txt` for 20 min
+= hung VM (seen after `service install`) → `docker stop`, set the partial
+result aside, `docker start` (the chain restarts from the top).
+Rerun one probe only: write a temporary `share/run-test.bat` (CRLF) with just
+that `powershell -File "\\host.lan\Data\probe-….ps1" <nul` line; the VM state
+persists between runs, so every probe must clean its own leftovers at start.
 Build and VM-gate the release BRANCH before merge + tag (same tree): 0.10.3's
 first VM build failed in afterPack, before anything was tagged or pushed.
 A VM "hang" that ends as `Exited (137)` with `OOMKilled=false` was
@@ -793,6 +808,11 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
 - **Workflow step configs** are validated via a discriminated Zod union
   in `packages/core/src/models/workflow-schemas.ts`. `nameRegex` max 100
   chars + `safe-regex2` runtime check (ReDoS prevention).
+- **Error reports are built and sent by Electron main only**
+  (`error-report.ts` / `error-report-session.ts`). Text is scrubbed when
+  collected, so the preview equals what is sent; the renderer never fetches
+  the internet and never supplies log text. `website/report-api/validate.mjs`
+  is the contract — `error-report.contract.spec.ts` ties the two together.
 - **Rate limiting** is global at 100/min via `@fastify/rate-limit`. Sensitive
   routes override with stricter limits (AI chat 10/min, test-email 5/min,
   job run 20/min). Pagination handlers clamp `limit` to `MAX_PAGE_LIMIT = 200`.
@@ -895,8 +915,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.11.1** on `master`. **7266 vitest tests** +
-**128 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.11.2** on `master`. **7399 vitest tests** +
+**129 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the

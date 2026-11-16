@@ -2,7 +2,41 @@
 # terminates TLS and reverse-proxies here over the caddy-proxy network).
 # No `encode`: the large installer downloads must keep their Content-Length and
 # stay range/resume-friendly; the HTML/CSS/JS are tiny so compression is moot.
+{
+	# caddy-proxy (edge, private docker network) sets X-Forwarded-For; trust it
+	# so the report receiver sees the real client address for its rate limit.
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
 :80 {
-	root * /srv
-	file_server
+	# Error reports from the app (0.11.2+) go to the syncvault-report container.
+	handle /api/report* {
+		reverse_proxy syncvault-report:8080
+	}
+
+	handle {
+		root * /srv
+		file_server
+	}
+
+	# Download/update counting: access log WITHOUT the client IP. The edge
+	# proxy is the remote address here; the real IP arrives only in
+	# X-Forwarded-For, which is dropped. Kept 7 days (see datenschutz.html).
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 20MiB
+			roll_keep 10
+			roll_keep_for 168h
+		}
+		format filter {
+			request>headers>X-Forwarded-For delete
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>remote_ip delete
+			request>client_ip delete
+			request>remote_port delete
+		}
+	}
 }

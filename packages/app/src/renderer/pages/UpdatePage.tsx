@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { PROJECT_DOWNLOAD_URL, projectReleaseUrl } from '../../shared/project-links.js';
 import { formatBytes } from '../utils/format.js';
 import { ANNOUNCE_INTERVAL_MS, useThrottledText } from '../components/WorkflowLiveStatus.js';
+import { ErrorReportDialog } from '../components/ErrorReportDialog.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -213,6 +214,7 @@ export function UpdatePage(): React.JSX.Element {
   const { t } = useTranslation();
 
   const [status, setStatus] = useState<UpdateStatus>({ kind: 'idle' });
+  const [reportOpen, setReportOpen] = useState(false);
   // Review 2026-11-12 #47: the card was a live region, so every progress
   // event (about once a second) re-read it — percent, bytes and speed. Only
   // this short text is announced: a state change at once, the download in
@@ -624,6 +626,15 @@ export function UpdatePage(): React.JSX.Element {
                   >
                     {t('update.manualDownload')}
                   </button>
+                  {/* 0.11.2: update failures are the main reason to report. */}
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--secondary"
+                    data-testid="update-report-open"
+                    onClick={() => setReportOpen(true)}
+                  >
+                    {t('errorReport.open')}
+                  </button>
                 </div>
               </div>
             );
@@ -661,6 +672,7 @@ export function UpdatePage(): React.JSX.Element {
           {t('update.manualDownload')}
         </button>
       </p>
+      <ErrorReportDialog open={reportOpen} onClose={() => setReportOpen(false)} />
     </section>
   );
 }

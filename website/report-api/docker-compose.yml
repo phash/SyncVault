@@ -1,0 +1,35 @@
+# SyncVault error report receiver. Deployed to /opt/syncvault/report-api.
+# Reachable only on the internal networks: syncvault-web proxies /api/report*
+# to syncvault-report:8080 (see ../Caddyfile-web). Nothing is published.
+# /opt/syncvault/reports must be owned by uid 1000 (user "node").
+services:
+  report:
+    build: .
+    container_name: syncvault-report
+    restart: unless-stopped
+    env_file: .env
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - /opt/syncvault/reports:/reports
+    networks:
+      - caddy-proxy
+      - shared-services
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+
+networks:
+  caddy-proxy:
+    external: true
+  shared-services:
+    external: true

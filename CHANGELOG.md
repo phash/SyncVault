@@ -5,6 +5,28 @@ All notable changes to SyncVault are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.2] — 2026-11-15
+
+### Added
+
+- **"Fehler an den Entwickler schicken".** Under Hilfe, Settings › Info and on
+  a failed update, a dialog sends the developer a report: your description,
+  an optional reply address, program info and — each one shown in a preview
+  and deselectable — the last lines of the app and setup logs, the service
+  status and the last runs. Passwords, keys and tokens are removed before the
+  preview; nothing is sent without ticking "Ich habe geprüft, was gesendet
+  wird". The app shows a report number to quote. Without internet the report
+  can be saved as a file instead. Reports are stored on the project server
+  without the sender's IP address and deleted after 90 days.
+
+### Fixed
+
+- **No "SyncVault kann nicht geschlossen werden" on a domain controller.**
+  0.11.1 updated there only after this box was answered with "Abbrechen". The
+  setup now runs the old uninstaller itself first and moves the old version
+  aside right away when it refuses, so the box no longer appears. A desktop
+  shortcut you deleted stays deleted.
+
 ## [0.11.1] — 2026-11-15
 
 ### Fixed

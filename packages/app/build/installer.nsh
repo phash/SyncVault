@@ -755,6 +755,10 @@ Var SvUpdated
       ${EndIf}
       !insertmacro svLog "daemon folder stashed"
     ${EndIf}
+
+    ; 0.11.2: the old uninstaller runs here, before electron-builder's own
+    ; loop can show "cannot be closed" for an uninstaller that refuses.
+    !insertmacro svPreRunOldUninstaller
   !endif
   !insertmacro svLog "check done, nothing running from the install folder"
 !macroend
@@ -872,6 +876,153 @@ Var SvOldSetAside
     ${EndIf}
   ${EndIf}
 !macroend
+
+; 0.11.1 in the field: the move aside above only ran after electron-builder's
+; uninstallOldVersion had started the refusing uninstaller five times and
+; shown "cannot be closed" (Retry/Cancel) - the user had to press Cancel to
+; get the update. The setup now runs the old uninstaller ITSELF, at the end
+; of customCheckAppRunning (service stopped, nothing running, daemon
+; stashed), with electron-builder's arguments:
+; - exit 0: the old uninstaller removed its registry keys; electron-builder's
+;   loop finds no entry and does nothing.
+; - exit != 0: diagnosis, then the move aside. electron-builder's loop then
+;   cannot launch the moved uninstaller and svUninstallCheck's ${Errors}
+;   branch goes on. When the move fails (a folder truly held) everything is
+;   left to that loop and its box: a real blocker the user has to close.
+; Up to three attempts 2 s apart (a scanner's short lock); 1223 is the UAC
+; refusal of the field DC, deterministic, so it is not retried. Only the
+; registered per-machine entry of $INSTDIR; a stale per-user (HKCU) entry is
+; left to electron-builder (never seen in the field). Like electron-builder,
+; it runs a copy, because the uninstaller deletes $INSTDIR - but next to
+; $INSTDIR, under Program Files, NOT in $PLUGINSDIR (electron-builder's
+; choice): that is the elevating user's %TEMP%, where an unelevated process
+; could swap the exe between the copy and the elevated ExecWait (SEC-9).
+; Borrows and restores $0-$5.
+!define SV_PRE_UNINSTALLER "$INSTDIR.old-uninstaller.exe"
+; What the old version kept, recorded before the pre-run runs its uninstaller
+; (svDropRecreatedDesktopLink): "1" when it registered KeepShortcuts=true /
+; when the desktop link existed. Afterwards electron-builder computes
+; $keepShortcuts from a registry the uninstaller deleted (or an $appExe that
+; was moved aside) and recreates a desktop link the user had removed.
+Var SvKeepShortcuts
+Var SvDesktopLinkBefore
+!macro svPreRunOldUninstaller
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  StrCpy $SvKeepShortcuts "0"
+  StrCpy $SvDesktopLinkBefore "0"
+  ReadRegStr $0 HKLM "${UNINSTALL_REGISTRY_KEY}" UninstallString
+  ReadRegStr $1 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ; The uninstaller is the quoted head of UninstallString
+  ; ("C:\Program Files\SyncVault\Uninstall SyncVault.exe" /allusers).
+  StrCpy $2 ""
+  StrCpy $5 $0 1
+  ${If} $5 == '"'
+    StrCpy $3 1
+    ${Do}
+      StrCpy $5 $0 1 $3
+      ${If} $5 == '"'
+        IntOp $3 $3 - 1
+        StrCpy $2 $0 $3 1
+        ${Break}
+      ${ElseIf} $5 == ""
+        ${Break}
+      ${EndIf}
+      IntOp $3 $3 + 1
+    ${Loop}
+  ${EndIf}
+  ${If} $0 == ""
+    !insertmacro svLog "pre-run skipped: no per-machine uninstall entry"
+  ${ElseIf} $1 != "$INSTDIR"
+    !insertmacro svLog "pre-run skipped: registered at '$1', installing to '$INSTDIR'"
+  ${ElseIf} $2 == ""
+    !insertmacro svLog "pre-run skipped: no quoted uninstaller in '$0'"
+  ${ElseIfNot} ${FileExists} "$2"
+    !insertmacro svLog "pre-run skipped: $2 does not exist"
+  ${Else}
+    ; Set by electron-builder for versions that understand --keep-shortcuts.
+    ReadRegStr $4 HKLM "${INSTALL_REGISTRY_KEY}" KeepShortcuts
+    ${If} $4 == "true"
+      StrCpy $4 " --keep-shortcuts"
+      StrCpy $SvKeepShortcuts "1"
+    ${Else}
+      StrCpy $4 ""
+    ${EndIf}
+    ; $newDesktopLink: electron-builder's setLinkVars, run before this check.
+    ${If} ${FileExists} "$newDesktopLink"
+      StrCpy $SvDesktopLinkBefore "1"
+    ${EndIf}
+    !insertmacro svLog "pre-run: KeepShortcuts $SvKeepShortcuts, desktop link present $SvDesktopLinkBefore"
+    ; A leftover of an interrupted run is our own file (admin-only folder).
+    Delete "${SV_PRE_UNINSTALLER}"
+    ClearErrors
+    CopyFiles /SILENT "$2" "${SV_PRE_UNINSTALLER}"
+    ${If} ${Errors}
+      Delete "${SV_PRE_UNINSTALLER}"
+      !insertmacro svLog "pre-run skipped: could not copy $2 to ${SV_PRE_UNINSTALLER}"
+    ${Else}
+      StrCpy $3 0
+      ${Do}
+        IntOp $3 $3 + 1
+        ClearErrors
+        ExecWait '"${SV_PRE_UNINSTALLER}" /S /KEEP_APP_DATA /allusers --updated$4 _?=$INSTDIR' $1
+        ${If} ${Errors}
+          StrCpy $1 "not-launched"
+        ${EndIf}
+        !insertmacro svLog "pre-run of the old uninstaller (attempt $3) exit $1"
+        ${If} $1 == 0
+        ${OrIf} $1 == "not-launched"
+          ${Break}
+        ${EndIf}
+        ${If} $1 == 1223
+          ${Break}
+        ${EndIf}
+        Sleep 2000
+      ${LoopUntil} $3 >= 3
+      ClearErrors
+      Delete "${SV_PRE_UNINSTALLER}"
+      ${If} ${Errors}
+        !insertmacro svLog "pre-run: could not delete ${SV_PRE_UNINSTALLER}"
+      ${EndIf}
+      ${If} $1 == 0
+        !insertmacro svLog "pre-run: old version uninstalled"
+      ${ElseIf} $1 == "not-launched"
+        ; Nothing ran; electron-builder's loop tries again (also in place).
+        !insertmacro svLog "pre-run: the old uninstaller could not be started, left to electron-builder"
+      ${Else}
+        !insertmacro svLog "pre-run failed, moving the old version aside"
+        !insertmacro svDiagnose
+        !insertmacro svSetAsideOldInstall
+        ${If} $SvOldSetAside == "1"
+          !insertmacro svLog "installing over the old version without its uninstaller"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
+; After addDesktopLink (installSection runs it before customInstall): a
+; desktop link the old version kept away (KeepShortcuts, the user deleted it)
+; and electron-builder recreated because the pre-run removed what it reads is
+; deleted again. Start-menu links come back at the same path: accepted.
+!macro svDropRecreatedDesktopLink
+  ${If} $SvKeepShortcuts == "1"
+  ${AndIf} $SvDesktopLinkBefore == "0"
+  ${AndIf} ${FileExists} "$newDesktopLink"
+    Delete "$newDesktopLink"
+    !insertmacro svLog "desktop link removed again: the user had deleted it"
+  ${EndIf}
+!macroend
 !endif
 
 ; F3: electron-builder's handleUninstallResult QUITS when the old uninstaller
@@ -884,8 +1035,14 @@ Var SvOldSetAside
 ; registration it finds, and a stale per-user entry fails the same way.
 !macro svUninstallCheck WHICH
   ${If} ${Errors}
-    !insertmacro svLog "old uninstaller (${WHICH}) could not be launched"
-    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+    ; svPreRunOldUninstaller moved the old version (and its uninstaller)
+    ; aside: electron-builder's loop had nothing to launch.
+    ${If} $SvOldSetAside == "1"
+      !insertmacro svLog "old uninstaller (${WHICH}) not launched - expected, moved aside by the pre-run"
+    ${Else}
+      !insertmacro svLog "old uninstaller (${WHICH}) could not be launched"
+      DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+    ${EndIf}
   ${ElseIf} $R0 != 0
     !insertmacro svLog "old uninstaller (${WHICH}) FAILED with exit $R0 (1 cancelled, 2 aborted) after electron-builder's retries"
     !insertmacro svDiagnose
@@ -959,6 +1116,7 @@ FunctionEnd
   !insertmacro svRestoreDaemonAndService
   !insertmacro svRelocateDesktopServiceBackups
   !insertmacro svDropOldInstall
+  !insertmacro svDropRecreatedDesktopLink
 !macroend
 
 ; The 0.10.0 uninstaller — which runs during this very update — copied the

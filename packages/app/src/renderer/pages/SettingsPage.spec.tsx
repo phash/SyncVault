@@ -214,6 +214,24 @@ describe('SettingsPage', () => {
     expect(await screen.findByText('9.9.9')).toBeInTheDocument();
   });
 
+  // 0.11.2: the About tab links the error report dialog.
+  it('About opens the error report dialog', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+    );
+    const collect = vi.fn().mockResolvedValue([]);
+    Object.assign(window.syncvault, { report: { collect, send: vi.fn(), save: vi.fn() } });
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+    fireEvent.click(screen.getByRole('tab', { name: /Info/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fehler an den Entwickler schicken' }));
+    expect(
+      await screen.findByRole('dialog', { name: 'Fehler an den Entwickler schicken' }),
+    ).toBeInTheDocument();
+    expect(collect).toHaveBeenCalledTimes(1);
+  });
+
   // Review 2026-11-12 #83: the About tab linked to hosts the project does
   // not use and called the MIT-licensed app "UNLICENSED".
   it('About links to the project site and repository and names the MIT licence', async () => {
