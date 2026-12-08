@@ -713,12 +713,15 @@
         "readOnly": "Solo lectura – SyncVault no puede guardar nada allí",
         "passwordAgain": "Introduce de nuevo la contraseña",
         "thisComputer": "Este recurso está en este equipo – elige la carpeta directamente",
-        "unresolvable": "No se encontró el nombre del servidor"
+        "unresolvable": "No se encontró el nombre del servidor",
+        "okNotVerified": "Accesible a través de una conexión que ya existía – la contraseña no se comprobó",
+        "alreadyConnected": "Ya existe una conexión con este servidor – no se puede comprobar la contraseña"
       },
       "error": {
         "credentialsRequired": "Introduce usuario y contraseña.",
         "invalidRoot": "Indica solo servidor y recurso, p. ej., \\\\nas\\datos (sin subcarpeta).",
         "exists": "Este recurso ya está configurado.",
+        "duplicate": "Este recurso ya está configurado con otro nombre de servidor (por ejemplo, como dirección IP en lugar del nombre).",
         "save": "No se pudo guardar el recurso compartido.",
         "load": "No se pudieron cargar los recursos compartidos de red.",
         "remove": "No se pudo quitar el recurso compartido.",
@@ -1549,6 +1552,7 @@
       "missing": "no existe",
       "network": "Ruta de red sin recurso compartido configurado – impide el cambio. Configura el recurso con usuario y contraseña en Configuración › Carpetas y acceso › Recursos compartidos de red.",
       "networkShare": "Recurso compartido de red con credenciales – el servicio inicia sesión con el usuario guardado, no hace falta autorización. Compruébalo con «Probar conexión» en Configuración › Carpetas y acceso › Recursos compartidos de red.",
+      "networkSharePassword": "Recurso compartido de red cuya contraseña se guardó con otra cuenta de Windows – vuelve a introducir la contraseña después de reforzar el servicio (Configuración › Carpetas y acceso › Recursos compartidos de red). Esto no bloquea el cambio.",
       "mappedDrive": "Unidad de red asignada – el servicio no puede usar las unidades de red de tu sesión. Elige en el trabajo una carpeta en una unidad local. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión."
     },
     "grant": "Autorizar seleccionadas ({{count}})",

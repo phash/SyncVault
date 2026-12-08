@@ -122,7 +122,7 @@ export function NetworkShareForm({
       const answer: NetworkShareTestAnswer = await api.testUnsavedNetworkShare(v);
       setFeedback({
         kind: isShareTestProblem(answer.result) ? 'problem' : 'ok',
-        text: t(shareTestKey(answer.result)),
+        text: t(shareTestKey(answer.result, answer.detail)),
         ...(answer.detail === undefined || answer.result === 'ok' ? {} : { detail: answer.detail }),
       });
     } catch (err) {
@@ -279,7 +279,7 @@ function ShareRow({
       const answer = await api.testNetworkShare(share.id);
       setFeedback({
         kind: isShareTestProblem(answer.result) ? 'problem' : 'ok',
-        text: t(shareTestKey(answer.result)),
+        text: t(shareTestKey(answer.result, answer.detail)),
         ...(answer.detail === undefined || answer.result === 'ok' ? {} : { detail: answer.detail }),
       });
     } catch (err) {

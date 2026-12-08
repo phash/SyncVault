@@ -17,11 +17,18 @@ export function shareRootOf(path: string): string | null {
   return `\\\\${server}\\${share}`;
 }
 
-/** The text key of a test answer. */
-export function shareTestKey(result: NetworkShareTestResult): string {
+/**
+ * The text key of a test answer. Review A7: `ok` over a connection that was
+ * there already (`already-connected-not-verified`) did not check the password.
+ */
+export function shareTestKey(result: NetworkShareTestResult, detail?: string): string {
   switch (result) {
     case 'ok':
-      return 'settings.shares.result.ok';
+      return detail === 'already-connected-not-verified'
+        ? 'settings.shares.result.okNotVerified'
+        : 'settings.shares.result.ok';
+    case 'already-connected':
+      return 'settings.shares.result.alreadyConnected';
     case 'auth-failed':
       return 'settings.shares.result.authFailed';
     case 'unreachable':
@@ -57,6 +64,8 @@ export function shareErrorKey(err: unknown, fallback: string): { key: string; ma
       return { key: 'settings.shares.error.invalidRoot' };
     case 'share-exists':
       return { key: 'settings.shares.error.exists' };
+    case 'share-duplicate':
+      return { key: 'settings.shares.error.duplicate' };
     case 'platform-unsupported':
       return { key: 'settings.shares.platformNote' };
     case 'secret-protect-failed':

@@ -703,12 +703,15 @@
         "readOnly": "Nur lesbar – SyncVault kann dort nichts speichern",
         "passwordAgain": "Passwort neu eingeben",
         "thisComputer": "Diese Freigabe liegt auf diesem Rechner – bitte den Ordner direkt wählen",
-        "unresolvable": "Servername nicht gefunden"
+        "unresolvable": "Servername nicht gefunden",
+        "okNotVerified": "Erreichbar über eine schon bestehende Verbindung – das Passwort wurde nicht geprüft",
+        "alreadyConnected": "Mit diesem Server besteht bereits eine Verbindung – Passwort kann nicht geprüft werden"
       },
       "error": {
         "credentialsRequired": "Bitte Benutzer und Passwort angeben.",
         "invalidRoot": "Bitte nur Server und Freigabe angeben, z. B. \\\\nas\\daten (ohne Unterordner).",
         "exists": "Diese Freigabe ist schon eingerichtet.",
+        "duplicate": "Diese Freigabe ist schon unter einem anderen Servernamen eingerichtet (z. B. als IP-Adresse statt Name).",
         "save": "Die Freigabe konnte nicht gespeichert werden.",
         "load": "Die Netzwerkfreigaben konnten nicht geladen werden.",
         "remove": "Die Freigabe konnte nicht entfernt werden.",
@@ -1528,6 +1531,7 @@
       "missing": "existiert nicht",
       "network": "Netzwerkpfad ohne eingerichtete Freigabe – verhindert die Umstellung. Richten Sie die Freigabe mit Benutzer und Passwort unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben ein.",
       "networkShare": "Netzwerkfreigabe mit Zugangsdaten – der Dienst meldet sich mit dem eingetragenen Benutzer an, eine Ordnerberechtigung ist nicht nötig. Prüfen mit „Verbindung testen“ unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben.",
+      "networkSharePassword": "Netzwerkfreigabe, deren Passwort unter einem anderen Windows-Konto gespeichert wurde – Passwort nach dem Härten neu eingeben (Einstellungen › Ordner & Zugriff › Netzwerkfreigaben). Die Umstellung blockiert das nicht.",
       "mappedDrive": "Zugeordnetes Netzlaufwerk – Netzlaufwerke Ihrer Anmeldung kann der Dienst nicht verwenden. Wählen Sie im Job einen Ordner auf einem lokalen Laufwerk. Liegt Ihr Ziel auf einem NAS, nutzen Sie SyncVault ohne Windows-Dienst, als App in Ihrer Anmeldung."
     },
     "grant": "Ausgewählte freigeben ({{count}})",

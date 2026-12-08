@@ -703,12 +703,15 @@
         "readOnly": "Read-only – SyncVault cannot save anything there",
         "passwordAgain": "Enter the password again",
         "thisComputer": "This share is on this computer – please choose the folder directly",
-        "unresolvable": "Server name not found"
+        "unresolvable": "Server name not found",
+        "okNotVerified": "Reachable through a connection that already existed – the password was not checked",
+        "alreadyConnected": "There is already a connection to this server – the password cannot be checked"
       },
       "error": {
         "credentialsRequired": "Please enter user and password.",
         "invalidRoot": "Please enter server and share only, e.g. \\\\nas\\data (no subfolder).",
         "exists": "This share is set up already.",
+        "duplicate": "This share is set up already under another server name (for example as an IP address instead of the name).",
         "save": "The share could not be saved.",
         "load": "The network shares could not be loaded.",
         "remove": "The share could not be removed.",
@@ -1528,6 +1531,7 @@
       "missing": "does not exist",
       "network": "Network path without a share set up – prevents the switch. Set up the share with user and password under Settings › Folders & access › Network shares.",
       "networkShare": "Network share with credentials – the service signs in as the stored user, no access grant needed. Check it with “Test connection” under Settings › Folders & access › Network shares.",
+      "networkSharePassword": "Network share whose password was saved under another Windows account – enter the password again after hardening (Settings › Folders & access › Network shares). This does not block the switch.",
       "mappedDrive": "Mapped network drive – the service cannot use the network drives of your sign-in. Choose a folder on a local drive in the job. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in."
     },
     "grant": "Grant selected ({{count}})",

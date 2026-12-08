@@ -713,12 +713,15 @@
         "readOnly": "Sola lettura – SyncVault non può salvare nulla lì",
         "passwordAgain": "Inserisci di nuovo la password",
         "thisComputer": "Questa condivisione si trova su questo computer – scegli direttamente la cartella",
-        "unresolvable": "Nome del server non trovato"
+        "unresolvable": "Nome del server non trovato",
+        "okNotVerified": "Raggiungibile tramite una connessione già esistente – la password non è stata verificata",
+        "alreadyConnected": "Esiste già una connessione a questo server – la password non può essere verificata"
       },
       "error": {
         "credentialsRequired": "Inserisci utente e password.",
         "invalidRoot": "Indica solo server e condivisione, ad es. \\\\nas\\dati (senza sottocartella).",
         "exists": "Questa condivisione è già configurata.",
+        "duplicate": "Questa condivisione è già configurata con un altro nome di server (ad esempio come indirizzo IP invece del nome).",
         "save": "Impossibile salvare la condivisione.",
         "load": "Impossibile caricare le condivisioni di rete.",
         "remove": "Impossibile rimuovere la condivisione.",
@@ -1549,6 +1552,7 @@
       "missing": "non esiste",
       "network": "Percorso di rete senza condivisione configurata – impedisce il passaggio. Configura la condivisione con utente e password in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
       "networkShare": "Condivisione di rete con credenziali – il servizio accede con l’utente memorizzato, non serve alcuna autorizzazione. Verificala con “Prova connessione” in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
+      "networkSharePassword": "Condivisione di rete la cui password è stata salvata con un altro account Windows – reinserisci la password dopo la protezione del servizio (Impostazioni › Cartelle e accessi › Condivisioni di rete). Questo non blocca il passaggio.",
       "mappedDrive": "Unità di rete mappata – il servizio non può usare le unità di rete del tuo accesso. Scegli nel job una cartella su un’unità locale. Se la destinazione è su un NAS, usa SyncVault senza il servizio Windows, come app nel tuo accesso."
     },
     "grant": "Autorizza le selezionate ({{count}})",

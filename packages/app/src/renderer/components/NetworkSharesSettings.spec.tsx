@@ -196,6 +196,12 @@ describe('NetworkSharesSettings', () => {
     [{ code: 'share-unresolvable' }, 400, 'Servername nicht gefunden'],
     [{ code: 'invalid-share-root', reason: 'below-share' }, 400, 'ohne Unterordner'],
     [{ code: 'share-exists' }, 409, 'schon eingerichtet'],
+    // Review A5: one share under a second server name.
+    [
+      { code: 'share-duplicate', existing: '\\\\nas\\daten' },
+      409,
+      'unter einem anderen Servernamen',
+    ],
     [{ code: 'credentials-required' }, 400, 'Bitte Benutzer und Passwort angeben.'],
     [{ error: 'Too many' }, 429, 'Zu viele Versuche'],
   ])('a refused save (%j) says why in German', async (body, status, text) => {
@@ -235,6 +241,46 @@ describe('NetworkSharesSettings', () => {
     );
     await waitFor(() => expect(row).toHaveTextContent(text));
     expect(row).toHaveTextContent('Details: Windows says no (1326)');
+  });
+
+  // Review A7: an existing connection proves nothing about the password.
+  it('the saved test over an existing connection says the password was not checked', async () => {
+    service({
+      shares: [NAS],
+      replies: {
+        'POST /api/network-shares/s1/test': {
+          status: 200,
+          body: { data: { result: 'ok', detail: 'already-connected-not-verified' } },
+        },
+      },
+    });
+    render(<NetworkSharesSettings />, { wrapper: Wrapper });
+    const row = await screen.findByTestId('network-share-row');
+    fireEvent.click(
+      within(row).getByRole('button', { name: 'Verbindung zu \\\\nas\\daten testen' }),
+    );
+    await waitFor(() => expect(row).toHaveTextContent('Passwort wurde nicht geprüft'));
+  });
+
+  it('the unsaved test with an existing connection says the password cannot be checked', async () => {
+    service({
+      replies: {
+        'POST /api/network-shares/test': {
+          status: 200,
+          body: { data: { result: 'already-connected' } },
+        },
+      },
+    });
+    render(<NetworkSharesSettings />, { wrapper: Wrapper });
+    fireEvent.change(await screen.findByLabelText('Freigabe'), {
+      target: { value: '\\\\nas\\daten' },
+    });
+    fireEvent.change(screen.getByLabelText('Benutzer'), { target: { value: 'u' } });
+    fireEvent.change(screen.getByLabelText('Passwort'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByTestId('share-form-test'));
+    expect(await screen.findByTestId('share-form-result')).toHaveTextContent(
+      'Mit diesem Server besteht bereits eine Verbindung – Passwort kann nicht geprüft werden',
+    );
   });
 
   it('changes the credentials with a fresh password field, never prefilled', async () => {

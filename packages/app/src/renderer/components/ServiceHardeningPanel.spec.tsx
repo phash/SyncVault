@@ -12,7 +12,14 @@ import {
   reopenHardeningPanel,
 } from './hardening-dismissal.js';
 
-type State = 'granted' | 'needs-grant' | 'missing' | 'network' | 'network-share' | 'mapped-drive';
+type State =
+  | 'granted'
+  | 'needs-grant'
+  | 'missing'
+  | 'network'
+  | 'network-share'
+  | 'network-share-password'
+  | 'mapped-drive';
 
 function stub(
   folders: Array<{ path: string; state: State }>,
@@ -241,6 +248,18 @@ describe('ServiceHardeningPanel — review 2026-11-12 #79', () => {
     expect(button).toBeEnabled();
     expect(screen.queryByTestId('service-hardening-blocked')).toBeNull();
     expect(screen.getByText(/Netzwerkfreigabe mit Zugangsdaten/)).toBeVisible();
+    await userEvent.click(button);
+    expect(service.harden).toHaveBeenCalledTimes(1);
+  });
+
+  // Review A4: the password is named for re-entry, the switch stays open.
+  it('names a share whose password must be entered again after hardening, without blocking', async () => {
+    const service = stub([{ path: '\\\\nas\\backup\\praxis', state: 'network-share-password' }]);
+    render(<ServiceHardeningPanel />);
+    const button = await screen.findByRole('button', { name: /jetzt härten/i });
+    expect(button).toBeEnabled();
+    expect(screen.queryByTestId('service-hardening-blocked')).toBeNull();
+    expect(screen.getByText(/Passwort nach dem Härten neu eingeben/)).toBeVisible();
     await userEvent.click(button);
     expect(service.harden).toHaveBeenCalledTimes(1);
   });

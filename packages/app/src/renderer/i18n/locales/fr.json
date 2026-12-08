@@ -713,12 +713,15 @@
         "readOnly": "Lecture seule – SyncVault ne peut rien y enregistrer",
         "passwordAgain": "Saisissez à nouveau le mot de passe",
         "thisComputer": "Ce partage se trouve sur cet ordinateur – choisissez directement le dossier",
-        "unresolvable": "Nom du serveur introuvable"
+        "unresolvable": "Nom du serveur introuvable",
+        "okNotVerified": "Accessible via une connexion qui existait déjà – le mot de passe n’a pas été vérifié",
+        "alreadyConnected": "Une connexion à ce serveur existe déjà – le mot de passe ne peut pas être vérifié"
       },
       "error": {
         "credentialsRequired": "Veuillez saisir l’utilisateur et le mot de passe.",
         "invalidRoot": "Indiquez uniquement le serveur et le partage, par ex. \\\\nas\\donnees (sans sous-dossier).",
         "exists": "Ce partage est déjà configuré.",
+        "duplicate": "Ce partage est déjà configuré sous un autre nom de serveur (par exemple une adresse IP au lieu du nom).",
         "save": "Le partage n’a pas pu être enregistré.",
         "load": "Les partages réseau n’ont pas pu être chargés.",
         "remove": "Le partage n’a pas pu être supprimé.",
@@ -1549,6 +1552,7 @@
       "missing": "n'existe pas",
       "network": "Chemin réseau sans partage configuré – empêche le changement. Configurez le partage avec utilisateur et mot de passe dans Paramètres › Dossiers et accès › Partages réseau.",
       "networkShare": "Partage réseau avec identifiants – le service se connecte avec l’utilisateur enregistré, aucune autorisation nécessaire. Vérifiez-le avec « Tester la connexion » dans Paramètres › Dossiers et accès › Partages réseau.",
+      "networkSharePassword": "Partage réseau dont le mot de passe a été enregistré sous un autre compte Windows – saisissez à nouveau le mot de passe après le renforcement (Paramètres › Dossiers et accès › Partages réseau). Cela ne bloque pas le changement.",
       "mappedDrive": "Lecteur réseau mappé – le service ne peut pas utiliser les lecteurs réseau de votre session. Choisissez dans la tâche un dossier sur un lecteur local. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session."
     },
     "grant": "Autoriser la sélection ({{count}})",

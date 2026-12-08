@@ -67,7 +67,14 @@ export interface SyncVaultAPI {
       offer: boolean;
       folders: Array<{
         path: string;
-        state: 'granted' | 'needs-grant' | 'missing' | 'network' | 'network-share' | 'mapped-drive';
+        state:
+          | 'granted'
+          | 'needs-grant'
+          | 'missing'
+          | 'network'
+          | 'network-share'
+          | 'network-share-password'
+          | 'mapped-drive';
       }>;
     }>;
     /** Review 2026-11-12 #15: only whether "Dienst härten" is offered. */

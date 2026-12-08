@@ -26,6 +26,7 @@ type FolderState =
   | 'missing'
   | 'network'
   | 'network-share'
+  | 'network-share-password'
   | 'mapped-drive';
 interface Status {
   offer: boolean;
@@ -199,6 +200,7 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
     missing: t('serviceHardening.state.missing'),
     network: t('serviceHardening.state.network'),
     'network-share': t('serviceHardening.state.networkShare'),
+    'network-share-password': t('serviceHardening.state.networkSharePassword'),
     'mapped-drive': t('serviceHardening.state.mappedDrive'),
   };
 

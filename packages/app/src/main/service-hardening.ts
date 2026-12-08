@@ -27,6 +27,9 @@ export const RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT = 9;
 /**
  * `network-share` (WP10 10d): a folder below a share registered WITH user and
  * password — reached as that user, no grant, does not block the switch.
+ * `network-share-password` (review A4): the same, but the password was saved
+ * under another account (DPAPI) — it must be entered again after the switch;
+ * named, never blocking.
  * `network`: any other UNC folder (no registration, or no password) — blocks.
  */
 export type FolderState =
@@ -35,6 +38,7 @@ export type FolderState =
   | 'missing'
   | 'network'
   | 'network-share'
+  | 'network-share-password'
   | 'mapped-drive';
 
 export interface HardeningStatus {
@@ -71,16 +75,20 @@ export interface HardeningDeps {
   shareKeyOf?: (p: string) => string | null;
 }
 
-/** The share roots registered with user AND password (GET /api/network-shares). */
-function credentialedShareRoots(body: unknown): string[] {
+/**
+ * The share roots registered with user AND password (GET /api/network-shares),
+ * and whether the hardened service account can read the password (review A4:
+ * `passwordForService` false = saved under another account).
+ */
+function credentialedShareRoots(body: unknown): Array<{ root: string; readable: boolean }> {
   return dataArray(body).flatMap((row) => {
     if (row === null || typeof row !== 'object') return [];
-    const { uncRoot, hasPassword, username } = row as Record<string, unknown>;
+    const { uncRoot, hasPassword, username, passwordForService } = row as Record<string, unknown>;
     return typeof uncRoot === 'string' &&
       hasPassword === true &&
       typeof username === 'string' &&
       username !== ''
-      ? [uncRoot]
+      ? [{ root: uncRoot, readable: passwordForService !== false }]
       : [];
   });
 }
@@ -136,11 +144,12 @@ export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningSta
   const staging = storedStagingFolder(await deps.getJson('/api/settings/backup-staging'));
   if (staging !== null) configured.push(staging);
   const keyOf = deps.shareKeyOf;
-  const readyShares = new Set<string>();
+  /** Share key → whether the service account can read its password. */
+  const readyShares = new Map<string, boolean>();
   if (keyOf !== undefined && configured.some((f) => /^(\\\\|\/\/)/.test(f))) {
-    for (const root of credentialedShareRoots(await deps.getJson('/api/network-shares'))) {
-      const key = keyOf(root);
-      if (key !== null) readyShares.add(key);
+    for (const share of credentialedShareRoots(await deps.getJson('/api/network-shares'))) {
+      const key = keyOf(share.root);
+      if (key !== null) readyShares.set(key, share.readable);
     }
   }
   // F11: one entry per folder (case-insensitive) — see dedupeFolders.
@@ -148,9 +157,15 @@ export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningSta
     if (/^(\\\\|\/\/)/.test(folder)) {
       // Never looked at on disk (10c): decided from the registration alone.
       const key = keyOf?.(folder) ?? null;
+      const readable = key === null ? undefined : readyShares.get(key);
       folders.push({
         path: folder,
-        state: key !== null && readyShares.has(key) ? 'network-share' : 'network',
+        state:
+          readable === undefined
+            ? 'network'
+            : readable
+              ? 'network-share'
+              : 'network-share-password',
       });
       continue;
     }

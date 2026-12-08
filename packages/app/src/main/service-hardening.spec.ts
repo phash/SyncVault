@@ -95,6 +95,49 @@ describe('hardeningStatus — registered network shares', () => {
   });
 });
 
+// Review A4 / D3+: a password protected under LocalSystem cannot be read by
+// the virtual account after the switch. Named, but it does not block the
+// switch (a password is quickly re-entered; blocking would keep LocalSystem).
+describe('hardeningStatus — share passwords of another account (review A4)', () => {
+  it('marks folders on a share whose password the service account cannot read', async () => {
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return {
+            data: [
+              { source: { path: 'D:\\praxis' }, destination: { path: '\\\\nas\\a\\p' } },
+              { source: { path: 'D:\\praxis' }, destination: { path: '\\\\nas\\b\\p' } },
+            ],
+          };
+        }
+        if (p === '/api/network-shares') {
+          return {
+            data: [
+              { uncRoot: '\\\\nas\\a', username: 'u', hasPassword: true, passwordForService: true },
+              {
+                uncRoot: '\\\\nas\\b',
+                username: 'u',
+                hasPassword: true,
+                passwordForService: false,
+              },
+            ],
+          };
+        }
+        return { data: [] };
+      },
+      collectFolders: collect,
+      hasServiceAce: async () => true,
+      shareKeyOf: uncShareKey,
+    });
+    expect(status.folders).toEqual([
+      { path: 'D:\\praxis', state: 'granted' },
+      { path: '\\\\nas\\a\\p', state: 'network-share' },
+      { path: '\\\\nas\\b\\p', state: 'network-share-password' },
+    ]);
+  });
+});
+
 // Review 2026-11-12 #92: the work folder for packed Sicherungen is a folder
 // the service writes; after the switch a Sicherung failed when it was not
 // granted. It is listed like a job folder (the default lives in the data dir).

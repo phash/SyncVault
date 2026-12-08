@@ -89,6 +89,12 @@ export interface NetworkShareInfo {
   username: string | null;
   /** False for a row without a stored password (older build, restore). */
   hasPassword: boolean;
+  /**
+   * Review A4: the password was protected for the hardened service account
+   * (false: it must be entered again once the service is hardened). Absent
+   * from an older service.
+   */
+  passwordForService?: boolean;
 }
 
 /** The answer of "Verbindung testen" (`POST /api/network-shares/…/test`). */
@@ -97,6 +103,7 @@ export type NetworkShareTestResult =
   | 'auth-failed'
   | 'unreachable'
   | 'read-only'
+  | 'already-connected'
   | 'secret-unreadable'
   | 'credentials-missing';
 
@@ -929,8 +936,7 @@ export function useServiceApi(): ServiceApi {
   }> => {
     // `supported` sits next to `data`, so the envelope is read whole.
     const body = (await requestRaw('/api/network-shares')) as
-      | { data?: unknown; supported?: unknown }
-      | undefined;
+      { data?: unknown; supported?: unknown } | undefined;
     const shares = Array.isArray(body?.data) ? (body.data as NetworkShareInfo[]) : [];
     return { shares, supported: body?.supported === true };
   }, []);
