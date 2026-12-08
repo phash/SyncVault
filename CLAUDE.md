@@ -621,7 +621,10 @@ the user first. The re-enable commands are documented in
   `18-allowed-roots.spec.ts` (grants from the UI, then asserts the file really
   lands in the destination). A folder picked in the folder dialog is granted
   on the spot (`autoGrant` — the pick is the consent); a typed path never is,
-  and keeps the grant button.
+  and keeps the grant button. A folder on an unregistered share (`hint:
+'register-share'`) gets "Freigabe einrichten" (the `NetworkShareForm`,
+  prefilled with `\\server\share`), never drive-letter advice — the service
+  does not see the user's mapped drives (WP10 10c).
 
 ### Windows Service mode — hard rules (review 2026-10-03)
 

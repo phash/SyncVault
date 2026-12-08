@@ -142,8 +142,9 @@
       "folderNotGranted": "SyncVault non ha ancora accesso a questa cartella. Autorizzala con «Autorizza cartella» e poi salva di nuovo.",
       "driveUnreachable": "Un’unità delle cartelle scelte al momento non risponde – non è stato salvato nulla. Controlla che l’unità di rete sia collegata e il dispositivo acceso, poi salva di nuovo.",
       "folderDenied": "Questa è una cartella di sistema e non può essere usata. Scegli un’altra cartella.",
-      "networkPath": "Collega la cartella di rete come unità di rete (ad es. M:) e scegli lì la cartella.",
-      "pathRejected": "Una cartella di origine o di destinazione non può essere usata. Indica una cartella di rete come unità di rete (ad es. M:); le cartelle di sistema sono bloccate."
+      "networkPath": "Monta la cartella di rete nel sistema e scegli la cartella montata.",
+      "pathRejected": "Una cartella di origine o di destinazione non può essere usata. Indica una cartella di rete come unità di rete (ad es. M:); le cartelle di sistema sono bloccate.",
+      "networkShareNotRegistered": "Questa condivisione di rete non è ancora configurata. Configurala in Impostazioni › Cartelle e accessi › Condivisioni di rete (oppure con “Configura condivisione” sotto il campo)."
     },
     "formatZipLimitHint": "ZIP (formato classico) consente al massimo 4 GB per file e per archivio e 65.535 file. Per backup più grandi scegli 7z, che non ha questi limiti.",
     "format7zUnavailable": "7-Zip non è stato trovato su questo computer. Scegli ZIP oppure installa 7-Zip (su Linux il pacchetto p7zip-full).",
@@ -159,13 +160,16 @@
       "serviceGranting": "Configurazione dell'accesso …",
       "serviceGrantCancelled": "L'autorizzazione è stata annullata. Il servizio continua a non poter accedere alla cartella.",
       "noPermission": "SyncVault non ha l'autorizzazione per questa cartella. Controlla i permessi della cartella.",
-      "networkPath": "SyncVault non può usare direttamente una cartella di rete (\\\\server\\condivisione). Collega la condivisione come unità di rete (ad es. M:) e scegli lì la cartella.",
+      "networkPath": "SyncVault può usare direttamente le condivisioni di rete (\\\\server\\condivisione) solo su Windows. Monta la condivisione nel sistema e scegli la cartella montata.",
       "grantListFull": "L'elenco delle cartelle autorizzate è pieno (al massimo {{max}}). Rimuovi in Impostazioni › Cartelle e accessi una cartella che nessun job usa più.",
       "sourceMissing": "Questa cartella non esiste. Controlla come è scritta o scegli la cartella con «Sfoglia».",
       "driveUnreachable": "L’unità di questa cartella al momento non risponde. Controlla che l’unità di rete sia collegata e il dispositivo acceso, poi fai clic su “Controlla di nuovo”.",
       "recheck": "Controlla di nuovo",
       "serviceCannotSeeDrive": "Il servizio SyncVault non vede questa unità: è collegata solo nella tua sessione di Windows (ad es. un’unità di rete). Il servizio non può usare le unità di rete del tuo accesso, nemmeno con un’autorizzazione. Scegli una cartella su un’unità locale. Se la destinazione è su un NAS, usa SyncVault senza il servizio Windows, come app nel tuo accesso.",
-      "serviceGrantRefused": "Accesso rifiutato: SyncVault non concede automaticamente questa cartella al servizio, ad esempio perché il percorso passa per un collegamento, altri utenti possono sostituire la cartella, oppure manca o è protetta. Riprovare non serve. Un amministratore può vedere il motivo eseguendo “syncvault service grant <cartella>” in una console, oppure dare accesso a “NT SERVICE\\syncvault.exe” nelle proprietà della cartella."
+      "serviceGrantRefused": "Accesso rifiutato: SyncVault non concede automaticamente questa cartella al servizio, ad esempio perché il percorso passa per un collegamento, altri utenti possono sostituire la cartella, oppure manca o è protetta. Riprovare non serve. Un amministratore può vedere il motivo eseguendo “syncvault service grant <cartella>” in una console, oppure dare accesso a “NT SERVICE\\syncvault.exe” nelle proprietà della cartella.",
+      "networkShareRegister": "Questa condivisione di rete non è ancora configurata. Configurala una volta con utente e password del NAS.",
+      "networkShareSetUp": "Configura condivisione",
+      "networkShareInfo": "Cartella su una condivisione di rete – SyncVault si connette a ogni esecuzione con le credenziali memorizzate."
     },
     "partialSaveOldJob": "Il nuovo backup è stato salvato, ma non è stato possibile rimuovere il vecchio job. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
     "partialSaveOldWorkflow": "Il nuovo job è stato salvato, ma non è stato possibile rimuovere il vecchio backup. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
@@ -593,7 +597,8 @@
       "errorLoad": "Impossibile caricare le cartelle consentite.",
       "errorFull": "L'elenco è pieno (al massimo {{max}} cartelle). Rimuovi prima una cartella che nessun job usa più. Nulla è cambiato.",
       "accessMissing": "Questa cartella non esiste (più). I job che la usano non riescono finché non torna disponibile.",
-      "accessReadOnly": "Qui SyncVault può solo leggere. Va bene come origine; come destinazione i backup non riescono."
+      "accessReadOnly": "Qui SyncVault può solo leggere. Va bene come origine; come destinazione i backup non riescono.",
+      "networkShareBelow": "Configura le cartelle di rete qui sotto in “Condivisioni di rete” con utente e password – la condivisione è già inserita lì."
     },
     "staging": {
       "title": "Cartella di lavoro per gli archivi",
@@ -663,6 +668,65 @@
       "stepRun": "Esegui questo comando:",
       "after": "I job di questa app vengono trasferiti nel servizio e l'account amministratore che esegue il comando viene collegato al servizio. Poi riapri SyncVault.",
       "installerHint": "In una nuova installazione il setup offre questa configurazione come opzione (\"Install as Windows service\")."
+    },
+    "shares": {
+      "title": "Condivisioni di rete",
+      "intro": "Configura qui una volta una cartella su un NAS o server (\\\\server\\condivisione) con l’utente del NAS. Poi scegli le cartelle al suo interno in processi e backup come qualsiasi altra cartella – anche il servizio Windows le raggiunge, senza che nessuno abbia effettuato l’accesso.",
+      "platformNote": "Monta le condivisioni di rete nel sistema e scegli la cartella montata.",
+      "empty": "Nessuna condivisione di rete configurata.",
+      "listLabel": "Condivisioni di rete configurate",
+      "formTitle": "Nuova condivisione di rete",
+      "rootLabel": "Condivisione",
+      "rootHint": "Solo server e condivisione, ad es. \\\\nas\\dati",
+      "userLabel": "Utente",
+      "userHint": "L’utente del NAS, ad es. NAS\\utente o utente",
+      "passwordLabel": "Password",
+      "newPasswordLabel": "Nuova password",
+      "userColumn": "Utente: {{user}}",
+      "add": "Configura condivisione",
+      "adding": "Configurazione …",
+      "test": "Prova connessione",
+      "testing": "Verifica della connessione …",
+      "testAria": "Prova la connessione a {{root}}",
+      "edit": "Modifica credenziali",
+      "editAria": "Modifica le credenziali di {{root}}",
+      "save": "Salva",
+      "saving": "Salvataggio …",
+      "cancel": "Annulla",
+      "remove": "Rimuovi",
+      "removeAria": "Rimuovi la condivisione di rete {{root}}",
+      "removeTitle": "Vuoi rimuovere la condivisione di rete?",
+      "removeMessage": "{{root}} viene rimossa, con utente e password. SyncVault non potrà più usare le cartelle al suo interno.",
+      "inUse": "{{root}} è ancora usata da: {{names}}. Modifica prima questi processi o backup.",
+      "added": "La condivisione di rete {{root}} è configurata.",
+      "saved": "Credenziali per {{root}} salvate.",
+      "dialogTitle": "Configura condivisione di rete",
+      "detail": "Dettagli: {{detail}}",
+      "status": {
+        "untested": "Non ancora verificata",
+        "needsPassword": "Inserisci di nuovo la password"
+      },
+      "result": {
+        "ok": "Connessione riuscita",
+        "authFailed": "Accesso non riuscito – utente o password errati",
+        "unreachable": "Non raggiungibile – controlla il nome del server e la rete",
+        "readOnly": "Sola lettura – SyncVault non può salvare nulla lì",
+        "passwordAgain": "Inserisci di nuovo la password",
+        "thisComputer": "Questa condivisione si trova su questo computer – scegli direttamente la cartella",
+        "unresolvable": "Nome del server non trovato"
+      },
+      "error": {
+        "credentialsRequired": "Inserisci utente e password.",
+        "invalidRoot": "Indica solo server e condivisione, ad es. \\\\nas\\dati (senza sottocartella).",
+        "exists": "Questa condivisione è già configurata.",
+        "save": "Impossibile salvare la condivisione.",
+        "load": "Impossibile caricare le condivisioni di rete.",
+        "remove": "Impossibile rimuovere la condivisione.",
+        "test": "Impossibile eseguire il test.",
+        "rateLimited": "Troppi tentativi – attendi un minuto.",
+        "passwordStore": "Impossibile memorizzare la password in modo sicuro.",
+        "full": "L’elenco delle cartelle è pieno (al massimo {{max}}). Rimuovi prima una cartella che nessun processo usa più."
+      }
     }
   },
   "compareView": {
@@ -1528,7 +1592,10 @@
     "nestedRoots": "Origine e destinazione sono una dentro l’altra. Scegli due cartelle separate per il processo.",
     "pauseLifted": "La pausa è terminata da sola dopo 24 ore; poi il job è stato di nuovo eseguito automaticamente.",
     "restoredSnapshot": "Questa esecuzione era ancora in corso quando è stato creato il backup delle impostazioni ripristinato. Il suo esito non vi è incluso.",
-    "timestampsNotKept": "I file sono stati copiati, ma la destinazione non mantiene le date di modifica, quindi vengono copiati di nuovo a ogni esecuzione. Controlla le impostazioni della condivisione o come è montata l'unità."
+    "timestampsNotKept": "I file sono stati copiati, ma la destinazione non mantiene le date di modifica, quindi vengono copiati di nuovo a ogni esecuzione. Controlla le impostazioni della condivisione o come è montata l'unità.",
+    "networkShareAuthFailed": "L’accesso alla condivisione di rete non è riuscito. Non è stato scritto nulla. Controlla utente e password in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
+    "networkShareUnreachable": "La condivisione di rete non era raggiungibile (server spento, nome errato o rete scollegata). Non è stato scritto nulla.",
+    "networkSharePassword": "Per questa condivisione di rete non è memorizzata una password valida (ad es. dopo un ripristino). Inseriscila di nuovo in Impostazioni › Cartelle e accessi › Condivisioni di rete."
   },
   "fileError": {
     "accessDenied": "Accesso negato: SyncVault non può leggere o scrivere questo file o cartella. Controlla le autorizzazioni.",

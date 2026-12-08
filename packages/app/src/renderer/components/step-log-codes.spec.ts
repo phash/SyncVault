@@ -52,3 +52,16 @@ describe('step-log codes — a removed location type (field feedback 2026-12)', 
     expect(stepLogCodeKey('LOCATION_TYPE_UNSUPPORTED')).toBe('pipeline.errorAdapterNotWired');
   });
 });
+
+// WP10: a run whose network share could not be connected says why, in the
+// user's language, with the way out (Settings › Folders & access).
+describe('step-log codes — network shares (WP10)', () => {
+  it.each([
+    ['NETWORK_SHARE_AUTH_FAILED', 'runReason.networkShareAuthFailed'],
+    ['NETWORK_SHARE_UNREACHABLE', 'runReason.networkShareUnreachable'],
+    ['NETWORK_SHARE_SECRET_UNREADABLE', 'runReason.networkSharePassword'],
+    ['NETWORK_SHARE_CREDENTIALS_MISSING', 'runReason.networkSharePassword'],
+  ])('explains %s', (code, key) => {
+    expect(stepLogCodeKey(code)).toBe(key);
+  });
+});

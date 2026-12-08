@@ -349,6 +349,30 @@ test.describe('Folder access — the settings tab', () => {
       await app.close();
     }
   });
+  // WP10 10c: network shares are registered with credentials on Windows
+  // only. Elsewhere the section says how to use a NAS instead, and offers
+  // no form that could only ever be refused.
+  test('the Netzwerkfreigaben section shows the platform note off Windows', async () => {
+    test.skip(process.platform === 'win32', 'Windows shows the registration form instead');
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      await page.getByTestId('nav-settings').click();
+      await page.waitForSelector('[data-testid="page-settings"]', { timeout: 10_000 });
+      await page.getByTestId('tab-paths').click();
+      const section = page.getByTestId('network-shares');
+      await expect(section).toBeVisible({ timeout: 10_000 });
+      await expect(section.getByTestId('network-shares-platform-note')).toHaveText(
+        'Netzwerkfreigaben bitte im System einbinden und den eingebundenen Ordner wählen.',
+      );
+      await expect(section.locator('input[type="password"]')).toHaveCount(0);
+    } finally {
+      await app.close();
+    }
+  });
+
   // Review 2026-11-12 (3) #13: the advanced editor saved folders that were
   // never granted (no check at save, and confirming the step cancelled the
   // pending grant of a picked folder). Every run then failed.

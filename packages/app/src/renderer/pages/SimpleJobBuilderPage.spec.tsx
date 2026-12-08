@@ -852,7 +852,7 @@ describe('Save checks the folders first', () => {
     expect(posted(fetchMock, '/api/jobs')).toBe(0);
   });
 
-  it('does not save a network folder and names the drive-letter way out', async () => {
+  it('does not save a network folder and names the way out', async () => {
     const fetchMock = folderFetch({
       'C:\\Docs': { status: 'allowed', access: 'ok' },
       'E:\\Ziel': { status: 'denied', reason: 'network-path' },
@@ -863,7 +863,7 @@ describe('Save checks the folders first', () => {
     await fillTyped(user);
     await user.click(screen.getByTestId('simple-save'));
 
-    expect(await screen.findByText(/als Netzlaufwerk verbinden/)).toBeInTheDocument();
+    expect(await screen.findByText(/im System einbinden/)).toBeInTheDocument();
     expect(posted(fetchMock, '/api/jobs')).toBe(0);
     expect(screen.queryByText('Speichern fehlgeschlagen. Bitte erneut versuchen.')).toBeNull();
   });

@@ -10,6 +10,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { shareRootOf } from '../utils/network-shares.js';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { AllowedRootUsage, PathCheck } from '../hooks/useServiceApi.js';
 import { allowlistFullMax, isDriveUnreachable } from '../hooks/folder-access.js';
@@ -26,7 +27,18 @@ async function pickFolder(): Promise<string | null> {
   }
 }
 
-export function AllowedRootsSettings(): React.JSX.Element {
+export interface AllowedRootsSettingsProps {
+  /**
+   * WP10 10c: a picked folder lies on a network share nobody registered yet.
+   * Called with its `\\server\share` root so the Netzwerkfreigaben section
+   * below opens prefilled.
+   */
+  onRegisterShare?: (uncRoot: string) => void;
+}
+
+export function AllowedRootsSettings({
+  onRegisterShare,
+}: AllowedRootsSettingsProps = {}): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
 
@@ -213,6 +225,18 @@ export function AllowedRootsSettings(): React.JSX.Element {
       return;
     }
     if (answer.status === 'denied') {
+      // WP10 10c: an unregistered share is registered with its credentials
+      // in the section below — handed over prefilled.
+      const shareRoot =
+        answer.reason === 'network-path' && answer.hint === 'register-share'
+          ? shareRootOf(dir)
+          : null;
+      if (shareRoot !== null && onRegisterShare !== undefined) {
+        setError(null);
+        setNotice(t('settings.paths.networkShareBelow'));
+        onRegisterShare(shareRoot);
+        return;
+      }
       // Review 2026-11-12 #17: a network share is not a system folder — say
       // what works instead, as the job builder does.
       setError(
@@ -232,7 +256,7 @@ export function AllowedRootsSettings(): React.JSX.Element {
     // now that it is granted — that answer carries the write half.
     const granted = await api.checkPath(dir);
     setAccess((current) => ({ ...current, [dir]: granted }));
-  }, [api, loadedOk, roots, save, t]);
+  }, [api, loadedOk, onRegisterShare, roots, save, t]);
 
   const handleServiceGrant = useCallback(
     async (root: string): Promise<void> => {

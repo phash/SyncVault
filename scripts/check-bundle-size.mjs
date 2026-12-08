@@ -101,7 +101,12 @@ export const BUDGETS = [
   // run log lines, job card, pairing notice, lazy-chunk retry). 101.69 KB.
   // Known trim for later: cron-parser pulls luxon (~22 KB gzip) into the
   // entry for the Dashboard's next-run list and the Jobs sort.
-  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 104 },
+  // 104 -> 106 — WP10 10c: the folder notice offers "Freigabe einrichten"
+  // (the network-share form in a dialog) and the German share texts are
+  // inlined for the first paint. 104.33 KB on testbox; the same file gzips
+  // to 105.18 KB on the dev host (other zlib), hence the extra headroom.
+  // Lazy-loading the form made the entry bigger, not smaller.
+  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 106 },
 
   // Lazy page chunks (#124). Measured + ~2 KB headroom each.
   {
@@ -165,10 +170,12 @@ export const BUDGETS = [
   // errors, pipeline validation, the mirror question. Checked for dead
   // keys: none of the added ones is unused. fr 30.64 KB, es 29.30,
   // it 29.13, en 26.89.
-  { name: 'locale (en)', pattern: /^en\.js$/, sample: 'en.js', maxKbGzip: 32 },
-  { name: 'locale (it)', pattern: /^it\.js$/, sample: 'it.js', maxKbGzip: 32 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, sample: 'fr.js', maxKbGzip: 32 },
-  { name: 'locale (es)', pattern: /^es\.js$/, sample: 'es.js', maxKbGzip: 32 },
+  // 32 -> 34. WP10 10c: the Netzwerkfreigaben section (~60 keys: form,
+  // test results, refusals, run reasons). fr 32.77 KB.
+  { name: 'locale (en)', pattern: /^en\.js$/, sample: 'en.js', maxKbGzip: 34 },
+  { name: 'locale (it)', pattern: /^it\.js$/, sample: 'it.js', maxKbGzip: 34 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, sample: 'fr.js', maxKbGzip: 34 },
+  { name: 'locale (es)', pattern: /^es\.js$/, sample: 'es.js', maxKbGzip: 34 },
 
   // React runtime — separate chunk via codeSplitting (vite.config.ts)
   { name: 'react runtime', pattern: /^react\.js$/, sample: 'react.js', maxKbGzip: 65 },

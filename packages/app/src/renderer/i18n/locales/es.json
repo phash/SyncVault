@@ -142,8 +142,9 @@
       "folderNotGranted": "SyncVault aún no tiene acceso a esta carpeta. Autorízala con «Autorizar carpeta» y vuelve a guardar.",
       "driveUnreachable": "Una unidad de las carpetas elegidas no responde en este momento: no se ha guardado nada. Comprueba que la unidad de red esté conectada y el dispositivo encendido, y vuelve a guardar.",
       "folderDenied": "Esta es una carpeta del sistema y no se puede usar. Elige otra carpeta.",
-      "networkPath": "Conecta la carpeta de red como unidad de red (p. ej., M:) y elige la carpeta allí.",
-      "pathRejected": "No se puede usar una carpeta de origen o de destino. Indica una carpeta de red como unidad de red (p. ej., M:); las carpetas del sistema están bloqueadas."
+      "networkPath": "Monta la carpeta de red en el sistema y elige la carpeta montada.",
+      "pathRejected": "No se puede usar una carpeta de origen o de destino. Indica una carpeta de red como unidad de red (p. ej., M:); las carpetas del sistema están bloqueadas.",
+      "networkShareNotRegistered": "Este recurso compartido de red aún no está configurado. Configúralo en Configuración › Carpetas y acceso › Recursos compartidos de red (o con «Configurar recurso» bajo el campo)."
     },
     "formatZipLimitHint": "ZIP (formato clásico) permite como máximo 4 GB por archivo y por archivo comprimido, y 65.535 archivos. Para copias más grandes elige 7z, que no tiene estos límites.",
     "format7zUnavailable": "No se encontró 7-Zip en este equipo. Elige ZIP o instala 7-Zip (en Linux el paquete p7zip-full).",
@@ -159,13 +160,16 @@
       "serviceGranting": "Configurando el acceso …",
       "serviceGrantCancelled": "Se canceló la autorización. El servicio sigue sin poder acceder a esta carpeta.",
       "noPermission": "SyncVault no tiene permiso para esta carpeta. Comprueba los permisos de la carpeta.",
-      "networkPath": "SyncVault no puede usar directamente una carpeta de red (\\\\servidor\\recurso). Conecta el recurso como unidad de red (p. ej., M:) y elige la carpeta allí.",
+      "networkPath": "SyncVault solo puede usar directamente recursos compartidos de red (\\\\servidor\\recurso) en Windows. Monta el recurso en el sistema y elige la carpeta montada.",
       "grantListFull": "La lista de carpetas autorizadas está llena (como máximo {{max}}). Quita en Configuración › Carpetas y acceso una carpeta que ya no use ninguna tarea.",
       "sourceMissing": "Esta carpeta no existe. Comprueba cómo está escrita o elige la carpeta con «Examinar».",
       "driveUnreachable": "La unidad de esta carpeta no responde en este momento. Comprueba que la unidad de red esté conectada y el dispositivo encendido, y haz clic en «Comprobar de nuevo».",
       "recheck": "Comprobar de nuevo",
       "serviceCannotSeeDrive": "El servicio SyncVault no ve esta unidad: solo está conectada en tu sesión de Windows (p. ej., una unidad de red). El servicio no puede usar las unidades de red de tu sesión, ni siquiera con una autorización. Elige una carpeta en una unidad local. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión.",
-      "serviceGrantRefused": "Acceso denegado: SyncVault no concede esta carpeta al servicio automáticamente, por ejemplo porque la ruta pasa por un enlace, otros usuarios pueden reemplazar la carpeta, o falta o está protegida. Volver a intentarlo no ayudará. Un administrador puede ver el motivo ejecutando «syncvault service grant <carpeta>» en una consola, o dar acceso a «NT SERVICE\\syncvault.exe» en las propiedades de la carpeta."
+      "serviceGrantRefused": "Acceso denegado: SyncVault no concede esta carpeta al servicio automáticamente, por ejemplo porque la ruta pasa por un enlace, otros usuarios pueden reemplazar la carpeta, o falta o está protegida. Volver a intentarlo no ayudará. Un administrador puede ver el motivo ejecutando «syncvault service grant <carpeta>» en una consola, o dar acceso a «NT SERVICE\\syncvault.exe» en las propiedades de la carpeta.",
+      "networkShareRegister": "Este recurso compartido de red aún no está configurado. Configúralo una vez con el usuario y la contraseña del NAS.",
+      "networkShareSetUp": "Configurar recurso",
+      "networkShareInfo": "Carpeta en un recurso compartido de red – SyncVault se conecta en cada ejecución con las credenciales guardadas."
     },
     "partialSaveOldJob": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
     "partialSaveOldWorkflow": "La nueva tarea se guardó, pero no se pudo eliminar la copia de seguridad antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
@@ -593,7 +597,8 @@
       "errorLoad": "No se pudieron cargar las carpetas permitidas.",
       "errorFull": "La lista está llena (como máximo {{max}} carpetas). Quita primero una carpeta que ya no use ninguna tarea. No se ha cambiado nada.",
       "accessMissing": "Esta carpeta no existe (ya). Los trabajos que la usan fallan hasta que esté disponible de nuevo.",
-      "accessReadOnly": "Aquí SyncVault solo puede leer. Sirve como origen; como destino, las copias fallan."
+      "accessReadOnly": "Aquí SyncVault solo puede leer. Sirve como origen; como destino, las copias fallan.",
+      "networkShareBelow": "Configura las carpetas de red abajo en «Recursos compartidos de red» con usuario y contraseña – el recurso ya está indicado allí."
     },
     "staging": {
       "title": "Carpeta de trabajo para archivos",
@@ -663,6 +668,65 @@
       "stepRun": "Ejecuta este comando:",
       "after": "Los trabajos de esta app se trasladan al servicio, y la cuenta de administrador que ejecuta el comando se conecta al servicio. Después vuelve a abrir SyncVault.",
       "installerHint": "En una instalación nueva, el instalador ofrece esta configuración como opción (\"Install as Windows service\")."
+    },
+    "shares": {
+      "title": "Recursos compartidos de red",
+      "intro": "Configura aquí una vez una carpeta de un NAS o servidor (\\\\servidor\\recurso) con el usuario del NAS. Después elige carpetas dentro de él en tareas y copias como cualquier otra carpeta – también el servicio de Windows llega a ellas, sin que nadie haya iniciado sesión.",
+      "platformNote": "Monta los recursos compartidos de red en el sistema y elige la carpeta montada.",
+      "empty": "Aún no hay ningún recurso compartido de red configurado.",
+      "listLabel": "Recursos compartidos de red configurados",
+      "formTitle": "Nuevo recurso compartido de red",
+      "rootLabel": "Recurso compartido",
+      "rootHint": "Solo servidor y recurso, p. ej., \\\\nas\\datos",
+      "userLabel": "Usuario",
+      "userHint": "El usuario del NAS, p. ej., NAS\\usuario o usuario",
+      "passwordLabel": "Contraseña",
+      "newPasswordLabel": "Nueva contraseña",
+      "userColumn": "Usuario: {{user}}",
+      "add": "Configurar recurso",
+      "adding": "Configurando …",
+      "test": "Probar conexión",
+      "testing": "Probando la conexión …",
+      "testAria": "Probar la conexión con {{root}}",
+      "edit": "Cambiar credenciales",
+      "editAria": "Cambiar las credenciales de {{root}}",
+      "save": "Guardar",
+      "saving": "Guardando …",
+      "cancel": "Cancelar",
+      "remove": "Quitar",
+      "removeAria": "Quitar el recurso compartido de red {{root}}",
+      "removeTitle": "¿Quitar el recurso compartido de red?",
+      "removeMessage": "Se quita {{root}}, con su usuario y contraseña. SyncVault ya no podrá usar las carpetas que contiene.",
+      "inUse": "{{root}} todavía lo usan: {{names}}. Cambia primero esas tareas o copias.",
+      "added": "El recurso compartido de red {{root}} está configurado.",
+      "saved": "Credenciales de {{root}} guardadas.",
+      "dialogTitle": "Configurar recurso compartido de red",
+      "detail": "Detalles: {{detail}}",
+      "status": {
+        "untested": "Aún no probado",
+        "needsPassword": "Introduce de nuevo la contraseña"
+      },
+      "result": {
+        "ok": "Conexión correcta",
+        "authFailed": "Error de inicio de sesión – usuario o contraseña incorrectos",
+        "unreachable": "No accesible – comprueba el nombre del servidor y la red",
+        "readOnly": "Solo lectura – SyncVault no puede guardar nada allí",
+        "passwordAgain": "Introduce de nuevo la contraseña",
+        "thisComputer": "Este recurso está en este equipo – elige la carpeta directamente",
+        "unresolvable": "No se encontró el nombre del servidor"
+      },
+      "error": {
+        "credentialsRequired": "Introduce usuario y contraseña.",
+        "invalidRoot": "Indica solo servidor y recurso, p. ej., \\\\nas\\datos (sin subcarpeta).",
+        "exists": "Este recurso ya está configurado.",
+        "save": "No se pudo guardar el recurso compartido.",
+        "load": "No se pudieron cargar los recursos compartidos de red.",
+        "remove": "No se pudo quitar el recurso compartido.",
+        "test": "No se pudo ejecutar la prueba.",
+        "rateLimited": "Demasiados intentos – espera un minuto.",
+        "passwordStore": "No se pudo guardar la contraseña de forma segura.",
+        "full": "La lista de carpetas está llena (como máximo {{max}}). Quita primero una carpeta que ya no use ninguna tarea."
+      }
     }
   },
   "compareView": {
@@ -1528,7 +1592,10 @@
     "nestedRoots": "El origen y el destino están uno dentro del otro. Elige dos carpetas separadas para la tarea.",
     "pauseLifted": "La pausa terminó sola tras 24 horas; después, el trabajo volvió a ejecutarse automáticamente.",
     "restoredSnapshot": "Esta ejecución seguía en curso cuando se creó la copia de la configuración restaurada. Su resultado no está incluido.",
-    "timestampsNotKept": "Los archivos se copiaron, pero el destino no conserva las fechas de modificación, por lo que se vuelven a copiar en cada ejecución. Revisa la configuración del recurso compartido o cómo está montada la unidad."
+    "timestampsNotKept": "Los archivos se copiaron, pero el destino no conserva las fechas de modificación, por lo que se vuelven a copiar en cada ejecución. Revisa la configuración del recurso compartido o cómo está montada la unidad.",
+    "networkShareAuthFailed": "Falló el inicio de sesión en el recurso compartido de red. No se escribió nada. Comprueba usuario y contraseña en Configuración › Carpetas y acceso › Recursos compartidos de red.",
+    "networkShareUnreachable": "El recurso compartido de red no estaba accesible (servidor apagado, nombre incorrecto o red desconectada). No se escribió nada.",
+    "networkSharePassword": "No hay ninguna contraseña válida guardada para este recurso compartido de red (p. ej., tras una restauración). Introdúcela de nuevo en Configuración › Carpetas y acceso › Recursos compartidos de red."
   },
   "fileError": {
     "accessDenied": "Acceso denegado: SyncVault no puede leer ni escribir este archivo o carpeta. Comprueba los permisos.",

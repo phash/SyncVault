@@ -160,6 +160,11 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   'nested-sync-roots': 'runReason.nestedRoots',
   // A job stored with an FTP / SFTP location (removed), refused when it runs.
   LOCATION_TYPE_UNSUPPORTED: 'pipeline.errorAdapterNotWired',
+  // WP10: a registered network share could not be connected before the run.
+  NETWORK_SHARE_AUTH_FAILED: 'runReason.networkShareAuthFailed',
+  NETWORK_SHARE_UNREACHABLE: 'runReason.networkShareUnreachable',
+  NETWORK_SHARE_SECRET_UNREADABLE: 'runReason.networkSharePassword',
+  NETWORK_SHARE_CREDENTIALS_MISSING: 'runReason.networkSharePassword',
 
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a

@@ -504,6 +504,27 @@
         (auf Windows Server vorausgewählt; unbeaufsichtigt mit
         <code>/S /SERVICE=1</code>); ein Update ändert am Dienst nichts.
       </p>
+      <h3>Netzwerkfreigaben (NAS)</h3>
+      <p>
+        Ein Ordner auf einem NAS oder Server (<code>\\server\freigabe</code>)
+        wird einmal unter <em>Einstellungen › Ordner &amp; Zugriff ›
+        Netzwerkfreigaben</em> eingerichtet: Freigabe, Benutzer des NAS
+        (<code>NAS\benutzer</code> oder <code>benutzer</code>) und Passwort –
+        beide sind Pflicht. „Verbindung testen“ prüft vor dem Speichern, ob
+        SyncVault (im Dienstbetrieb: der Dienst) die Freigabe mit diesen Daten
+        erreicht und dort schreiben darf. Danach können Ordner darunter, z. B.
+        <code>\\nas\daten\praxis</code>, in Aufträgen und Sicherungen wie jeder
+        andere Ordner gewählt werden; SyncVault verbindet sich zu Beginn jedes
+        Laufs mit den hinterlegten Zugangsdaten. Ein Netzlaufwerk
+        (<code>M:</code>) sieht der Dienst nicht – richten Sie die Freigabe
+        selbst ein. Tippen oder wählen Sie einen Ordner auf einer noch nicht
+        eingerichteten Freigabe, bietet SyncVault unter dem Feld „Freigabe
+        einrichten“ an. Das Passwort wird verschlüsselt gespeichert und nie
+        angezeigt; nach einer Wiederherstellung muss es neu eingegeben werden.
+        Netzwerkfreigaben gibt es nur unter Windows – unter Linux und macOS
+        binden Sie die Freigabe im System ein und wählen den eingebundenen
+        Ordner.
+      </p>
       <figure>
         <img src="./screenshots/screen-07-settings.png"
              alt="Einstellungsseite mit der Registerkarte 'Allgemein' und Sprach- und Theme-Optionen" />

@@ -46,9 +46,11 @@ export function folderCheckErrorKey(check: PathCheck): string | null {
       // #0: the drive did not reply; saving would only be refused.
       return 'simpleJob.error.driveUnreachable';
     case 'denied':
-      return check.reason === 'network-path'
-        ? 'simpleJob.error.networkPath'
-        : 'simpleJob.error.folderDenied';
+      if (check.reason !== 'network-path') return 'simpleJob.error.folderDenied';
+      // WP10 10c: an unregistered share names Netzwerkfreigaben as the way out.
+      return check.hint === 'register-share'
+        ? 'simpleJob.error.networkShareNotRegistered'
+        : 'simpleJob.error.networkPath';
     case 'not-allowed':
       return 'simpleJob.error.folderNotGranted';
     default:

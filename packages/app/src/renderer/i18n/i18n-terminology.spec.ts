@@ -38,7 +38,11 @@ describe('"Freigabe" means an SMB share only (#160)', () => {
   it('the folder notices use it only for a network share', () => {
     const offenders = [...DE]
       .filter(
-        ([key]) => key.startsWith('simpleJob.access.') && key !== 'simpleJob.access.networkPath',
+        // `networkPath` and the WP10 `networkShare*` notices are about SMB shares.
+        ([key]) =>
+          key.startsWith('simpleJob.access.') &&
+          key !== 'simpleJob.access.networkPath' &&
+          !key.startsWith('simpleJob.access.networkShare'),
       )
       .filter(([, text]) => FREIGABE.test(text))
       .map(([key]) => key);

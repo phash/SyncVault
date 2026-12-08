@@ -38,6 +38,7 @@ import {
 import { DEFAULT_HISTORY_RETENTION_DAYS, HISTORY_RETENTION_DAYS_KEY } from '@syncvault/core';
 import { AllowedRootsSettings } from '../components/AllowedRootsSettings.js';
 import { BackupStagingSettings } from '../components/BackupStagingSettings.js';
+import { NetworkSharesSettings } from '../components/NetworkSharesSettings.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -183,14 +184,19 @@ export function SettingsPage(): React.JSX.Element {
   const { params: navParams } = useContext(NavigationContext);
   const requestedSection = navParams['section'];
   const [activeSection, setActiveSection] = useState<SettingsSection>(
-    requestedSection === 'service' ? 'service' : 'general',
+    requestedSection === 'service' ? 'service' : requestedSection === 'paths' ? 'paths' : 'general',
   );
+  /** WP10 10c: a share root handed to the Netzwerkfreigaben form (prefill). */
+  const [shareRoot, setShareRoot] = useState<string | null>(null);
+  /** Bumped when a share is added or removed: its root joins the allowlist. */
+  const [rootsVersion, setRootsVersion] = useState(0);
   // A new navigation (new params object) while Settings stays mounted:
   // adjusted during render, not in an effect.
   const [seenNavParams, setSeenNavParams] = useState(navParams);
   if (seenNavParams !== navParams) {
     setSeenNavParams(navParams);
     if (requestedSection === 'service') setActiveSection('service');
+    if (requestedSection === 'paths') setActiveSection('paths');
   }
   /** WP8: embedded mode on Windows — say how the service is set up. */
   const [installOffer, setInstallOffer] = useState<{ cli: string | null } | null>(null);
@@ -2411,7 +2417,14 @@ export function SettingsPage(): React.JSX.Element {
         {/* ── Folders & access ─────────────────────────────────── */}
         {activeSection === 'paths' && (
           <>
-            <AllowedRootsSettings />
+            <AllowedRootsSettings key={rootsVersion} onRegisterShare={setShareRoot} />
+            <NetworkSharesSettings
+              prefillRoot={shareRoot}
+              onChanged={() => {
+                setShareRoot(null);
+                setRootsVersion((v) => v + 1);
+              }}
+            />
             <BackupStagingSettings />
           </>
         )}
