@@ -24,7 +24,18 @@ import { dedupeFolders, type FolderRight, type RightOf } from './service-folder-
 export const RECONFIGURE_LEFT_STOPPED_EXIT = 8;
 export const RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT = 9;
 
-export type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
+/**
+ * `network-share` (WP10 10d): a folder below a share registered WITH user and
+ * password — reached as that user, no grant, does not block the switch.
+ * `network`: any other UNC folder (no registration, or no password) — blocks.
+ */
+export type FolderState =
+  | 'granted'
+  | 'needs-grant'
+  | 'missing'
+  | 'network'
+  | 'network-share'
+  | 'mapped-drive';
 
 export interface HardeningStatus {
   /** True while the service runs as LocalSystem and the switch is possible. */
@@ -53,6 +64,25 @@ export interface HardeningDeps {
   rightOf?: RightOf;
   /** Whether `folder` is on a drive letter mapped to a share (user session). */
   isMappedDrive?: (folder: string) => Promise<boolean>;
+  /**
+   * WP10 10d: `uncShareKey` from @syncvault/service/client — the lexical
+   * `\\server\share` of a UNC folder. Absent: every UNC folder blocks.
+   */
+  shareKeyOf?: (p: string) => string | null;
+}
+
+/** The share roots registered with user AND password (GET /api/network-shares). */
+function credentialedShareRoots(body: unknown): string[] {
+  return dataArray(body).flatMap((row) => {
+    if (row === null || typeof row !== 'object') return [];
+    const { uncRoot, hasPassword, username } = row as Record<string, unknown>;
+    return typeof uncRoot === 'string' &&
+      hasPassword === true &&
+      typeof username === 'string' &&
+      username !== ''
+      ? [uncRoot]
+      : [];
+  });
 }
 
 function dataArray(body: unknown): unknown[] {
@@ -105,10 +135,23 @@ export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningSta
   const configured = deps.collectFolders({ jobs, workflows, allowedRoots: null });
   const staging = storedStagingFolder(await deps.getJson('/api/settings/backup-staging'));
   if (staging !== null) configured.push(staging);
+  const keyOf = deps.shareKeyOf;
+  const readyShares = new Set<string>();
+  if (keyOf !== undefined && configured.some((f) => /^(\\\\|\/\/)/.test(f))) {
+    for (const root of credentialedShareRoots(await deps.getJson('/api/network-shares'))) {
+      const key = keyOf(root);
+      if (key !== null) readyShares.add(key);
+    }
+  }
   // F11: one entry per folder (case-insensitive) — see dedupeFolders.
   for (const folder of dedupeFolders(configured)) {
     if (/^(\\\\|\/\/)/.test(folder)) {
-      folders.push({ path: folder, state: 'network' });
+      // Never looked at on disk (10c): decided from the registration alone.
+      const key = keyOf?.(folder) ?? null;
+      folders.push({
+        path: folder,
+        state: key !== null && readyShares.has(key) ? 'network-share' : 'network',
+      });
       continue;
     }
     if (deps.isMappedDrive && (await deps.isMappedDrive(folder))) {

@@ -1547,7 +1547,8 @@
       "granted": "autorisé",
       "needsGrant": "autorisation nécessaire",
       "missing": "n'existe pas",
-      "network": "Chemin réseau – empêche le changement",
+      "network": "Chemin réseau sans partage configuré – empêche le changement. Configurez le partage avec utilisateur et mot de passe dans Paramètres › Dossiers et accès › Partages réseau.",
+      "networkShare": "Partage réseau avec identifiants – le service se connecte avec l’utilisateur enregistré, aucune autorisation nécessaire. Vérifiez-le avec « Tester la connexion » dans Paramètres › Dossiers et accès › Partages réseau.",
       "mappedDrive": "Lecteur réseau mappé – le service ne peut pas utiliser les lecteurs réseau de votre session. Choisissez dans la tâche un dossier sur un lecteur local. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session."
     },
     "grant": "Autoriser la sélection ({{count}})",
@@ -1567,7 +1568,7 @@
       "grant-mapped-drive": "Au moins un dossier se trouve sur un lecteur connecté uniquement dans votre session. Le service ne le voit pas et une autorisation n'y change rien."
     },
     "done": "C'est fait : le service s'exécute désormais avec le compte de service restreint et n'utilise que les dossiers autorisés.",
-    "blocked": "À corriger d'abord : créez les dossiers manquants ou corrigez la tâche. Les chemins réseau et les lecteurs connectés uniquement dans votre session empêchent le changement – faites pointer la tâche vers un dossier local. Ce n'est qu'ensuite que le service peut être renforcé."
+    "blocked": "À corriger d'abord : créez les dossiers manquants ou corrigez la tâche. Les chemins réseau sans partage configuré et les lecteurs connectés uniquement dans votre session empêchent le changement – configurez le partage ou modifiez la tâche. Ce n'est qu'ensuite que le service peut être renforcé."
   },
   "errorBoundary": {
     "appTitle": "L'interface a rencontré une erreur",

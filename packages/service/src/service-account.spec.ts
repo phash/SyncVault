@@ -13,6 +13,7 @@ import {
   planReconfigure,
   pointWinswLogs,
   vetFolderForGrant,
+  uncShareKey,
   vetDataDirAncestors,
   winswLogDir,
   withWinswLogpath,
@@ -415,6 +416,9 @@ describe('vetFolderForGrant', () => {
       'protected',
     );
     expect(vetFolderForGrant('relative', deps)).toBe('not-absolute');
+    // WP10 10d: an NTFS grant on a NAS from this machine is never made —
+    // the share is reached with its registered user, not the service account.
+    expect(vetFolderForGrant('\\\\nas\\backup\\x', deps)).toBe('network-share');
     expect(
       vetFolderForGrant('D:\\file.txt', {
         ...deps,
@@ -585,6 +589,26 @@ describe('pointWinswLogs', () => {
 });
 
 // Owner decision 2026-10-03: switch only once nothing would break.
+describe('uncShareKey (WP10 10d)', () => {
+  it('names the share of a plain UNC path, case-folded', () => {
+    expect(uncShareKey('\\\\NAS\\Backup\\praxis\\x')).toBe('\\\\nas\\backup');
+    expect(uncShareKey('\\\\nas\\backup')).toBe('\\\\nas\\backup');
+  });
+
+  it('places nothing it cannot read plainly', () => {
+    for (const p of [
+      'C:\\Data',
+      '//nas/backup/x',
+      '\\\\?\\UNC\\nas\\backup',
+      '\\\\.\\pipe\\x',
+      '\\\\nas\\backup\\..\\other',
+      '\\\\nas',
+    ]) {
+      expect(uncShareKey(p)).toBeNull();
+    }
+  });
+});
+
 describe('classifyFolders', () => {
   const sid = serviceSid();
   const dir = { isSymbolicLink: () => false, isDirectory: () => true };
@@ -620,12 +644,50 @@ describe('classifyFolders', () => {
       grantable: ['D:\\AdminData'],
       needsUserGrant: ['C:\\Users\\m\\Docs'],
       network: ['\\\\nas\\share'],
+      networkShares: [],
       missing: [],
       // #93: filled in by reconfigure's subfolder walk, not by this pass.
       protectedChildren: [],
       unchecked: [],
       notFullyChecked: [],
     });
+  });
+
+  // WP10 10d: the field case — a hardened service writing to the NAS. A
+  // folder below a share registered WITH user and password needs no NTFS
+  // grant (the run connects as that user) and does not block the switch;
+  // nothing is looked up for it (the elevated CLI cannot read the service's
+  // DPAPI password, and a lookup would log on as this computer).
+  it('counts folders on a registered share with credentials as ready, never asking them', () => {
+    const asked: string[] = [];
+    const result = classifyFolders(
+      ['\\\\NAS\\backup\\praxis', '\\\\nas\\nopw\\x', '\\\\other\\s\\y'],
+      {
+        policyAllows: () => true,
+        lstat: (p: string) => {
+          asked.push(p);
+          return dir;
+        },
+        realpath: (p: string) => {
+          asked.push(p);
+          return p;
+        },
+        securityOf: (p: string) => {
+          asked.push(p);
+          return null;
+        },
+      },
+      sid,
+      new Map(),
+      [
+        { uncRoot: '\\\\nas\\backup', hasCredentials: true },
+        { uncRoot: '\\\\nas\\nopw', hasCredentials: false },
+      ],
+    );
+    expect(result.networkShares).toEqual(['\\\\NAS\\backup\\praxis']);
+    expect(result.network).toEqual(['\\\\nas\\nopw\\x', '\\\\other\\s\\y']);
+    expect([...result.granted, ...result.grantable, ...result.needsUserGrant]).toEqual([]);
+    expect(asked).toEqual([]);
   });
 
   // F10 (review 2026-10-04): a read-only ACE is not a grant.

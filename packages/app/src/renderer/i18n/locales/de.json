@@ -1526,7 +1526,8 @@
       "granted": "freigegeben",
       "needsGrant": "Freigabe nötig",
       "missing": "existiert nicht",
-      "network": "Netzwerkpfad – verhindert die Umstellung",
+      "network": "Netzwerkpfad ohne eingerichtete Freigabe – verhindert die Umstellung. Richten Sie die Freigabe mit Benutzer und Passwort unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben ein.",
+      "networkShare": "Netzwerkfreigabe mit Zugangsdaten – der Dienst meldet sich mit dem eingetragenen Benutzer an, eine Ordnerberechtigung ist nicht nötig. Prüfen mit „Verbindung testen“ unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben.",
       "mappedDrive": "Zugeordnetes Netzlaufwerk – Netzlaufwerke Ihrer Anmeldung kann der Dienst nicht verwenden. Wählen Sie im Job einen Ordner auf einem lokalen Laufwerk. Liegt Ihr Ziel auf einem NAS, nutzen Sie SyncVault ohne Windows-Dienst, als App in Ihrer Anmeldung."
     },
     "grant": "Ausgewählte freigeben ({{count}})",
@@ -1546,7 +1547,7 @@
       "grant-mapped-drive": "Mindestens ein Ordner liegt auf einem Laufwerk, das nur in Ihrer Anmeldung verbunden ist. Der Dienst sieht es nicht, eine Freigabe hilft hier nicht."
     },
     "done": "Geschafft: Der Dienst läuft jetzt mit dem eingeschränkten Dienstkonto und verwendet nur noch die freigegebenen Ordner.",
-    "blocked": "Zuerst beheben: Fehlende Ordner anlegen oder den Job korrigieren. Netzwerkpfade und nur in Ihrer Anmeldung verbundene Laufwerke verhindern die Umstellung – den Job auf einen lokalen Ordner ändern. Erst dann lässt sich der Dienst härten."
+    "blocked": "Zuerst beheben: Fehlende Ordner anlegen oder den Job korrigieren. Netzwerkpfade ohne eingerichtete Freigabe und nur in Ihrer Anmeldung verbundene Laufwerke verhindern die Umstellung – die Freigabe einrichten oder den Job ändern. Erst dann lässt sich der Dienst härten."
   },
   "errorBoundary": {
     "appTitle": "Die Oberfläche ist auf einen Fehler gestoßen",

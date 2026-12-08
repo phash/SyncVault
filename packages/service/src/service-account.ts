@@ -230,8 +230,21 @@ export interface FolderReadiness {
   grantable: string[];
   /** Owned by a standard user: that user must grant it from the app. */
   needsUserGrant: string[];
-  /** UNC paths: reached as the computer account after the switch. */
+  /**
+   * UNC paths on no registered share, or on one without user and password
+   * (WP10 10c: such a share is never used — its runs fail). They block.
+   */
   network: string[];
+  /**
+   * WP10 10d: UNC paths below a share registered WITH user and password.
+   * The run connects the share as that user, so no NTFS grant for the
+   * service account is involved and they do not block the switch. Not
+   * looked up here: the password is DPAPI-protected for the service's own
+   * account (the elevated CLI cannot read it), and a lookup without it would
+   * log on as this computer. The app's "Verbindung testen" checks them AS
+   * the service.
+   */
+  networkShares: string[];
   /**
    * Do not exist (yet). A destination the service must CREATE needs write
    * access to its parent — often a user's folder — so it blocks the switch
@@ -255,17 +268,26 @@ export interface FolderReadiness {
   notFullyChecked: string[];
 }
 
+/** A registered network share as the readiness check sees it (no secret). */
+export interface RegisteredShareInfo {
+  uncRoot: string;
+  /** User name AND password stored (WP10 10c: required for any use). */
+  hasCredentials: boolean;
+}
+
 export function classifyFolders(
   folders: readonly string[],
   deps: GrantVetDeps,
   sid: string = serviceSid(),
   rights: FolderRights = new Map(),
+  shares: readonly RegisteredShareInfo[] = [],
 ): FolderReadiness {
   const out: FolderReadiness = {
     granted: [],
     grantable: [],
     needsUserGrant: [],
     network: [],
+    networkShares: [],
     missing: [],
     protectedChildren: [],
     unchecked: [],
@@ -288,8 +310,13 @@ export function classifyFolders(
     else if (refusal === 'missing') out.missing.push(folder);
     else out.needsUserGrant.push(folder);
   }
+  // WP10 10d: decided lexically — nothing on a share is ever looked up here.
   for (const folder of folders) {
-    if (/^(\\\\|\/\/)/.test(folder)) out.network.push(folder);
+    if (!isUncPath(folder)) continue;
+    const key = uncShareKey(folder);
+    const share = key === null ? undefined : shares.find((sh) => uncShareKey(sh.uncRoot) === key);
+    if (share?.hasCredentials === true) out.networkShares.push(folder);
+    else out.network.push(folder);
   }
   return out;
 }
@@ -440,6 +467,24 @@ export function isUncPath(p: string): boolean {
   return /^(\\\\|\/\/)[^\\/]/.test(p);
 }
 
+/**
+ * WP10 10d: `\\server\share` of a plain UNC path, lower-cased (SMB names
+ * are case-insensitive) — or null for anything else: the forward-slash
+ * spelling, device paths (`\\?\`, `\\.\`), and any `.` / `..` segment,
+ * whose share is not what it reads like. Lexical only, no I/O, and without
+ * the core barrel (this module is part of the light client entry). Errs
+ * towards null: a folder it cannot place counts as unregistered and blocks.
+ */
+export function uncShareKey(p: string): string | null {
+  if (!p.startsWith('\\\\')) return null;
+  const parts = p.slice(2).split('\\');
+  const [server, share] = parts;
+  if (server === undefined || share === undefined) return null;
+  if (server === '' || server === '?' || server === '.' || share === '') return null;
+  if (parts.some((seg) => seg === '.' || seg === '..' || seg.includes('/'))) return null;
+  return `\\\\${server}\\${share}`.toLowerCase();
+}
+
 /** `C:\…` only — no UNC (the machine account reaches shares), no relative. */
 export function isAbsoluteWindowsPath(p: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(p);
@@ -457,7 +502,12 @@ export type GrantRefusal =
    * A standard user owns the folder or an ancestor: an elevated grant is
    * refused. The user's own app grants it, with the user's own rights.
    */
-  | 'user-owned';
+  | 'user-owned'
+  /**
+   * WP10 10d: a UNC path. An NTFS grant on a NAS from this machine is never
+   * made — a registered share is reached with its own user and password.
+   */
+  | 'network-share';
 
 export interface GrantVetDeps {
   /** Structural checks + OS denylist (`resolveSafePath` without allowlist). */
@@ -490,6 +540,7 @@ const PRIVILEGED_OWNERS: ReadonlySet<string> = new Set([
  * user owns (or sits below) are refused with `user-owned` — see the loop.
  */
 export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefusal | null {
+  if (isUncPath(folder)) return 'network-share';
   if (!isAbsoluteWindowsPath(folder)) return 'not-absolute';
   if (!deps.policyAllows(folder)) return 'protected';
   const stat = deps.lstat(folder);

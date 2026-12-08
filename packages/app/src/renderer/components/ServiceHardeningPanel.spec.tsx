@@ -12,7 +12,7 @@ import {
   reopenHardeningPanel,
 } from './hardening-dismissal.js';
 
-type State = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
+type State = 'granted' | 'needs-grant' | 'missing' | 'network' | 'network-share' | 'mapped-drive';
 
 function stub(
   folders: Array<{ path: string; state: State }>,
@@ -229,6 +229,18 @@ describe('ServiceHardeningPanel — review 2026-11-12 #79', () => {
     render(<ServiceHardeningPanel />);
     const button = await screen.findByRole('button', { name: /jetzt härten/i });
     expect(button).toBeEnabled();
+    await userEvent.click(button);
+    expect(service.harden).toHaveBeenCalledTimes(1);
+  });
+
+  // WP10 10d: a share registered with user and password does not block.
+  it('keeps the switch open for a folder on a registered share, and says how to check it', async () => {
+    const service = stub([{ path: '\\\\nas\\backup\\praxis', state: 'network-share' }]);
+    render(<ServiceHardeningPanel />);
+    const button = await screen.findByRole('button', { name: /jetzt härten/i });
+    expect(button).toBeEnabled();
+    expect(screen.queryByTestId('service-hardening-blocked')).toBeNull();
+    expect(screen.getByText(/Netzwerkfreigabe mit Zugangsdaten/)).toBeVisible();
     await userEvent.click(button);
     expect(service.harden).toHaveBeenCalledTimes(1);
   });

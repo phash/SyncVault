@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { folderRights, rightFor } from '@syncvault/service/client';
+import { folderRights, rightFor, uncShareKey } from '@syncvault/service/client';
 import { hardeningOffer, hardeningStatus } from './service-hardening.js';
 
 const collect = ({ jobs }: { jobs: readonly string[] }): string[] =>
@@ -48,6 +48,50 @@ describe('hardeningStatus', () => {
         { path: 'D:\\New', state: 'missing' },
       ],
     });
+  });
+});
+
+// WP10 10d: a folder on a share registered WITH user and password is
+// reached as that user — no grant, and it does not block the switch. A share
+// without password, or none at all, still blocks.
+describe('hardeningStatus — registered network shares', () => {
+  it('marks folders on a share with credentials as network-share', async () => {
+    const asked: string[] = [];
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return {
+            data: [
+              { source: { path: 'D:\\praxis' }, destination: { path: '\\\\NAS\\backup\\p' } },
+              { source: { path: '\\\\nas\\nopw\\x' }, destination: { path: '\\\\other\\s' } },
+            ],
+          };
+        }
+        if (p === '/api/network-shares') {
+          return {
+            data: [
+              { id: '1', uncRoot: '\\\\nas\\backup', username: 'u', hasPassword: true },
+              { id: '2', uncRoot: '\\\\nas\\nopw', username: 'u', hasPassword: false },
+            ],
+          };
+        }
+        return { data: [] };
+      },
+      collectFolders: collect,
+      hasServiceAce: async (f) => {
+        asked.push(f);
+        return true;
+      },
+      shareKeyOf: uncShareKey,
+    });
+    expect(status.folders).toEqual([
+      { path: 'D:\\praxis', state: 'granted' },
+      { path: '\\\\NAS\\backup\\p', state: 'network-share' },
+      { path: '\\\\nas\\nopw\\x', state: 'network' },
+      { path: '\\\\other\\s', state: 'network' },
+    ]);
+    expect(asked).toEqual(['D:\\praxis']);
   });
 });
 

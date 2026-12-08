@@ -1547,7 +1547,8 @@
       "granted": "autorizzata",
       "needsGrant": "serve l'autorizzazione",
       "missing": "non esiste",
-      "network": "Percorso di rete – impedisce il passaggio",
+      "network": "Percorso di rete senza condivisione configurata – impedisce il passaggio. Configura la condivisione con utente e password in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
+      "networkShare": "Condivisione di rete con credenziali – il servizio accede con l’utente memorizzato, non serve alcuna autorizzazione. Verificala con “Prova connessione” in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
       "mappedDrive": "Unità di rete mappata – il servizio non può usare le unità di rete del tuo accesso. Scegli nel job una cartella su un’unità locale. Se la destinazione è su un NAS, usa SyncVault senza il servizio Windows, come app nel tuo accesso."
     },
     "grant": "Autorizza le selezionate ({{count}})",
@@ -1567,7 +1568,7 @@
       "grant-mapped-drive": "Almeno una cartella si trova su un'unità collegata solo nella propria sessione. Il servizio non la vede e una concessione non aiuta."
     },
     "done": "Fatto: il servizio ora usa l'account di servizio limitato e accede solo alle cartelle autorizzate.",
-    "blocked": "Da risolvere prima: crea le cartelle mancanti o correggi il lavoro. Percorsi di rete e unità collegate solo nella tua sessione impediscono il passaggio – sposta il lavoro su una cartella locale. Solo allora il servizio può essere protetto."
+    "blocked": "Da risolvere prima: crea le cartelle mancanti o correggi il lavoro. Percorsi di rete senza condivisione configurata e unità collegate solo nella tua sessione impediscono il passaggio – configura la condivisione o modifica il lavoro. Solo allora il servizio può essere protetto."
   },
   "errorBoundary": {
     "appTitle": "L'interfaccia ha riscontrato un errore",

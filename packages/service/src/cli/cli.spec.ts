@@ -839,6 +839,98 @@ describe('CLI', () => {
         });
       });
 
+      // WP10 10d: the field case — a hardened service writing to a NAS. A
+      // job folder below a share registered WITH user and password needs no
+      // NTFS grant and must not block the switch; it is not probed (the CLI
+      // cannot read the service's DPAPI password). A UNC folder on no
+      // registered share (or one without password) still blocks, with the
+      // hint to register the share.
+      describe('job folders on network shares (WP10 10d)', () => {
+        const SID = serviceSid();
+
+        async function nasJob(
+          share: { root: string; withPassword: boolean } | null,
+        ): Promise<void> {
+          const { default: Database } = await import('better-sqlite3');
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.exec(
+            'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+              'CREATE TABLE workflows (steps_json TEXT); ' +
+              'CREATE TABLE settings (key TEXT, value TEXT); ' +
+              'CREATE TABLE network_shares (id TEXT, unc_root TEXT, unc_key TEXT, ' +
+              'username TEXT, secret_blob TEXT, created_at INTEGER, updated_at INTEGER);',
+          );
+          db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+            JSON.stringify({ type: 'local', path: 'D:\\praxisdaten' }),
+            JSON.stringify({ type: 'local', path: '\\\\NAS\\backup\\praxis' }),
+          );
+          if (share !== null) {
+            db.prepare('INSERT INTO network_shares VALUES (?, ?, ?, ?, ?, 1, 1)').run(
+              'sh1',
+              share.root,
+              share.root.toLowerCase(),
+              'NAS\\backup',
+              share.withPassword ? 'AQAAANCMnd8BFdERjHoAwE' : null,
+            );
+          }
+          db.close();
+        }
+
+        function tools(): ReturnType<typeof fakeWindowsTools> {
+          return fakeWindowsTools('Running', {
+            acl: (target) =>
+              target === 'D:\\praxisdaten'
+                ? `OWNER S-1-5-32-544\r\nPROTECTED False\r\nACE ${SID} Allow 1245631 0 3\r\n`
+                : undefined,
+            subfolders: () => 'DONE\r\n',
+          });
+        }
+
+        const askedShare = (): boolean =>
+          mockExecFileSync.mock.calls.some(([, args, opts]) => {
+            const env = (opts as { env?: Record<string, string> } | undefined)?.env ?? {};
+            const values = [
+              ...(Array.isArray(args) ? args.map(String) : []),
+              ...Object.values(env),
+            ];
+            return values.some((v) => /^\\\\nas\\/i.test(v));
+          });
+
+        it('switches with a destination on a share registered with user and password', async () => {
+          await nasJob({ root: '\\\\nas\\backup', withPassword: true });
+          mockExecFileSync.mockImplementation(tools());
+          await runCommand(['service', 'reconfigure']);
+          expect(mockExit).not.toHaveBeenCalledWith(3);
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(true);
+          const out = [...consoleLogs, ...consoleErrors].join('\n');
+          expect(out).toMatch(/NAS\\backup\\praxis/);
+          expect(out).toMatch(/Verbindung testen|Test connection/);
+          // Nothing granted on, or looked up below, the share.
+          expect(askedShare()).toBe(false);
+        });
+
+        it('refuses (exit 3) a share folder that is not registered, naming the fix', async () => {
+          await nasJob(null);
+          mockExecFileSync.mockImplementation(tools());
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toMatch(/register the share/i);
+          expect(askedShare()).toBe(false);
+        });
+
+        it('refuses (exit 3) a share registered without password', async () => {
+          await nasJob({ root: '\\\\nas\\backup', withPassword: false });
+          mockExecFileSync.mockImplementation(tools());
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+          expect(mockExit).toHaveBeenCalledWith(3);
+        });
+      });
+
       it('reconfigure stops a running service before it touches the log folder or the account', async () => {
         const dataDir = await emptyServiceDb();
         const { xmlPath } = packagedLayout(dataDir);
@@ -3997,7 +4089,8 @@ describe('service grant (virtual service account)', () => {
       'process.exit called',
     );
     expect(consoleErrors.join('\n')).toMatch(/relative\\x: not an absolute local path/);
-    expect(consoleErrors.join('\n')).toMatch(/nas\\share: not an absolute local path/);
+    // WP10 10d: a share is never granted from here — it is registered.
+    expect(consoleErrors.join('\n')).toMatch(/nas\\share: .*network share.*register/i);
   });
 });
 

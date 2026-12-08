@@ -1547,7 +1547,8 @@
       "granted": "autorizada",
       "needsGrant": "necesita autorización",
       "missing": "no existe",
-      "network": "Ruta de red – impide el cambio",
+      "network": "Ruta de red sin recurso compartido configurado – impide el cambio. Configura el recurso con usuario y contraseña en Configuración › Carpetas y acceso › Recursos compartidos de red.",
+      "networkShare": "Recurso compartido de red con credenciales – el servicio inicia sesión con el usuario guardado, no hace falta autorización. Compruébalo con «Probar conexión» en Configuración › Carpetas y acceso › Recursos compartidos de red.",
       "mappedDrive": "Unidad de red asignada – el servicio no puede usar las unidades de red de tu sesión. Elige en el trabajo una carpeta en una unidad local. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión."
     },
     "grant": "Autorizar seleccionadas ({{count}})",
@@ -1567,7 +1568,7 @@
       "grant-mapped-drive": "Al menos una carpeta está en una unidad conectada solo en tu sesión. El servicio no la ve y una concesión no ayuda."
     },
     "done": "Listo: el servicio ahora usa la cuenta de servicio restringida y solo accede a las carpetas autorizadas.",
-    "blocked": "Primero hay que corregir: crea las carpetas que faltan o corrige la tarea. Las rutas de red y las unidades conectadas solo en tu sesión impiden el cambio; cambia la tarea a una carpeta local. Solo entonces se puede reforzar el servicio."
+    "blocked": "Primero hay que corregir: crea las carpetas que faltan o corrige la tarea. Las rutas de red sin recurso compartido configurado y las unidades conectadas solo en tu sesión impiden el cambio; configura el recurso o cambia la tarea. Solo entonces se puede reforzar el servicio."
   },
   "errorBoundary": {
     "appTitle": "La interfaz ha encontrado un error",

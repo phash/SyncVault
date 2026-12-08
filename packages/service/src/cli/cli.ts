@@ -82,6 +82,7 @@ import {
   VIRTUAL_TREE_RESET_MARKER,
   type FolderReadiness,
   type GrantRefusal,
+  type RegisteredShareInfo,
   type GrantVetDeps,
   type PlannedCommand,
   type ServiceAccountKind,
@@ -1951,7 +1952,8 @@ async function grantMigratedFolders(account: 'virtual' | 'localsystem'): Promise
     if (folders.length > 0) lines.push(`Rights:   ${label}: ${folders.join(', ')}`);
   };
   list('need a grant by their owner (SyncVault app, "Dienst härten")', readiness.needsUserGrant);
-  list('network shares, reached as the computer account', readiness.network);
+  list(NETWORK_SHARE_UNREGISTERED_TEXT, readiness.network);
+  list(`${NETWORK_SHARE_READY_TEXT} (${NETWORK_SHARE_TEST_HINT})`, readiness.networkShares);
   list('do not exist — create them or fix the job', readiness.missing);
   list(
     `subfolders with their own permissions, unreachable for ${SERVICE_ACCOUNT}`,
@@ -2321,6 +2323,17 @@ async function runPlanned(cmd: PlannedCommand): Promise<void> {
   }
 }
 
+/** WP10 10d: a UNC job folder on no registered share, or one without password. */
+const NETWORK_SHARE_UNREGISTERED_TEXT =
+  'network folder on no share registered with user and password — register the share in the ' +
+  'SyncVault app (Settings › Folders & access › Network shares)';
+/** WP10 10d: a UNC job folder below a share registered with credentials. */
+const NETWORK_SHARE_READY_TEXT =
+  'network share with stored user and password, reached as that user (no grant needed)';
+const NETWORK_SHARE_TEST_HINT =
+  'Not checked here — the password is readable only by the service. Check it in the SyncVault ' +
+  'app: Settings › Folders & access › Network shares › "Verbindung testen" (Test connection).';
+
 const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
   'not-absolute': 'not an absolute local path',
   protected: 'is a protected system location',
@@ -2330,6 +2343,10 @@ const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
   'link-in-path': 'passes through a symbolic link or junction',
   'user-owned':
     "belongs to a standard user — that user's SyncVault app grants it, without administrator rights",
+  'network-share':
+    'is on a network share — no NTFS permission is granted on the NAS from here; register the ' +
+    'share with its user and password in the SyncVault app (Settings › Folders & access › ' +
+    'Network shares)',
 };
 
 /** Owner SID of `p`, via the same Get-Acl report the service uses. */
@@ -2475,6 +2492,40 @@ async function readConfiguredFolders(dbPath: string = getDbPath()): Promise<stri
     const staging = readStoredStagingDir(db);
     if (staging !== null) folders.push(staging);
     return folders;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * WP10 10d: the registered network shares of the service DB — root and
+ * whether user AND password are stored. The password itself is never read
+ * (DPAPI-protected for the service's own account: this elevated prompt
+ * could not decrypt it). No table (an older schema) or no DB: none.
+ */
+async function readRegisteredShares(dbPath: string = getDbPath()): Promise<RegisteredShareInfo[]> {
+  const { existsSync } = await import('node:fs');
+  if (!existsSync(dbPath)) return [];
+  const { default: Database } = await import('better-sqlite3');
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    const rows = db
+      .prepare(
+        'SELECT unc_root, username, secret_blob IS NOT NULL AS has_secret FROM network_shares',
+      )
+      .all() as Array<{ unc_root: unknown; username: unknown; has_secret: unknown }>;
+    return rows
+      .filter(
+        (r): r is { unc_root: string; username: unknown; has_secret: unknown } =>
+          typeof r.unc_root === 'string',
+      )
+      .map((r) => ({
+        uncRoot: r.unc_root,
+        hasCredentials:
+          typeof r.username === 'string' && r.username !== '' && Number(r.has_secret) === 1,
+      }));
+  } catch {
+    return [];
   } finally {
     db.close();
   }
@@ -2680,7 +2731,14 @@ async function assessAndGrantFolders(vet: GrantVetDeps): Promise<FolderReadiness
   } catch {
     rights = new Map();
   }
-  const result = classifyFolders(configured, vet, serviceSid(), rights);
+  // WP10 10d: folders below a share registered with credentials are ready.
+  let shares: RegisteredShareInfo[];
+  try {
+    shares = await readRegisteredShares();
+  } catch {
+    shares = [];
+  }
+  const result = classifyFolders(configured, vet, serviceSid(), rights, shares);
   for (const folder of result.grantable) {
     const right = rightFor(folder, rights);
     try {
@@ -2929,8 +2987,17 @@ async function reconfigureService(
     return abort();
   }
   // Owner decision 2026-10-03: switch only when nothing would break. Jobs on
-  // folders the account cannot reach, or on network shares (reached as the
-  // computer account afterwards), would fail from the next run on.
+  // folders the account cannot reach, or on network shares that are not
+  // registered with user and password, would fail from the next run on.
+  // WP10 10d: a folder on a registered share with credentials is ready — the
+  // run connects the share as that user. Not checked here: the password is
+  // readable only by the service's own account.
+  for (const folder of readiness.networkShares) {
+    console.log(chalk.gray(`  · ${NETWORK_SHARE_READY_TEXT}: ${folder}`));
+  }
+  if (readiness.networkShares.length > 0) {
+    console.log(chalk.gray(`    ${NETWORK_SHARE_TEST_HINT}`));
+  }
   const blocked =
     readiness.needsUserGrant.length > 0 ||
     readiness.network.length > 0 ||
@@ -2972,7 +3039,7 @@ async function reconfigureService(
       console.error(chalk.yellow(`  ! needs a grant by its owner (SyncVault app): ${folder}`));
     }
     for (const folder of readiness.network) {
-      console.error(chalk.yellow(`  ! network share, reached as the computer account: ${folder}`));
+      console.error(chalk.yellow(`  ! ${NETWORK_SHARE_UNREGISTERED_TEXT}: ${folder}`));
     }
     for (const folder of readiness.missing) {
       console.error(

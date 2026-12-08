@@ -671,8 +671,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   app offers "Dienst härten". `service reconfigure` prepares first (data dir
   created/locked atomically, repaired BEFORE the DB is read, admin-grantable
   folders granted) and switches LAST — and refuses (exit 3) while any job
-  folder needs its owner's grant, is a network share or does not exist
-  (`--force` overrides). A failed switch returns to the previous state; a
+  folder needs its owner's grant, lies on a network share NOT registered with
+  user and password, or does not exist (`--force` overrides). A folder below
+  a registered share with credentials is ready (10d, `networkShares`): reached
+  as that user, never granted (`vetFolderForGrant` → `network-share`) and
+  never probed — the elevated CLI cannot read the service's DPAPI password;
+  the admin is pointed to "Verbindung testen". The app's "Dienst härten"
+  list shows it as `network-share` (not blocking). A failed switch returns to the previous state; a
   fresh install never falls back to LocalSystem automatically (that would be
   a downgrade anyone squatting port 7432 could force). The virtual account
   can change nothing about its own permissions: at runtime it only VERIFIES
@@ -857,9 +862,23 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   prober skips it, the start-up temp sweep / own-write roots / staging probe
   skip share folders, and shares are never watched (file-watcher triggers
   refused). Routes that do fs on a share path outside a run (undo restore,
-  photo, config backup) fail closed (403 PATH_POLICY). Guards:
-  `unc-connections.spec.ts`, `sync-engine-service.unc-gate.spec.ts`,
-  `file-path-policy-platform.spec.ts` "share not connected". The allowlist `PUT` and
+  config backup `destDir`, backup history / archive check, photo plan +
+  execute) take the run's lease first (`routes/share-lease.ts`
+  `withShareLease`, released in `finally`); a failed connect is 409 (503
+  unreachable) with the connector's code, e.g.
+  `NETWORK_SHARE_CREDENTIALS_MISSING`; a history row on an unconnected share
+  is `exists: null`, never stat-ed (10d). A queued temp sweep for a folder on
+  a share stays queued at start-up and runs after the connect of the next
+  run of that job/workflow (`sweepQueuedTempAfterConnect`). A LOCAL link
+  whose target is a network path is refused before any realpath: the policy
+  walks the path one component at a time (`linkTarget`: lstat + readlink,
+  never following; skipped on mapped drives) — a realpath through such a
+  symlink opened SMB as the process identity before `refuseUncResult` saw
+  the answer (10d). Guards: `unc-connections.spec.ts`,
+  `sync-engine-service.unc-gate.spec.ts`, `share-lease-routes.spec.ts`,
+  `sync-engine-service.network-shares.spec.ts` "leftover staging files",
+  `file-path-policy-platform.spec.ts` "share not connected" and "a local link
+  onto a share". The allowlist `PUT` and
   `/check` refuse a UNC folder outside a registered share (`network-path`,
   `hint: 'register-share'`); `POST /api/network-shares` adds the share root to
   the stored list itself (full list), `DELETE` removes every root on it and

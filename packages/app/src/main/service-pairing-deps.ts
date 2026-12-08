@@ -495,6 +495,7 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
       }
     },
     isMappedDrive: (folder) => isMappedNetworkDrive(folder),
+    shareKeyOf: (p) => service.uncShareKey(p),
     // Read with the user's own rights — no elevation needed to look.
     hasServiceAce: async (folder, right) => {
       const { existsSync } = await import('node:fs');

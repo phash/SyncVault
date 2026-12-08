@@ -1526,7 +1526,8 @@
       "granted": "granted",
       "needsGrant": "needs access",
       "missing": "does not exist",
-      "network": "Network path – prevents the switch",
+      "network": "Network path without a share set up – prevents the switch. Set up the share with user and password under Settings › Folders & access › Network shares.",
+      "networkShare": "Network share with credentials – the service signs in as the stored user, no access grant needed. Check it with “Test connection” under Settings › Folders & access › Network shares.",
       "mappedDrive": "Mapped network drive – the service cannot use the network drives of your sign-in. Choose a folder on a local drive in the job. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in."
     },
     "grant": "Grant selected ({{count}})",
@@ -1546,7 +1547,7 @@
       "grant-mapped-drive": "At least one folder is on a drive connected only in your sign-in. The service cannot see it, and a grant does not help."
     },
     "done": "Done: the service now runs with the restricted service account and only uses the folders you granted.",
-    "blocked": "Fix this first: create missing folders or correct the job. Network paths and drives connected only in your sign-in prevent the switch – change the job to a local folder. Only then can the service be hardened."
+    "blocked": "Fix this first: create missing folders or correct the job. Network paths without a share set up and drives connected only in your sign-in prevent the switch – set up the share or change the job. Only then can the service be hardened."
   },
   "errorBoundary": {
     "appTitle": "The interface ran into an error",
