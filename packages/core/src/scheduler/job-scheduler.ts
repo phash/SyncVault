@@ -7,7 +7,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
 import { createJobWatchIgnore } from './watch-ignore.js';
-import { isNetworkPath, watchSourceRoots } from './watch-roots.js';
+import { isNetworkPath, watchSourceRoots, watchableRoot } from './watch-roots.js';
 import { lateRunCronOptions } from './cron-options.js';
 import { startDstGapGuard, type DstGapGuard } from './dst-gap.js';
 import type {
@@ -323,6 +323,16 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
         jobId: job.id,
         error:
           'File watcher triggers are not supported on a network share — use a schedule for this job',
+      });
+      return;
+    }
+    // Review A2: a local folder that is a link onto a share (or one the path
+    // policy refuses) is not watched either — chokidar would follow it.
+    if (watchableRoot(watchPath) === null) {
+      this.emit('job:error', {
+        jobId: job.id,
+        error:
+          'File watcher trigger: the source folder leads onto a network share or cannot be checked — it is not watched; use a schedule for this job',
       });
       return;
     }

@@ -132,9 +132,7 @@ export interface PathPolicyHost {
 
 /** One path component as {@link PathPolicyHost.linkTarget} sees it. */
 export type LinkProbe =
-  | { kind: 'missing' }
-  | { kind: 'plain' }
-  | { kind: 'link'; target: string | null };
+  { kind: 'missing' } | { kind: 'plain' } | { kind: 'link'; target: string | null };
 
 export interface PathPolicy {
   resolveSafePath(input: string, options?: PathPolicyOptions): string;
@@ -480,12 +478,35 @@ function plainLinkTarget(target: string): string {
   const rest = m[1] ?? '';
   if (/^unc\\/i.test(rest)) return `\\\\${rest.slice(4)}`;
   if (/^[A-Za-z]:(\\|$)/.test(rest)) return rest;
+  // `\??\Volume{…}\` is how a mount point stores its volume.
+  if (/^volume\{/i.test(rest)) return `\\\\?\\${rest}`;
   return t;
 }
 
 /** A local volume without a drive letter (`\\?\Volume{…}\`) — a mount folder. */
 function isVolumeGuidPath(t: string): boolean {
   return /^\\\\\?\\volume\{[0-9a-f-]+\}(\\|$)/i.test(t);
+}
+
+/**
+ * Review A1: the prefix SyncVault uses for a link target it refuses to
+ * follow. It starts with `\\` so `refuseUncResult` refuses it and no
+ * comparison key can ever match it — the walk answers with it instead of
+ * letting realpath follow the link.
+ */
+const REFUSED_LINK_PREFIX = '\\\\?\\syncvault-refused-link\\';
+
+/**
+ * Review A1 (fail closed): the only link targets the walk follows are a
+ * relative path (no root, no drive) and a plain drive path `X:\…` — after
+ * `plainLinkTarget` dropped the `\\?\` / `\??\` prefix — plus a local
+ * volume GUID path. Everything else (`\Device\Mup\…`, `\GLOBAL??\UNC\…`,
+ * `\??\GLOBALROOT\…`, `\DosDevices\…`, a rooted `\x` without a drive, a
+ * drive-relative `C:x`) may name a network redirector and is a network hop.
+ */
+function isFollowableTarget(t: string): boolean {
+  if (/^[A-Za-z]:\\/.test(t) || isVolumeGuidPath(t)) return true;
+  return !t.startsWith('\\') && !t.includes(':');
 }
 
 /**
@@ -497,15 +518,13 @@ function isVolumeGuidPath(t: string): boolean {
  * rest of the input appended, or null when no such hop exists (a missing
  * component ends the walk: nothing below it can be opened either).
  *
- * `plainDirs`: folded folders already seen plain in this policy's lifetime
- * (run policies only, #28 — a component is lstat'ed once per run).
+ * Review A1: a target that is not followable ({@link isFollowableTarget})
+ * or cannot be read is answered as `REFUSED_LINK_PREFIX` + target — never
+ * left to realpath, which would follow it through the redirector.
+ * Review A6: every component is lstat'ed on every call, also in a run
+ * policy — a folder seen plain once can be swapped for a link mid-run.
  */
-function networkHopOf(
-  host: PathPolicyHost,
-  lexical: string,
-  fold: (s: string) => string,
-  plainDirs: Set<string> | undefined,
-): string | null {
+function networkHopOf(host: PathPolicyHost, lexical: string): string | null {
   const linkTarget = host.linkTarget;
   if (linkTarget === undefined) return null;
   const p = path.win32;
@@ -526,27 +545,20 @@ function networkHopOf(
   while (rest.length > 0) {
     const segment = rest.shift() ?? '';
     const next = p.join(current, segment);
-    const key = fold(next);
-    if (plainDirs?.has(key) === true) {
-      current = next;
-      continue;
-    }
     const probe = linkTarget(next);
     if (probe.kind === 'missing') return null;
     if (probe.kind === 'plain') {
-      // Only a folder can carry a further component; the leaf is not kept.
-      if (rest.length > 0) plainDirs?.add(key);
       current = next;
       continue;
     }
-    // A link whose target cannot be read: left to realpath as before.
-    if (probe.target === null) return null;
+    if (probe.target === null) return `${REFUSED_LINK_PREFIX}unreadable target of ${next}`;
     hops += 1;
     if (hops > MAX_LINK_HOPS) return null;
     const target = plainLinkTarget(probe.target);
-    if (target.startsWith('\\\\') && !isVolumeGuidPath(target)) {
+    if (target.startsWith('\\\\') && !isVolumeGuidPath(target) && parseUncPath(target).ok) {
       return rest.length === 0 ? target : p.join(target, ...rest);
     }
+    if (!isFollowableTarget(target)) return `${REFUSED_LINK_PREFIX}${probe.target}`;
     const resolved = p.isAbsolute(target) ? p.resolve(target) : p.resolve(current, target);
     const there = split(resolved);
     current = there.root;
@@ -690,9 +702,6 @@ export function createPathPolicy(
     return real;
   }
 
-  /** #28: folders a run policy has already seen plain (10d link walk). */
-  const plainDirs = cache ? new Set<string>() : undefined;
-
   /**
    * WP10 10d: the realpath of a local path follows every link on it — one
    * onto `\\server\share` opens an SMB session as the process identity
@@ -708,7 +717,7 @@ export function createPathPolicy(
       const drive = /^[A-Za-z]:\\/.test(lexical) ? `${lexical.charAt(0).toUpperCase()}:\\` : null;
       const mapped = drive !== null && (shareOf(drive)?.startsWith('\\\\') ?? false);
       if (!mapped) {
-        const hop = networkHopOf(host, lexical, fold, plainDirs);
+        const hop = networkHopOf(host, lexical);
         if (hop !== null) return hop;
       }
     }
@@ -769,6 +778,11 @@ export function createPathPolicy(
     // step 2 applies to where a path goes, not only to how it is spelt.
     // Refused here, up front, rather than by the next validation of the
     // result in the middle of a run.
+    if (host.platform === 'win32' && resolved.startsWith(REFUSED_LINK_PREFIX)) {
+      throw new PathTraversalError(
+        `Path goes through a link that is not a local folder (refused): ${input} -> ${resolved.slice(REFUSED_LINK_PREFIX.length)}`,
+      );
+    }
     if (host.platform === 'win32' && resolved.startsWith('\\\\')) {
       if (isUncForm(lexical) && parseUncPath(resolved).ok) return;
       throw new PathTraversalError(

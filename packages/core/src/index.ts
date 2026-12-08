@@ -52,6 +52,7 @@ export {
   isAccessProbeName,
   ACCESS_PROBE_PREFIX,
   findSyncRootOverlap,
+  findUncAliasOverlap,
   assertSyncRootsDisjoint,
   describeOverlap,
   SyncRootsOverlapError,
@@ -75,6 +76,7 @@ export type {
   SweepTempFilesOptions,
   SweepTempFilesResult,
   SyncRootOverlap,
+  ShareAddressResolver,
 } from './sync-engine/index.js';
 
 export { SyncExecutor, PauseController } from './sync-engine/index.js';
@@ -100,6 +102,7 @@ export {
   createWorkflowWatchIgnore,
   watchSourceRoots,
   isNetworkPath,
+  watchableRoot,
 } from './scheduler/index.js';
 export type {
   SchedulerEvents,

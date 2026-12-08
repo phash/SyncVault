@@ -469,8 +469,7 @@ describe('ConfigBackupService.restoreBackup', () => {
     const d = new Database(p, { readonly: true });
     try {
       const row = d.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-        | { value: string }
-        | undefined;
+        { value: string } | undefined;
       return row?.value;
     } finally {
       d.close();
@@ -922,6 +921,60 @@ describe('ConfigBackupService.restoreBackup', () => {
     db.close();
     expect(rows).toEqual([
       { unc_root: '\\\\NAS\\backup', username: 'NAS\\backup', secret_blob: null },
+    ]);
+  });
+
+  // Review D4: on the SAME machine every NAS job failed after a restore —
+  // the live database's blob (made by this engine account) was thrown away
+  // with the snapshot's. The live blob is kept for every share the live
+  // database knows (same unc_key); only shares it does not know lose theirs.
+  it('keeps the live password of a share the live database knows, nulls only unknown ones', async () => {
+    const backupDir = join(tempDir, 'backup-shares-live');
+    mkdirSync(backupDir, { recursive: true });
+    const snapshot = join(backupDir, 'syncvault.db');
+    seedDb(snapshot, 'GOOD');
+    const insert =
+      'INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, secret_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)';
+    const d = new Database(snapshot);
+    d.prepare(insert).run(
+      's1',
+      '\\\\NAS\\backup',
+      '\\\\nas\\backup',
+      'old',
+      'SNAP-BLOB',
+      'S-1-5-18',
+    );
+    d.prepare(insert).run('s2', '\\\\files\\x', '\\\\files\\x', 'u', 'SNAP-BLOB-2', 'S-1-5-18');
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+    const live = new Database(dbPath);
+    live
+      .prepare(insert)
+      .run('l1', '\\\\nas\\Backup', '\\\\nas\\backup', 'NAS\\backup', 'LIVE-BLOB', 'S-1-5-80-1');
+    live.close();
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db
+      .prepare(
+        'SELECT unc_key, username, secret_blob, secret_scope FROM network_shares ORDER BY unc_key',
+      )
+      .all();
+    db.close();
+    expect(rows).toEqual([
+      { unc_key: '\\\\files\\x', username: 'u', secret_blob: null, secret_scope: null },
+      {
+        unc_key: '\\\\nas\\backup',
+        username: 'NAS\\backup',
+        secret_blob: 'LIVE-BLOB',
+        secret_scope: 'S-1-5-80-1',
+      },
     ]);
   });
 

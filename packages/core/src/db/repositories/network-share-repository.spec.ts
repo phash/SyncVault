@@ -92,4 +92,21 @@ describe('NetworkShareRepository', () => {
     expect(repo.delete(share.id)).toBe(false);
     expect(repo.findAll()).toEqual([]);
   });
+
+  // Review A4 / D3+: the account whose DPAPI scope protected the blob.
+  it('stores the scope with the blob; a new blob without one makes it unknown', () => {
+    const share = repo.create({
+      uncRoot: '\\\\nas\\backup',
+      username: 'u',
+      secretBlob: 'B1',
+      secretScope: 'S-1-5-18',
+    });
+    expect(share.secretScope).toBe('S-1-5-18');
+    expect(repo.update(share.id, { username: 'v' })?.secretScope).toBe('S-1-5-18');
+    expect(
+      repo.update(share.id, { secretBlob: 'B2', secretScope: 'S-1-5-80-1-2-3-4-5' })?.secretScope,
+    ).toBe('S-1-5-80-1-2-3-4-5');
+    expect(repo.update(share.id, { secretBlob: 'B3' })?.secretScope).toBeNull();
+    expect(repo.create({ uncRoot: '\\\\nas\\x' }).secretScope).toBeNull();
+  });
 });

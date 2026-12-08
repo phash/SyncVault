@@ -969,6 +969,130 @@ describe('createPathPolicy — a local link onto a share is refused before any l
     );
     expect(contacted).toEqual([]);
   });
+
+  // Review A1 (2026-12): NT-namespace spellings of a share were walked as
+  // if they were local folders below the current drive, the walk found the
+  // first component missing and handed the path to realpath — which follows
+  // the link through \Device\Mup onto the server. Fail closed: a target that
+  // is neither relative nor a plain `X:\` path is a network hop.
+  describe('NT-namespace and unreadable targets fail closed (review A1)', () => {
+    /** Every realpath through the link counts as contact: nothing may reach it. */
+    function strictHost(links: Record<string, string | null>): {
+      host: PathPolicyHost;
+      realpaths: string[];
+    } {
+      const map = new Map(Object.entries(links).map(([k, v]) => [k.toLowerCase(), v] as const));
+      const followable: Record<string, string> = {};
+      for (const [k, v] of Object.entries(links)) {
+        if (v !== null)
+          followable[k] = path.win32.isAbsolute(v)
+            ? v.replace(/^\\\?\?\\/, '')
+            : path.win32.resolve(path.win32.dirname(k), v);
+      }
+      const base = winHost({
+        existing: [`${ALICE_DOCS}\\plain\\a.txt`, 'D:\\Data\\x\\f.txt'],
+        links: followable,
+      });
+      const realpaths: string[] = [];
+      const host: PathPolicyHost = {
+        ...base,
+        realpath: (p) => {
+          realpaths.push(p);
+          return base.realpath(p);
+        },
+        isSymbolicLink: (p) => map.has(p.toLowerCase()),
+        linkTarget: (p) => {
+          const lower = p.toLowerCase();
+          if (map.has(lower)) return { kind: 'link', target: map.get(lower) ?? null };
+          try {
+            base.realpath(p);
+            return { kind: 'plain' };
+          } catch {
+            return { kind: 'missing' };
+          }
+        },
+      };
+      return { host, realpaths };
+    }
+    const LINK = `${ALICE_DOCS}\\nas`;
+    const throughLink = (calls: string[]): string[] =>
+      calls.filter((c) => c.toLowerCase().startsWith(LINK.toLowerCase()));
+
+    for (const target of [
+      '\\??\\GLOBALROOT\\Device\\Mup\\evil\\x',
+      '\\\\?\\GLOBALROOT\\Device\\Mup\\evil\\x',
+      '\\Device\\Mup\\evil\\x',
+      '\\GLOBAL??\\UNC\\evil\\x',
+      '\\??\\UNC\\evil\\x',
+      '\\DosDevices\\UNC\\evil\\x',
+      'C:relative\\x',
+      '\\rooted-without-drive',
+    ]) {
+      it(`refuses a link onto ${target} without a realpath through it`, () => {
+        const { host, realpaths } = strictHost({ [LINK]: target });
+        const policy = createPathPolicy(host);
+        expect(() => policy.resolveSafePath(`${LINK}\\praxis`, ROOTS)).toThrow(PathTraversalError);
+        expect(() =>
+          policy.resolveSafeWritePath(`${LINK}\\new.txt`, { ...ROOTS, root: ALICE_DOCS }),
+        ).toThrow(PathTraversalError);
+        expect(policy.isPathWithinRoot(`${LINK}\\x`, ALICE_DOCS)).toBe(false);
+        expect(throughLink(realpaths)).toEqual([]);
+      });
+    }
+
+    it('refuses a link whose target cannot be read', () => {
+      const { host, realpaths } = strictHost({ [LINK]: null });
+      expect(() => createPathPolicy(host).resolveSafePath(`${LINK}\\x`, ROOTS)).toThrow(
+        PathTraversalError,
+      );
+      expect(throughLink(realpaths)).toEqual([]);
+    });
+
+    it('still follows relative targets and the \\??\\X:\\ form of a drive path', () => {
+      const { host } = strictHost({
+        [`${ALICE_DOCS}\\rel`]: 'plain',
+        [`${ALICE_DOCS}\\nt`]: '\\??\\D:\\Data',
+      });
+      const policy = createPathPolicy(host);
+      expect(policy.resolveSafePath(`${ALICE_DOCS}\\rel\\a.txt`, ROOTS)).toBe(
+        `${ALICE_DOCS}\\plain\\a.txt`,
+      );
+      expect(policy.resolveSafePath(`${ALICE_DOCS}\\nt\\x`, ROOTS)).toBe('D:\\Data\\x');
+    });
+  });
+
+  // Review A6: a run policy remembered folders it had once seen plain and
+  // skipped their lstat for the rest of the run — a folder swapped for a
+  // link onto a share mid-run was then handed straight to realpath.
+  it('re-checks every component on every call of a run policy (review A6)', () => {
+    const links: Record<string, string> = {};
+    const base = winHost({ existing: [`${ALICE_DOCS}\\dir\\a.txt`] });
+    const realpaths: string[] = [];
+    const host: PathPolicyHost = {
+      ...base,
+      realpath: (p) => {
+        realpaths.push(p);
+        return base.realpath(p);
+      },
+      linkTarget: (p) => {
+        const target = links[p.toLowerCase()];
+        if (target !== undefined) return { kind: 'link', target };
+        try {
+          base.realpath(p);
+          return { kind: 'plain' };
+        } catch {
+          return { kind: 'missing' };
+        }
+      },
+    };
+    const policy = createRunPathPolicy(host);
+    const file = `${ALICE_DOCS}\\dir\\a.txt`;
+    expect(policy.resolveSafePath(file, ROOTS)).toBe(file);
+    links[`${ALICE_DOCS}\\dir`.toLowerCase()] = '\\\\evil\\x';
+    realpaths.length = 0;
+    expect(() => policy.resolveSafePath(file, ROOTS)).toThrow(PathTraversalError);
+    expect(realpaths.filter((c) => c.toLowerCase().includes('\\dir'))).toEqual([]);
+  });
 });
 
 // The real host on Windows: readlink gives the UNC target of a directory

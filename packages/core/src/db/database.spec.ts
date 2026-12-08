@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 18', () => {
+  it('should set schema version to 19', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(18);
+    expect(row.ver).toBe(19);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -506,7 +506,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
   it('keeps every run, log, undo item and ledger row, with no dangling reference', () => {
     const db = openV10();
     try {
-      expect(versionOf(db)).toBe(18);
+      expect(versionOf(db)).toBe(19);
       expect(countOf(db, 'runs')).toBe(2);
       expect(countOf(db, 'logs')).toBe(1);
       expect(countOf(db, 'undo_items')).toBe(1);
@@ -664,7 +664,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
 
     const again = createDatabase(dbPath);
     try {
-      expect(versionOf(again)).toBe(18);
+      expect(versionOf(again)).toBe(19);
       expect(again.prepare("SELECT workflow_id FROM runs WHERE id = 'w-run'").get()).toEqual({
         workflow_id: 'w1',
       });
@@ -742,7 +742,7 @@ describe('V12 migration — runs.throughput_bytes', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(18);
+      ).toBe(19);
       expect(db.prepare("SELECT * FROM runs WHERE id = 'r1'").get()).toEqual({
         id: 'r1',
         job_id: 'j1',
@@ -813,7 +813,7 @@ describe('V13 migration — logs.code and runs.error_code', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(18);
+      ).toBe(19);
       expect(db.prepare("SELECT error_code FROM runs WHERE id = 'r1'").get()).toEqual({
         error_code: 'X',
       });
@@ -850,7 +850,7 @@ describe('V14 migration — undo_items.created_at', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(18);
+      ).toBe(19);
       // V15 fills the missing write time from the run start (r1: 1).
       expect(db.prepare("SELECT created_at FROM undo_items WHERE id = 'u1'").get()).toEqual({
         created_at: 1,
@@ -891,7 +891,7 @@ describe('V15 migration — undo_items.created_at backfilled and indexed', () =>
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(18);
+      ).toBe(19);
       const createdAt = (id: string): unknown =>
         (
           db.prepare('SELECT created_at FROM undo_items WHERE id = ?').get(id) as {
@@ -1008,7 +1008,7 @@ describe('V16 migration — runs.paused_at', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(18);
+      ).toBe(19);
       const pausedAt = (id: string): number | null =>
         (
           db.prepare('SELECT paused_at FROM runs WHERE id = ?').get(id) as {
@@ -1055,7 +1055,7 @@ describe('V17 migration — logs.params', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(18);
+      ).toBe(19);
       const row = db.prepare(`SELECT message, params FROM logs WHERE run_id = 'r1'`).get() as {
         message: string;
         params: string | null;
@@ -1093,7 +1093,7 @@ describe('V18 migration — network_shares', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(18);
+      ).toBe(19);
       const cols = (
         db.prepare('PRAGMA table_info(network_shares)').all() as Array<{ name: string }>
       ).map((c) => c.name);
@@ -1105,6 +1105,7 @@ describe('V18 migration — network_shares', () => {
         'secret_blob',
         'created_at',
         'updated_at',
+        'secret_scope',
       ]);
       db.exec(
         `INSERT INTO network_shares (id, unc_root, unc_key, created_at, updated_at) VALUES ('a','\\\\NAS\\s','\\\\nas\\s',1,1)`,
@@ -1120,6 +1121,50 @@ describe('V18 migration — network_shares', () => {
 
     const again = createDatabase(dbPath);
     again.prepare('DELETE FROM schema_version WHERE version >= 18').run();
+    again.close();
+    createDatabase(dbPath).close();
+  });
+});
+
+// Review A4 / D3+: a DPAPI blob is readable only by the account that made
+// it. The account (SID) is stored beside it, so a run under another account
+// (after hardening LocalSystem → virtual account) says so before trying, and
+// `reconfigure` names the shares whose password must be entered again.
+describe('schema v19: network_shares.secret_scope', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('adds the column on an upgrade from 18, keeps rows (scope unknown) and runs twice', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v19-'));
+    const dbPath = join(dir, 'v18.db');
+    const first = createDatabase(dbPath);
+    first.exec('DROP TABLE network_shares');
+    first.exec(`CREATE TABLE network_shares (
+        id TEXT PRIMARY KEY, unc_root TEXT NOT NULL, unc_key TEXT NOT NULL UNIQUE,
+        username TEXT, secret_blob TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+    first.exec(
+      `INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, created_at, updated_at) VALUES ('a','\\\\nas\\s','\\\\nas\\s','u','BLOB',1,1)`,
+    );
+    first.prepare('DELETE FROM schema_version WHERE version >= 19').run();
+    first.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(19);
+      expect(db.prepare('SELECT secret_blob, secret_scope FROM network_shares').get()).toEqual({
+        secret_blob: 'BLOB',
+        secret_scope: null,
+      });
+    } finally {
+      db.close();
+    }
+    const again = createDatabase(dbPath);
+    again.prepare('DELETE FROM schema_version WHERE version >= 19').run();
     again.close();
     createDatabase(dbPath).close();
   });
@@ -1162,7 +1207,7 @@ describe('foreign_key_check only around the rebuild migrations (#89)', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(18);
+      ).toBe(19);
       expect(db.prepare('SELECT COUNT(*) AS n FROM logs').get()).toEqual({ n: 1 });
     } finally {
       db.close();

@@ -304,7 +304,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-export const LATEST_SCHEMA_VERSION = 18;
+export const LATEST_SCHEMA_VERSION = 19;
 
 /**
  * The last migration that rebuilds a table (DROP TABLE + RENAME with foreign
@@ -337,8 +337,7 @@ function migrateInTransaction(db: Database.Database): void {
     db.exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)`);
 
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as
-      | { ver: number | null }
-      | undefined;
+      { ver: number | null } | undefined;
     const currentVersion = row?.ver ?? 0;
     // Review 2026-11-12 #194: a schema from a newer SyncVault is never run on
     // or migrated. Thrown before any write, so the transaction leaves the
@@ -552,6 +551,18 @@ function migrateInTransaction(db: Database.Database): void {
         updated_at INTEGER NOT NULL
       )`);
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(18);
+    }
+
+    // Version 19 (review A4 / D3+): the account (SID) whose DPAPI scope
+    // protected `secret_blob`. NULL for rows written before (unknown). A run
+    // under another account fails with NETWORK_SHARE_SECRET_UNREADABLE before
+    // trying, and `service reconfigure` names the shares whose password must
+    // be entered again after the switch to the virtual account.
+    if (currentVersion < 19) {
+      if (hasTable(db, 'network_shares') && !hasColumn(db, 'network_shares', 'secret_scope')) {
+        db.exec('ALTER TABLE network_shares ADD COLUMN secret_scope TEXT');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(19);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a

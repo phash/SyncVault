@@ -21,6 +21,7 @@
 
 import { isPathWithinRoot } from '../models/file-path-policy.js';
 import { SyncVaultError } from '../models/errors.js';
+import { isUncPathWithin, parseUncPath } from '../models/unc-path.js';
 
 /** How a job's two roots overlap. */
 export type SyncRootOverlap = 'same' | 'source-inside-dest' | 'dest-inside-source';
@@ -72,4 +73,45 @@ export function findSyncRootOverlap(
 export function assertSyncRootsDisjoint(sourceRoot: string, destRoot: string): void {
   const overlap = findSyncRootOverlap(sourceRoot, destRoot);
   if (overlap !== undefined) throw new SyncRootsOverlapError(overlap, sourceRoot, destRoot);
+}
+
+/**
+ * The addresses a share's server name resolves to (any canonical spelling,
+ * compared as strings); undefined when the name does not resolve.
+ */
+export type ShareAddressResolver = (uncRoot: string) => Promise<readonly string[] | undefined>;
+
+/**
+ * Review A5: two UNC roots on DIFFERENT server names (`\\nas\s` and
+ * `\\192.168.1.5\s`) can be one share — the lexical check above sees two
+ * shares, and a mirror from one into the other deleted its own source.
+ * When both are UNC with different server names and the same share name,
+ * the names are resolved; sharing an address, they are compared as if both
+ * used the source's server name. `unresolved`: a name did not resolve — the
+ * caller decides (a run that can delete refuses). Nothing is resolved for
+ * any other pair.
+ */
+export async function findUncAliasOverlap(
+  sourceRoot: string,
+  destRoot: string,
+  resolve: ShareAddressResolver,
+): Promise<SyncRootOverlap | 'unresolved' | undefined> {
+  const source = parseUncPath(sourceRoot);
+  const dest = parseUncPath(destRoot);
+  if (!source.ok || !dest.ok) return undefined;
+  const s = source.value;
+  const d = dest.value;
+  if (s.server.toLowerCase() === d.server.toLowerCase()) return undefined;
+  if (s.share.toLowerCase() !== d.share.toLowerCase()) return undefined;
+  const [sourceAddrs, destAddrs] = await Promise.all([resolve(s.root), resolve(d.root)]);
+  if (sourceAddrs === undefined || destAddrs === undefined) return 'unresolved';
+  if (!sourceAddrs.some((a) => destAddrs.includes(a))) return undefined;
+  // The destination spelt with the source's server name: compared lexically.
+  const destAsSource = `\\\\${s.server}${d.path.slice(2 + d.server.length)}`;
+  const destInSource = isUncPathWithin(destAsSource, s.path);
+  const sourceInDest = isUncPathWithin(s.path, destAsSource);
+  if (destInSource && sourceInDest) return 'same';
+  if (sourceInDest) return 'source-inside-dest';
+  if (destInSource) return 'dest-inside-source';
+  return undefined;
 }
