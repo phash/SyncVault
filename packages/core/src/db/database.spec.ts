@@ -1257,6 +1257,7 @@ describe('incremental auto-vacuum (#74)', () => {
     vi.spyOn(fs, 'statfsSync').mockReturnValue({
       type: 0,
       bsize: 4096,
+      frsize: 4096,
       blocks: 1000,
       bfree: 1,
       bavail: 1,

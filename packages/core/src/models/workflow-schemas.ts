@@ -121,7 +121,7 @@ const DeleteConditionConfigSchema = z
 // Security review 2026-11-13 #5: the writer joins the name onto destDir —
 // a path in it would carry the archive out of the validated folder.
 const ArchiveNameSchema = z.string().max(255).refine(isSafeArchiveName, {
-  message: 'must be a plain file name: no folder, drive or control character',
+  error: 'must be a plain file name: no folder, drive or control character',
 });
 
 const PackConfigSchema = z

@@ -190,6 +190,7 @@ describe('createBackup with a work folder (0.10.4 §C)', () => {
     vi.spyOn(fsp, 'statfs').mockResolvedValue({
       type: 0,
       bsize: 1,
+      frsize: 1,
       blocks: 10,
       bfree: 10,
       bavail: 10,

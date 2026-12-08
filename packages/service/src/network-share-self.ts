@@ -125,7 +125,7 @@ export interface ServerCheckDeps {
 /** Generous for a slow DNS, short enough for a route answer. */
 export const SERVER_LOOKUP_TIMEOUT_MS = 5_000;
 
-const systemLookup: ServerLookup = (host) => dns.lookup(host, { all: true, verbatim: true });
+const systemLookup: ServerLookup = (host) => dns.lookup(host, { all: true, order: 'verbatim' });
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
   return new Promise((resolve, reject) => {

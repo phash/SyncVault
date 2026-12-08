@@ -32,6 +32,7 @@ function step(
 const withFree = (bytes: number): StatsFs => ({
   type: 0,
   bsize: 1,
+  frsize: 1,
   blocks: bytes,
   bfree: bytes,
   bavail: bytes,

@@ -103,6 +103,21 @@ describe('ExifReader', () => {
       });
     });
 
+    // exifreader 4.57 types GPS descriptions as the decimal NUMBER they
+    // always were at runtime; ExifData keeps its string contract.
+    it('turns numeric GPS descriptions into strings', async () => {
+      fakeFile(Buffer.from('fake-jpeg-data'));
+      mockExifReaderLoad.mockReturnValue({
+        GPSLatitude: { description: 37.7749 },
+        GPSLongitude: { description: -122.4194 },
+      });
+
+      const result = await reader.readExif('/photos/IMG_003.jpg');
+
+      expect(result.gpsLatitude).toBe('37.7749');
+      expect(result.gpsLongitude).toBe('-122.4194');
+    });
+
     it('should return null fields for missing EXIF tags', async () => {
       fakeFile(Buffer.from('fake-png-data'));
       mockExifReaderLoad.mockReturnValue({});

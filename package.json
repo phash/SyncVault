@@ -45,13 +45,14 @@
     "brace-expansion@^5": "^5.0.12",
     "brace-expansion@^1": "^1.1.21",
     "js-yaml@^4": "^4.3.2",
-    "tar@^7": "^7.5.22",
+    "tar@^7": "^7.5.24",
     "nanoid@^5": "^5.1.16",
     "nanoid@^3": "^3.3.19",
     "moment": "^2.31.0",
     "simple-git@^3": "^4.0.2",
     "undici@^6": "^6.29.1",
     "undici@^7": "^7.30.1",
+    "cross-spawn@^7": "^7.1.2",
     "eslint-plugin-jsx-a11y": {
       "eslint": "$eslint"
     }
@@ -66,14 +67,14 @@
     "concurrently": "^10.0.3",
     "cross-env": "^10.1.0",
     "esbuild": "^0.28.1",
-    "eslint": "^10.5.0",
+    "eslint": "^10.16.0",
     "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react-hooks": "^7.0.1",
     "husky": "^9.1.7",
     "lint-staged": "^17.0.8",
     "prettier": "^3.8.1",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.62.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^4.1.12",
     "yaml": "^2.9.0"
   }
