@@ -295,6 +295,24 @@ describe('resolveSafePath — symlink dereference (SEC-M4)', () => {
 // allowlist to enforce.
 // ---------------------------------------------------------------------------
 
+// Review B4 (pre-0.12.0): `service install` computes the DESKTOP app's
+// defaults — for the app user's home, not the elevated CLI's.
+describe('getDefaultAllowedRoots(home)', () => {
+  it('computes the defaults for the home it is given, existing folders only', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-defaults-'));
+    try {
+      fs.mkdirSync(path.join(home, 'Documents'));
+      fs.mkdirSync(path.join(home, 'Desktop'));
+      expect(getDefaultAllowedRoots(home)).toEqual([
+        path.join(home, 'Documents'),
+        path.join(home, 'Desktop'),
+      ]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('resolveAllowedRootsForSync (FILE-POLICY-H1)', () => {
   let warnSpy: MockInstance<typeof console.warn>;
 

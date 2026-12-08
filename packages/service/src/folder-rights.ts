@@ -18,6 +18,12 @@
 // destination; the undo trash itself lives in the data dir), reverse copies
 // exist only for `sync-two`.
 //
+// A grant is inherited below the folder (`(OI)(CI)`), so a folder gets
+// Modify when any folder that needs Modify is that folder or lies below it
+// (review B2): RX on a parent would otherwise be what a child destination
+// inherits. RX is granted additively (`windows-acl.ts`), so it never strips a
+// Modify a folder already holds.
+//
 // A folder no job or workflow names gets Modify, as before. Unsure means
 // Modify: a backup that cannot write is a failed backup. ONE table — the
 // CLI, `service reconfigure` and the desktop app all ask this module.
@@ -148,9 +154,31 @@ function visitFolders(
   }
 }
 
-/** The right to grant on `folder`; Modify for a folder no job names. */
+/**
+ * Whether a job or workflow writes into `folder` or a folder below it — the
+ * folders `service grant --read-only` refuses (review B2).
+ */
+export function writtenByJobs(folder: string, rights: FolderRights): boolean {
+  return writtenAtOrBelow(folderRightKey(folder), rights);
+}
+
+/** Whether a folder at or below `key` needs Modify (review B2). */
+function writtenAtOrBelow(key: string, rights: FolderRights): boolean {
+  const prefix = key.endsWith('\\') ? key : `${key}\\`;
+  for (const [k, right] of rights) {
+    if (right === 'modify' && (k === key || k.startsWith(prefix))) return true;
+  }
+  return false;
+}
+
+/**
+ * The right to grant on `folder`: Modify when it or any folder below it is
+ * written (the grant is inherited there); Modify for a folder no job names.
+ */
 export function rightFor(folder: string, rights: FolderRights): FolderRight {
-  return rights.get(folderRightKey(folder)) ?? 'modify';
+  const key = folderRightKey(folder);
+  if (writtenAtOrBelow(key, rights)) return 'modify';
+  return rights.get(key) ?? 'modify';
 }
 
 /** Whether `ace` already gives the service account `right` (inherited). */
@@ -160,7 +188,11 @@ export function grantsFolderRight(ace: AclReport['aces'][number], right: FolderR
 
 /** Why a folder got its right — printed by `service grant`. */
 export function rightReason(folder: string, rights: FolderRights): string {
-  const right = rights.get(folderRightKey(folder));
+  const key = folderRightKey(folder);
+  const right = rights.get(key);
+  if (right !== 'modify' && writtenAtOrBelow(key, rights)) {
+    return 'a job or workflow writes into a folder below it (it inherits this grant)';
+  }
   if (right === 'read') return 'every job and workflow only reads it';
   if (right === 'modify') return 'a job or workflow writes into it';
   return 'no job or workflow uses it yet';

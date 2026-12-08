@@ -97,12 +97,13 @@ describe('grantServiceAccessArgs', () => {
   });
 
   // Field feedback 2026-12 #8: a folder that is only read gets Read & execute.
-  // `/grant:r` replaces the SID's own explicit ACE, so a former Modify grant
-  // does not linger next to it.
-  it('grants read & execute for a read-only folder, replacing an older grant', () => {
+  // Review B1 (pre-0.12.0): ADDITIVE `/grant`, never `/grant:r` — `/grant:r`
+  // replaced the SID's explicit ACE and so stripped a Modify another use of
+  // the folder (photo destination, config backup) needed.
+  it('grants read & execute for a read-only folder, additively (never /grant:r)', () => {
     expect(grantServiceAccessArgs('E:\\T2medBackup', 'S-1-5-80-1-2-3-4-5', 'read')).toEqual([
       'E:\\T2medBackup',
-      '/grant:r',
+      '/grant',
       '*S-1-5-80-1-2-3-4-5:(OI)(CI)RX',
       '/C',
       '/L',
@@ -116,6 +117,11 @@ describe('grantServiceAccessArgs', () => {
     const args = grantServiceAccessArgs('D:\\Backups', 'S-1-5-80-1-2-3-4-5', 'modify');
     expect(args[1]).toBe('/grant');
     expect(args).not.toContain('/T');
+    for (const right of ['read', 'modify'] as const) {
+      expect(grantServiceAccessArgs('D:\\x', 'S-1-5-80-1-2-3-4-5', right)).not.toContain(
+        '/grant:r',
+      );
+    }
     expect(grantServiceAccessArgs('D:\\x', 'S-1-5-80-1-2-3-4-5', 'read')).not.toContain('/T');
   });
 });

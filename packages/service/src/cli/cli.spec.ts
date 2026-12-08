@@ -26,6 +26,8 @@ import {
   EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED,
   EXIT_RECONFIGURE_LEFT_STOPPED,
   EXIT_UNINSTALL_BACKUP_NOTHING,
+  EXIT_INSTALL_INCOMPLETE,
+  EXIT_INSTALL_NOT_RUNNING,
   resourcesDirVetDeps,
   pairingDirCleanup,
   revokeGrantsFs,
@@ -1844,7 +1846,9 @@ describe('CLI', () => {
           svc.restore();
         }
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        // Review B3: registered but not running is its own exit code — the
+        // setup must never call this "runs as a service".
+        expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_NOT_RUNNING);
         expect(
           execCalls().some((c) => c.args.includes('obj=') && c.args.includes('LocalSystem')),
         ).toBe(false);
@@ -2537,7 +2541,7 @@ describe('CLI', () => {
           await runCommand(['service', 'grant', 'E:\\T2medBackup']);
           expect(mockExit).not.toHaveBeenCalled();
           expect(grants()).toEqual([
-            ['E:\\T2medBackup', '/grant:r', `*${SID}:(OI)(CI)RX`, '/C', '/L', '/Q'],
+            ['E:\\T2medBackup', '/grant', `*${SID}:(OI)(CI)RX`, '/C', '/L', '/Q'],
           ]);
           expect(consoleLogs.join('\n')).toMatch(/read & execute \(RX\).*only reads/i);
         });
@@ -2559,9 +2563,7 @@ describe('CLI', () => {
         it('--read-only grants RX to a folder no job uses', async () => {
           await dbWithBackupJob();
           await runCommand(['service', 'grant', '--read-only', 'F:\\Neu']);
-          expect(grants()).toEqual([
-            ['F:\\Neu', '/grant:r', `*${SID}:(OI)(CI)RX`, '/C', '/L', '/Q'],
-          ]);
+          expect(grants()).toEqual([['F:\\Neu', '/grant', `*${SID}:(OI)(CI)RX`, '/C', '/L', '/Q']]);
         });
 
         it('--read-only refuses a folder a job writes into — that backup would fail', async () => {
@@ -2571,6 +2573,32 @@ describe('CLI', () => {
           );
           expect(grants()).toEqual([]);
           expect(consoleErrors.join('\n')).toMatch(/M:\\NAS: .*writes into it/);
+        });
+
+        // Review B1: a folder the role table does not know as written (a photo
+        // or config-backup destination) needs Modify — the app says so.
+        it('--modify grants Modify to a folder the jobs only read', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', '--modify', 'E:\\T2medBackup']);
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(grants()).toEqual([
+            ['E:\\T2medBackup', '/grant', `*${SID}:(OI)(CI)M`, '/C', '/L', '/Q'],
+          ]);
+          expect(consoleLogs.join('\n')).toMatch(/modify \(M\): asked for with --modify/);
+        });
+
+        it('refuses --modify together with --read-only', async () => {
+          await dbWithBackupJob();
+          await expect(
+            runCommand(['service', 'grant', '--modify', '--read-only', 'F:\\Neu']),
+          ).rejects.toThrow('process.exit called');
+          expect(grants()).toEqual([]);
+        });
+
+        it('never uses /grant:r — an RX grant cannot strip an existing Modify', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', 'E:\\T2medBackup', 'M:\\NAS']);
+          expect(grants().map((a) => a[1])).toEqual(['/grant', '/grant']);
         });
 
         it('a database without job types (older schema) means Modify', async () => {
@@ -2981,7 +3009,7 @@ describe('CLI', () => {
 
         await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_NOT_RUNNING);
         expect(consoleErrors.join('\n')).toMatch(/did not start as LocalSystem/);
         expect(consoleErrors.join('\n')).not.toMatch(/NT SERVICE/);
       });
@@ -3136,7 +3164,8 @@ describe('CLI', () => {
         it('exits non-zero when the service is not there after start', async () => {
           scmSays('');
           await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
-          expect(mockExit).toHaveBeenCalledWith(1);
+          // Review B3: registered, not running — its own code.
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_NOT_RUNNING);
           expect(consoleErrors.join('\n')).toMatch(/did not start/i);
         });
 
@@ -3183,6 +3212,8 @@ describe('CLI', () => {
         let migrated: DesktopConfig[];
         let pairResult: number;
         let appDbFile: string;
+        let migrateNotAllowed: string[];
+        let migrateErrors: string[];
 
         /** /health as `mode`; the identity challenge answered with the service token. */
         function listener(mode: 'app' | 'service'): void {
@@ -3238,6 +3269,8 @@ describe('CLI', () => {
           pairCalls = [];
           migrated = [];
           pairResult = 0;
+          migrateNotAllowed = [];
+          migrateErrors = [];
           installSteps.pair = (sid, name) => {
             pairCalls.push({ sid, ...(name !== undefined ? { name } : {}) });
             return Promise.resolve(pairResult);
@@ -3249,7 +3282,9 @@ describe('CLI', () => {
               workflows: { imported: 0, skipped: 0, failed: 0 },
               allowlistAdded: [],
               allowlistRefused: [],
-              notAllowed: ['D:\\praxisdaten'],
+              foldersAdded: [],
+              notAllowed: migrateNotAllowed,
+              errors: migrateErrors,
             } satisfies MigrationResult);
           };
           cliPrompt.interactive = () => false;
@@ -3291,8 +3326,72 @@ describe('CLI', () => {
           expect(migrated.map((c) => c.jobs.map((j) => j.name))).toEqual([['Praxisdaten']]);
           const out = consoleLogs.join('\n');
           expect(out).toMatch(/Migrated:\s+1 job\(s\)/);
-          expect(out).toContain('syncvault allow "D:\\praxisdaten"');
           expect(mockExit).not.toHaveBeenCalled();
+        });
+
+        // Review B3/B4: a migrated job whose folder the service may not use
+        // fails silently — the install is running but INCOMPLETE, said by its
+        // own exit code after the summary and the pairing.
+        it('ends "running but incomplete" when a migrated folder is not allowed', async () => {
+          desktopAppWithJob();
+          migrateNotAllowed = ['D:\\praxisdaten'];
+
+          await expect(
+            runCommand(['service', 'install', '--migrate-desktop-jobs']),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_INCOMPLETE);
+          const out = consoleLogs.join('\n');
+          expect(out).toContain('syncvault allow "D:\\praxisdaten"');
+          expect(out).toMatch(/Summary/);
+          expect(pairCalls).toHaveLength(1);
+        });
+
+        // Review B5: a failed migration step is reported; pairing and the
+        // summary still happen.
+        it('pairs and prints the summary when a migration step failed', async () => {
+          desktopAppWithJob();
+          migrateErrors = ["taking the app's folder list over: boom"];
+
+          await expect(
+            runCommand(['service', 'install', '--migrate-desktop-jobs']),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_INCOMPLETE);
+          expect(pairCalls).toHaveLength(1);
+          expect(consoleLogs.join('\n')).toMatch(/Failed:.*boom/);
+        });
+
+        it('pairs and prints the summary when the migration throws', async () => {
+          desktopAppWithJob();
+          installSteps.migrate = () => Promise.reject(new Error('kaputt'));
+
+          await expect(
+            runCommand(['service', 'install', '--migrate-desktop-jobs']),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_INCOMPLETE);
+          expect(pairCalls).toHaveLength(1);
+          expect(consoleLogs.join('\n')).toMatch(/Failed:.*kaputt/);
+        });
+
+        it("names the folders the migration allowed from the app's list", async () => {
+          desktopAppWithJob();
+          installSteps.migrate = (config) =>
+            Promise.resolve({
+              jobs: { imported: config.jobs.length, skipped: 0, failed: 0 },
+              workflows: { imported: 0, skipped: 0, failed: 0 },
+              allowlistAdded: [],
+              allowlistRefused: [],
+              foldersAdded: ['C:\\Users\\m\\Documents\\Praxis'],
+              notAllowed: [],
+              errors: [],
+            });
+
+          await runCommand(['service', 'install', '--migrate-desktop-jobs']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(consoleLogs.join('\n')).toContain('C:\\Users\\m\\Documents\\Praxis');
         });
 
         it('takes nothing over on "n" (the default)', async () => {
@@ -3377,6 +3476,7 @@ describe('CLI', () => {
             runCommand(['service', 'install', '--migrate-desktop-jobs']),
           ).rejects.toThrow('process.exit');
 
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_INCOMPLETE);
           expect(pairCalls).toEqual([]);
           expect(migrated).toEqual([]);
           expect(consoleLogs.join('\n')).toContain('--migrate-desktop-jobs');

@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { folderRights, rightFor, grantsFolderRight } from './folder-rights.js';
+import { folderRights, rightFor, rightReason, grantsFolderRight } from './folder-rights.js';
 import { serviceSid } from './windows-acl.js';
 
 const local = (p: string): { type: 'local'; path: string } => ({ type: 'local', path: p });
@@ -104,6 +104,45 @@ describe('folderRights', () => {
   it('a folder no job or workflow names gets Modify (today’s grant)', () => {
     const rights = folderRights({ jobs: [], workflows: [] });
     expect(rightFor('C:\\Somewhere', rights)).toBe('modify');
+  });
+
+  // Review B2 (pre-0.12.0): a grant on a folder is inherited below it. A
+  // parent that is only read, above a destination, needs Modify too — RX on
+  // the parent would be the right the child inherits.
+  it('a folder above a folder that is written needs Modify (children inherit)', () => {
+    const rights = folderRights({
+      jobs: [
+        { type: 'backup', source: local('D:\\Daten'), destination: local('D:\\Daten\\Kopie') },
+        { type: 'backup', source: local('E:\\Quelle'), destination: local('M:\\NAS') },
+      ],
+      workflows: [],
+    });
+    expect(rightFor('D:\\Daten', rights)).toBe('modify');
+    expect(rightFor('d:\\daten\\', rights)).toBe('modify');
+    expect(rightFor('D:\\Daten\\Kopie', rights)).toBe('modify');
+    // A sibling whose name only starts the same stays read.
+    expect(rightFor('E:\\Quelle', rights)).toBe('read');
+    expect(rightFor('M:\\', rights)).toBe('modify');
+  });
+
+  it('a folder below a read-only folder keeps its own right', () => {
+    const rights = folderRights({
+      jobs: [
+        { type: 'backup', source: local('D:\\Daten'), destination: local('M:\\NAS') },
+        { type: 'backup', source: local('D:\\DatenAlt'), destination: local('M:\\NAS2') },
+      ],
+      workflows: [],
+    });
+    expect(rightFor('D:\\Daten', rights)).toBe('read');
+    expect(rightFor('D:\\DatenAlt', rights)).toBe('read');
+  });
+
+  it('says why a parent of a written folder gets Modify', () => {
+    const rights = folderRights({
+      jobs: [{ type: 'backup', source: local('D:\\Daten'), destination: local('D:\\Daten\\K') }],
+      workflows: [],
+    });
+    expect(rightReason('D:\\Daten', rights)).toMatch(/below it/);
   });
 
   it('accepts stored rows: location and steps as JSON text', () => {

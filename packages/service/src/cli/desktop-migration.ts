@@ -16,8 +16,11 @@
 // ---------------------------------------------------------------------------
 
 import { existsSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import {
+  getDefaultAllowedRoots,
   JobRepository,
   LATEST_SCHEMA_VERSION,
   parseUncPath,
@@ -43,6 +46,13 @@ export interface DesktopConfig {
   workflows: Workflow[];
   /** The app's stored allowlist; empty when it never stored one. */
   allowedRoots: string[];
+  /**
+   * Review B4: the list the app ENFORCES — the stored one, else the computed
+   * defaults (Documents, Pictures, …) of the app user's home. The service's
+   * default list is empty, so without these a migrated job on Documents
+   * failed in the service.
+   */
+  effectiveRoots: string[];
   leftBehind: LeftBehind;
 }
 
@@ -118,13 +128,18 @@ export function readDesktopConfig(dbPath: string): DesktopConfig {
     const stored = db
       .prepare("SELECT value FROM settings WHERE key = 'file_path_allowed_roots'")
       .get() as { value: string } | undefined;
-    const allowedRoots = parseAllowedRootsFromSettings(stored?.value, silentLogger) ?? [];
+    const parsedRoots = parseAllowedRootsFromSettings(stored?.value, silentLogger);
+    const allowedRoots = parsedRoots ?? [];
+    // The app falls back to its defaults when nothing (valid) is stored —
+    // the same function, for the home of the profile this database is in.
+    const effectiveRoots = parsedRoots ?? getDefaultAllowedRoots(appUserHome(dbPath));
     return {
       dbPath,
       // Oldest first, so names that repeat keep the app's original first.
       jobs: [...jobs].reverse(),
       workflows: [...workflows].reverse(),
       allowedRoots,
+      effectiveRoots,
       leftBehind: {
         runs: count(db, 'runs'),
         undoItems: count(db, 'undo_items'),
@@ -134,6 +149,22 @@ export function readDesktopConfig(dbPath: string): DesktopConfig {
   } finally {
     db.close();
   }
+}
+
+/**
+ * The home of the profile `dbPath` belongs to: the folder above
+ * `AppData\Roaming` (`--migrate-desktop-jobs=<another user's db>` reads that
+ * user's defaults); else this process's home (the default path, Linux).
+ */
+export function appUserHome(dbPath: string): string {
+  const parts = path.resolve(dbPath).split(/[\\/]/);
+  for (let i = parts.length - 2; i > 0; i--) {
+    if (parts[i]?.toLowerCase() === 'appdata' && parts[i + 1]?.toLowerCase() === 'roaming') {
+      const home = parts.slice(0, i).join(path.sep);
+      return home === '' ? path.sep : home;
+    }
+  }
+  return os.homedir();
 }
 
 /** The 16-byte magic every SQLite 3 database file starts with. */

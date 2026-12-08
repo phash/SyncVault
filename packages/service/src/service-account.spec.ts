@@ -774,7 +774,7 @@ describe('planReconfigure — rights per folder (field feedback 2026-12 #8)', ()
       .map((c) => [c.args[0], c.args[1], c.args[2]]);
     const sid = serviceSid();
     expect(grants).toEqual([
-      ['E:\\Src', '/grant:r', `*${sid}:(OI)(CI)RX`],
+      ['E:\\Src', '/grant', `*${sid}:(OI)(CI)RX`],
       ['M:\\Dst', '/grant', `*${sid}:(OI)(CI)M`],
       ['F:\\Unused', '/grant', `*${sid}:(OI)(CI)M`],
     ]);

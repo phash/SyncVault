@@ -15,7 +15,10 @@ import { existsSync } from 'node:fs';
  * Resolve SyncVault's persistent service data directory.
  *
  * - `SYNCVAULT_DATA_DIR` override wins (testing / relocated data dir).
- * - Windows: `%ProgramData%\SyncVault` (per-machine).
+ * - Windows: `<SV_MACHINE_DATA_DIR>\SyncVault` when the setup handed over the
+ *   known-folder data root (review B7: the elevated setup inherits the
+ *   user's environment, where ProgramData can point anywhere), else
+ *   `%ProgramData%\SyncVault` (per-machine).
  * - macOS:   `~/Library/Application Support/SyncVault`.
  * - Linux:   `$XDG_STATE_HOME/syncvault` or `~/.local/state/syncvault`.
  */
@@ -24,6 +27,10 @@ export function resolveDataDir(): string {
   if (override) return path.resolve(override);
 
   if (process.platform === 'win32') {
+    const machine = process.env['SV_MACHINE_DATA_DIR'];
+    if (machine !== undefined && isAbsoluteMachineDir(machine)) {
+      return path.join(machine, 'SyncVault');
+    }
     const programData = process.env['ProgramData'] ?? 'C:\\ProgramData';
     return path.join(programData, 'SyncVault');
   }
@@ -36,6 +43,15 @@ export function resolveDataDir(): string {
   const base =
     xdgState && path.isAbsolute(xdgState) ? xdgState : path.join(os.homedir(), '.local', 'state');
   return path.join(base, 'syncvault');
+}
+
+/**
+ * A drive-absolute Windows path (`C:\…`); on a POSIX host (the specs) also
+ * `/…`. A relative or UNC value is ignored.
+ */
+function isAbsoluteMachineDir(dir: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(dir)) return true;
+  return path.sep === '/' && dir.startsWith('/');
 }
 
 /** Absolute path to the persistent service SQLite database. */

@@ -342,6 +342,93 @@ describe('syncvault job remove', () => {
   });
 });
 
+// Review B6 (pre-0.12.0): DELETE without keepUndo deletes the entry's undo
+// trash — the prompt said nothing about it. It says so (with the count the
+// service reports) and `--keep-undo` keeps the trash.
+describe('job remove — the undo trash (review B6)', () => {
+  function trash(jobId: string, files: number): void {
+    const run = app.repos.runs.create({ jobId });
+    for (let i = 0; i < files; i++) {
+      app.repos.undo.create({
+        runId: run.id,
+        originalPath: `/orig/f-${i}.txt`,
+        backupPath: `/backup/f-${i}.txt`,
+        action: 'overwrite',
+        size: 1,
+        expiresAt: Date.now() + 60_000,
+      });
+    }
+  }
+
+  it('names the undo trash and its file count in the question', async () => {
+    const job = await createJob('Trash');
+    trash(job.id, 3);
+    const questions: string[] = [];
+    cliPrompt.interactive = () => true;
+    cliPrompt.ask = (q) => {
+      questions.push(q);
+      return Promise.resolve('n');
+    };
+    await runFails(['job', 'remove', 'Trash']);
+    expect(questions[0]).toMatch(/undo trash \(3 files\) is deleted too/);
+    expect(questions[0]).toContain('--keep-undo');
+  });
+
+  it('names the undo trash without a count when there is none to report', async () => {
+    await createJob('NoTrash');
+    const questions: string[] = [];
+    cliPrompt.interactive = () => true;
+    cliPrompt.ask = (q) => {
+      questions.push(q);
+      return Promise.resolve('n');
+    };
+    await runFails(['job', 'remove', 'NoTrash']);
+    expect(questions[0]).toMatch(/its undo trash is deleted too/);
+  });
+
+  it('deletes the trash by default and says so with --yes', async () => {
+    const job = await createJob('Bye');
+    trash(job.id, 2);
+    await run(['job', 'remove', 'Bye', '--yes']);
+    const del = requests.find((r) => r.method === 'DELETE');
+    expect(del?.path).toBe(`/api/jobs/${job.id}`);
+    expect(logs.join('\n')).toMatch(/undo trash \(2 files\) deleted/);
+  });
+
+  it('--keep-undo keeps the trash (keepUndo=true) and asks accordingly', async () => {
+    const job = await createJob('Keep');
+    trash(job.id, 2);
+    const questions: string[] = [];
+    cliPrompt.interactive = () => true;
+    cliPrompt.ask = (q) => {
+      questions.push(q);
+      return Promise.resolve('y');
+    };
+    await run(['job', 'remove', 'Keep', '--keep-undo']);
+    expect(questions[0]).toMatch(/undo trash \(2 files\) is kept/);
+    const del = requests.find((r) => r.method === 'DELETE');
+    expect(del?.path).toBe(`/api/jobs/${job.id}?keepUndo=true`);
+  });
+
+  it('workflow remove takes --keep-undo too', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: {
+        name: 'KeepFlow',
+        steps: [{ id: 's1', type: 'source', config: { path: tmp } }],
+        edges: [],
+        triggers: [],
+      },
+    });
+    const id = res.json<{ data: { id: string } }>().data.id;
+    await run(['workflow', 'remove', 'KeepFlow', '--yes', '--keep-undo']);
+    expect(requests.find((r) => r.method === 'DELETE')?.path).toBe(
+      `/api/workflows/${id}?keepUndo=true`,
+    );
+  });
+});
+
 describe('syncvault workflow remove', () => {
   it('removes a workflow by name with --yes, refuses without on a non-TTY', async () => {
     const res = await app.inject({

@@ -180,6 +180,7 @@ describe('readDesktopConfig — the app database is only read', () => {
       ],
       workflows: [],
       allowedRoots: [],
+      effectiveRoots: [],
       leftBehind: { runs: 0, undoItems: 0, backupArtifacts: 0 },
     }).join('\n');
     expect(lines).toContain('\\\\NAS\\backup');
@@ -191,6 +192,7 @@ describe('readDesktopConfig — the app database is only read', () => {
         jobs: [localJob('Lokal', 'D:\\a', 'D:\\b') as never],
         workflows: [],
         allowedRoots: [],
+        effectiveRoots: [],
         leftBehind: { runs: 0, undoItems: 0, backupArtifacts: 0 },
       }).join('\n'),
     ).not.toMatch(/network share/i);
@@ -348,6 +350,136 @@ describe('migrateDesktopConfig — through the real service API', () => {
 
     expect(result.jobs.imported).toBe(1);
     expect(result.notAllowed).toEqual([outside]);
+  });
+});
+
+// Review B4 (pre-0.12.0): in service mode the default allowlist is empty, so
+// a migrated job on the app user's Documents ran in the app (computed default)
+// and failed silently in the service. The migration takes over the app's
+// EFFECTIVE decision for the folders the jobs use — the narrow job folder.
+describe("migrateDesktopConfig — the app's effective allowlist (review B4)", () => {
+  /** An app database in `<home>/AppData/Roaming/@syncvault/app`, as on Windows. */
+  function appDbIn(home: string, fill: (db: Database.Database) => void): string {
+    const appDir = join(home, 'AppData', 'Roaming', '@syncvault', 'app');
+    mkdirSync(appDir, { recursive: true });
+    const file = join(appDir, 'syncvault.db');
+    const db = createDatabase(file);
+    try {
+      fill(db);
+    } finally {
+      db.close();
+    }
+    return file;
+  }
+  async function narrowServiceList(roots: string[]): Promise<void> {
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/allowed-roots',
+      payload: { roots },
+    });
+    expect(res.statusCode, res.body).toBeLessThan(300);
+  }
+  async function serviceList(): Promise<string[]> {
+    const res = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' });
+    return res.json<{ data: string[] }>().data;
+  }
+
+  it("reads the app's effective list: its computed defaults for the app user's home", () => {
+    const home = dir('home');
+    const docs = dir('home/Documents');
+    const file = appDbIn(home, () => undefined);
+    expect(readDesktopConfig(file).effectiveRoots).toEqual([docs]);
+  });
+
+  it('allows the job folders the app allowed by default — the folder, not the root', async () => {
+    const elsewhere = dir('elsewhere');
+    await narrowServiceList([elsewhere]);
+    const home = dir('home');
+    dir('home/Documents');
+    const src = dir('home/Documents/Praxis');
+    const dst = dir('nas');
+    const file = appDbIn(home, (db) => {
+      new JobRepository(db).create(localJob('Praxis', src, dst));
+    });
+
+    const result = await migrateDesktopConfig(readDesktopConfig(file));
+
+    expect(result.foldersAdded).toEqual([src]);
+    expect(result.notAllowed).toEqual([dst]);
+    expect(await serviceList()).toEqual([elsewhere, src]);
+    expect(result.errors).toEqual([]);
+  });
+
+  it('a stored app list is the effective one: the defaults are not used then', async () => {
+    const elsewhere = dir('elsewhere');
+    await narrowServiceList([elsewhere]);
+    const home = dir('home');
+    dir('home/Documents');
+    const src = dir('home/Documents/Praxis');
+    const file = appDbIn(home, (db) => {
+      new JobRepository(db).create(localJob('Praxis', src, elsewhere));
+      new SettingsRepository(db).set('file_path_allowed_roots', JSON.stringify([elsewhere]));
+    });
+
+    const result = await migrateDesktopConfig(readDesktopConfig(file));
+
+    expect(result.foldersAdded).toEqual([]);
+    expect(result.notAllowed).toEqual([src]);
+  });
+});
+
+// Review B5 (pre-0.12.0): a refused request inside the migration called
+// process.exit and so skipped pairing and the summary. It is returned.
+describe('migrateDesktopConfig — errors are returned, never exit (review B5)', () => {
+  it('reports a failed allowlist request and still imports the jobs', async () => {
+    const src = dir('docs');
+    const dst = dir('backup');
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Dokumente', src, dst));
+      new SettingsRepository(db).set('file_path_allowed_roots', JSON.stringify([src]));
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL, init?: RequestInit) =>
+        new URL(String(input)).pathname === '/api/settings/allowed-roots'
+          ? Promise.resolve(
+              new Response(JSON.stringify({ error: 'boom' }), {
+                status: 500,
+                headers: { 'content-type': 'application/json' },
+              }),
+            )
+          : bridge(input, init),
+      ),
+    );
+
+    const result = await migrateDesktopConfig(readDesktopConfig(file));
+
+    expect(result.jobs.imported).toBe(1);
+    expect(result.errors.join('\n')).toContain('boom');
+  });
+
+  it('reports a failed listing of the existing entries instead of exiting', async () => {
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Dokumente', dir('docs'), dir('backup')));
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL, init?: RequestInit) =>
+        new URL(String(input)).pathname === '/api/jobs' && (init?.method ?? 'GET') === 'GET'
+          ? Promise.resolve(
+              new Response(JSON.stringify({ error: 'list down' }), {
+                status: 500,
+                headers: { 'content-type': 'application/json' },
+              }),
+            )
+          : bridge(input, init),
+      ),
+    );
+
+    const result = await migrateDesktopConfig(readDesktopConfig(file));
+
+    expect(result.jobs.imported).toBe(0);
+    expect(result.errors.join('\n')).toContain('list down');
   });
 });
 

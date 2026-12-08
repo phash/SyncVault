@@ -180,6 +180,26 @@ describe('windowsServiceOptions (S5)', () => {
   });
 });
 
+// Review B7: the winsw log folder follows the known-folder data root the
+// setup hands over, not a ProgramData the elevated user redirected.
+describe('windowsServiceOptions — SV_MACHINE_DATA_DIR (review B7)', () => {
+  it('puts the winsw logs below the known-folder data root', () => {
+    const options = windowsServiceOptions(scriptPath, {
+      ProgramData: 'D:\\UserChosen',
+      SV_MACHINE_DATA_DIR: 'C:\\ProgramData',
+    });
+    expect(options.logpath).toBe('C:\\ProgramData\\SyncVault\\logs\\winsw');
+  });
+
+  it('keeps SYNCVAULT_DATA_DIR first', () => {
+    const options = windowsServiceOptions(scriptPath, {
+      SYNCVAULT_DATA_DIR: 'E:\\SvData',
+      SV_MACHINE_DATA_DIR: 'C:\\ProgramData',
+    });
+    expect(options.logpath).toBe('E:\\SvData\\logs\\winsw');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // DEFECT 2 — the packaged install could not register the service at all
 // ---------------------------------------------------------------------------

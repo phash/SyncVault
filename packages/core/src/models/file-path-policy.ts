@@ -1061,8 +1061,9 @@ export function resolveSafeReadPath(input: string, options: WritePathPolicyOptio
  * Only includes directories that actually exist — nothing worse than an
  * allowlist entry that points at a folder the user doesn't have.
  */
-export function getDefaultAllowedRoots(): string[] {
-  const home = os.homedir();
+export function getDefaultAllowedRoots(home: string = os.homedir()): string[] {
+  // Review B4: `service install` passes the desktop app user's home — the
+  // app's defaults, not those of whoever runs the elevated CLI.
   if (!home) return [];
 
   const candidates = [

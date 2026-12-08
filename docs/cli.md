@@ -41,10 +41,10 @@ In a dev checkout: `npm run build && npm link packages/service`.
 | `allow <folder…>` / `allow --list`                          | Add folders to the service's folder list / show the list ([below](#folder-access-allow-vs-service-grant)) |
 | `disallow <folder…>`                                        | Remove entries from the service's folder list                                                             |
 | `job add --name … --source … --dest … [options]`            | Create a job ([below](#single-jobs))                                                                      |
-| `job remove <job> [--yes]`                                  | Delete a job (asks first)                                                                                 |
+| `job remove <job> [--yes] [--keep-undo]`                    | Delete a job and its undo trash (asks first; `--keep-undo` keeps the trash)                               |
 | `job set <job> [--enabled …] [--cron …] [--name …]`         | Switch a job on/off, change its schedule or name                                                          |
 | `job show <job>`                                            | Print a job as JSON                                                                                       |
-| `workflow remove <workflow> [--yes]`                        | Delete a workflow (Sicherung)                                                                             |
+| `workflow remove <workflow> [--yes] [--keep-undo]`          | Delete a workflow (Sicherung) and its undo trash                                                          |
 | `status`                                                    | Who answers on 7432 (service, app, nothing), job count, last run                                          |
 | `logs [--job <id>] [--limit <n>]`                           | Recent log entries (default 20)                                                                           |
 | `export [--output <file>]`                                  | All jobs and workflows as JSON (stdout without `--output`)                                                |
@@ -54,7 +54,7 @@ In a dev checkout: `npm run build && npm link packages/service`.
 | `service install\|uninstall\|start\|stop\|status`           | Manage the Windows service (`install --migrate-desktop-jobs[=<db>]`, `--no-pair`: see below)              |
 | `service pair --user-sid <SID>` / `clients` / `unpair <id>` | Let a user's desktop app control the service; list / revoke                                               |
 | `service reconfigure [--force]`                             | Switch an existing service from LocalSystem to its own account ("harden")                                 |
-| `service grant [--read-only] <folder…>`                     | Give the service account NTFS access to folders                                                           |
+| `service grant [--read-only\|--modify] <folder…>`           | Give the service account NTFS access to folders                                                           |
 | `completion bash\|zsh\|powershell`                          | Shell completion script                                                                                   |
 
 `syncvault <command> --help` shows every option.
@@ -99,7 +99,10 @@ drive that does not answer) prints the service's message and code and exits
 
 `job remove` and `workflow remove` ask `[y/N]`; without an interactive
 console (a script, a scheduled task) they refuse unless `--yes` is given. A
-running run of the job is stopped first; its run history goes with it.
+running run of the job is stopped first; its run history goes with it, and so
+does its **undo trash** (the files its runs replaced or deleted — the question
+names how many). `--keep-undo` keeps the trash: its entries stay on the
+`Rückgängig` page without their job.
 
 `job set` changes only what it is given. `--cron` replaces the job's schedule
 and keeps its other triggers (file events, system start); `--enabled false`
@@ -134,6 +137,16 @@ Two separate permissions; a job folder in service mode usually needs **both**:
 - `disallow` takes entries as `allow --list` prints them and names the jobs
   that used the removed entry — they stop running unless another entry covers
   their folders.
+
+`service grant` gives the right the folder's role in the service's jobs and
+workflows needs: read & execute (RX) for a folder they only read (a backup
+source), modify (M) for one they write — or one with a written folder below
+it, which inherits the grant — and for a folder no job uses. `--read-only`
+asks for RX and is refused for a written folder; `--modify` asks for Modify
+regardless (a folder something other than a job writes into: a photo
+destination, a config backup — the app passes it for such folders). Both
+rights are ADDED to what the folder has: RX never takes away a Modify granted
+earlier, so a folder granted Modify by an older version keeps it.
 
 ## Export / import format
 
@@ -241,7 +254,11 @@ nothing changed. Once the service runs and has proven its identity, the jobs
 and workflows are created **through its API** (as `import` does: names the
 service has already are skipped; a job of a removed type such as FTP is
 refused and reported). The app's stored folder list (`Ordner & Zugriff`) is
-added to the service's list. Every folder the jobs use is then checked:
+added to the service's list. The service's default list is empty, while the
+app without a stored list allows Documents, Pictures, Music, Videos, Desktop
+and Downloads of its user: a folder a migrated job uses that the app allowed
+that way is added to the service's list as that folder (not the whole
+Documents). Every folder the jobs use is then checked:
 the summary names the folders still outside the list (with the
 `syncvault allow …` command), grants the service account the NTFS rights an
 administrator may grant (as `service reconfigure` does), and names folders
@@ -255,9 +272,22 @@ passwords** are not taken over either (a share password belongs to the app
 user's Windows account and the service cannot read it): the summary names the
 shares the migrated jobs use — register each one in the service (app:
 `Einstellungen › Ordner & Zugriff › Netzwerkfreigaben`), or those jobs fail.
-The service token and pairing are the service's own. If some entries could not be taken over, the install
-ends with exit 1 after the summary (the service is installed and running);
-running the same command again is safe.
+The service token and pairing are the service's own. If some entries could not be taken over, a folder
+is still outside the service's list or only its owner can grant it, or a step
+failed, the install ends with exit 10 after the pairing and the summary (the
+service is installed and running); running the same command again is safe.
+
+**Exit codes of `service install`.**
+
+| Code | Meaning                                                                                                   |
+| ---- | --------------------------------------------------------------------------------------------------------- |
+| 0    | The service runs (start confirmed), and everything asked for was done                                     |
+| 10   | The service runs, but not everything was set up (jobs, folder list or grants — see the summary)           |
+| 11   | The service is registered but did not start (or its start could not be confirmed) — `service start` later |
+| 1    | A check refused or a step failed (the message says which); the service may be registered but stopped      |
+
+The setup's "Als Windows-Dienst einrichten" shows one message per code; for
+any other code it asks Windows whether the service is running now.
 
 **Pairing.** After a successful install as `NT SERVICE\syncvault.exe`,
 `service install` pairs the account that ran the elevated prompt (`whoami

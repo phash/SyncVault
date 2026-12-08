@@ -78,10 +78,12 @@ export type FolderRight = 'read' | 'modify';
  * below it. `(OI)(CI)` makes it inheritable, so existing children that
  * inherit pick it up and new ones get it. Nothing else is changed.
  *
- * `modify` is a plain `/grant`: it ADDS to an existing read grant (icacls
- * merges the SID's ACE), so a folder that becomes a destination later is
- * upgraded, never blocked. `read` is `/grant:r`: it replaces the SID's own
- * explicit ACE on `dir`, so an older Modify grant does not linger next to it.
+ * Both rights are a plain, ADDITIVE `/grant` (icacls merges the SID's ACE):
+ * a folder that becomes a destination later is upgraded, never blocked, and
+ * (review B1, pre-0.12.0) an RX grant can never strip a Modify the folder
+ * already holds — `/grant:r` did, and a photo or config-backup destination
+ * the role table does not know lost its write access. Least privilege so
+ * holds for new grants only: a folder granted Modify earlier keeps it.
  */
 export function grantServiceAccessArgs(
   dir: string,
@@ -91,9 +93,8 @@ export function grantServiceAccessArgs(
   if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
   // `/L`: if `dir` is swapped for a junction after the caller vetted it,
   // the ACE lands on the junction object, never on whatever it points to.
-  return right === 'read'
-    ? [dir, '/grant:r', `*${sid}:(OI)(CI)RX`, '/C', '/L', '/Q']
-    : [dir, '/grant', `*${sid}:(OI)(CI)M`, '/C', '/L', '/Q'];
+  const mask = right === 'read' ? 'RX' : 'M';
+  return [dir, '/grant', `*${sid}:(OI)(CI)${mask}`, '/C', '/L', '/Q'];
 }
 
 /**
