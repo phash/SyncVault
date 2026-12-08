@@ -102,6 +102,13 @@ import {
   uninstallBackupSources,
 } from '../uninstall-backup.js';
 import { registerEventSource } from '../services/event-log.js';
+import {
+  DesktopDbError,
+  desktopConfigFolders,
+  leftBehindLines,
+  readDesktopConfig,
+  type DesktopConfig,
+} from './desktop-migration.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1373,14 +1380,13 @@ function readServiceAccount(name: string): { kind: ServiceAccountKind; startName
  * custom-account service to LocalSystem — so nothing is changed at all.
  */
 function refuseUnknownAccount(): never {
-  console.error(
-    chalk.red(
-      'Could not read the current service account; nothing was changed. Try again, or check ' +
-        'Services (services.msc).',
-    ),
-  );
+  console.error(chalk.red(UNKNOWN_ACCOUNT_TEXT));
   process.exit(EXIT_ERROR);
 }
+
+const UNKNOWN_ACCOUNT_TEXT =
+  'Could not read the current service account; nothing was changed. Try again, or check ' +
+  'Services (services.msc).';
 
 async function verifyServiceRegistered(
   name: string,
@@ -1428,7 +1434,17 @@ function refuseCustomAccount(startName: string, command: 'install' | 'reconfigur
   process.exit(EXIT_ERROR);
 }
 
-async function installWindowsService(force = false): Promise<void> {
+interface InstallOptions {
+  /** Re-register over a custom service account (#89). */
+  force?: boolean;
+  /** WP7: take the desktop app's jobs over — `true` = this user's app database. */
+  migrateDesktopJobs?: boolean | string;
+  /** WP7: pair the installing user (default); `--no-pair` sets false. */
+  pair?: boolean;
+}
+
+async function installWindowsService(opts: InstallOptions = {}): Promise<void> {
+  const force = opts.force === true;
   const nw = await loadNodeWindows();
   if (!nw) {
     if (process.platform !== 'win32') {
@@ -1446,6 +1462,15 @@ async function installWindowsService(force = false): Promise<void> {
     }
     process.exit(EXIT_ERROR);
   }
+
+  // WP7: the desktop app holds port 7432 — the service could not start next
+  // to it. Not killed: it may be syncing, and it may be another user's.
+  // `--force` does not override this.
+  await refuseWhileDesktopAppRuns();
+  // WP7: decided (and the app database read) before anything changes.
+  const desktop = await chooseDesktopMigration(opts.migrateDesktopJobs);
+  const after = (account: 'virtual' | 'localsystem'): Promise<void> =>
+    afterInstall({ account, desktop, pair: opts.pair !== false });
 
   // #62: never register (and later harden, as LocalSystem) a data dir whose
   // parents a standard user can swap.
@@ -1591,6 +1616,7 @@ async function installWindowsService(force = false): Promise<void> {
   if (account === 'switched-running') {
     // Started and confirmed (fresh /health, stability window) by reconfigure (#5).
     console.log(chalk.green('Service is running.'));
+    await after('virtual');
     return;
   }
   if (account === 'not-ready') {
@@ -1631,6 +1657,7 @@ async function installWindowsService(force = false): Promise<void> {
         ),
       );
     }
+    await after(account === 'switched' ? 'virtual' : 'localsystem');
     return;
   }
   const runsAs = account === 'switched' ? SERVICE_ACCOUNT : 'LocalSystem';
@@ -1655,7 +1682,263 @@ async function installWindowsService(force = false): Promise<void> {
         'then run:  syncvault service start',
     ),
   );
+  if (desktop !== null) {
+    console.error(
+      chalk.yellow(
+        "  The desktop app's jobs were NOT taken over. Once the service runs, run " +
+          '"syncvault service install --migrate-desktop-jobs" again (names already there are ' +
+          'skipped).',
+      ),
+    );
+  }
   process.exit(EXIT_ERROR);
+}
+
+// ---------------------------------------------------------------------------
+// service install: the desktop app (field feedback 2026-12, WP7)
+// ---------------------------------------------------------------------------
+
+/** What `service install` does after the service runs. Mutable only so specs can stand in. */
+export const installSteps = {
+  pair: (sid: string, name?: string): Promise<number> => pairUser(sid, name),
+  migrate: (config: DesktopConfig): Promise<MigrationResult> => migrateDesktopConfig(config),
+};
+
+/** Printed when the desktop app answers on 7432 at `service install`. */
+const DESKTOP_APP_RUNNING_TEXT =
+  'The SyncVault desktop app is running and holds port 7432 — the service cannot start next ' +
+  'to it. Close the app first (tray icon → "Beenden"; also in the sessions of other users ' +
+  'logged on to this computer), then run "syncvault service install" again. Nothing was ' +
+  'changed.';
+
+async function refuseWhileDesktopAppRuns(): Promise<void> {
+  const who = await probeListener();
+  if (who.listener !== 'app') return;
+  console.error(chalk.red(DESKTOP_APP_RUNNING_TEXT));
+  process.exit(EXIT_ERROR);
+}
+
+/**
+ * Which desktop app database to take over, read now — before the service is
+ * touched, so a bad path changes nothing. An explicit `--migrate-desktop-jobs`
+ * that cannot be read refuses the install; without it, an interactive
+ * console is asked (default no) when this user's app has jobs or workflows,
+ * and anything else only gets a hint.
+ */
+async function chooseDesktopMigration(
+  flag: boolean | string | undefined,
+): Promise<DesktopConfig | null> {
+  if (flag !== undefined && flag !== false) {
+    const dbPath = typeof flag === 'string' ? path.resolve(flag) : getAppDbPath();
+    try {
+      return readDesktopConfig(dbPath);
+    } catch (err) {
+      console.error(
+        chalk.red(
+          `Cannot take over the desktop app's jobs from ${dbPath}: ` +
+            `${err instanceof Error ? err.message : String(err)}. Nothing was changed.`,
+        ),
+      );
+      process.exit(EXIT_ERROR);
+    }
+  }
+  const dbPath = getAppDbPath();
+  if (!existsSyncImmediate(dbPath)) return null;
+  let config: DesktopConfig;
+  try {
+    config = readDesktopConfig(dbPath);
+  } catch (err) {
+    const why = err instanceof DesktopDbError ? err.message : String(err);
+    console.log(chalk.yellow(`  Could not read the desktop app's jobs (${dbPath}): ${why}.`));
+    return null;
+  }
+  const found = config.jobs.length + config.workflows.length;
+  if (found === 0) return null;
+  const what = `${config.jobs.length} job(s) and ${config.workflows.length} workflow(s)`;
+  if (!cliPrompt.interactive()) {
+    console.log(
+      chalk.yellow(
+        `  The desktop app of this user has ${what} (${dbPath}) — they are not taken over. ` +
+          'To take them over: syncvault service install --migrate-desktop-jobs',
+      ),
+    );
+    return null;
+  }
+  const answer = await cliPrompt.ask(
+    `The desktop app of this user has ${what} (${dbPath}). Take them over into the service? [y/N] `,
+  );
+  return /^(y|yes|j|ja)$/i.test(answer.trim()) ? config : null;
+}
+
+/** `whoami /user` of this (elevated) prompt: the account that installs. */
+function readInstallingUser(): { sid: string; name: string } | null {
+  try {
+    const out = String(
+      execFileSync(system32Binary('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15_000,
+      }) ?? '',
+    );
+    const match = /"([^"]*)","(S-1-[\d-]+)"/.exec(out);
+    if (match?.[1] === undefined || match[2] === undefined || !isUserSid(match[2])) return null;
+    return { name: match[1], sid: match[2] };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Before any token goes to the new service: does the listener prove it holds
+ * it? Never exits — a failure only means the follow-up steps are skipped.
+ */
+async function verifyInstalledService(): Promise<boolean> {
+  const token = await getAuthToken();
+  if (token === undefined) {
+    console.error(chalk.yellow('  Could not read the service token from its database.'));
+    return false;
+  }
+  const clientId = process.env['SYNCVAULT_CLIENT_ID'] ?? 'master';
+  const verdict = await verifyServiceIdentity(API_BASE, clientId, token);
+  if (verdict === 'verified') {
+    identityChecked = true;
+    return true;
+  }
+  console.error(
+    chalk.yellow(`  The program on port 7432 did not prove it is the new service (${verdict}).`),
+  );
+  return false;
+}
+
+/**
+ * After the service runs: take the desktop app's jobs over (if chosen), grant
+ * what the service account may get, pair the installing user, and print one
+ * summary. Pairing problems never fail the install; entries that could not be
+ * taken over do (exit 1, after the summary) — a partial migration must not
+ * read as a complete one.
+ */
+async function afterInstall(ctx: {
+  account: 'virtual' | 'localsystem';
+  desktop: DesktopConfig | null;
+  pair: boolean;
+}): Promise<void> {
+  const summary: string[] = [
+    `Service:  running as ${ctx.account === 'virtual' ? SERVICE_ACCOUNT : 'LocalSystem'}`,
+  ];
+  let incomplete = false;
+  const pairWanted = ctx.pair && ctx.account === 'virtual';
+  const user = pairWanted ? readInstallingUser() : null;
+  const apiOk =
+    ctx.desktop !== null || (pairWanted && user !== null) ? await verifyInstalledService() : false;
+
+  if (ctx.desktop !== null) {
+    if (!apiOk) {
+      incomplete = true;
+      summary.push(
+        'Migrated: nothing — the service could not be verified. Run "syncvault service install ' +
+          '--migrate-desktop-jobs" again once it answers (names already there are skipped).',
+      );
+    } else {
+      console.log(chalk.bold("Taking over the desktop app's jobs..."));
+      const r = await installSteps.migrate(ctx.desktop);
+      const skipped = r.jobs.skipped + r.workflows.skipped;
+      const failed = r.jobs.failed + r.workflows.failed;
+      if (failed > 0) incomplete = true;
+      summary.push(
+        `Migrated: ${r.jobs.imported} job(s), ${r.workflows.imported} workflow(s)` +
+          (skipped > 0 ? `; ${skipped} skipped (name already in the service)` : '') +
+          (failed > 0 ? `; ${failed} FAILED (see above)` : ''),
+        ...leftBehindLines(ctx.desktop).map((l) => `          ${l}`),
+        '          The desktop app uses the service from now on (with the service installed it ' +
+          'never runs its own jobs); its own list stays in its database, unused.',
+      );
+      if (r.allowlistAdded.length > 0) {
+        summary.push(`Allowed:  from the app's folder list: ${r.allowlistAdded.join(', ')}`);
+      }
+      if (r.allowlistRefused.length > 0) {
+        summary.push(
+          `          not taken over from the app's folder list (the service refuses them): ` +
+            r.allowlistRefused.join(', '),
+        );
+      }
+      if (r.notAllowed.length > 0) {
+        summary.push(
+          'Folders:  not allowed for the service yet — the jobs fail until you run:',
+          `          syncvault allow ${r.notAllowed.map((f) => `"${f}"`).join(' ')}`,
+        );
+      }
+      summary.push(...(await grantMigratedFolders(ctx.account)));
+    }
+  }
+
+  if (!ctx.pair) {
+    summary.push('Paired:   nobody (--no-pair)');
+  } else if (ctx.account !== 'virtual') {
+    summary.push(
+      'Paired:   nobody — the service runs as LocalSystem. Harden it first ' +
+        '("syncvault service reconfigure"), then: syncvault service pair --user-sid <SID>',
+    );
+  } else if (user === null) {
+    summary.push(
+      'Paired:   nobody — the installing user could not be read (whoami). Pair by hand: ' +
+        'syncvault service pair --user-sid <SID>  ("whoami /user" shows the SID)',
+    );
+  } else if (!apiOk) {
+    summary.push(
+      `Paired:   nobody — the service could not be verified. Pair by hand: ` +
+        `syncvault service pair --user-sid ${user.sid}`,
+    );
+  } else {
+    const code = await installSteps.pair(user.sid, user.name);
+    summary.push(
+      code === EXIT_SUCCESS
+        ? `Paired:   ${user.name} (${user.sid}) — the account that ran this prompt`
+        : `Paired:   nobody — pairing failed (exit ${code}). Run: ` +
+            `syncvault service pair --user-sid ${user.sid}`,
+    );
+  }
+
+  console.log('');
+  console.log(chalk.bold('Summary'));
+  for (const line of summary) console.log(`  ${line}`);
+  if (incomplete) process.exit(EXIT_ERROR);
+}
+
+/**
+ * The folder rights the migrated jobs need: the same readiness check and
+ * grants as `service reconfigure` (one implementation). As LocalSystem there
+ * is nothing to grant yet — the hardening checks them.
+ */
+async function grantMigratedFolders(account: 'virtual' | 'localsystem'): Promise<string[]> {
+  if (account !== 'virtual') {
+    return [
+      'Rights:   the service runs as LocalSystem; "syncvault service reconfigure" checks and ' +
+        'grants the folders when it hardens the service.',
+    ];
+  }
+  let readiness: FolderReadiness;
+  try {
+    readiness = await assessAndGrantFolders(await grantVetDeps());
+  } catch (err) {
+    return [
+      `Rights:   could not check the folders (${err instanceof Error ? err.message : String(err)}). ` +
+        'Run "syncvault service reconfigure" to check them.',
+    ];
+  }
+  const lines: string[] = [];
+  const list = (label: string, folders: readonly string[]): void => {
+    if (folders.length > 0) lines.push(`Rights:   ${label}: ${folders.join(', ')}`);
+  };
+  list('need a grant by their owner (SyncVault app, "Dienst härten")', readiness.needsUserGrant);
+  list('network shares, reached as the computer account', readiness.network);
+  list('do not exist — create them or fix the job', readiness.missing);
+  list(
+    `subfolders with their own permissions, unreachable for ${SERVICE_ACCOUNT}`,
+    readiness.protectedChildren,
+  );
+  list('subfolders whose permissions could not be read', readiness.unchecked);
+  if (lines.length === 0) lines.push(`Rights:   ${SERVICE_ACCOUNT} can reach every job folder.`);
+  return lines;
 }
 
 /**
@@ -2313,6 +2596,69 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
  * an update leaves an existing service on its account (owner decision
  * 2026-10-03); the app offers the switch ("Dienst härten").
  */
+/**
+ * Phase 2 of `reconfigure`, also run by `service install` after it took over
+ * the desktop app's jobs (WP7): which folders of the service's jobs and
+ * workflows can the service account not reach yet? Grants what this
+ * administrator may grant (vetted, admin-owned chain; RX or Modify by role)
+ * and names the rest. Throws {@link JobConfigReadError} when the job
+ * configuration cannot be read.
+ */
+async function assessAndGrantFolders(vet: GrantVetDeps): Promise<FolderReadiness> {
+  let configured: string[];
+  try {
+    configured = await readConfiguredFolders();
+  } catch (err) {
+    throw new JobConfigReadError(err);
+  }
+  // Field feedback 2026-12 #8: a folder every job only reads gets RX.
+  let rights: FolderRights;
+  try {
+    rights = await readFolderRights();
+  } catch {
+    rights = new Map();
+  }
+  const result = classifyFolders(configured, vet, serviceSid(), rights);
+  for (const folder of result.grantable) {
+    const right = rightFor(folder, rights);
+    try {
+      await runPlanned({
+        label: `${RIGHT_LABEL[right]} access to ${folder}`,
+        file: system32Binary('icacls.exe'),
+        args: grantServiceAccessArgs(folder, serviceSid(), right),
+      });
+    } catch (err) {
+      result.needsUserGrant.push(folder);
+      console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
+    }
+  }
+  // Review 2026-11-12 #93: the grant above reaches every subfolder that
+  // inherits — not one with inheritance turned off. Walk each reachable
+  // folder (read-only, links never entered, bounded) and name what the
+  // account still could not read. Nothing is granted here: opening a
+  // deliberately restricted folder (Lohn, Buchhaltung) is the owner's call.
+  const granted = new Set(result.needsUserGrant);
+  for (const folder of [...result.granted, ...result.grantable]) {
+    if (granted.has(folder)) continue;
+    const found = assessSubfolders(readSubfolderReport(folder));
+    result.protectedChildren.push(...found.unreachable);
+    result.unchecked.push(...found.unchecked);
+    result.notFullyChecked.push(...found.unlisted);
+    if (found.incomplete) result.notFullyChecked.push(folder);
+  }
+  // #92: SyncVault's own locked folder below a custom work folder.
+  const staging = await storedStagingDir();
+  const stagingBlocked =
+    staging !== null &&
+    [...result.needsUserGrant, ...result.network, ...result.missing].includes(staging);
+  // A work folder that already blocks the switch is not prepared further.
+  if (staging !== null && !stagingBlocked) {
+    const blocking = await regrantStagingLockFolder(staging);
+    if (blocking !== null) result.needsUserGrant.push(blocking);
+  }
+  return result;
+}
+
 interface ReconfigureOptions {
   /** Switch even if job folders would stop working (the readiness gate). */
   force?: boolean;
@@ -2500,63 +2846,13 @@ async function reconfigureService(
     }
 
     // Phase 2 — which job folders would the account still be unable to reach?
-    let configured: string[];
     try {
-      configured = await readConfiguredFolders();
+      return await assessAndGrantFolders(vet);
     } catch (err) {
-      console.error(
-        chalk.red(
-          `Could not read the job configuration: ${err instanceof Error ? err.message : String(err)}`,
-        ),
-      );
+      if (!(err instanceof JobConfigReadError)) throw err;
+      console.error(chalk.red(err.message));
       throw new ReconfigureStop();
     }
-    // Field feedback 2026-12 #8: a folder every job only reads gets RX.
-    let rights: FolderRights;
-    try {
-      rights = await readFolderRights();
-    } catch {
-      rights = new Map();
-    }
-    const result = classifyFolders(configured, vet, serviceSid(), rights);
-    for (const folder of result.grantable) {
-      const right = rightFor(folder, rights);
-      try {
-        await runPlanned({
-          label: `${RIGHT_LABEL[right]} access to ${folder}`,
-          file: system32Binary('icacls.exe'),
-          args: grantServiceAccessArgs(folder, serviceSid(), right),
-        });
-      } catch (err) {
-        result.needsUserGrant.push(folder);
-        console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
-      }
-    }
-    // Review 2026-11-12 #93: the grant above reaches every subfolder that
-    // inherits — not one with inheritance turned off. Walk each reachable
-    // folder (read-only, links never entered, bounded) and name what the
-    // account still could not read. Nothing is granted here: opening a
-    // deliberately restricted folder (Lohn, Buchhaltung) is the owner's call.
-    const granted = new Set(result.needsUserGrant);
-    for (const folder of [...result.granted, ...result.grantable]) {
-      if (granted.has(folder)) continue;
-      const found = assessSubfolders(readSubfolderReport(folder));
-      result.protectedChildren.push(...found.unreachable);
-      result.unchecked.push(...found.unchecked);
-      result.notFullyChecked.push(...found.unlisted);
-      if (found.incomplete) result.notFullyChecked.push(folder);
-    }
-    // #92: SyncVault's own locked folder below a custom work folder.
-    const staging = await storedStagingDir();
-    const stagingBlocked =
-      staging !== null &&
-      [...result.needsUserGrant, ...result.network, ...result.missing].includes(staging);
-    // A work folder that already blocks the switch is not prepared further.
-    if (staging !== null && !stagingBlocked) {
-      const blocking = await regrantStagingLockFolder(staging);
-      if (blocking !== null) result.needsUserGrant.push(blocking);
-    }
-    return result;
   };
 
   let readiness: FolderReadiness;
@@ -2728,6 +3024,16 @@ async function reconfigureService(
   // Already started and confirmed here: a second start + freshness check by
   // the install would see an "old" process and report a failure (#5).
   return confirmStart ? 'switched-running' : 'switched';
+}
+
+/** The service's job configuration could not be read (phase 2). */
+class JobConfigReadError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `Could not read the job configuration: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+    this.name = 'JobConfigReadError';
+  }
 }
 
 /** A refusal inside reconfigure that has already been printed. */
@@ -3402,6 +3708,10 @@ interface PairOptions {
   force?: boolean;
   /** grant: read & execute only (field feedback 2026-12 #8). */
   readOnly?: boolean;
+  /** install: take the desktop app's jobs over (WP7); a string names its database. */
+  migrateDesktopJobs?: boolean | string;
+  /** install: `--no-pair` sets false (WP7). */
+  pair?: boolean;
 }
 
 /** `service reconfigure` refused to switch because job folders are not ready. */
@@ -3480,11 +3790,26 @@ async function pairClient(opts: PairOptions): Promise<void> {
     console.error(chalk.red('Pairing is only needed for the Windows Service.'));
     process.exit(EXIT_ERROR);
   }
+  const code = await pairUser(sid, opts.name);
+  if (code !== EXIT_SUCCESS) process.exit(code);
+}
+
+/**
+ * Pair the desktop app of the user `sid` with the service: mint a client
+ * token and hand it over in the admin-only pairing folder. Prints what
+ * happened and returns the exit code of `service pair` (0 = paired) instead
+ * of exiting — `service install` pairs the installing user with it (WP7) and
+ * must not fail an install that worked because the pairing did not.
+ */
+async function pairUser(sid: string, name?: string): Promise<number> {
   // Review 2026-11-12 #1 (owner decision R3 #1): a paired user controls the
   // WHOLE service — as LocalSystem that is SYSTEM on this machine. Pairing
   // waits for the hardening; an account that cannot be read is no permission.
   const account = readServiceAccount(WINDOWS_SERVICE_KEY);
-  if (account.kind === 'unknown') refuseUnknownAccount();
+  if (account.kind === 'unknown') {
+    console.error(chalk.red(UNKNOWN_ACCOUNT_TEXT));
+    return EXIT_ERROR;
+  }
   if (account.kind === 'localsystem') {
     console.error(
       chalk.red(
@@ -3494,18 +3819,18 @@ async function pairClient(opts: PairOptions): Promise<void> {
           'console. Then pair again.',
       ),
     );
-    process.exit(EXIT_PAIR_HARDEN_FIRST);
+    return EXIT_PAIR_HARDEN_FIRST;
   }
   // L-2: `userSid` lets the service revoke this user's earlier client — its
   // hand-over file is replaced below, so its token is held by nobody.
   const res = await apiFetch<{ id: string; token: string }>('/api/auth/clients', {
     method: 'POST',
-    body: JSON.stringify({ name: opts.name ?? sid, userSid: sid }),
+    body: JSON.stringify({ name: name ?? sid, userSid: sid }),
   });
   if (res.error !== undefined || res.data === undefined) {
     console.error(chalk.red(`Error: ${res.error ?? 'no client token returned'}`));
     // The service's own 409 (it runs as LocalSystem after all) is the same refusal.
-    process.exit(res.code === 'harden-first' ? EXIT_PAIR_HARDEN_FIRST : EXIT_ERROR);
+    return res.code === 'harden-first' ? EXIT_PAIR_HARDEN_FIRST : EXIT_ERROR;
   }
   const dir = pairingDir();
   try {
@@ -3543,12 +3868,13 @@ async function pairClient(opts: PairOptions): Promise<void> {
           '"syncvault service unpair <id>".',
       ),
     );
+    return EXIT_SUCCESS;
   } catch (err) {
     // The token was minted but not handed over: revoke it rather than leave
     // a credential nobody holds.
     await apiFetch(`/api/auth/clients/${encodeURIComponent(res.data.id)}`, { method: 'DELETE' });
     console.error(chalk.red(`Pairing failed: ${err instanceof Error ? err.message : String(err)}`));
-    process.exit(pairingFailureExit(err));
+    return pairingFailureExit(err);
   }
 }
 
@@ -3647,7 +3973,13 @@ async function manageService(
       break;
     }
     case 'install': {
-      await installWindowsService(opts.force === true);
+      await installWindowsService({
+        force: opts.force === true,
+        ...(opts.migrateDesktopJobs !== undefined
+          ? { migrateDesktopJobs: opts.migrateDesktopJobs }
+          : {}),
+        pair: opts.pair !== false,
+      });
       break;
     }
     case 'uninstall': {
@@ -3790,6 +4122,140 @@ const REPLACE_REQUIRED_FIELDS = ['type', 'source', 'destination', 'options'] as 
 /** What `POST /api/jobs` fills in for an absent optional field — and so does a replace. */
 const JOB_CREATE_DEFAULTS = { description: '', triggers: [], filters: {}, enabled: true } as const;
 
+/** Per kind: how many entries were created, skipped by name, or refused. */
+export interface ImportCounts {
+  imported: number;
+  skipped: number;
+  failed: number;
+}
+
+/**
+ * Create jobs and workflows (export format) through the service API — the
+ * ONE mapping from an export entry to a create body, shared by `import` and
+ * by `service install --migrate-desktop-jobs` (WP7). Names that exist are
+ * skipped (or replaced, for jobs, with `replace`). Prints a line per entry.
+ */
+async function importEntries(
+  jobs: readonly unknown[],
+  workflows: readonly unknown[],
+  opts: { allowDuplicates?: boolean; replace?: boolean } = {},
+): Promise<{ counts: Record<'jobs' | 'workflows', ImportCounts>; replaced: number }> {
+  // What exists already, by name — a second import must not schedule every
+  // job twice into the same destination. `--replace` needs the job ids.
+  const existing = { jobs: new Set<string>(), workflows: new Set<string>() };
+  const jobIdsByName = new Map<string, string[]>();
+  if (opts.allowDuplicates !== true) {
+    for (const [kind, url] of [
+      ['jobs', '/api/jobs'],
+      ['workflows', '/api/workflows'],
+    ] as const) {
+      const res = await apiFetch<unknown[]>(url);
+      if (res.error !== undefined) {
+        console.error(chalk.red(`Error: could not list the existing ${kind}: ${res.error}`));
+        process.exit(EXIT_ERROR);
+      }
+      for (const entry of res.data ?? []) {
+        const name = nameOf(entry);
+        if (name === null) continue;
+        existing[kind].add(name);
+        if (kind === 'jobs' && isRecord(entry) && typeof entry['id'] === 'string') {
+          jobIdsByName.set(name, [...(jobIdsByName.get(name) ?? []), entry['id']]);
+        }
+      }
+    }
+  }
+
+  const counts: Record<'jobs' | 'workflows', ImportCounts> = {
+    jobs: { imported: 0, skipped: 0, failed: 0 },
+    workflows: { imported: 0, skipped: 0, failed: 0 },
+  };
+  let replaced = 0;
+  /**
+   * Field feedback 2026-12 (WP5): `--replace` updates the job in place, so its
+   * id — and its run history — stays. The whole job is sent (absent optional
+   * fields as the create defaults), with `?ifIdle=1`: the service refuses
+   * while the job runs instead of rewriting it under the running run.
+   */
+  const replaceJob = async (name: string, entry: unknown): Promise<void> => {
+    const ids = jobIdsByName.get(name) ?? [];
+    const missing = isRecord(entry) ? REPLACE_REQUIRED_FIELDS.filter((k) => !(k in entry)) : [];
+    let error: string | undefined;
+    if (ids.length !== 1) {
+      error = `the name exists ${ids.length} times (${ids.join(', ')}) — not guessing which to replace`;
+    } else if (!isRecord(entry) || missing.length > 0) {
+      error = `a replacing entry needs ${isRecord(entry) ? missing.join(', ') : 'to be an object'}`;
+    } else {
+      // id and timestamps are the service's (the stored job keeps its id).
+      const fields = Object.fromEntries(
+        Object.entries(entry).filter(([k]) => !['id', 'createdAt', 'updatedAt'].includes(k)),
+      );
+      const res = await apiFetch(`/api/jobs/${encodeURIComponent(ids[0] ?? '')}?ifIdle=1`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...JOB_CREATE_DEFAULTS, ...fields }),
+      });
+      error = res.error;
+    }
+    if (error !== undefined) {
+      counts.jobs.failed++;
+      console.error(chalk.red(`  Failed to replace ${name}: ${error}`));
+    } else {
+      replaced++;
+      console.log(chalk.gray(`  replaced: ${name}`));
+    }
+  };
+  const importAll = async (
+    kind: 'jobs' | 'workflows',
+    entries: readonly unknown[],
+    body: (entry: unknown) => unknown,
+  ): Promise<void> => {
+    for (const entry of entries) {
+      const name = nameOf(entry);
+      if (name !== null && existing[kind].has(name)) {
+        if (opts.replace === true && kind === 'jobs') {
+          await replaceJob(name, entry);
+          continue;
+        }
+        counts[kind].skipped++;
+        console.log(
+          chalk.gray(
+            `  skipped (exists${opts.replace === true ? '; --replace replaces jobs only' : ''}): ${name}`,
+          ),
+        );
+        continue;
+      }
+      const res = await apiFetch(`/api/${kind}`, {
+        method: 'POST',
+        body: JSON.stringify(body(entry)),
+      });
+      if (res.error) {
+        counts[kind].failed++;
+        console.error(chalk.red(`  Failed to import ${name ?? 'an entry'}: ${res.error}`));
+      } else {
+        counts[kind].imported++;
+        if (name !== null) {
+          existing[kind].add(name);
+          const id = isRecord(res.data) ? res.data['id'] : undefined;
+          if (kind === 'jobs' && typeof id === 'string') {
+            jobIdsByName.set(name, [...(jobIdsByName.get(name) ?? []), id]);
+          }
+        }
+      }
+    }
+  };
+  await importAll('jobs', jobs, (entry) => entry);
+  // Steps and edges exactly as exported (step configs are `.strict()`); id,
+  // timestamps and annotations are left to the server.
+  await importAll('workflows', workflows, (entry) =>
+    isRecord(entry)
+      ? Object.fromEntries(
+          WORKFLOW_CREATE_FIELDS.filter((k) => k in entry).map((k) => [k, entry[k]]),
+        )
+      : entry,
+  );
+
+  return { counts, replaced };
+}
+
 async function importJobs(
   file: string,
   opts: { allowDuplicates?: boolean; replace?: boolean } = {},
@@ -3839,119 +4305,7 @@ async function importJobs(
     process.exit(EXIT_ERROR);
   }
 
-  // What exists already, by name — a second import must not schedule every
-  // job twice into the same destination. `--replace` needs the job ids.
-  const existing = { jobs: new Set<string>(), workflows: new Set<string>() };
-  const jobIdsByName = new Map<string, string[]>();
-  if (opts.allowDuplicates !== true) {
-    for (const [kind, url] of [
-      ['jobs', '/api/jobs'],
-      ['workflows', '/api/workflows'],
-    ] as const) {
-      const res = await apiFetch<unknown[]>(url);
-      if (res.error !== undefined) {
-        console.error(chalk.red(`Error: could not list the existing ${kind}: ${res.error}`));
-        process.exit(EXIT_ERROR);
-      }
-      for (const entry of res.data ?? []) {
-        const name = nameOf(entry);
-        if (name === null) continue;
-        existing[kind].add(name);
-        if (kind === 'jobs' && isRecord(entry) && typeof entry['id'] === 'string') {
-          jobIdsByName.set(name, [...(jobIdsByName.get(name) ?? []), entry['id']]);
-        }
-      }
-    }
-  }
-
-  const counts = {
-    jobs: { imported: 0, skipped: 0, failed: 0 },
-    workflows: { imported: 0, skipped: 0, failed: 0 },
-  };
-  let replaced = 0;
-  /**
-   * Field feedback 2026-12 (WP5): `--replace` updates the job in place, so its
-   * id — and its run history — stays. The whole job is sent (absent optional
-   * fields as the create defaults), with `?ifIdle=1`: the service refuses
-   * while the job runs instead of rewriting it under the running run.
-   */
-  const replaceJob = async (name: string, entry: unknown): Promise<void> => {
-    const ids = jobIdsByName.get(name) ?? [];
-    const missing = isRecord(entry) ? REPLACE_REQUIRED_FIELDS.filter((k) => !(k in entry)) : [];
-    let error: string | undefined;
-    if (ids.length !== 1) {
-      error = `the name exists ${ids.length} times (${ids.join(', ')}) — not guessing which to replace`;
-    } else if (!isRecord(entry) || missing.length > 0) {
-      error = `a replacing entry needs ${isRecord(entry) ? missing.join(', ') : 'to be an object'}`;
-    } else {
-      // id and timestamps are the service's (the stored job keeps its id).
-      const fields = Object.fromEntries(
-        Object.entries(entry).filter(([k]) => !['id', 'createdAt', 'updatedAt'].includes(k)),
-      );
-      const res = await apiFetch(`/api/jobs/${encodeURIComponent(ids[0] ?? '')}?ifIdle=1`, {
-        method: 'PUT',
-        body: JSON.stringify({ ...JOB_CREATE_DEFAULTS, ...fields }),
-      });
-      error = res.error;
-    }
-    if (error !== undefined) {
-      counts.jobs.failed++;
-      console.error(chalk.red(`  Failed to replace ${name}: ${error}`));
-    } else {
-      replaced++;
-      console.log(chalk.gray(`  replaced: ${name}`));
-    }
-  };
-  const importAll = async (
-    kind: 'jobs' | 'workflows',
-    entries: unknown[],
-    body: (entry: unknown) => unknown,
-  ): Promise<void> => {
-    for (const entry of entries) {
-      const name = nameOf(entry);
-      if (name !== null && existing[kind].has(name)) {
-        if (opts.replace === true && kind === 'jobs') {
-          await replaceJob(name, entry);
-          continue;
-        }
-        counts[kind].skipped++;
-        console.log(
-          chalk.gray(
-            `  skipped (exists${opts.replace === true ? '; --replace replaces jobs only' : ''}): ${name}`,
-          ),
-        );
-        continue;
-      }
-      const res = await apiFetch(`/api/${kind}`, {
-        method: 'POST',
-        body: JSON.stringify(body(entry)),
-      });
-      if (res.error) {
-        counts[kind].failed++;
-        console.error(chalk.red(`  Failed to import ${name ?? 'an entry'}: ${res.error}`));
-      } else {
-        counts[kind].imported++;
-        if (name !== null) {
-          existing[kind].add(name);
-          const id = isRecord(res.data) ? res.data['id'] : undefined;
-          if (kind === 'jobs' && typeof id === 'string') {
-            jobIdsByName.set(name, [...(jobIdsByName.get(name) ?? []), id]);
-          }
-        }
-      }
-    }
-  };
-  await importAll('jobs', jobs, (entry) => entry);
-  // Steps and edges exactly as exported (step configs are `.strict()`); id,
-  // timestamps and annotations are left to the server.
-  await importAll('workflows', workflows, (entry) =>
-    isRecord(entry)
-      ? Object.fromEntries(
-          WORKFLOW_CREATE_FIELDS.filter((k) => k in entry).map((k) => [k, entry[k]]),
-        )
-      : entry,
-  );
-
+  const { counts, replaced } = await importEntries(jobs, workflows, opts);
   const failed = counts.jobs.failed + counts.workflows.failed;
   const skipped = counts.jobs.skipped + counts.workflows.skipped;
   console.log(
@@ -3966,6 +4320,51 @@ async function importJobs(
   if (failed > 0) {
     process.exit(EXIT_ERROR);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop app → service (field feedback 2026-12, WP7)
+// ---------------------------------------------------------------------------
+
+/** What `migrateDesktopConfig` did. */
+export interface MigrationResult {
+  jobs: ImportCounts;
+  workflows: ImportCounts;
+  /** The app's stored allowlist entries added to the service's list. */
+  allowlistAdded: string[];
+  /** App allowlist entries the service refuses (system folder, network path, unreachable). */
+  allowlistRefused: string[];
+  /** Folders of the migrated entries the service's allowlist does not cover. */
+  notAllowed: string[];
+}
+
+/**
+ * Take the desktop app's jobs and workflows over into the RUNNING, verified
+ * service — through its API (`importEntries`, the same path as `import`),
+ * never by writing its database. Names the service has already are skipped.
+ * The app's stored allowlist entries are added to the service's list (the
+ * FULL list is sent: a PUT replaces it); every folder the entries use is then
+ * checked by the service itself.
+ */
+export async function migrateDesktopConfig(config: DesktopConfig): Promise<MigrationResult> {
+  const { counts } = await importEntries(config.jobs, config.workflows);
+  const allowlistAdded: string[] = [];
+  const allowlistRefused: string[] = [];
+  if (config.allowedRoots.length > 0) {
+    const current = await fetchAllowedRoots();
+    for (const root of config.allowedRoots) {
+      if ([...current.roots, ...allowlistAdded].some((r) => sameEntry(r, root))) continue;
+      const check = await checkFolder(root);
+      if (check.status === 'not-allowed') allowlistAdded.push(root);
+      else if (check.status !== 'allowed') allowlistRefused.push(root);
+    }
+    if (allowlistAdded.length > 0) await putAllowedRoots([...current.roots, ...allowlistAdded]);
+  }
+  const notAllowed: string[] = [];
+  for (const folder of desktopConfigFolders(config)) {
+    if ((await checkFolder(folder)).status !== 'allowed') notAllowed.push(folder);
+  }
+  return { ...counts, allowlistAdded, allowlistRefused, notAllowed };
 }
 
 // ---------------------------------------------------------------------------
@@ -4774,6 +5173,12 @@ export function createProgram(): Command {
         'service account; install: re-register over a custom service account (the job-folder ' +
         'check still keeps it on LocalSystem until the folders are ready)',
     )
+    .option(
+      '--migrate-desktop-jobs [path]',
+      "install: take the desktop app's jobs and workflows over into the service (default: " +
+        "this user's app database; without the option a console asks when it has any)",
+    )
+    .option('--no-pair', 'install: do not pair the installing user with the service')
     .option(
       '--read-only',
       'grant: read & execute only (RX) — for a folder the jobs only read; without it the ' +

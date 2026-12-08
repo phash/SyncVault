@@ -1,0 +1,324 @@
+// ---------------------------------------------------------------------------
+// Field feedback 2026-12 (WP7): `service install` takes over the desktop
+// app's jobs and workflows.
+// ---------------------------------------------------------------------------
+// The app database is a REAL one (createDatabase + the core repositories),
+// read without being written. The import goes through `fetch` bridged to a
+// REAL test server, so every body is judged by the real routes and schemas.
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import type { FastifyInstance } from 'fastify';
+import {
+  ConflictStrategy,
+  JobType,
+  TriggerType,
+  createDatabase,
+  JobRepository,
+  LATEST_SCHEMA_VERSION,
+  SettingsRepository,
+  WorkflowRepository,
+  RunRepository,
+} from '@syncvault/core';
+import { cliPrompt, migrateDesktopConfig } from './cli.js';
+import { DesktopDbError, readDesktopConfig, leftBehindLines } from './desktop-migration.js';
+import { createTestServer } from '../test-helpers.js';
+import { challengeMac } from '../auth.js';
+
+const TOKEN = 'cli-migrate-spec-token';
+
+let app: FastifyInstance;
+let tmp: string;
+const requests: Array<{ method: string; path: string; body: unknown }> = [];
+
+async function bridge(input: string | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input));
+  if (url.pathname === '/auth/challenge') {
+    const mac = challengeMac(TOKEN, url.searchParams.get('nonce') ?? '');
+    return new Response(JSON.stringify({ mac }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'DELETE';
+  const body = typeof init?.body === 'string' ? init.body : undefined;
+  requests.push({ method, path: url.pathname + url.search, body: body && JSON.parse(body) });
+  const res = await app.inject({
+    method,
+    url: url.pathname + url.search,
+    headers: { ...(init?.headers as Record<string, string>), host: '127.0.0.1:7432' },
+    ...(body !== undefined ? { payload: body } : {}),
+  });
+  return new Response(res.statusCode === 204 ? null : res.body, {
+    status: res.statusCode,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+vi.spyOn(process, 'exit').mockImplementation(() => {
+  throw new Error('process.exit called');
+});
+const logs: string[] = [];
+const errors: string[] = [];
+const originalLog = console.log;
+const originalError = console.error;
+
+function dir(name: string): string {
+  const p = join(tmp, name);
+  mkdirSync(p, { recursive: true });
+  return p;
+}
+
+/** A desktop app database as the app writes it: real schema, real repositories. */
+function appDb(fill: (db: Database.Database) => void): string {
+  const appDir = dir('appdata');
+  const file = join(appDir, 'syncvault.db');
+  const db = createDatabase(file);
+  try {
+    fill(db);
+  } finally {
+    db.close();
+  }
+  return file;
+}
+
+function localJob(name: string, src: string, dst: string) {
+  return {
+    name,
+    description: 'from the app',
+    type: JobType.Backup,
+    source: { type: 'local' as const, path: src },
+    destination: { type: 'local' as const, path: dst },
+    triggers: [{ type: TriggerType.Schedule, cron: '0 2 * * *' }],
+    filters: { exclude: ['*.tmp'] },
+    options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+    enabled: true,
+  };
+}
+
+function sha(file: string): string {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
+
+async function serviceJobs(): Promise<Array<Record<string, unknown>>> {
+  const res = await app.inject({ method: 'GET', url: '/api/jobs' });
+  return res.json<{ data: Array<Record<string, unknown>> }>().data;
+}
+
+async function serviceWorkflows(): Promise<Array<Record<string, unknown>>> {
+  const res = await app.inject({ method: 'GET', url: '/api/workflows' });
+  return res.json<{ data: Array<Record<string, unknown>> }>().data;
+}
+
+beforeEach(async () => {
+  app = await createTestServer();
+  tmp = mkdtempSync(join(tmpdir(), 'sv-cli-migrate-'));
+  requests.length = 0;
+  logs.length = 0;
+  errors.length = 0;
+  process.env['SYNCVAULT_TOKEN'] = TOKEN;
+  vi.stubGlobal('fetch', vi.fn(bridge));
+  console.log = (...a: unknown[]) => logs.push(a.map(String).join(' '));
+  console.error = (...a: unknown[]) => errors.push(a.map(String).join(' '));
+  cliPrompt.interactive = () => false;
+  cliPrompt.ask = () => Promise.reject(new Error('no prompt expected'));
+});
+
+afterEach(async () => {
+  console.log = originalLog;
+  console.error = originalError;
+  delete process.env['SYNCVAULT_TOKEN'];
+  vi.unstubAllGlobals();
+  await app.close();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('readDesktopConfig — the app database is only read', () => {
+  it('returns jobs, workflows, the stored allowlist and what stays behind', () => {
+    const src = dir('docs');
+    const dst = dir('backup');
+    const root = dir('granted');
+    const file = appDb((db) => {
+      const job = new JobRepository(db).create(localJob('Dokumente', src, dst));
+      new WorkflowRepository(db).create({
+        name: 'Sicherung',
+        description: '',
+        steps: [
+          { id: 's1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+          { id: 'd1', type: 'destination', config: { path: dst }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [{ id: 'e1', from: 's1', to: 'd1', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+      new SettingsRepository(db).set('file_path_allowed_roots', JSON.stringify([root]));
+      new RunRepository(db).create({ jobId: job.id });
+    });
+
+    const config = readDesktopConfig(file);
+
+    expect(config.jobs.map((j) => j.name)).toEqual(['Dokumente']);
+    expect(config.workflows.map((w) => w.name)).toEqual(['Sicherung']);
+    expect(config.allowedRoots).toEqual([root]);
+    expect(config.leftBehind.runs).toBe(1);
+    expect(leftBehindLines(config).join('\n')).toContain('run history (1 run(s))');
+  });
+
+  it('never writes the app database: same bytes, no new files beside it', () => {
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('A', dir('a'), dir('b')));
+    });
+    const before = sha(file);
+    const listing = readdirSync(join(tmp, 'appdata')).sort();
+
+    readDesktopConfig(file);
+
+    expect(sha(file)).toBe(before);
+    expect(readdirSync(join(tmp, 'appdata')).sort()).toEqual(listing);
+  });
+
+  it('refuses a missing file, a foreign database and a newer schema', () => {
+    expect(() => readDesktopConfig(join(tmp, 'nope.db'))).toThrow(DesktopDbError);
+
+    const foreign = join(tmp, 'foreign.db');
+    const f = new Database(foreign);
+    f.exec('CREATE TABLE t (x)');
+    f.close();
+    try {
+      readDesktopConfig(foreign);
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(DesktopDbError);
+      expect((err as DesktopDbError).reason).toBe('not-a-syncvault-db');
+    }
+
+    const file = appDb(() => undefined);
+    const db = new Database(file);
+    db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(LATEST_SCHEMA_VERSION + 1);
+    db.close();
+    try {
+      readDesktopConfig(file);
+      expect.unreachable();
+    } catch (err) {
+      expect((err as DesktopDbError).reason).toBe('schema-too-new');
+    }
+  });
+});
+
+describe('migrateDesktopConfig — through the real service API', () => {
+  it('creates the jobs and workflows the real routes accept, unchanged', async () => {
+    const src = dir('docs');
+    const dst = dir('backup');
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Dokumente', src, dst));
+      new WorkflowRepository(db).create({
+        name: 'Sicherung',
+        description: 'nightly',
+        steps: [
+          { id: 's1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+          { id: 'd1', type: 'destination', config: { path: dst }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [{ id: 'e1', from: 's1', to: 'd1', condition: 'always' }],
+        triggers: [{ type: TriggerType.Schedule, cron: '0 3 * * *' }],
+        enabled: true,
+      });
+    });
+
+    const result = await migrateDesktopConfig(readDesktopConfig(file));
+
+    expect(result.jobs).toEqual({ imported: 1, skipped: 0, failed: 0 });
+    expect(result.workflows).toEqual({ imported: 1, skipped: 0, failed: 0 });
+    const [job] = await serviceJobs();
+    expect(job).toMatchObject({
+      name: 'Dokumente',
+      description: 'from the app',
+      type: 'backup',
+      source: { type: 'local', path: src },
+      destination: { type: 'local', path: dst },
+      triggers: [{ type: 'schedule', cron: '0 2 * * *' }],
+      filters: { exclude: ['*.tmp'] },
+      options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+      enabled: true,
+    });
+    const [wf] = await serviceWorkflows();
+    expect(wf).toMatchObject({
+      name: 'Sicherung',
+      description: 'nightly',
+      edges: [{ id: 'e1', from: 's1', to: 'd1', condition: 'always' }],
+      triggers: [{ type: 'schedule', cron: '0 3 * * *' }],
+    });
+    // Only the create API was used for the entries — no PUT over a job.
+    expect(requests.filter((r) => r.method === 'PUT' && r.path.startsWith('/api/jobs'))).toEqual(
+      [],
+    );
+  });
+
+  it('skips a name the service already has, and reports a job it refuses', async () => {
+    const src = dir('docs');
+    const dst = dir('backup');
+    await app.inject({
+      method: 'POST',
+      url: '/api/jobs',
+      payload: localJob('Dokumente', src, dst),
+    });
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Dokumente', src, dst));
+      // A job of a removed adapter (FTP) reads as `unsupported`: the service refuses it.
+      db.prepare(
+        `INSERT INTO jobs (id, name, description, type, source, destination, triggers, filters,
+           options, enabled, created_at, updated_at)
+         VALUES ('ftp1', 'Alt-FTP', '', 'backup', ?, ?, '[]', '{}', ?, 1, 1, 1)`,
+      ).run(
+        JSON.stringify({ type: 'local', path: src }),
+        JSON.stringify({ type: 'ftp', host: 'nas', path: '/x', password: 'secret' }),
+        JSON.stringify({ conflictStrategy: 'newer-wins', deleteOrphans: false }),
+      );
+    });
+
+    const result = await migrateDesktopConfig(readDesktopConfig(file));
+
+    expect(result.jobs).toEqual({ imported: 0, skipped: 1, failed: 1 });
+    expect((await serviceJobs()).map((j) => j.name)).toEqual(['Dokumente']);
+    expect(errors.join('\n')).toContain('Alt-FTP');
+    // The stored FTP password never left the app database.
+    expect(JSON.stringify(requests)).not.toContain('secret');
+  });
+
+  it("merges the app's stored allowlist into the service's — the FULL list is sent", async () => {
+    const before = (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+      data: string[];
+    }>().data;
+    // One entry the service already covers (inside /tmp), one it does not.
+    const covered = dir('app-granted');
+    const extra = join('/', 'sv-wp7-app-root');
+    const file = appDb((db) => {
+      new SettingsRepository(db).set('file_path_allowed_roots', JSON.stringify([covered, extra]));
+    });
+
+    const result = await migrateDesktopConfig(readDesktopConfig(file));
+
+    const after = (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+      data: string[];
+    }>().data;
+    expect(after).toEqual([...before, extra]);
+    expect(result.allowlistAdded).toEqual([extra]);
+  });
+
+  it('names the migrated folders the service may not use yet', async () => {
+    // Outside the test allowlist (the temp dir and /tmp).
+    const outside = join('/', 'sv-wp7-not-allowed-src');
+    const dst = dir('backup');
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Fremd', outside, dst));
+    });
+
+    const result = await migrateDesktopConfig(readDesktopConfig(file));
+
+    expect(result.jobs.imported).toBe(1);
+    expect(result.notAllowed).toEqual([outside]);
+  });
+});

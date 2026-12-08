@@ -19,7 +19,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  cliPrompt,
   createProgram,
+  installSteps,
+  type MigrationResult,
   EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED,
   EXIT_RECONFIGURE_LEFT_STOPPED,
   EXIT_UNINSTALL_BACKUP_NOTHING,
@@ -31,6 +34,8 @@ import {
   windowsServiceOptions,
 } from './cli.js';
 import { challengeMac } from '../auth.js';
+import { ConflictStrategy, createDatabase, JobRepository, JobType } from '@syncvault/core';
+import type { DesktopConfig } from './desktop-migration.js';
 
 // Review 2026-11-12 #61: the install specs point SYNCVAULT_SERVICE_MAIN at a
 // tmp script with the platform stubbed to win32 — there is no icacls here to
@@ -3018,6 +3023,218 @@ describe('CLI', () => {
 
         expect(nodeWindowsCjs.elevate).not.toBe(originalElevate);
         expect(typeof nodeWindowsCjs.elevate).toBe('function');
+      });
+
+      // Field feedback 2026-12 (WP7): the desktop app holds 7432 and keeps
+      // its own jobs; `service install` refuses while it runs, takes its jobs
+      // over on request and pairs the user who installed.
+      describe('desktop app hand-over (WP7)', () => {
+        const SID = 'S-1-5-21-11-22-33-1001';
+        const TOKEN = 'wp7-install-token';
+        const savedSteps = { ...installSteps };
+        const savedPrompt = { ...cliPrompt };
+        let pairCalls: Array<{ sid: string; name?: string }>;
+        let migrated: DesktopConfig[];
+        let pairResult: number;
+        let appDbFile: string;
+
+        /** /health as `mode`; the identity challenge answered with the service token. */
+        function listener(mode: 'app' | 'service'): void {
+          mockFetch.mockImplementation((input: string) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health') {
+              return Promise.resolve(jsonResponse(200, { status: 'ok', mode, uptime: 0 }));
+            }
+            if (url.pathname === '/auth/challenge') {
+              const nonce = url.searchParams.get('nonce') ?? '';
+              return Promise.resolve(jsonResponse(200, { mac: challengeMac(TOKEN, nonce) }));
+            }
+            return Promise.reject(new TypeError('fetch failed'));
+          });
+        }
+
+        /** The desktop app's database of the installing user, with one job. */
+        function desktopAppWithJob(): void {
+          const appDir = join(tmp, 'appdata', '@syncvault', 'app');
+          mkdirSync(appDir, { recursive: true });
+          appDbFile = join(appDir, 'syncvault.db');
+          const db = createDatabase(appDbFile);
+          new JobRepository(db).create({
+            name: 'Praxisdaten',
+            description: '',
+            type: JobType.Backup,
+            source: { type: 'local', path: 'D:\\praxisdaten' },
+            destination: { type: 'local', path: 'M:\\' },
+            triggers: [],
+            filters: {},
+            options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+            enabled: true,
+          });
+          db.close();
+        }
+
+        beforeEach(() => {
+          process.env['SYNCVAULT_TOKEN'] = TOKEN;
+          process.env['APPDATA'] = join(tmp, 'appdata');
+          listener('service');
+          const base = fakeWindowsTools('Running');
+          mockExecFileSync.mockImplementation(
+            (
+              file: string,
+              args?: readonly string[],
+              opts?: { env?: Record<string, string | undefined> },
+            ) =>
+              /whoami\.exe$/i.test(String(file))
+                ? `"PRAXIS\\admin","${SID}"\r\n`
+                : base(file, args, opts),
+          );
+          nodeWindowsLifecycle.length = 0;
+          pairCalls = [];
+          migrated = [];
+          pairResult = 0;
+          installSteps.pair = (sid, name) => {
+            pairCalls.push({ sid, ...(name !== undefined ? { name } : {}) });
+            return Promise.resolve(pairResult);
+          };
+          installSteps.migrate = (config) => {
+            migrated.push(config);
+            return Promise.resolve({
+              jobs: { imported: config.jobs.length, skipped: 0, failed: 0 },
+              workflows: { imported: 0, skipped: 0, failed: 0 },
+              allowlistAdded: [],
+              allowlistRefused: [],
+              notAllowed: ['D:\\praxisdaten'],
+            } satisfies MigrationResult);
+          };
+          cliPrompt.interactive = () => false;
+          cliPrompt.ask = () => Promise.reject(new Error('no prompt expected'));
+        });
+
+        afterEach(() => {
+          delete process.env['SYNCVAULT_TOKEN'];
+          delete process.env['APPDATA'];
+          Object.assign(installSteps, savedSteps);
+          Object.assign(cliPrompt, savedPrompt);
+        });
+
+        it('refuses while the desktop app answers on 7432 — also with --force', async () => {
+          listener('app');
+
+          await expect(runCommand(['service', 'install', '--force'])).rejects.toThrow(
+            'process.exit',
+          );
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(nodeWindowsLifecycle).toEqual([]);
+          expect(consoleErrors.join('\n')).toMatch(/desktop app.*Beenden/s);
+        });
+
+        it('asks on a console when the app has jobs, and takes them over on "y"', async () => {
+          desktopAppWithJob();
+          const questions: string[] = [];
+          cliPrompt.interactive = () => true;
+          cliPrompt.ask = (q) => {
+            questions.push(q);
+            return Promise.resolve('y');
+          };
+
+          await runCommand(['service', 'install']);
+
+          expect(questions).toHaveLength(1);
+          expect(questions[0]).toMatch(/1 job/);
+          expect(migrated.map((c) => c.jobs.map((j) => j.name))).toEqual([['Praxisdaten']]);
+          const out = consoleLogs.join('\n');
+          expect(out).toMatch(/Migrated:\s+1 job\(s\)/);
+          expect(out).toContain('syncvault allow "D:\\praxisdaten"');
+          expect(mockExit).not.toHaveBeenCalled();
+        });
+
+        it('takes nothing over on "n" (the default)', async () => {
+          desktopAppWithJob();
+          cliPrompt.interactive = () => true;
+          cliPrompt.ask = () => Promise.resolve('');
+
+          await runCommand(['service', 'install']);
+
+          expect(migrated).toEqual([]);
+        });
+
+        it('never asks without a console — it says how to take the jobs over', async () => {
+          desktopAppWithJob();
+
+          await runCommand(['service', 'install']);
+
+          expect(migrated).toEqual([]);
+          expect(consoleLogs.join('\n')).toContain('--migrate-desktop-jobs');
+        });
+
+        it('--migrate-desktop-jobs takes them over without asking', async () => {
+          desktopAppWithJob();
+
+          await runCommand(['service', 'install', '--migrate-desktop-jobs']);
+
+          expect(migrated).toHaveLength(1);
+          expect(migrated[0]?.dbPath).toBe(appDbFile);
+        });
+
+        it('--migrate-desktop-jobs=<path> reads that file', async () => {
+          desktopAppWithJob();
+          const other = join(tmp, 'elsewhere.db');
+          renameSync(appDbFile, other);
+
+          await runCommand(['service', 'install', `--migrate-desktop-jobs=${other}`]);
+
+          expect(migrated[0]?.dbPath).toBe(other);
+        });
+
+        it('refuses an unreadable app database before anything is installed', async () => {
+          await expect(
+            runCommand(['service', 'install', `--migrate-desktop-jobs=${join(tmp, 'none.db')}`]),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(nodeWindowsLifecycle).toEqual([]);
+        });
+
+        it('pairs the user who ran the elevated prompt (whoami SID)', async () => {
+          await runCommand(['service', 'install']);
+
+          expect(pairCalls).toEqual([{ sid: SID, name: 'PRAXIS\\admin' }]);
+          expect(consoleLogs.join('\n')).toMatch(/Paired:\s+PRAXIS\\admin/);
+        });
+
+        it('--no-pair pairs nobody', async () => {
+          await runCommand(['service', 'install', '--no-pair']);
+
+          expect(pairCalls).toEqual([]);
+        });
+
+        it('a failed pairing leaves the install successful and prints the command', async () => {
+          pairResult = 1;
+
+          await runCommand(['service', 'install']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(consoleLogs.join('\n')).toContain(`syncvault service pair --user-sid ${SID}`);
+        });
+
+        it('pairs nobody and migrates nothing when the service cannot prove its identity', async () => {
+          desktopAppWithJob();
+          // Health answers as the service, the challenge does not.
+          mockFetch.mockImplementation((input: string) =>
+            String(input).endsWith('/health')
+              ? Promise.resolve(jsonResponse(200, { status: 'ok', mode: 'service', uptime: 0 }))
+              : Promise.resolve(jsonResponse(200, { mac: 'wrong' })),
+          );
+
+          await expect(
+            runCommand(['service', 'install', '--migrate-desktop-jobs']),
+          ).rejects.toThrow('process.exit');
+
+          expect(pairCalls).toEqual([]);
+          expect(migrated).toEqual([]);
+          expect(consoleLogs.join('\n')).toContain('--migrate-desktop-jobs');
+        });
       });
     });
   });

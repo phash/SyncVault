@@ -93,13 +93,38 @@ function pathsIn(value: unknown, key?: string, out: string[] = []): string[] {
   return out;
 }
 
+/**
+ * Every folder `sources` names, as spelled in the first entry that names it,
+ * once per {@link folderRightKey}. Field feedback 2026-12 (WP7): the folders
+ * of migrated desktop jobs, checked against the service's allowlist.
+ */
+export function foldersNamed(sources: FolderRightSources): string[] {
+  const seen = new Map<string, string>();
+  visitFolders(sources, (folder) => {
+    const key = folderRightKey(folder);
+    if (!seen.has(key)) seen.set(key, folder);
+  });
+  return [...seen.values()];
+}
+
 /** The right each folder named by `sources` needs. Written anywhere wins. */
 export function folderRights(sources: FolderRightSources): Map<string, FolderRight> {
   const rights = new Map<string, FolderRight>();
-  const use = (folder: unknown, right: FolderRight): void => {
-    if (typeof folder !== 'string' || folder.trim() === '') return;
+  visitFolders(sources, (folder, right) => {
     const key = folderRightKey(folder);
     if (right === 'modify' || rights.get(key) === undefined) rights.set(key, right);
+  });
+  return rights;
+}
+
+/** Calls `use` for every folder `sources` names, with the right that use needs. */
+function visitFolders(
+  sources: FolderRightSources,
+  visit: (folder: string, right: FolderRight) => void,
+): void {
+  const use = (folder: unknown, right: FolderRight): void => {
+    if (typeof folder !== 'string' || folder.trim() === '') return;
+    visit(folder, right);
   };
   for (const raw of sources.jobs) {
     const job = record(parsed(raw));
@@ -121,7 +146,6 @@ export function folderRights(sources: FolderRightSources): Map<string, FolderRig
       for (const folder of pathsIn(st['config'])) use(folder, right);
     }
   }
-  return rights;
 }
 
 /** The right to grant on `folder`; Modify for a folder no job names. */

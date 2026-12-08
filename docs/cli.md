@@ -36,7 +36,7 @@ checkout: `npm run build && npm link packages/service`.
 | `import <file> [--allow-duplicates \| --replace]`           | Add jobs and workflows from a JSON file (format below)                                                    |
 | `backup [-o <dir>]`                                         | Snapshot of the service configuration database                                                            |
 | `restore <source> [--service]`                              | Replace the app's database (`--service`: the service's) from a snapshot folder or a `syncvault.db`        |
-| `service install\|uninstall\|start\|stop\|status`           | Manage the Windows service                                                                                |
+| `service install\|uninstall\|start\|stop\|status`           | Manage the Windows service (`install --migrate-desktop-jobs[=<db>]`, `--no-pair`: see below)              |
 | `service pair --user-sid <SID>` / `clients` / `unpair <id>` | Let a user's desktop app control the service; list / revoke                                               |
 | `service reconfigure [--force]`                             | Switch an existing service from LocalSystem to its own account ("harden")                                 |
 | `service grant [--read-only] <folder…>`                     | Give the service account NTFS access to folders                                                           |
@@ -197,11 +197,61 @@ The service has its own database (`%ProgramData%\SyncVault\syncvault.db`). A
 freshly installed service starts with **no jobs**; the app's jobs stay in
 `%APPDATA%\@syncvault\app\syncvault.db` of the user who ran the app. Once the
 service is installed, the app no longer runs its own jobs — it becomes a
-window onto the service. Take the app's whole configuration over with
-`restore --service`:
+window onto the service.
+
+### At install: `service install --migrate-desktop-jobs`
+
+1. Close the SyncVault app (tray icon → Beenden; also in other users'
+   sessions). `service install` refuses while the app answers on port 7432 —
+   `--force` does not change that; the app is never killed.
+2. In a PowerShell **as Administrator**:
+
+   ```powershell
+   & "C:\Program Files\SyncVault\syncvault.cmd" service install --migrate-desktop-jobs
+   ```
+
+   Without the option, an interactive console asks
+   (`Take them over into the service? [y/N]`) when the app has jobs or
+   workflows; a script (no console) is never asked and only gets a hint.
+   `--migrate-desktop-jobs=<path>` reads another `syncvault.db` (another
+   user's: `C:\Users\<name>\AppData\Roaming\@syncvault\app\syncvault.db`).
+   The default is `$env:APPDATA` of the account running the elevated prompt.
+
+What happens: the app database is only **read** (never written), before the
+service is touched — a database that cannot be read stops the install with
+nothing changed. Once the service runs and has proven its identity, the jobs
+and workflows are created **through its API** (as `import` does: names the
+service has already are skipped; a job of a removed type such as FTP is
+refused and reported). The app's stored folder list (`Ordner & Zugriff`) is
+added to the service's list. Every folder the jobs use is then checked:
+the summary names the folders still outside the list (with the
+`syncvault allow …` command), grants the service account the NTFS rights an
+administrator may grant (as `service reconfigure` does), and names folders
+only their owner can grant (from the app).
+
+Not taken over — it stays in the app's database: the app's **settings**
+(e-mail, language, …), its **run history**, its **undo trash** and its
+**backup ledger** (so archives the app's Sicherungen wrote are no longer
+pruned by retention; delete old ones by hand). The service token and pairing
+are the service's own. If some entries could not be taken over, the install
+ends with exit 1 after the summary (the service is installed and running);
+running the same command again is safe.
+
+**Pairing.** After a successful install as `NT SERVICE\syncvault.exe`,
+`service install` pairs the account that ran the elevated prompt (`whoami
+/user`; for an administrator with UAC that is the same user as their desktop
+session — started with "Run as different user", it pairs THAT account).
+`--no-pair` skips it; a failed pairing does not fail the install and the
+summary prints `syncvault service pair --user-sid <SID>`. As LocalSystem
+(folders not ready) nobody is paired until the service is hardened.
+
+### Manual alternative: `restore --service`
+
+Takes the app's **whole** database over and **replaces** the service's —
+including settings and run history:
 
 1. Install the service if not done yet, and let it start once (it creates its
-   data folder): `& "C:\Program Files\SyncVault\syncvault.cmd" service install`.
+   data folder): `& "C:\Program Files\SyncVault\syncvault.cmd" service install --no-pair`.
 2. Close the SyncVault app (tray icon → Beenden). The restore refuses while
    anything answers on port 7432.
 3. In a PowerShell **as Administrator**:

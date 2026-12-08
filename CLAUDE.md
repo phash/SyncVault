@@ -756,6 +756,17 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   (`syncvault allow`, i.e. `PUT /api/settings/allowed-roots`; NTFS rights
   separately via `service grant`) before a sync runs — a VM job "doing
   nothing" is this. `GET` says `stored: true|false` beside `data`.
+- **`service install` and the desktop app (WP7).** It refuses while the app
+  answers on 7432 (never kills it; `--force` does not override). With
+  `--migrate-desktop-jobs[=<db>]` (or "y" at the TTY prompt) the app DB is read
+  BEFORE any change, as an in-memory image (no `-wal`/`-shm` beside it — never
+  written), and its jobs/workflows go through the service API after the
+  identity check (`importEntries`, the one mapping `import` uses); its stored
+  allowlist is merged (full-list PUT), folders are checked and granted via
+  `assessAndGrantFolders` (reconfigure's phase 2). Then the installing user
+  (`whoami`) is paired via `pairUser` — never as LocalSystem; a failed pairing
+  never fails the install, a failed migration entry exits 1 after the summary.
+  Guards: `cli-migrate.spec.ts`, `cli.spec.ts` "desktop app hand-over (WP7)".
 - **service-main ends itself when its wrapper dies** (`'disconnect'` on the
   IPC channel → `parent-lost`, quick shutdown without SystemShutdown jobs),
   and retries a taken port for 20 s (`listenWithRetry`). winsw's own stop is
