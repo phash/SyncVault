@@ -8,6 +8,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { PhotoOrganizer, resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
 import { copyIntoAllowedFolder } from './verified-copy.js';
+import { withShareLease } from './share-lease.js';
 import {
   MAX_BATCH_MOVES,
   PHOTO_EXECUTE_BODY_LIMIT,
@@ -65,7 +66,20 @@ export default function photoRoutes(app: FastifyInstance): void {
     }
 
     const { sourceDir, pattern, destDir } = parsed.data;
+    // WP10 10d: folders on a network share are touched only while their
+    // shares are connected with their credentials (the run's lease).
+    const leased = await withShareLease(app.networkShareConnector, [sourceDir, destDir], () =>
+      planPhotos(reply, sourceDir, pattern, destDir),
+    );
+    return leased.ok ? leased.value : reply.status(leased.refusal.status).send(leased.refusal.body);
+  });
 
+  async function planPhotos(
+    reply: FastifyReply,
+    sourceDir: string,
+    pattern: string,
+    destDir: string,
+  ): Promise<FastifyReply> {
     // SEC (audit v0.4.2): validate paths against the allowlist at request
     // time, same as the sync engine does.
     const allowedRoots = resolveAllowedRootsForSync(
@@ -100,7 +114,7 @@ export default function photoRoutes(app: FastifyInstance): void {
       const code = (err as NodeJS.ErrnoException).code;
       return reply.status(500).send({ error: 'Photo scan failed', code });
     }
-  });
+  }
 
   // ── POST /photo-sync/execute ──────────────────────────────────────────────
   // FS2 (audit v0.4.2): apply the moves produced by /plan. Each file is
@@ -132,92 +146,108 @@ export default function photoRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Relative path', code: 'PATH_RELATIVE' });
       }
 
-      const allowedRoots = resolveAllowedRootsForSync(
-        app.repos.settings.get('file_path_allowed_roots'),
+      // WP10 10d: as for /plan — the shares of every source and target are
+      // connected for the whole batch, then let go.
+      const leased = await withShareLease(
+        app.networkShareConnector,
+        moves.flatMap(({ from, to }) => [from, to]),
+        () => executeMoves(reply, moves),
       );
-
-      // A-1 (audit v0.4.2 re-review): validate + canonicalise each path and
-      // use the CANONICAL value for every downstream fs operation. The pre-
-      // review version discarded resolveSafePath's return and called copyFile
-      // on raw client input — a symlink in an intermediate dir could redirect
-      // the write outside the allowlist (SEC-M4-style TOCTOU). Re-validating
-      // per-iteration also prevents the "batch of 10k while allowlist shrinks
-      // mid-request" race; the canonicalised path is captured now and the
-      // downstream fs ops refer only to it.
-      type Resolved = { from: string; to: string; safeFrom: string; safeTo: string };
-      const resolved: Resolved[] = [];
-      for (const { from, to } of moves) {
-        try {
-          const safeFrom = resolveSafePath(from, { allowedRoots });
-          const safeTo = resolveSafePath(to, { allowedRoots });
-          resolved.push({ from, to, safeFrom, safeTo });
-        } catch (err) {
-          // SVC-20: the policy message and the attempted paths stay in the
-          // server log — same envelope as /plan (CLEAN-05).
-          app.log.warn({ err }, 'Photo execute path rejected by policy');
-          return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
-        }
-      }
-
-      type ExecResult = { from: string; to: string; ok: boolean; error?: string };
-      const results: ExecResult[] = [];
-      let copied = 0;
-      let skipped = 0;
-      let failed = 0;
-
-      for (const { from, to, safeFrom, safeTo: preflightTo } of resolved) {
-        // Rebound after the mkdir below; the catch logs whichever was last.
-        let safeTo = preflightTo;
-        try {
-          await fs.mkdir(path.dirname(safeTo), { recursive: true });
-          // A-1: re-validate destination parent AFTER mkdir — `recursive:true`
-          // may have resolved through a symlink newly planted by an attacker
-          // between pre-flight and this line. Throwing here surfaces as a
-          // per-file failure rather than a silent cross-allowlist write.
-          // L-3: and the copy goes to the path as it resolves NOW (like the
-          // undo restore in run-routes.ts), not to the pre-flight answer.
-          safeTo = resolveSafePath(safeTo, { allowedRoots });
-          // Refuse to clobber — and let the COPY do
-          // the refusing (SVC-20). A separate `access()` check followed by a
-          // plain copy overwrote any file that appeared in between.
-          // Existing destination + overwrite=false is not a hard error: it is
-          // a skip with a reason, so the UI can say "already there".
-          //
-          // Review 2026-11-12 #1: the write itself still goes by path, and a
-          // parent swapped for a link after the check above would carry it
-          // elsewhere. copyIntoAllowedFolder writes an exclusive temp file,
-          // checks where it really landed, and only then puts it in place.
-          const outcome = await copyIntoAllowedFolder(safeFrom, safeTo, {
-            allowedRoots,
-            overwrite: false,
-          });
-          if (outcome === 'exists') {
-            results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
-            skipped++;
-            continue;
-          }
-          results.push({ from, to, ok: true });
-          copied++;
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException).code;
-          app.log.warn({ err, safeFrom, safeTo }, 'photo-sync: copy failed');
-          // A-3 (audit v0.4.2 re-review): return only the error code, not
-          // the raw message — Node's FS error messages include absolute
-          // paths which leak the user's filesystem layout.
-          results.push({ from, to, ok: false, error: code ?? 'COPY_FAILED' });
-          failed++;
-        }
-      }
-
-      return reply.status(200).send({
-        data: {
-          total: moves.length,
-          copied,
-          skipped,
-          failed,
-          results,
-        },
-      });
+      return leased.ok
+        ? leased.value
+        : reply.status(leased.refusal.status).send(leased.refusal.body);
     },
   );
+
+  async function executeMoves(
+    reply: FastifyReply,
+    moves: ReadonlyArray<{ from: string; to: string }>,
+  ): Promise<FastifyReply> {
+    const allowedRoots = resolveAllowedRootsForSync(
+      app.repos.settings.get('file_path_allowed_roots'),
+    );
+
+    // A-1 (audit v0.4.2 re-review): validate + canonicalise each path and
+    // use the CANONICAL value for every downstream fs operation. The pre-
+    // review version discarded resolveSafePath's return and called copyFile
+    // on raw client input — a symlink in an intermediate dir could redirect
+    // the write outside the allowlist (SEC-M4-style TOCTOU). Re-validating
+    // per-iteration also prevents the "batch of 10k while allowlist shrinks
+    // mid-request" race; the canonicalised path is captured now and the
+    // downstream fs ops refer only to it.
+    type Resolved = { from: string; to: string; safeFrom: string; safeTo: string };
+    const resolved: Resolved[] = [];
+    for (const { from, to } of moves) {
+      try {
+        const safeFrom = resolveSafePath(from, { allowedRoots });
+        const safeTo = resolveSafePath(to, { allowedRoots });
+        resolved.push({ from, to, safeFrom, safeTo });
+      } catch (err) {
+        // SVC-20: the policy message and the attempted paths stay in the
+        // server log — same envelope as /plan (CLEAN-05).
+        app.log.warn({ err }, 'Photo execute path rejected by policy');
+        return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
+      }
+    }
+
+    type ExecResult = { from: string; to: string; ok: boolean; error?: string };
+    const results: ExecResult[] = [];
+    let copied = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    for (const { from, to, safeFrom, safeTo: preflightTo } of resolved) {
+      // Rebound after the mkdir below; the catch logs whichever was last.
+      let safeTo = preflightTo;
+      try {
+        await fs.mkdir(path.dirname(safeTo), { recursive: true });
+        // A-1: re-validate destination parent AFTER mkdir — `recursive:true`
+        // may have resolved through a symlink newly planted by an attacker
+        // between pre-flight and this line. Throwing here surfaces as a
+        // per-file failure rather than a silent cross-allowlist write.
+        // L-3: and the copy goes to the path as it resolves NOW (like the
+        // undo restore in run-routes.ts), not to the pre-flight answer.
+        safeTo = resolveSafePath(safeTo, { allowedRoots });
+        // Refuse to clobber — and let the COPY do
+        // the refusing (SVC-20). A separate `access()` check followed by a
+        // plain copy overwrote any file that appeared in between.
+        // Existing destination + overwrite=false is not a hard error: it is
+        // a skip with a reason, so the UI can say "already there".
+        //
+        // Review 2026-11-12 #1: the write itself still goes by path, and a
+        // parent swapped for a link after the check above would carry it
+        // elsewhere. copyIntoAllowedFolder writes an exclusive temp file,
+        // checks where it really landed, and only then puts it in place.
+        const outcome = await copyIntoAllowedFolder(safeFrom, safeTo, {
+          allowedRoots,
+          overwrite: false,
+        });
+        if (outcome === 'exists') {
+          results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
+          skipped++;
+          continue;
+        }
+        results.push({ from, to, ok: true });
+        copied++;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        app.log.warn({ err, safeFrom, safeTo }, 'photo-sync: copy failed');
+        // A-3 (audit v0.4.2 re-review): return only the error code, not
+        // the raw message — Node's FS error messages include absolute
+        // paths which leak the user's filesystem layout.
+        results.push({ from, to, ok: false, error: code ?? 'COPY_FAILED' });
+        failed++;
+      }
+    }
+
+    return reply.status(200).send({
+      data: {
+        total: moves.length,
+        copied,
+        skipped,
+        failed,
+        results,
+      },
+    });
+  }
 }

@@ -5,7 +5,7 @@
 import { promises as fs, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import type { Run, UndoFilter } from '@syncvault/core';
+import type { Run, UndoFilter, UndoItem } from '@syncvault/core';
 import type { PlainFile } from '@syncvault/core';
 import {
   LogLevel,
@@ -25,6 +25,7 @@ import {
 } from '../pagination.js';
 import { logRouteError, logRouteWarn } from '../logger.js';
 import { locateUndoBackup } from '../services/undo-trash-path.js';
+import { withShareLease } from './share-lease.js';
 import { z } from 'zod';
 
 /** `link` errors that mean "no hard link here", not "something is in the way" (#154). */
@@ -404,6 +405,17 @@ export default function runRoutes(app: FastifyInstance): void {
       return restoreAnswer(410, { error: 'Undo item has expired', code: 'expired' });
     }
 
+    // WP10 10d: an original on a network share (a NAS destination) is
+    // touched only while its share is connected with its credentials —
+    // the same lease a run takes. No password, no connect: the code, and
+    // not a single filesystem call there.
+    const leased = await withShareLease(app.networkShareConnector, [item.originalPath], () =>
+      restoreFoundItem(item),
+    );
+    return leased.ok ? leased.value : restoreAnswer(leased.refusal.status, leased.refusal.body);
+  }
+
+  async function restoreFoundItem(item: UndoItem): Promise<RestoreAnswer> {
     // SEC (review B1): validate both paths before touching the filesystem.
     // An attacker who edits the DB directly (or a corrupted undo row) must
     // not be able to turn a restore into a read or a write elsewhere.

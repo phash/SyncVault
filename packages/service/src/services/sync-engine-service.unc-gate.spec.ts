@@ -82,7 +82,9 @@ describe('SyncEngineService — no share access outside a connected run (WP10 10
     rmSync(base, { recursive: true, force: true });
   });
 
-  it('the start-up temp sweep skips a share folder of an interrupted job', async () => {
+  // 10d: and keeps the job queued — its leftovers there are cleaned by the
+  // next run that connects the share (sync-engine-service.network-shares.spec).
+  it('the start-up temp sweep skips a share folder of an interrupted job and keeps it queued', async () => {
     const src = join(base, 'src');
     mkdirSync(src);
     const job = app.repos.jobs.create({
@@ -100,9 +102,9 @@ describe('SyncEngineService — no share access outside a connected run (WP10 10
     app.repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([job.id]));
 
     app.syncEngine.start();
-    await vi.waitFor(() =>
-      expect(JSON.parse(app.repos.settings.get('temp_sweep_pending_jobs') ?? '[]')).toEqual([]),
-    );
+    // The sweep's last write: the attempt counts.
+    await vi.waitFor(() => expect(app.repos.settings.get('temp_sweep_attempts')).not.toBeNull());
+    expect(JSON.parse(app.repos.settings.get('temp_sweep_pending_jobs') ?? '[]')).toEqual([job.id]);
     expect(onShare()).toEqual([]);
   });
 

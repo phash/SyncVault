@@ -9,7 +9,15 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -242,6 +250,98 @@ describe('SyncEngineService — network shares around runs (WP10 10b)', () => {
       app.syncEngine.cancelJob(id);
       await finished;
       expect(connector.released).toBe(1);
+    });
+  });
+
+  // WP10 10d: the start-up sweep never touches a share (no connection then,
+  // 10c), so the leftovers of an interrupted run there are cleaned at the
+  // start of the next run that connects the share — after the connect,
+  // before the first file, only the executor's own `.svtmp-<run id>` names,
+  // only inside that run's write folders. The fake connector says every
+  // folder needs a connect; the folders themselves are local here.
+  describe('leftover staging files after the connect', () => {
+    const STALE = 'a.txt.svtmp-0f8fad5b-d9cb-469f-a165-70867728950e';
+
+    function plantStale(dir: string): string {
+      const file = path.join(dir, STALE);
+      writeFileSync(file, 'half');
+      const old = new Date(Date.now() - 3 * 60 * 60 * 1000);
+      utimesSync(file, old, old);
+      return file;
+    }
+
+    const pending = (): unknown =>
+      JSON.parse(app.repos.settings.get('temp_sweep_pending_jobs') ?? '[]');
+
+    it('a queued job sweeps its destination after the connect and leaves the queue', async () => {
+      const id = job();
+      const stale = plantStale(dst);
+      writeFileSync(path.join(dst, 'notes.svtmp-draft'), 'user file');
+      app.repos.settings.set('temp_sweep_full_done', '1');
+      app.repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([id]));
+      let presentAtConnect: boolean | undefined;
+      const acquire = connector.acquireForPaths.bind(connector);
+      connector.acquireForPaths = (paths) => {
+        presentAtConnect = existsSync(stale);
+        return acquire(paths);
+      };
+      const { runId } = await runJob(id);
+      expect(app.repos.runs.findById(runId)?.status).toBe(RunStatus.Success);
+      expect(presentAtConnect).toBe(true);
+      expect(existsSync(stale)).toBe(false);
+      expect(existsSync(path.join(dst, 'notes.svtmp-draft'))).toBe(true);
+      expect(pending()).toEqual([]);
+    });
+
+    it('a job that is not queued is not walked', async () => {
+      const id = job();
+      const stale = plantStale(dst);
+      app.repos.settings.set('temp_sweep_full_done', '1');
+      app.repos.settings.set('temp_sweep_workflows_full_done', '1');
+      app.repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([]));
+      await runJob(id);
+      expect(existsSync(stale)).toBe(true);
+    });
+
+    it('a failed connect sweeps nothing and keeps the job queued', async () => {
+      const id = job();
+      const stale = plantStale(dst);
+      app.repos.settings.set('temp_sweep_full_done', '1');
+      app.repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([id]));
+      connector.failWith = failure('NETWORK_SHARE_AUTH_FAILED');
+      await runJob(id);
+      expect(existsSync(stale)).toBe(true);
+      expect(pending()).toEqual([id]);
+    });
+
+    it('a queued Sicherung sweeps the folders its copy steps write, after the connect', async () => {
+      const out = path.join(tmp, 'out');
+      mkdirSync(out);
+      const stale = plantStale(out);
+      const wf = app.repos.workflows.create({
+        name: 'NAS-Kopie',
+        description: '',
+        steps: [
+          { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+          {
+            id: 'copy-1',
+            type: 'copy',
+            config: { destPath: out },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+        triggers: [{ type: TriggerType.Manual }],
+        enabled: true,
+      });
+      app.repos.settings.set('temp_sweep_full_done', '1');
+      app.repos.settings.set('temp_sweep_workflows_full_done', '1');
+      app.repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([`workflow:${wf.id}`]));
+      const { status } = await runWorkflow(wf.id);
+      expect(status).toBe(RunStatus.Success);
+      expect(existsSync(stale)).toBe(false);
+      expect(pending()).toEqual([]);
     });
   });
 });

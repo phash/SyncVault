@@ -15,6 +15,7 @@ import type { BackupResult, StructuredLogger } from '@syncvault/core';
 import { RATE_LIMIT_BACKUP_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 import { createPreUpdateBackup, createScrubbedBackup } from '../scrubbed-backup.js';
 import { getFileLogger, logRouteError } from '../logger.js';
+import { withShareLease } from './share-lease.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -57,78 +58,95 @@ export default function backupRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
       }
       const { reason, destDir, targetVersion } = parsed.data;
+      // WP10 10d: a destination on a network share is touched only while the
+      // share is connected with its credentials (the run's lease).
+      const leased = await withShareLease(
+        app.networkShareConnector,
+        destDir === undefined ? [] : [destDir],
+        () => createBackup(reply, reason, destDir, targetVersion),
+      );
+      return leased.ok
+        ? leased.value
+        : reply.status(leased.refusal.status).send(leased.refusal.body);
+    },
+  );
 
-      const fallbackDir = app.dataDir
-        ? path.join(app.dataDir, 'backups')
-        : path.join(process.cwd(), 'backups');
-      let targetDir = fallbackDir;
+  async function createBackup(
+    reply: FastifyReply,
+    reason: string,
+    destDir: string | undefined,
+    targetVersion: string | undefined,
+  ): Promise<FastifyReply> {
+    const fallbackDir = app.dataDir
+      ? path.join(app.dataDir, 'backups')
+      : path.join(process.cwd(), 'backups');
+    let targetDir = fallbackDir;
 
-      if (destDir) {
-        const allowedRoots = resolveAllowedRootsForSync(
-          app.repos.settings.get('file_path_allowed_roots'),
-        );
-        try {
-          // A-1: capture the CANONICAL path and use it for all downstream ops.
-          targetDir = resolveSafePath(destDir, { allowedRoots });
-        } catch {
-          app.log.warn({ destDir }, 'Backup destDir rejected by policy');
-          return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
-        }
-      }
-
-      // SEC-14 (review 2026-10-03): the snapshot used to be written straight
-      // into the target — a full copy of the live DB, bearer token and SMTP
-      // password included, in a folder the user (or, in service mode, SYSTEM
-      // on the user's behalf) chose. Snapshot into a private staging folder
-      // next to the live DB instead (in service mode that directory is
-      // locked to SYSTEM + Administrators), strip the credentials there, and
-      // only then move the result to where it was asked for.
-      let result: BackupResult;
+    if (destDir) {
+      const allowedRoots = resolveAllowedRootsForSync(
+        app.repos.settings.get('file_path_allowed_roots'),
+      );
       try {
-        // Review 2026-11-12 #150: the app asks the service for the snapshot
-        // before an update in service mode. Like the embedded one, only the
-        // newest pre-update snapshots in the default folder are kept.
-        if (reason === 'pre-update' && !destDir) {
-          result = await createPreUpdateBackup({
-            db: app.db,
-            dataDir: app.dataDir,
-            destDir: targetDir,
-            appVersion: app.appVersion,
-            ...(targetVersion === undefined ? {} : { targetVersion }),
-            logger,
-          });
-          return reply.status(200).send({ data: result });
-        }
-        result = await createScrubbedBackup({
+        // A-1: capture the CANONICAL path and use it for all downstream ops.
+        targetDir = resolveSafePath(destDir, { allowedRoots });
+      } catch {
+        app.log.warn({ destDir }, 'Backup destDir rejected by policy');
+        return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
+      }
+    }
+
+    // SEC-14 (review 2026-10-03): the snapshot used to be written straight
+    // into the target — a full copy of the live DB, bearer token and SMTP
+    // password included, in a folder the user (or, in service mode, SYSTEM
+    // on the user's behalf) chose. Snapshot into a private staging folder
+    // next to the live DB instead (in service mode that directory is
+    // locked to SYSTEM + Administrators), strip the credentials there, and
+    // only then move the result to where it was asked for.
+    let result: BackupResult;
+    try {
+      // Review 2026-11-12 #150: the app asks the service for the snapshot
+      // before an update in service mode. Like the embedded one, only the
+      // newest pre-update snapshots in the default folder are kept.
+      if (reason === 'pre-update' && !destDir) {
+        result = await createPreUpdateBackup({
           db: app.db,
           dataDir: app.dataDir,
           destDir: targetDir,
-          reason,
           appVersion: app.appVersion,
+          ...(targetVersion === undefined ? {} : { targetVersion }),
           logger,
-          // A-1: `mkdir -p` may have walked through a freshly planted link.
-          ...(destDir
-            ? {
-                afterMkdir: (dir: string): string =>
-                  resolveSafePath(dir, {
-                    allowedRoots: resolveAllowedRootsForSync(
-                      app.repos.settings.get('file_path_allowed_roots'),
-                    ),
-                  }),
-              }
-            : {}),
         });
-        // Review 2026-11-12 #122: manual snapshots are never pruned
-        // automatically — before, every one past ten deleted the oldest, the
-        // pre-update rollback snapshots in the same folder included.
-      } catch (err: unknown) {
-        logRouteError(app.log, 'Backup creation failed', { err });
-        const code = (err as { code?: string }).code ?? 'BACKUP_FAILED';
-        return reply.status(500).send({ error: 'Backup failed', code });
+        return reply.status(200).send({ data: result });
       }
-      return reply.status(200).send({ data: result });
-    },
-  );
+      result = await createScrubbedBackup({
+        db: app.db,
+        dataDir: app.dataDir,
+        destDir: targetDir,
+        reason,
+        appVersion: app.appVersion,
+        logger,
+        // A-1: `mkdir -p` may have walked through a freshly planted link.
+        ...(destDir
+          ? {
+              afterMkdir: (dir: string): string =>
+                resolveSafePath(dir, {
+                  allowedRoots: resolveAllowedRootsForSync(
+                    app.repos.settings.get('file_path_allowed_roots'),
+                  ),
+                }),
+            }
+          : {}),
+      });
+      // Review 2026-11-12 #122: manual snapshots are never pruned
+      // automatically — before, every one past ten deleted the oldest, the
+      // pre-update rollback snapshots in the same folder included.
+    } catch (err: unknown) {
+      logRouteError(app.log, 'Backup creation failed', { err });
+      const code = (err as { code?: string }).code ?? 'BACKUP_FAILED';
+      return reply.status(500).send({ error: 'Backup failed', code });
+    }
+    return reply.status(200).send({ data: result });
+  }
 
   // ── GET /backup/capabilities ──────────────────────────────────────────────
   // Review 2026-11-12 (2) #164: whether a packed Sicherung can be written as

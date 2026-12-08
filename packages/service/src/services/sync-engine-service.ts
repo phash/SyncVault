@@ -1567,6 +1567,90 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
   }
 
+  /** True while a run with this id is registered (job or workflow). */
+  private isRunIdActive(runId: string): boolean {
+    for (const entry of this.runningJobs.values()) {
+      if (entry.runId === runId) return true;
+    }
+    return false;
+  }
+
+  /**
+   * #13: the folders a queued sweep entry walks — a job's destination (and
+   * the source of a two-way job, whose reverse copies stage there), or the
+   * folders a workflow's copy, move and destination steps write to.
+   */
+  private tempSweepRootsOf(id: string): string[] {
+    if (id.startsWith(WORKFLOW_SWEEP_PREFIX)) {
+      const workflow = this.repos.workflows.findById(id.slice(WORKFLOW_SWEEP_PREFIX.length));
+      return workflow ? workflowWriteFolders(workflow) : [];
+    }
+    const job = this.repos.jobs.findById(id);
+    if (!job) return [];
+    const mine: string[] = [];
+    if (job.destination.type === 'local' && job.destination.path) {
+      mine.push(job.destination.path);
+    }
+    if (job.type === JobType.SyncTwo && job.source.type === 'local' && job.source.path) {
+      mine.push(job.source.path);
+    }
+    return mine;
+  }
+
+  /**
+   * WP10 10d: the start-up sweep never touches a network share (no
+   * credentialed connection exists then, 10c), so a queued job or workflow
+   * with a folder there stays queued. The next run of it that connected its
+   * shares calls this — after the connect, before the first file — and
+   * walks the entry's write folders with the same `sweepExecutorTempFiles`
+   * (only the executor's own `.svtmp-<run id>` names, an hour old, a run's
+   * own files spared). Nothing queued: nothing walked. A walk that finished
+   * cleanly in every folder takes the entry off the list; otherwise it stays
+   * for the next run or start. Never throws — a failed sweep must not fail
+   * the backup it precedes.
+   */
+  private async sweepQueuedTempAfterConnect(entry: string): Promise<void> {
+    try {
+      if (!this.readTempSweepPending().includes(entry)) return;
+      const allowedRoots = resolveAllowedRootsForSync(
+        this.repos.settings.get('file_path_allowed_roots'),
+      );
+      let finished = true;
+      for (const root of this.tempSweepRootsOf(entry)) {
+        if (this.stopped) return;
+        if (!uncAccessPermitted(root)) {
+          finished = false;
+          continue;
+        }
+        if (!(await pathExists(root))) continue;
+        let canonical: string;
+        try {
+          canonical = resolveSafePath(root, { allowedRoots });
+        } catch {
+          continue; // outside the allowlist: not ours to clean
+        }
+        const result = await sweepExecutorTempFiles(canonical, {
+          isRunActive: (runId) => this.isRunIdActive(runId),
+        });
+        if (result.truncated || result.skipped > 0 || result.errors.length > 0) finished = false;
+        if (result.removed.length > 0) {
+          getFileLogger().info(
+            `Temp-file sweep: removed ${result.removed.length} stale staging file(s) after connecting`,
+            { root: canonical },
+          );
+        }
+        for (const e of result.errors.slice(0, 20)) {
+          getFileLogger().warn('Temp-file sweep: could not remove a staging file', e);
+        }
+      }
+      if (!finished) return;
+      const left = this.readTempSweepPending().filter((id) => id !== entry);
+      this.repos.settings.set(TEMP_SWEEP_PENDING_KEY, JSON.stringify(left));
+    } catch (err) {
+      getFileLogger().warn('Temp-file sweep after connecting failed', { entry, err });
+    }
+  }
+
   /**
    * CORE-22: remove the `*.svtmp-<runId>` staging files a crash, taskkill or
    * power loss left in job folders. Only roots that pass the allowlist are
@@ -1613,23 +1697,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       );
       const candidates = new Set<string>();
       for (const id of pending) {
-        const mine: string[] = [];
-        if (id.startsWith(WORKFLOW_SWEEP_PREFIX)) {
-          const workflow = this.repos.workflows.findById(id.slice(WORKFLOW_SWEEP_PREFIX.length));
-          if (workflow) mine.push(...workflowWriteFolders(workflow));
-          jobRoots.set(id, mine);
-          for (const root of mine) candidates.add(root);
-          continue;
-        }
-        const job = this.repos.jobs.findById(id);
-        if (job) {
-          if (job.destination.type === 'local' && job.destination.path) {
-            mine.push(job.destination.path);
-          }
-          if (job.type === JobType.SyncTwo && job.source.type === 'local' && job.source.path) {
-            mine.push(job.source.path);
-          }
-        }
+        const mine = this.tempSweepRootsOf(id);
         jobRoots.set(id, mine);
         for (const root of mine) candidates.add(root);
       }
@@ -1656,8 +1724,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // root is skipped, a present one is then resolved without the wait.
         // WP10 10c: a folder on a network share is left alone — no
         // credentialed connection exists at start-up, and the stat would log
-        // on as this computer. Its leftovers wait for the next run there.
-        if (!uncAccessPermitted(root)) continue;
+        // on as this computer. 10d: its job stays queued; the next run that
+        // connects the share sweeps it (`sweepQueuedTempAfterConnect`).
+        if (!uncAccessPermitted(root)) {
+          for (const id of ownersOf(root)) deferred.add(id);
+          continue;
+        }
         if (!(await pathExists(root))) continue;
         try {
           const canonical = resolveSafePath(root, { allowedRoots });
@@ -1687,12 +1759,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       return;
     }
 
-    const isRunActive = (runId: string): boolean => {
-      for (const entry of this.runningJobs.values()) {
-        if (entry.runId === runId) return true;
-      }
-      return false;
-    };
+    const isRunActive = (runId: string): boolean => this.isRunIdActive(runId);
 
     for (const root of roots) {
       if (this.stopped) return;
@@ -2326,8 +2393,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const connector = this.app.networkShareConnector;
     const workflowPaths = collectWorkflowLocalPaths(workflow);
     const executed = connector.needsConnect(workflowPaths)
-      ? connector.acquireForPaths(workflowPaths).then((lease) => {
+      ? connector.acquireForPaths(workflowPaths).then(async (lease) => {
           shareLease = lease;
+          // 10d: leftovers of an interrupted run on the share, now reachable.
+          await this.sweepQueuedTempAfterConnect(workflowSweepEntry(workflowId));
           return executor.execute(workflow, runId, abortController.signal);
         })
       : executor.execute(workflow, runId, abortController.signal);
@@ -3501,6 +3570,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           failEarly(err.message, err.code);
           return;
         }
+        if (signal.aborted || this.stopped) {
+          abandon();
+          return;
+        }
+        // 10d: leftovers of an interrupted run on the share, now reachable.
+        await this.sweepQueuedTempAfterConnect(job.id);
         if (signal.aborted || this.stopped) {
           abandon();
           return;

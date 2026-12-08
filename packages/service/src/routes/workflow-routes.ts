@@ -15,6 +15,7 @@ import {
   findWorkflowCycle,
   findWorkflowShapeProblem,
   resolveAllowedRootsForSync,
+  uncAccessPermitted,
 } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import {
@@ -37,6 +38,7 @@ import { createGate } from '../concurrency.js';
 import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 import { logRouteError } from '../logger.js';
 import { verifyBackupArtifact } from '../services/backup-artifact-verify.js';
+import { withShareLease } from './share-lease.js';
 import { keepUndoRequested } from './keep-undo.js';
 import {
   onSilentDrive,
@@ -359,21 +361,34 @@ export default function workflowRoutes(app: FastifyInstance): void {
       // one's deadline — a 25-row page against a dead share would take
       // ceil(25 / width) × the timeout to answer, which is the stall this is
       // supposed to remove.
-      const data = await Promise.all(
-        rows.map(async (a) => {
-          const probe = await probeArtifact(a.path);
-          // #98: an archive whose size differs from the ledger is damaged or
-          // replaced. A folder's ledger size is a sum over its files — not
-          // compared. Nothing is decided here; the row only says so.
-          const sizeMismatch =
-            a.kind === 'archive' && probe?.size !== undefined ? probe.size !== a.size : undefined;
-          return {
-            ...a,
-            exists: probe === null ? null : probe.exists,
-            ...(sizeMismatch === undefined ? {} : { sizeMismatch }),
-          };
-        }),
+      // WP10 10d: rows on a network share are asked only while their shares
+      // are connected (the run's lease); a share that cannot be connected —
+      // or that no registration covers — is "could not check" (null), never
+      // a lookup as the process identity.
+      type Row = (typeof rows)[number];
+      type CheckedRow = Row & { exists: boolean | null; sizeMismatch?: boolean };
+      const probeRow = async (a: Row): Promise<CheckedRow> => {
+        if (!uncAccessPermitted(a.path)) return { ...a, exists: null };
+        const probe = await probeArtifact(a.path);
+        // #98: an archive whose size differs from the ledger is damaged or
+        // replaced. A folder's ledger size is a sum over its files — not
+        // compared. Nothing is decided here; the row only says so.
+        const sizeMismatch =
+          a.kind === 'archive' && probe?.size !== undefined ? probe.size !== a.size : undefined;
+        return {
+          ...a,
+          exists: probe === null ? null : probe.exists,
+          ...(sizeMismatch === undefined ? {} : { sizeMismatch }),
+        };
+      };
+      const probeRows = (): Promise<CheckedRow[]> => Promise.all(rows.map((a) => probeRow(a)));
+      const leased = await withShareLease(
+        app.networkShareConnector,
+        rows.map((a) => a.path),
+        probeRows,
       );
+      // Not connected: local rows are still checked, share rows stay null.
+      const data = leased.ok ? leased.value : await probeRows();
       return reply.send({ data });
     },
   );
@@ -392,44 +407,62 @@ export default function workflowRoutes(app: FastifyInstance): void {
       // folder first — async, through the history probes' gate and deadline
       // — and never enter the verify gate for a share that does not answer.
       const row = app.repos.backupArtifacts.findById(artifactId);
-      if (row !== null && row.workflowId === id && (await probeArtifact(row.destDir)) === null) {
-        return reply
-          .status(503)
-          .send({ error: 'The destination did not answer', code: 'unreachable' });
-      }
-      const abort = new AbortController();
-      // The client went away: stop reading at the next chunk.
-      reply.raw.once('close', () => {
-        if (!reply.raw.writableFinished) abort.abort();
-      });
-      try {
-        const outcome = await backupVerifyGate.run(() =>
-          verifyBackupArtifact(
-            row,
-            id,
-            resolveAllowedRootsForSync(app.repos.settings.get('file_path_allowed_roots')),
-            abort.signal,
-          ),
-        );
-        if (outcome.kind === 'refused') {
-          const error =
-            outcome.status === 404
-              ? 'Backup not found'
-              : outcome.status === 503
-                ? 'The destination did not answer'
-                : 'Not verifiable';
-          return reply.status(outcome.status).send({ error, code: outcome.code });
+      const verifyRow = async (): Promise<FastifyReply> => {
+        // A share no registration covers: never asked (10c).
+        if (row !== null && row.workflowId === id && !uncAccessPermitted(row.destDir)) {
+          return reply
+            .status(409)
+            .send({ error: 'The network share is not registered', code: 'share-not-registered' });
         }
-        return reply.send({ data: { result: outcome.result } });
-      } catch (err) {
-        if (abort.signal.aborted) return reply;
-        // No err.message: an errno message carries the archive's full path.
-        logRouteError(app.log, 'Backup verification failed', { err, workflowId: id, artifactId });
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        return reply
-          .status(500)
-          .send({ error: 'Verification failed', ...(typeof code === 'string' ? { code } : {}) });
-      }
+        if (row !== null && row.workflowId === id && (await probeArtifact(row.destDir)) === null) {
+          return reply
+            .status(503)
+            .send({ error: 'The destination did not answer', code: 'unreachable' });
+        }
+        const abort = new AbortController();
+        // The client went away: stop reading at the next chunk.
+        reply.raw.once('close', () => {
+          if (!reply.raw.writableFinished) abort.abort();
+        });
+        try {
+          const outcome = await backupVerifyGate.run(() =>
+            verifyBackupArtifact(
+              row,
+              id,
+              resolveAllowedRootsForSync(app.repos.settings.get('file_path_allowed_roots')),
+              abort.signal,
+            ),
+          );
+          if (outcome.kind === 'refused') {
+            const error =
+              outcome.status === 404
+                ? 'Backup not found'
+                : outcome.status === 503
+                  ? 'The destination did not answer'
+                  : 'Not verifiable';
+            return reply.status(outcome.status).send({ error, code: outcome.code });
+          }
+          return reply.send({ data: { result: outcome.result } });
+        } catch (err) {
+          if (abort.signal.aborted) return reply;
+          // No err.message: an errno message carries the archive's full path.
+          logRouteError(app.log, 'Backup verification failed', { err, workflowId: id, artifactId });
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          return reply
+            .status(500)
+            .send({ error: 'Verification failed', ...(typeof code === 'string' ? { code } : {}) });
+        }
+      };
+      // WP10 10d: an archive on a network share is read only while the share
+      // is connected with its credentials (the run's lease).
+      const leased = await withShareLease(
+        app.networkShareConnector,
+        row !== null && row.workflowId === id ? [row.destDir, row.path] : [],
+        verifyRow,
+      );
+      return leased.ok
+        ? leased.value
+        : reply.status(leased.refusal.status).send(leased.refusal.body);
     },
   );
 
