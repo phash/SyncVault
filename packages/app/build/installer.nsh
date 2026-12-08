@@ -64,6 +64,7 @@
 
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
+!include "nsDialogs.nsh"
 
 !define SYNCVAULT_SERVICE_KEY "syncvault.exe"
 ; Where the winsw daemon folder waits while the old uninstaller wipes
@@ -1107,6 +1108,179 @@ Function .onInstFailed
 FunctionEnd
 !endif
 
+; ---------------------------------------------------------------------------
+; "Als Windows-Dienst einrichten" (field feedback 2026-12 #3, WP8)
+; ---------------------------------------------------------------------------
+; After a plain install only the desktop app ran: jobs ran only while someone
+; was signed in with the app open. A FRESH install now offers the service:
+; - A page after the folder choice, checked by default on Windows Server
+;   (ProductOptions\ProductType ServerNT / LanmanNT; WinNT = client).
+; - Silent: only `/SERVICE=1` sets it up — a scripted install says what it
+;   wants; no default from the OS. `/SERVICE=0|1` also presets the page.
+; - NEVER over an existing installation (auto-update, a setup run over an
+;   installed copy, InstallLocation registered) and never when a service is
+;   registered: an update does not change the service state (owner decision
+;   2026-10-03). Decided in .onInit (customInit), before any file is written.
+; - `service install --migrate-desktop-jobs-if-present` runs last in
+;   customInstall, with no console (stdin nul, so the CLI never prompts) and
+;   its output in ${SV_LOG_DIR}\service-install.log. It pairs the account
+;   that runs this elevated setup (whoami). Judged by the exit code only: a
+;   failure says so and how to do it by hand; SyncVault itself stays installed.
+; - The page Functions sit in a macro electron-builder inserts after its
+;   plugin folder (assistedInstaller.nsh, like its own skipPageIfUpdated);
+;   they still use no plugin call — the decision is made in .onInit.
+; ---------------------------------------------------------------------------
+!ifndef BUILD_UNINSTALLER
+; "1" = set the service up. From /SERVICE= (.onInit) or the page.
+Var SvServiceChoice
+; "no" only when nothing of SyncVault was here before this setup.
+Var SvExistingInstall
+Var SvServiceCheckbox
+!endif
+
+!macro svDetectExistingInstall
+  Push $R0
+  StrCpy $SvExistingInstall "no"
+  ${If} ${isUpdated}
+    StrCpy $SvExistingInstall "yes"
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    StrCpy $SvExistingInstall "yes"
+  ${EndIf}
+  ClearErrors
+  ReadRegStr $R0 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $R0 != ""
+    StrCpy $SvExistingInstall "yes"
+  ${EndIf}
+  Pop $R0
+!macroend
+
+!macro svServiceChoiceFromCmdLine
+  Push $R0
+  Push $R1
+  StrCpy $SvServiceChoice ""
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/SERVICE=" $R1
+  ${IfNot} ${Errors}
+    ${If} $R1 == "1"
+      StrCpy $SvServiceChoice "1"
+    ${Else}
+      StrCpy $SvServiceChoice "0"
+    ${EndIf}
+  ${EndIf}
+  Pop $R1
+  Pop $R0
+!macroend
+
+!macro svServerDefault
+  Push $R0
+  StrCpy $SvServiceChoice "0"
+  SetRegView 64
+  ClearErrors
+  ReadRegStr $R0 HKLM "SYSTEM\CurrentControlSet\Control\ProductOptions" "ProductType"
+  ${If} $R0 != ""
+  ${AndIf} $R0 != "WinNT"
+    StrCpy $SvServiceChoice "1"
+  ${EndIf}
+  Pop $R0
+!macroend
+
+!macro customInit
+  !insertmacro svDetectExistingInstall
+  !insertmacro svServiceChoiceFromCmdLine
+!macroend
+
+!macro customPageAfterChangeDir
+  Page custom svServicePageCreate svServicePageLeave
+
+  Function svServicePageCreate
+    ${If} $SvExistingInstall != "no"
+      Abort
+    ${EndIf}
+    nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
+    Pop $0
+    ${If} $0 == 0
+      Abort
+    ${EndIf}
+    ${If} $SvServiceChoice == ""
+      !insertmacro svServerDefault
+    ${EndIf}
+    ${If} $LANGUAGE == 1031
+      StrCpy $1 "Betriebsart"
+      StrCpy $2 "Als Windows-Dienst einrichten (empfohlen für Server)"
+      StrCpy $3 "Als Dienst laufen geplante Sicherungen auch ohne angemeldeten Benutzer und ohne geöffnete App. Ohne Dienst laufen sie nur, solange SyncVault geöffnet ist.$\r$\n$\r$\nDie Jobs einer früheren SyncVault-Installation dieses Benutzers werden übernommen, und Ihr Konto wird mit dem Dienst verbunden. Später geht es auch mit $\"syncvault service install$\" (als Administrator)."
+    ${Else}
+      StrCpy $1 "Mode of operation"
+      StrCpy $2 "Install as Windows service (recommended for servers)"
+      StrCpy $3 "As a service, scheduled backups also run with nobody signed in and the app closed. Without it they only run while SyncVault is open.$\r$\n$\r$\nJobs of an earlier SyncVault installation of this user are taken over, and your account is connected to the service. You can also do this later with $\"syncvault service install$\" (as administrator)."
+    ${EndIf}
+    !ifmacrodef MUI_HEADER_TEXT
+      !insertmacro MUI_HEADER_TEXT "$1" "SyncVault"
+    !endif
+    nsDialogs::Create 1018
+    Pop $0
+    ${If} $0 == error
+      Abort
+    ${EndIf}
+    ${NSD_CreateCheckbox} 0 0 100% 14u "$2"
+    Pop $SvServiceCheckbox
+    ${If} $SvServiceChoice == "1"
+      ${NSD_Check} $SvServiceCheckbox
+    ${EndIf}
+    ${NSD_CreateLabel} 12u 22u -12u 80u "$3"
+    Pop $0
+    nsDialogs::Show
+  FunctionEnd
+
+  Function svServicePageLeave
+    ${NSD_GetState} $SvServiceCheckbox $0
+    ${If} $0 == ${BST_CHECKED}
+      StrCpy $SvServiceChoice "1"
+    ${Else}
+      StrCpy $SvServiceChoice "0"
+    ${EndIf}
+  FunctionEnd
+!macroend
+
+!macro svInstallServiceIfChosen
+  ${If} $SvExistingInstall != "no"
+    !insertmacro svLog "service option: not offered (existing installation: $SvExistingInstall)"
+  ${ElseIf} $SvServiceChoice != "1"
+    !insertmacro svLog "service option: not chosen"
+  ${Else}
+    nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
+    Pop $0
+    ${If} $0 == 0
+      !insertmacro svLog "service option: a service is registered already - left alone"
+    ${Else}
+      DetailPrint "Setting up the SyncVault Windows service"
+      !insertmacro svMachineDataDir $SvMachineDir
+      !insertmacro svRestoreShellContext
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "NODE_PATH", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
+      nsExec::Exec `"$SYSDIR\cmd.exe" /d /s /c ""$INSTDIR\SyncVault.exe" "$INSTDIR\resources\app.asar\node_modules\@syncvault\service\dist\cli\cli.js" service install --migrate-desktop-jobs-if-present <nul >"${SV_LOG_DIR}\service-install.log" 2>&1"`
+      Pop $0
+      System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)i'
+      !insertmacro svLog "service option: service install exit $0"
+      ${If} $0 != 0
+        ; Exit 1 with the service registered = installed, but not every job
+        ; was taken over (WP7). Anything else: no service.
+        nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
+        Pop $1
+        ${If} $1 == 0
+          MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert und läuft als Windows-Dienst, aber nicht alles ließ sich einrichten (Code $0) - zum Beispiel Jobs der bisherigen App. Details: ${SV_LOG_DIR}\service-install.log. Erneut versuchen als Administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs$\r$\n$\r$\nSyncVault was installed and runs as a Windows service, but not everything could be set up (code $0) - for example jobs of the previous app. Details: ${SV_LOG_DIR}\service-install.log. To retry, as administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs" /SD IDOK
+        ${Else}
+          MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert, der Windows-Dienst konnte aber nicht eingerichtet werden (Code $0). Sicherungen laufen vorerst nur, solange SyncVault geöffnet ist. Details: ${SV_LOG_DIR}\service-install.log. Später als Administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs$\r$\n$\r$\nSyncVault was installed, but the Windows service could not be set up (code $0). For now backups only run while SyncVault is open. Details: ${SV_LOG_DIR}\service-install.log. Later, as administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs" /SD IDOK
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro customInstall
   ; Owner decision 2026-10-03: an UPDATE does not switch an existing service
   ; to the virtual account — jobs on user folders, network shares and stored
@@ -1123,6 +1297,8 @@ FunctionEnd
   ; for this 32-bit installer.
   WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault" "EventMessageFile" "%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll"
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault" "TypesSupported" 7
+  ; WP8: last — files, daemon and event-log source are in place.
+  !insertmacro svInstallServiceIfChosen
 !macroend
 
 ; The 0.10.0 uninstaller — which runs during this very update — copied the

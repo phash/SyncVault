@@ -650,6 +650,18 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   application files: 2" (0.10.2 in the field, probe run C). No `Add-Type` /
   Restart Manager in the installer: it would compile and load code in the
   elevating user's `%TEMP%` (SEC-9).
+- **The setup's service option is for FRESH installs only (WP8).** A page after
+  the folder choice ("Als Windows-Dienst einrichten (empfohlen für Server)",
+  checked on Windows Server: `ProductOptions\ProductType` ≠ `WinNT`) runs
+  `service install --migrate-desktop-jobs-if-present` last in `customInstall`
+  (stdin `nul`, output `$INSTDIR.setup-log\service-install.log`; exit ≠ 0 →
+  a box, the install stays). Silent: only `/SERVICE=1`, no OS default. Over an
+  existing installation (`isUpdated`, the exe in `$INSTDIR`, InstallLocation)
+  or a registered service it is neither offered nor run — decided in
+  `customInit` (.onInit) before files land. Without a service the app shows
+  "Sicherungen laufen nur, solange SyncVault geöffnet ist" (Windows only,
+  hidden per session). Guards: `repo-tooling.spec.ts` "service option on a
+  fresh install (WP8)", `EmbeddedModeNotice.spec.tsx`, `34-embedded-mode-notice.spec.ts`.
 - **Service account: `NT SERVICE\syncvault.exe` for new installs, opt-in for
   existing ones.** `service install` switches a fresh service; an update
   leaves an existing one on LocalSystem (owner decision 2026-10-03), and the

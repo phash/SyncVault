@@ -653,7 +653,17 @@
     "restartAndInstallUpdate": "Installer la mise à jour et redémarrer",
     "restartInstallsUpdateHint": "La mise à jour téléchargée {{version}} est alors installée. SyncVault redémarre ensuite.",
     "emailLanguage": "Langue des e-mails",
-    "emailLanguageHint": "S'applique à toutes les notifications de cet ordinateur. Chaque utilisateur choisit la langue de l'interface sous « Général »."
+    "emailLanguageHint": "S'applique à toutes les notifications de cet ordinateur. Chaque utilisateur choisit la langue de l'interface sous « Général ».",
+    "installService": {
+      "title": "Configurer comme service Windows",
+      "explain": "Actuellement, les sauvegardes ne s'exécutent que tant que SyncVault est ouvert dans une session ouverte. En tant que service Windows, elles s'exécutent aussi sans session ouverte et application fermée – recommandé pour les serveurs.",
+      "stepsIntro": "Pour configurer le service :",
+      "stepClose": "Quitter SyncVault (icône de la zone de notification › Quitter, aussi dans les autres sessions).",
+      "stepAdmin": "Ouvrir une invite de commandes ou PowerShell en tant qu'administrateur.",
+      "stepRun": "Exécuter cette commande :",
+      "after": "Les tâches de cette application sont reprises dans le service, et le compte administrateur qui exécute la commande est connecté au service. Rouvrir ensuite SyncVault.",
+      "installerHint": "Lors d'une nouvelle installation, le programme d'installation propose cette configuration en option (« Install as Windows service »)."
+    }
   },
   "compareView": {
     "title": "Aperçu",
@@ -1591,5 +1601,10 @@
     "confirmButton_one": "Garder {{count}}",
     "confirmButton_other": "Garder {{count}}",
     "confirmButton_many": "Garder {{count}}"
+  },
+  "embeddedNotice": {
+    "text": "Les sauvegardes ne s'exécutent que tant que SyncVault est ouvert.",
+    "action": "Configurer comme service …",
+    "dismiss": "Masquer"
   }
 }

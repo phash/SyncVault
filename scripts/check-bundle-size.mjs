@@ -108,7 +108,8 @@ export const BUDGETS = [
     name: 'settings page',
     pattern: /^SettingsPage\.js$/,
     sample: 'SettingsPage.js',
-    maxKbGzip: 13,
+    // 13 -> 13.5: WP8 "Als Windows-Dienst einrichten" section (13.05 KB).
+    maxKbGzip: 13.5,
   },
   {
     name: 'job builder page',

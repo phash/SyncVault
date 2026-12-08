@@ -264,6 +264,38 @@
   color: var(--sv-status-error);
 }
 
+/* WP8: embedded mode — backups need this app open. Calm, one line, info tone. */
+.sv-embedded-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sv-space-2) var(--sv-space-3);
+  padding: var(--sv-space-2) var(--sv-space-3);
+  border: 1px solid var(--sv-status-info-border);
+  border-radius: var(--sv-radius-md);
+  background: var(--sv-status-info-bg);
+  color: var(--sv-text-primary);
+  font-size: var(--sv-font-size-sm);
+}
+
+.sv-embedded-notice__icon {
+  color: var(--sv-status-info);
+}
+
+.sv-embedded-notice__text {
+  flex: 1 1 16rem;
+}
+
+.sv-install-service__steps {
+  padding-left: var(--sv-space-5);
+}
+
+.sv-install-service__command {
+  font-family: var(--sv-font-mono);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
 /* Status indicator */
 .sv-sidebar__status {
   display: flex;

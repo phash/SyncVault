@@ -643,7 +643,17 @@
     "restartAndInstallUpdate": "Update installieren und neu starten",
     "restartInstallsUpdateHint": "Das heruntergeladene Update {{version}} wird dabei installiert. Danach startet SyncVault neu.",
     "emailLanguage": "Sprache der E-Mails",
-    "emailLanguageHint": "Gilt für alle Benachrichtigungen dieses Computers. Die Sprache der Oberfläche wählt jeder Benutzer unter „Allgemein“ selbst."
+    "emailLanguageHint": "Gilt für alle Benachrichtigungen dieses Computers. Die Sprache der Oberfläche wählt jeder Benutzer unter „Allgemein“ selbst.",
+    "installService": {
+      "title": "Als Windows-Dienst einrichten",
+      "explain": "Zurzeit laufen Sicherungen nur, solange SyncVault in einer angemeldeten Sitzung geöffnet ist. Als Windows-Dienst laufen sie auch ohne Anmeldung und ohne geöffnete App – empfohlen für Server.",
+      "stepsIntro": "So richten Sie den Dienst ein:",
+      "stepClose": "SyncVault beenden (Symbol im Infobereich › Beenden, auch in anderen Sitzungen).",
+      "stepAdmin": "Eine Eingabeaufforderung oder PowerShell als Administrator öffnen.",
+      "stepRun": "Diesen Befehl ausführen:",
+      "after": "Die Jobs dieser App werden in den Dienst übernommen, und das Administratorkonto, das den Befehl ausführt, wird mit dem Dienst verbunden. Danach SyncVault wieder öffnen.",
+      "installerHint": "Bei einer Neuinstallation bietet das Setup diese Einrichtung als Option an („Als Windows-Dienst einrichten“)."
+    }
   },
   "compareView": {
     "title": "Vorschau",
@@ -1567,5 +1577,10 @@
     "confirmMessage_other": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault nur die neuesten {{count}} Sicherungen und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
     "confirmButton_one": "{{count}} behalten",
     "confirmButton_other": "{{count}} behalten"
+  },
+  "embeddedNotice": {
+    "text": "Sicherungen laufen nur, solange SyncVault geöffnet ist.",
+    "action": "Als Dienst einrichten …",
+    "dismiss": "Ausblenden"
   }
 }

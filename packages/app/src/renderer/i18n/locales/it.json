@@ -653,7 +653,17 @@
     "restartAndInstallUpdate": "Installa l'aggiornamento e riavvia",
     "restartInstallsUpdateHint": "Nel frattempo viene installato l'aggiornamento scaricato {{version}}. Poi SyncVault si riavvia.",
     "emailLanguage": "Lingua delle e-mail",
-    "emailLanguageHint": "Vale per tutte le notifiche di questo computer. La lingua dell'interfaccia la sceglie ogni utente in «Generale»."
+    "emailLanguageHint": "Vale per tutte le notifiche di questo computer. La lingua dell'interfaccia la sceglie ogni utente in «Generale».",
+    "installService": {
+      "title": "Configura come servizio Windows",
+      "explain": "Al momento i backup vengono eseguiti solo mentre SyncVault è aperto in una sessione con accesso. Come servizio Windows vengono eseguiti anche senza accesso e con l'app chiusa – consigliato per i server.",
+      "stepsIntro": "Per configurare il servizio:",
+      "stepClose": "Chiudi SyncVault (icona nell'area di notifica › Esci, anche in altre sessioni).",
+      "stepAdmin": "Apri un prompt dei comandi o PowerShell come amministratore.",
+      "stepRun": "Esegui questo comando:",
+      "after": "I job di questa app vengono trasferiti nel servizio e l'account amministratore che esegue il comando viene collegato al servizio. Poi riapri SyncVault.",
+      "installerHint": "In una nuova installazione il setup offre questa configurazione come opzione (\"Install as Windows service\")."
+    }
   },
   "compareView": {
     "title": "Anteprima",
@@ -1591,5 +1601,10 @@
     "confirmButton_one": "Conserva {{count}}",
     "confirmButton_other": "Conserva {{count}}",
     "confirmButton_many": "Conserva {{count}}"
+  },
+  "embeddedNotice": {
+    "text": "I backup vengono eseguiti solo mentre SyncVault è aperto.",
+    "action": "Configura come servizio …",
+    "dismiss": "Nascondi"
   }
 }

@@ -308,7 +308,43 @@ describe('registerIpcHandlers', () => {
     // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92),
     // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15),
     // app:setUiLanguage (#54). 0.11.2: report:collect, report:send, report:save.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(38);
+    // WP8: service:installOffer.
+    expect(ipcMain.handle).toHaveBeenCalledTimes(39);
+  });
+
+  // WP8: the "backups only run while this app is open" notice and the
+  // Settings section exist only where a Windows service can be installed.
+  it('service:installOffer offers the service only on Windows, with the CLI next to the exe', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const offer = (await (
+      await getHandler('service:installOffer')
+    )()) as {
+      available: boolean;
+      cli: string | null;
+    };
+    if (process.platform === 'win32') {
+      expect(offer.available).toBe(true);
+      expect(offer.cli).toMatch(/syncvault\.cmd$/);
+    } else {
+      expect(offer).toEqual({ available: false, cli: null });
+    }
+  });
+
+  it('serviceInstallOffer: Windows only; syncvault.cmd sits next to SyncVault.exe', async () => {
+    const { serviceInstallOffer } = await import('./ipc-handlers.js');
+    expect(serviceInstallOffer('win32', 'C:\\Program Files\\SyncVault\\SyncVault.exe')).toEqual({
+      available: true,
+      cli: 'C:\\Program Files\\SyncVault\\syncvault.cmd',
+    });
+    expect(serviceInstallOffer('linux', '/opt/SyncVault/syncvault')).toEqual({
+      available: false,
+      cli: null,
+    });
+    expect(serviceInstallOffer('darwin', '/Applications/SyncVault.app/x')).toEqual({
+      available: false,
+      cli: null,
+    });
   });
 
   // Review 2026-11-12 #54: the per-user UI language goes to startup-prefs,
@@ -1473,7 +1509,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(38);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(39);
   });
 
   it('removes each expected channel', async () => {

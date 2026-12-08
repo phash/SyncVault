@@ -2403,6 +2403,126 @@ describe('build/installer.nsh service-mode update', () => {
 });
 
 // ---------------------------------------------------------------------------
+// build/installer.nsh — "Als Windows-Dienst einrichten" on a fresh install (WP8)
+// ---------------------------------------------------------------------------
+// Field feedback 2026-12 #3: after a plain install only the desktop app ran,
+// and jobs ran only while someone had it open. A fresh install now offers the
+// service (checked by default on Windows Server, `/SERVICE=1` when silent).
+// An update — and any setup over an existing installation — never changes the
+// service state (owner decision 2026-10-03), so the option is not offered
+// there at all.
+describe('build/installer.nsh service option on a fresh install (WP8)', () => {
+  const nsh = readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  const code = nsh
+    .split('\n')
+    .filter((line) => !/^\s*;/.test(line))
+    .join('\n');
+  const macroBody = (name: string): string => {
+    const m = new RegExp(`!macro ${name}\\b([\\s\\S]*?)!macroend`).exec(code);
+    expect(m, `installer.nsh defines no ${name} macro`).not.toBeNull();
+    return m?.[1] ?? '';
+  };
+
+  it('decides in .onInit whether SyncVault was installed here before', () => {
+    const init = macroBody('customInit');
+    expect(init).toContain('!insertmacro svDetectExistingInstall');
+    expect(init).toContain('!insertmacro svServiceChoiceFromCmdLine');
+    const detect = macroBody('svDetectExistingInstall');
+    // An auto-update, a setup run over an installed copy, a registered install.
+    expect(detect).toContain('${isUpdated}');
+    expect(detect).toMatch(/\$\{FileExists\} "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"/);
+    expect(detect).toMatch(/ReadRegStr \$R0 HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
+    expect(detect).toMatch(
+      /StrCpy \$SvExistingInstall "no"[\s\S]*StrCpy \$SvExistingInstall "yes"/,
+    );
+  });
+
+  it('reads /SERVICE=1 or /SERVICE=0 from the command line; nothing else switches it on', () => {
+    const cmd = macroBody('svServiceChoiceFromCmdLine');
+    expect(cmd).toContain('${GetParameters}');
+    expect(cmd).toMatch(/\$\{GetOptions\} \$R0 "\/SERVICE=" \$R1/);
+    expect(cmd).toMatch(/\$\{If\} \$R1 == "1"\s*\n\s*StrCpy \$SvServiceChoice "1"/);
+  });
+
+  it('shows a page after the folder choice, skipped over an existing install or service', () => {
+    const page = macroBody('customPageAfterChangeDir');
+    expect(page).toMatch(/Page custom svServicePageCreate svServicePageLeave/);
+    const create = /Function svServicePageCreate([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    const abortExisting = create.indexOf('${If} $SvExistingInstall != "no"');
+    expect(abortExisting, 'no skip over an existing install').toBeGreaterThan(-1);
+    expect(create.slice(abortExisting, create.indexOf('${EndIf}', abortExisting))).toContain(
+      'Abort',
+    );
+    expect(create).toMatch(/sc\.exe" query \$\{SYNCVAULT_SERVICE_KEY\}/);
+    expect(create).toContain('${NSD_CreateCheckbox}');
+    expect(create).toContain('Als Windows-Dienst einrichten (empfohlen für Server)');
+    expect(create).toContain('Install as Windows service (recommended for servers)');
+    // The command line wins; else the default follows the OS.
+    expect(create).toMatch(/\$\{If\} \$SvServiceChoice == ""\s*\n\s*!insertmacro svServerDefault/);
+    const leave = /Function svServicePageLeave([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    expect(leave).toContain('${NSD_GetState} $SvServiceCheckbox');
+  });
+
+  it('checks the box by default on Windows Server, read from the 64-bit registry', () => {
+    const server = macroBody('svServerDefault');
+    expect(server).toContain('SetRegView 64');
+    expect(server).toMatch(
+      /ReadRegStr \$R0 HKLM "SYSTEM\\CurrentControlSet\\Control\\ProductOptions" "ProductType"/,
+    );
+    // WinNT = client; ServerNT = server; LanmanNT = domain controller.
+    expect(server).toMatch(/\$\{If\} \$R0 != ""\s*\n\s*\$\{AndIf\} \$R0 != "WinNT"/);
+    // A page Function in this file calls no electron-builder plugin.
+    expect(server).not.toMatch(/StdUtils/);
+  });
+
+  it('runs `service install` only on a fresh install, when chosen, without a registered service', () => {
+    const install = macroBody('customInstall');
+    // Last: the files, the daemon and the event-log source are in place.
+    expect(install.trim().split('\n').pop()?.trim()).toBe('!insertmacro svInstallServiceIfChosen');
+    const body = macroBody('svInstallServiceIfChosen');
+    const existing = body.indexOf('${If} $SvExistingInstall != "no"');
+    const chosen = body.indexOf('${ElseIf} $SvServiceChoice != "1"');
+    const query = body.indexOf('sc.exe" query ${SYNCVAULT_SERVICE_KEY}');
+    const run = body.indexOf('service install --migrate-desktop-jobs-if-present');
+    expect(existing).toBeGreaterThan(-1);
+    expect(chosen).toBeGreaterThan(existing);
+    expect(query).toBeGreaterThan(chosen);
+    expect(run).toBeGreaterThan(query);
+    // Elevated + the user's environment (#149, #161): node mode for this call
+    // only, no NODE_OPTIONS / NODE_PATH, the machine data dir from the known folder.
+    expect(body.slice(0, run)).toContain('!insertmacro svMachineDataDir $SvMachineDir');
+    expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "NODE_OPTIONS", p 0\)/);
+    expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "NODE_PATH", p 0\)/);
+    expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "ELECTRON_RUN_AS_NODE", t "1"\)/);
+    // No console, no prompt: stdin is nul; the output goes to the admin-only log folder.
+    const line = body.slice(body.lastIndexOf('\n', run), body.indexOf('\n', run));
+    expect(line).toMatch(
+      /^\s*nsExec::Exec `"\$SYSDIR\\cmd\.exe" \/d \/s \/c ""\$INSTDIR\\SyncVault\.exe" /,
+    );
+    expect(line).toContain('<nul >"${SV_LOG_DIR}\\service-install.log" 2>&1"`');
+  });
+
+  it('judges by the exit code and keeps the installation when the service setup fails', () => {
+    const body = macroBody('svInstallServiceIfChosen');
+    const run = body.indexOf('service install --migrate-desktop-jobs-if-present');
+    const after = body.slice(run);
+    expect(after).toMatch(/^[^\n]*\n\s*Pop \$0/);
+    const fail = after.indexOf('${If} $0 != 0');
+    expect(fail).toBeGreaterThan(-1);
+    const boxes = after
+      .slice(fail)
+      .match(/MessageBox MB_OK\|MB_ICONEXCLAMATION "[^\n]*" \/SD IDOK/g);
+    expect(boxes?.length).toBe(2);
+    for (const box of boxes ?? []) {
+      expect(box).toContain('${SV_LOG_DIR}\\service-install.log');
+      expect(box).toContain('syncvault.cmd$\\" service install --migrate-desktop-jobs');
+    }
+    // Never Abort / Quit: SyncVault itself was installed.
+    expect(body).not.toMatch(/\bAbort\b|\bQuit\b|SetErrorLevel/);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // build/installer.nsh really compiles (TST-21)
 // ---------------------------------------------------------------------------
 // The string checks above cannot see an NSIS error. The first version of the
@@ -2475,6 +2595,14 @@ describe('build/installer.nsh compiles with makensis', () => {
     '!else',
     // Declared by electron-builder's installer.nsi, set by setLinkVars.
     'Var newDesktopLink',
+    // WP8: electron-builder inserts customInit in .onInit and the page macro
+    // after the directory page (assistedInstaller.nsh).
+    'Function .onInit',
+    '  !insertmacro customInit',
+    'FunctionEnd',
+    '!insertmacro customPageAfterChangeDir',
+    // A custom page needs the instfiles page, or makensis warns (8000).
+    'Page instfiles',
     // electron-builder runs customUnInstallCheck inside its Function
     // handleUninstallResult, with the old uninstaller's exit code in $R0.
     'Function stubHandleUninstallResult',

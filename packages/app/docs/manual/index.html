@@ -493,6 +493,17 @@
         <li><strong>Benachrichtigungen</strong> — Desktop-Toast-Benachrichtigungen und E-Mail-Berichte konfigurieren (SMTP-Einstellungen)</li>
         <li><strong>Info</strong> — Version, Lizenz und Quellcode-Links</li>
       </ul>
+      <p>
+        <strong>App oder Windows-Dienst:</strong> Ohne Dienst laufen geplante
+        Sicherungen nur, solange SyncVault in einer angemeldeten Sitzung
+        geöffnet ist – die App zeigt dann oben den Hinweis
+        „Sicherungen laufen nur, solange SyncVault geöffnet ist.“, und
+        „Als Dienst einrichten …“ führt zu <em>Einstellungen › Dienst</em>,
+        wo der Befehl dafür steht. Bei einer Neuinstallation bietet das Setup
+        die Option „Als Windows-Dienst einrichten (empfohlen für Server)“ an
+        (auf Windows Server vorausgewählt; unbeaufsichtigt mit
+        <code>/S /SERVICE=1</code>); ein Update ändert am Dienst nichts.
+      </p>
       <figure>
         <img src="./screenshots/screen-07-settings.png"
              alt="Einstellungsseite mit der Registerkarte 'Allgemein' und Sprach- und Theme-Optionen" />

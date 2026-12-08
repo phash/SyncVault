@@ -24,7 +24,7 @@ import {
   WorkflowRepository,
   RunRepository,
 } from '@syncvault/core';
-import { cliPrompt, migrateDesktopConfig } from './cli.js';
+import { chooseDesktopMigration, cliPrompt, migrateDesktopConfig } from './cli.js';
 import { DesktopDbError, readDesktopConfig, leftBehindLines } from './desktop-migration.js';
 import { createTestServer } from '../test-helpers.js';
 import { challengeMac } from '../auth.js';
@@ -320,5 +320,57 @@ describe('migrateDesktopConfig — through the real service API', () => {
 
     expect(result.jobs.imported).toBe(1);
     expect(result.notAllowed).toEqual([outside]);
+  });
+});
+
+// WP8: the setup's "Als Windows-Dienst einrichten" runs `service install
+// --migrate-desktop-jobs-if-present` without a console. A fresh install has
+// no app database at all — that must not refuse the install, the way an
+// explicit `--migrate-desktop-jobs` with an unreadable path does.
+describe('chooseDesktopMigration — if-present (the setup option, WP8)', () => {
+  const platform = process.platform;
+  let savedXdg: string | undefined;
+  beforeEach(() => {
+    savedXdg = process.env['XDG_CONFIG_HOME'];
+    process.env['XDG_CONFIG_HOME'] = dir('xdg');
+  });
+  afterEach(() => {
+    if (savedXdg === undefined) delete process.env['XDG_CONFIG_HOME'];
+    else process.env['XDG_CONFIG_HOME'] = savedXdg;
+  });
+
+  it.skipIf(platform !== 'linux')(
+    'takes nothing over and goes on when no app database exists',
+    async () => {
+      await expect(chooseDesktopMigration(undefined, { ifPresent: true })).resolves.toBeNull();
+      expect(errors).toEqual([]);
+      expect(logs.join('\n')).toContain('no desktop app database');
+    },
+  );
+
+  it.skipIf(platform !== 'linux')(
+    'takes the jobs over without asking when the database has some',
+    async () => {
+      const appDir = dir('xdg/@syncvault/app');
+      const db = createDatabase(join(appDir, 'syncvault.db'));
+      try {
+        new JobRepository(db).create(localJob('Dokumente', dir('docs'), dir('backup')));
+      } finally {
+        db.close();
+      }
+      const config = await chooseDesktopMigration(undefined, { ifPresent: true });
+      expect(config?.jobs.map((j) => j.name)).toEqual(['Dokumente']);
+    },
+  );
+
+  it.skipIf(platform !== 'linux')('still refuses an app database it cannot read', async () => {
+    const appDir = dir('xdg/@syncvault/app');
+    const f = new Database(join(appDir, 'syncvault.db'));
+    f.exec('CREATE TABLE t (x)');
+    f.close();
+    await expect(chooseDesktopMigration(undefined, { ifPresent: true })).rejects.toThrow(
+      'process.exit called',
+    );
+    expect(errors.join('\n')).toContain('Nothing was changed');
   });
 });

@@ -643,7 +643,17 @@
     "restartAndInstallUpdate": "Install update and restart",
     "restartInstallsUpdateHint": "The downloaded update {{version}} is installed on the way. SyncVault then starts again.",
     "emailLanguage": "Language of the e-mails",
-    "emailLanguageHint": "Applies to every notification from this computer. Each user chooses the language of the interface under “General”."
+    "emailLanguageHint": "Applies to every notification from this computer. Each user chooses the language of the interface under “General”.",
+    "installService": {
+      "title": "Set up as a Windows service",
+      "explain": "Right now backups only run while SyncVault is open in a signed-in session. As a Windows service they also run with nobody signed in and the app closed – recommended for servers.",
+      "stepsIntro": "To set up the service:",
+      "stepClose": "Quit SyncVault (notification area icon › Quit, in other sessions too).",
+      "stepAdmin": "Open a Command Prompt or PowerShell as administrator.",
+      "stepRun": "Run this command:",
+      "after": "The jobs of this app are taken over into the service, and the administrator account that runs the command is connected to the service. Then open SyncVault again.",
+      "installerHint": "On a new installation the setup offers this as an option (\"Install as Windows service\")."
+    }
   },
   "compareView": {
     "title": "Preview",
@@ -1567,5 +1577,10 @@
     "confirmMessage_other": "From the next successful backup of “{{name}}” on, SyncVault keeps only the newest {{count}} backups and deletes older ones SyncVault created itself. Other files in the destination are never touched.",
     "confirmButton_one": "Keep {{count}}",
     "confirmButton_other": "Keep {{count}}"
+  },
+  "embeddedNotice": {
+    "text": "Backups only run while SyncVault is open.",
+    "action": "Set up as a service …",
+    "dismiss": "Hide"
   }
 }

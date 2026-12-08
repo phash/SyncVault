@@ -1439,6 +1439,8 @@ interface InstallOptions {
   force?: boolean;
   /** WP7: take the desktop app's jobs over — `true` = this user's app database. */
   migrateDesktopJobs?: boolean | string;
+  /** WP8 (setup option): take them over only when this user's app database exists. */
+  migrateDesktopJobsIfPresent?: boolean;
   /** WP7: pair the installing user (default); `--no-pair` sets false. */
   pair?: boolean;
 }
@@ -1468,7 +1470,9 @@ async function installWindowsService(opts: InstallOptions = {}): Promise<void> {
   // `--force` does not override this.
   await refuseWhileDesktopAppRuns();
   // WP7: decided (and the app database read) before anything changes.
-  const desktop = await chooseDesktopMigration(opts.migrateDesktopJobs);
+  const desktop = await chooseDesktopMigration(opts.migrateDesktopJobs, {
+    ifPresent: opts.migrateDesktopJobsIfPresent === true,
+  });
   const after = (account: 'virtual' | 'localsystem'): Promise<void> =>
     afterInstall({ account, desktop, pair: opts.pair !== false });
 
@@ -1725,9 +1729,23 @@ async function refuseWhileDesktopAppRuns(): Promise<void> {
  * console is asked (default no) when this user's app has jobs or workflows,
  * and anything else only gets a hint.
  */
-async function chooseDesktopMigration(
+export async function chooseDesktopMigration(
   flag: boolean | string | undefined,
+  opts: { ifPresent?: boolean } = {},
 ): Promise<DesktopConfig | null> {
+  // WP8: the setup's service option has no console and, on a fresh install,
+  // usually no app database. Missing = nothing to take over; a database that
+  // exists is taken over like `--migrate-desktop-jobs` (unreadable refuses).
+  if (opts.ifPresent === true && (flag === undefined || flag === false)) {
+    const dbPath = getAppDbPath();
+    if (!existsSyncImmediate(dbPath)) {
+      console.log(
+        chalk.gray(`  There is no desktop app database (${dbPath}) — nothing to take over.`),
+      );
+      return null;
+    }
+    flag = true;
+  }
   if (flag !== undefined && flag !== false) {
     const dbPath = typeof flag === 'string' ? path.resolve(flag) : getAppDbPath();
     try {
@@ -3710,6 +3728,8 @@ interface PairOptions {
   readOnly?: boolean;
   /** install: take the desktop app's jobs over (WP7); a string names its database. */
   migrateDesktopJobs?: boolean | string;
+  /** install: take them over only when the app database exists (WP8, the setup). */
+  migrateDesktopJobsIfPresent?: boolean;
   /** install: `--no-pair` sets false (WP7). */
   pair?: boolean;
 }
@@ -3978,6 +3998,7 @@ async function manageService(
         ...(opts.migrateDesktopJobs !== undefined
           ? { migrateDesktopJobs: opts.migrateDesktopJobs }
           : {}),
+        migrateDesktopJobsIfPresent: opts.migrateDesktopJobsIfPresent === true,
         pair: opts.pair !== false,
       });
       break;
@@ -5177,6 +5198,10 @@ export function createProgram(): Command {
       '--migrate-desktop-jobs [path]',
       "install: take the desktop app's jobs and workflows over into the service (default: " +
         "this user's app database; without the option a console asks when it has any)",
+    )
+    .option(
+      '--migrate-desktop-jobs-if-present',
+      'install: like --migrate-desktop-jobs, but no app database is no error (used by the setup)',
     )
     .option('--no-pair', 'install: do not pair the installing user with the service')
     .option(

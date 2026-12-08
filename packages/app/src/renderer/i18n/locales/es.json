@@ -653,7 +653,17 @@
     "restartAndInstallUpdate": "Instalar la actualización y reiniciar",
     "restartInstallsUpdateHint": "Se instala la actualización descargada {{version}}. Después SyncVault se inicia de nuevo.",
     "emailLanguage": "Idioma de los correos",
-    "emailLanguageHint": "Se aplica a todas las notificaciones de este equipo. Cada usuario elige el idioma de la interfaz en «General»."
+    "emailLanguageHint": "Se aplica a todas las notificaciones de este equipo. Cada usuario elige el idioma de la interfaz en «General».",
+    "installService": {
+      "title": "Configurar como servicio de Windows",
+      "explain": "Ahora mismo las copias solo se ejecutan mientras SyncVault está abierto en una sesión iniciada. Como servicio de Windows se ejecutan también sin sesión iniciada y con la app cerrada – recomendado para servidores.",
+      "stepsIntro": "Para configurar el servicio:",
+      "stepClose": "Cierra SyncVault (icono del área de notificación › Salir, también en otras sesiones).",
+      "stepAdmin": "Abre un símbolo del sistema o PowerShell como administrador.",
+      "stepRun": "Ejecuta este comando:",
+      "after": "Los trabajos de esta app se trasladan al servicio, y la cuenta de administrador que ejecuta el comando se conecta al servicio. Después vuelve a abrir SyncVault.",
+      "installerHint": "En una instalación nueva, el instalador ofrece esta configuración como opción (\"Install as Windows service\")."
+    }
   },
   "compareView": {
     "title": "Vista previa",
@@ -1591,5 +1601,10 @@
     "confirmButton_one": "Conservar {{count}}",
     "confirmButton_other": "Conservar {{count}}",
     "confirmButton_many": "Conservar {{count}}"
+  },
+  "embeddedNotice": {
+    "text": "Las copias de seguridad solo se ejecutan mientras SyncVault está abierto.",
+    "action": "Configurar como servicio …",
+    "dismiss": "Ocultar"
   }
 }

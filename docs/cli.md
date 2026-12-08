@@ -216,6 +216,9 @@ window onto the service.
    `--migrate-desktop-jobs=<path>` reads another `syncvault.db` (another
    user's: `C:\Users\<name>\AppData\Roaming\@syncvault\app\syncvault.db`).
    The default is `$env:APPDATA` of the account running the elevated prompt.
+   `--migrate-desktop-jobs-if-present` (what the setup's "Als Windows-Dienst
+   einrichten" option runs) takes them over the same way, but a missing app
+   database is no error — a fresh install has none.
 
 What happens: the app database is only **read** (never written), before the
 service is touched — a database that cannot be read stops the install with

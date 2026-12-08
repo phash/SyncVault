@@ -96,6 +96,9 @@ contextBridge.exposeInMainWorld('syncvault', {
     }> => ipcRenderer.invoke('service:hardening'),
     /** Review 2026-11-12 #15: only whether "Dienst härten" is offered. */
     getHardeningOffer: (): Promise<boolean> => ipcRenderer.invoke('service:hardeningOffer'),
+    /** WP8: a Windows service can be set up here (Windows only), and its CLI. */
+    getInstallOffer: (): Promise<{ available: boolean; cli: string | null }> =>
+      ipcRenderer.invoke('service:installOffer'),
     /** Switch the service to its virtual account (UAC). */
     harden: (): Promise<{
       result:

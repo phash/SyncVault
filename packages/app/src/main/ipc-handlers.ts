@@ -101,6 +101,7 @@ const CHANNELS = [
   'service:unreachableFolders',
   'service:hardening',
   'service:hardeningOffer',
+  'service:installOffer',
   'service:harden',
   'service:waitReady',
   'service:startupPhase',
@@ -362,6 +363,14 @@ export function registerIpcHandlers(
     if (getServiceLinkState() !== 'paired') return false;
     return currentHardeningOffer(SERVICE_BASE_URL);
   });
+
+  // WP8: the "backups only run while this app is open" notice and the
+  // Settings section that leads to the service. No action here: the service
+  // is installed by the setup or the elevated CLI (the app holds 7432, so
+  // `service install` refuses while it runs).
+  ipcMainHandle('service:installOffer', () =>
+    serviceInstallOffer(process.platform, process.execPath),
+  );
 
   ipcMainHandle('service:harden', async () => {
     // Review 2026-11-12 #59: one elevated switch at a time — two raced on
@@ -929,4 +938,16 @@ function serviceLogDir(): string | null {
   if (process.platform !== 'win32' || getServiceLinkState() === 'embedded') return null;
   const programData = process.env['ProgramData'] ?? 'C:\\ProgramData';
   return path.win32.join(programData, 'SyncVault', 'logs');
+}
+
+/**
+ * WP8: whether this platform has a Windows service to set up, and the CLI
+ * the instructions name (`syncvault.cmd` in the install root, next to the exe).
+ */
+export function serviceInstallOffer(
+  platform: NodeJS.Platform,
+  execPath: string,
+): { available: boolean; cli: string | null } {
+  if (platform !== 'win32') return { available: false, cli: null };
+  return { available: true, cli: path.win32.join(path.win32.dirname(execPath), 'syncvault.cmd') };
 }
