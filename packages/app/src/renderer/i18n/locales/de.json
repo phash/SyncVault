@@ -49,6 +49,7 @@
     "modeBackupHint": "Sicherung erstellen und alte Stände automatisch aufräumen",
     "backupDestIntro": "Die Sicherung landet in diesem Ordner:",
     "whenAuto": "Automatisch bei Änderungen",
+    "whenAutoShareHint": "Ordner auf einer Netzwerkfreigabe können nicht auf Änderungen überwacht werden. Dieser Job läuft deshalb nach Zeitplan.",
     "backupAutoHint": "Bei einer Sicherung erzeugt jede Änderung eine vollständige neue Sicherung, und die ältesten werden entfernt – die behaltenen reichen dann oft nur Minuten zurück. Meist besser: „Nach Zeitplan“, täglich.",
     "eventChanged": "jede Änderung (neu, geändert oder gelöscht)",
     "eventAdded": "neue Dateien",
@@ -141,7 +142,8 @@
       "folderDenied": "Dieser Ordner ist ein Systemordner und kann nicht verwendet werden. Bitte wählen Sie einen anderen Ordner.",
       "networkPath": "Netzwerkordner bitte im System einbinden und den eingebundenen Ordner wählen.",
       "pathRejected": "Ein Quell- oder Zielordner kann nicht verwendet werden. Netzwerkordner bitte als Netzlaufwerk (z. B. M:) angeben; Systemordner sind gesperrt.",
-      "networkShareNotRegistered": "Diese Netzwerkfreigabe ist noch nicht eingerichtet. Richten Sie sie unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben ein (oder mit „Freigabe einrichten“ unter dem Feld)."
+      "networkShareNotRegistered": "Diese Netzwerkfreigabe ist noch nicht eingerichtet. Richten Sie sie unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben ein (oder mit „Freigabe einrichten“ unter dem Feld).",
+      "watchOnNetworkShare": "Ein Ordner auf einer Netzwerkfreigabe kann nicht auf Änderungen überwacht werden. Bitte einen Zeitplan wählen, z. B. täglich um 01:00 Uhr."
     },
     "formatZipLimitHint": "ZIP (klassisches Format) erlaubt höchstens 4 GB pro Datei und Archiv sowie 65.535 Dateien. Für größere Sicherungen 7z wählen — dort gibt es diese Grenzen nicht.",
     "format7zUnavailable": "7-Zip wurde auf diesem Rechner nicht gefunden. Wählen Sie ZIP, oder installieren Sie 7-Zip (unter Linux das Paket p7zip-full).",
@@ -1579,7 +1581,8 @@
     "timestampsNotKept": "Die Dateien wurden kopiert, aber das Ziel übernimmt keine Änderungszeiten. Deshalb werden sie bei jedem Lauf erneut kopiert. Prüfen Sie die Einstellungen der Freigabe bzw. wie das Laufwerk eingebunden ist.",
     "networkShareAuthFailed": "Die Anmeldung an der Netzwerkfreigabe ist fehlgeschlagen. Es wurde nichts geschrieben. Prüfen Sie Benutzer und Passwort unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben.",
     "networkShareUnreachable": "Die Netzwerkfreigabe war nicht erreichbar (Server aus, Name falsch oder Netzwerk getrennt). Es wurde nichts geschrieben.",
-    "networkSharePassword": "Für diese Netzwerkfreigabe ist kein gültiges Passwort gespeichert (z. B. nach einer Wiederherstellung). Geben Sie es unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben neu ein."
+    "networkSharePassword": "Für diese Netzwerkfreigabe ist kein gültiges Passwort gespeichert (z. B. nach einer Wiederherstellung). Geben Sie es unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben neu ein.",
+    "watchOnNetworkShare": "Läuft nie automatisch: Ordner auf einer Netzwerkfreigabe können nicht auf Änderungen überwacht werden. Bitte den Job auf einen Zeitplan umstellen."
   },
   "fileError": {
     "accessDenied": "Zugriff verweigert: SyncVault darf diese Datei oder diesen Ordner nicht lesen bzw. schreiben. Bitte die Berechtigungen prüfen.",
@@ -1645,8 +1648,8 @@
     "fixButton_one": "Nur die neueste behalten",
     "fixButton_other": "Nur die neuesten {{count}} behalten",
     "confirmTitle": "Alte Sicherungen löschen lassen?",
-    "confirmMessage_one": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault nur die neueste Sicherung und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
-    "confirmMessage_other": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault nur die neuesten {{count}} Sicherungen und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
+    "confirmMessage_one": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault in jedem Zielordner nur die neueste Sicherung und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
+    "confirmMessage_other": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault in jedem Zielordner nur die neuesten {{count}} Sicherungen und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
     "confirmButton_one": "{{count}} behalten",
     "confirmButton_other": "{{count}} behalten"
   },

@@ -6,6 +6,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
+import { userEvent } from '@testing-library/user-event';
 import i18n from '../i18n/index.js';
 import { FolderAccessNotice } from './FolderAccessNotice.js';
 
@@ -678,6 +679,22 @@ describe('FolderAccessNotice — a network folder', () => {
       username: 'nas\\b',
       password: 'geheim',
     });
+  });
+
+  // Review C6: the dialog's frame-delayed focus took the user-name field's
+  // focus away — the user typed into nothing.
+  it('the share dialog keeps the focus on the user-name field for typing', async () => {
+    vi.stubGlobal('fetch', deniedFetch('network-path', 'register-share'));
+    const user = userEvent.setup();
+    render(<FolderAccessNotice path={'\\\\nas\\backup\\praxis'} />, { wrapper: Wrapper });
+    await user.click(await screen.findByTestId('folder-access-register-share'));
+    const dialog = await screen.findByRole('dialog');
+    await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+    await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+    const username = within(dialog).getByLabelText('Benutzer');
+    expect(username).toHaveFocus();
+    await user.keyboard('backup');
+    expect(username).toHaveValue('backup');
   });
 
   it('says where shares work when the service cannot register them (no hint)', async () => {

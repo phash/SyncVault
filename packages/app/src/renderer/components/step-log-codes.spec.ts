@@ -61,6 +61,8 @@ describe('step-log codes — network shares (WP10)', () => {
     ['NETWORK_SHARE_UNREACHABLE', 'runReason.networkShareUnreachable'],
     ['NETWORK_SHARE_SECRET_UNREADABLE', 'runReason.networkSharePassword'],
     ['NETWORK_SHARE_CREDENTIALS_MISSING', 'runReason.networkSharePassword'],
+    // Review C1/D1: a stored watch trigger on a share folder, recorded once per start.
+    ['WATCH_ON_NETWORK_SHARE', 'runReason.watchOnNetworkShare'],
   ])('explains %s', (code, key) => {
     expect(stepLogCodeKey(code)).toBe(key);
   });

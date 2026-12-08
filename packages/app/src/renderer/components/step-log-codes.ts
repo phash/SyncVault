@@ -165,6 +165,9 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   NETWORK_SHARE_UNREACHABLE: 'runReason.networkShareUnreachable',
   NETWORK_SHARE_SECRET_UNREADABLE: 'runReason.networkSharePassword',
   NETWORK_SHARE_CREDENTIALS_MISSING: 'runReason.networkSharePassword',
+  // Review C1/D1: a stored file-change trigger on a share folder is never
+  // armed — recorded as a failed run once per service start.
+  WATCH_ON_NETWORK_SHARE: 'runReason.watchOnNetworkShare',
 
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a

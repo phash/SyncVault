@@ -49,6 +49,7 @@
     "modeBackupHint": "Créer une sauvegarde et nettoyer automatiquement les anciennes versions",
     "backupDestIntro": "La sauvegarde est placée dans ce dossier :",
     "whenAuto": "Automatiquement lors des modifications",
+    "whenAutoShareHint": "Les dossiers d’un partage réseau ne peuvent pas être surveillés pour détecter les modifications ; cette tâche s’exécute donc selon une planification.",
     "backupAutoHint": "Pour une sauvegarde, chaque modification crée une nouvelle sauvegarde complète et les plus anciennes sont supprimées – celles conservées ne remontent alors souvent qu’à quelques minutes. Généralement mieux : « Selon une planification », chaque jour.",
     "eventChanged": "tout changement (nouveau, modifié ou supprimé)",
     "eventAdded": "nouveaux fichiers",
@@ -144,7 +145,8 @@
       "folderDenied": "Ce dossier est un dossier système et ne peut pas être utilisé. Choisissez un autre dossier.",
       "networkPath": "Veuillez monter le dossier réseau dans le système et choisir le dossier monté.",
       "pathRejected": "Un dossier source ou de destination ne peut pas être utilisé. Indiquez un dossier réseau comme lecteur réseau (par ex. M:) ; les dossiers système sont verrouillés.",
-      "networkShareNotRegistered": "Ce partage réseau n’est pas encore configuré. Configurez-le dans Paramètres › Dossiers et accès › Partages réseau (ou avec « Configurer le partage » sous le champ)."
+      "networkShareNotRegistered": "Ce partage réseau n’est pas encore configuré. Configurez-le dans Paramètres › Dossiers et accès › Partages réseau (ou avec « Configurer le partage » sous le champ).",
+      "watchOnNetworkShare": "Un dossier d’un partage réseau ne peut pas être surveillé pour détecter les modifications. Choisissez une planification, par ex. tous les jours à 01:00."
     },
     "formatZipLimitHint": "Le ZIP (format classique) autorise au maximum 4 Go par fichier et par archive, et 65 535 fichiers. Pour des sauvegardes plus volumineuses, choisissez 7z — il n’a pas ces limites.",
     "format7zUnavailable": "7-Zip est introuvable sur cet ordinateur. Choisissez ZIP ou installez 7-Zip (sous Linux le paquet p7zip-full).",
@@ -1600,7 +1602,8 @@
     "timestampsNotKept": "Les fichiers ont été copiés, mais la destination ne conserve pas les dates de modification : ils sont donc recopiés à chaque exécution. Vérifiez les paramètres du partage ou la façon dont le lecteur est monté.",
     "networkShareAuthFailed": "La connexion au partage réseau a échoué. Rien n’a été écrit. Vérifiez l’utilisateur et le mot de passe dans Paramètres › Dossiers et accès › Partages réseau.",
     "networkShareUnreachable": "Le partage réseau était injoignable (serveur éteint, nom erroné ou réseau coupé). Rien n’a été écrit.",
-    "networkSharePassword": "Aucun mot de passe valide n’est enregistré pour ce partage réseau (par ex. après une restauration). Saisissez-le à nouveau dans Paramètres › Dossiers et accès › Partages réseau."
+    "networkSharePassword": "Aucun mot de passe valide n’est enregistré pour ce partage réseau (par ex. après une restauration). Saisissez-le à nouveau dans Paramètres › Dossiers et accès › Partages réseau.",
+    "watchOnNetworkShare": "Ne s’exécute jamais automatiquement : les dossiers d’un partage réseau ne peuvent pas être surveillés pour détecter les modifications. Passez la tâche à une planification."
   },
   "fileError": {
     "accessDenied": "Accès refusé : SyncVault ne peut pas lire ou écrire ce fichier ou ce dossier. Vérifiez les autorisations.",
@@ -1667,9 +1670,9 @@
     "fixButton_other": "Ne garder que les {{count}} plus récentes",
     "fixButton_many": "Ne garder que les {{count}} plus récentes",
     "confirmTitle": "Supprimer automatiquement les anciennes sauvegardes ?",
-    "confirmMessage_one": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde que la sauvegarde la plus récente et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
-    "confirmMessage_other": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde que les {{count}} sauvegardes les plus récentes et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
-    "confirmMessage_many": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde que les {{count}} sauvegardes les plus récentes et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
+    "confirmMessage_one": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde dans chaque dossier de destination que la sauvegarde la plus récente et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
+    "confirmMessage_other": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde dans chaque dossier de destination que les {{count}} sauvegardes les plus récentes et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
+    "confirmMessage_many": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde dans chaque dossier de destination que les {{count}} sauvegardes les plus récentes et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
     "confirmButton_one": "Garder {{count}}",
     "confirmButton_other": "Garder {{count}}",
     "confirmButton_many": "Garder {{count}}"

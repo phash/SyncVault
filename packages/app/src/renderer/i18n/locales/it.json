@@ -49,6 +49,7 @@
     "modeBackupHint": "Crea un backup e ripulisci automaticamente le versioni precedenti",
     "backupDestIntro": "Il backup viene salvato in questa cartella:",
     "whenAuto": "Automaticamente alle modifiche",
+    "whenAutoShareHint": "Le cartelle su una condivisione di rete non possono essere monitorate per le modifiche, quindi questo processo viene eseguito secondo una pianificazione.",
     "backupAutoHint": "Per un backup, ogni modifica crea un nuovo backup completo e i più vecchi vengono eliminati: quelli conservati spesso risalgono solo a pochi minuti prima. Di solito è meglio: «In base a una pianificazione», ogni giorno.",
     "eventChanged": "qualsiasi modifica (nuovi, modificati o eliminati)",
     "eventAdded": "file nuovi",
@@ -144,7 +145,8 @@
       "folderDenied": "Questa è una cartella di sistema e non può essere usata. Scegli un’altra cartella.",
       "networkPath": "Monta la cartella di rete nel sistema e scegli la cartella montata.",
       "pathRejected": "Una cartella di origine o di destinazione non può essere usata. Indica una cartella di rete come unità di rete (ad es. M:); le cartelle di sistema sono bloccate.",
-      "networkShareNotRegistered": "Questa condivisione di rete non è ancora configurata. Configurala in Impostazioni › Cartelle e accessi › Condivisioni di rete (oppure con “Configura condivisione” sotto il campo)."
+      "networkShareNotRegistered": "Questa condivisione di rete non è ancora configurata. Configurala in Impostazioni › Cartelle e accessi › Condivisioni di rete (oppure con “Configura condivisione” sotto il campo).",
+      "watchOnNetworkShare": "Una cartella su una condivisione di rete non può essere monitorata per le modifiche. Scegli una pianificazione, ad es. ogni giorno alle 01:00."
     },
     "formatZipLimitHint": "ZIP (formato classico) consente al massimo 4 GB per file e per archivio e 65.535 file. Per backup più grandi scegli 7z, che non ha questi limiti.",
     "format7zUnavailable": "7-Zip non è stato trovato su questo computer. Scegli ZIP oppure installa 7-Zip (su Linux il pacchetto p7zip-full).",
@@ -1600,7 +1602,8 @@
     "timestampsNotKept": "I file sono stati copiati, ma la destinazione non mantiene le date di modifica, quindi vengono copiati di nuovo a ogni esecuzione. Controlla le impostazioni della condivisione o come è montata l'unità.",
     "networkShareAuthFailed": "L’accesso alla condivisione di rete non è riuscito. Non è stato scritto nulla. Controlla utente e password in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
     "networkShareUnreachable": "La condivisione di rete non era raggiungibile (server spento, nome errato o rete scollegata). Non è stato scritto nulla.",
-    "networkSharePassword": "Per questa condivisione di rete non è memorizzata una password valida (ad es. dopo un ripristino). Inseriscila di nuovo in Impostazioni › Cartelle e accessi › Condivisioni di rete."
+    "networkSharePassword": "Per questa condivisione di rete non è memorizzata una password valida (ad es. dopo un ripristino). Inseriscila di nuovo in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
+    "watchOnNetworkShare": "Non viene mai eseguito automaticamente: le cartelle su una condivisione di rete non possono essere monitorate per le modifiche. Imposta il processo su una pianificazione."
   },
   "fileError": {
     "accessDenied": "Accesso negato: SyncVault non può leggere o scrivere questo file o cartella. Controlla le autorizzazioni.",
@@ -1667,9 +1670,9 @@
     "fixButton_other": "Conserva solo i {{count}} più recenti",
     "fixButton_many": "Conserva solo i {{count}} più recenti",
     "confirmTitle": "Eliminare automaticamente i backup vecchi?",
-    "confirmMessage_one": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva solo il backup più recente ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
-    "confirmMessage_other": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva solo i {{count}} backup più recenti ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
-    "confirmMessage_many": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva solo i {{count}} backup più recenti ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
+    "confirmMessage_one": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva in ogni cartella di destinazione solo il backup più recente ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
+    "confirmMessage_other": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva in ogni cartella di destinazione solo i {{count}} backup più recenti ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
+    "confirmMessage_many": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva in ogni cartella di destinazione solo i {{count}} backup più recenti ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
     "confirmButton_one": "Conserva {{count}}",
     "confirmButton_other": "Conserva {{count}}",
     "confirmButton_many": "Conserva {{count}}"

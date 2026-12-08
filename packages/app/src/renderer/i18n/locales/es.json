@@ -49,6 +49,7 @@
     "modeBackupHint": "Crear una copia de seguridad y limpiar automáticamente las versiones antiguas",
     "backupDestIntro": "La copia de seguridad se guarda en esta carpeta:",
     "whenAuto": "Automáticamente al haber cambios",
+    "whenAutoShareHint": "Las carpetas de un recurso compartido de red no se pueden vigilar en busca de cambios, por eso esta tarea se ejecuta según una programación.",
     "backupAutoHint": "En una copia de seguridad, cada cambio crea una copia completa nueva y se eliminan las más antiguas: las que se conservan a menudo solo abarcan unos minutos. Normalmente es mejor: «Según una programación», a diario.",
     "eventChanged": "cualquier cambio (nuevo, modificado o eliminado)",
     "eventAdded": "archivos nuevos",
@@ -144,7 +145,8 @@
       "folderDenied": "Esta es una carpeta del sistema y no se puede usar. Elige otra carpeta.",
       "networkPath": "Monta la carpeta de red en el sistema y elige la carpeta montada.",
       "pathRejected": "No se puede usar una carpeta de origen o de destino. Indica una carpeta de red como unidad de red (p. ej., M:); las carpetas del sistema están bloqueadas.",
-      "networkShareNotRegistered": "Este recurso compartido de red aún no está configurado. Configúralo en Configuración › Carpetas y acceso › Recursos compartidos de red (o con «Configurar recurso» bajo el campo)."
+      "networkShareNotRegistered": "Este recurso compartido de red aún no está configurado. Configúralo en Configuración › Carpetas y acceso › Recursos compartidos de red (o con «Configurar recurso» bajo el campo).",
+      "watchOnNetworkShare": "Una carpeta de un recurso compartido de red no se puede vigilar en busca de cambios. Elige una programación, p. ej. cada día a las 01:00."
     },
     "formatZipLimitHint": "ZIP (formato clásico) permite como máximo 4 GB por archivo y por archivo comprimido, y 65.535 archivos. Para copias más grandes elige 7z, que no tiene estos límites.",
     "format7zUnavailable": "No se encontró 7-Zip en este equipo. Elige ZIP o instala 7-Zip (en Linux el paquete p7zip-full).",
@@ -1600,7 +1602,8 @@
     "timestampsNotKept": "Los archivos se copiaron, pero el destino no conserva las fechas de modificación, por lo que se vuelven a copiar en cada ejecución. Revisa la configuración del recurso compartido o cómo está montada la unidad.",
     "networkShareAuthFailed": "Falló el inicio de sesión en el recurso compartido de red. No se escribió nada. Comprueba usuario y contraseña en Configuración › Carpetas y acceso › Recursos compartidos de red.",
     "networkShareUnreachable": "El recurso compartido de red no estaba accesible (servidor apagado, nombre incorrecto o red desconectada). No se escribió nada.",
-    "networkSharePassword": "No hay ninguna contraseña válida guardada para este recurso compartido de red (p. ej., tras una restauración). Introdúcela de nuevo en Configuración › Carpetas y acceso › Recursos compartidos de red."
+    "networkSharePassword": "No hay ninguna contraseña válida guardada para este recurso compartido de red (p. ej., tras una restauración). Introdúcela de nuevo en Configuración › Carpetas y acceso › Recursos compartidos de red.",
+    "watchOnNetworkShare": "Nunca se ejecuta automáticamente: las carpetas de un recurso compartido de red no se pueden vigilar en busca de cambios. Cambia la tarea a una programación."
   },
   "fileError": {
     "accessDenied": "Acceso denegado: SyncVault no puede leer ni escribir este archivo o carpeta. Comprueba los permisos.",
@@ -1667,9 +1670,9 @@
     "fixButton_other": "Conservar solo las {{count}} más recientes",
     "fixButton_many": "Conservar solo las {{count}} más recientes",
     "confirmTitle": "¿Eliminar automáticamente las copias antiguas?",
-    "confirmMessage_one": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva solo la copia más reciente y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
-    "confirmMessage_other": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva solo las {{count}} copias más recientes y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
-    "confirmMessage_many": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva solo las {{count}} copias más recientes y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
+    "confirmMessage_one": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva en cada carpeta de destino solo la copia más reciente y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
+    "confirmMessage_other": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva en cada carpeta de destino solo las {{count}} copias más recientes y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
+    "confirmMessage_many": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva en cada carpeta de destino solo las {{count}} copias más recientes y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
     "confirmButton_one": "Conservar {{count}}",
     "confirmButton_other": "Conservar {{count}}",
     "confirmButton_many": "Conservar {{count}}"

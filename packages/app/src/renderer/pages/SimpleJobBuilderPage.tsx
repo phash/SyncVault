@@ -38,6 +38,7 @@ import {
   dotFilesDefaultForMode,
   buildJobPayload,
   hasMultiSourceSync,
+  hasNetworkShareSource,
   jobToEditableForm,
   keepSpanHint,
   MULTI_SOURCE_BACKUP_ONLY,
@@ -49,6 +50,7 @@ import {
   type PreservedFields,
   type SimpleJobForm,
   type SimpleMode,
+  type SimpleWhen,
   type TriggerEvents,
 } from './simple-job-mapping.js';
 
@@ -266,6 +268,16 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
 
   const [step, setStep] = useState<'template' | 'form'>(isEditing ? 'form' : 'template');
   const [form, setForm] = useState<SimpleJobForm>(() => applyTemplate('custom'));
+  // Review C1/D1: no watcher is ever put on a network share, so with a share
+  // source "Automatisch" is shown disabled and the job runs on the schedule
+  // (the form's own cron). Derived, not written into the form: the user's
+  // choice comes back as soon as the source is a local folder again.
+  const shareSource = hasNetworkShareSource(form);
+  const when: SimpleWhen = shareSource && form.when === 'auto' ? 'schedule' : form.when;
+  const effectiveForm = useMemo<SimpleJobForm>(
+    () => (when === form.when ? form : { ...form, when }),
+    [form, when],
+  );
   // Folders the user picked in the folder dialog. Their FolderAccessNotice
   // grants them on the spot (the pick is the consent); a typed path is never
   // in here, so it keeps the explicit grant button.
@@ -697,7 +709,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       return;
     }
 
-    const validation = validateSimpleForm(form);
+    const validation = validateSimpleForm(effectiveForm);
     showErrors(validation);
     if (Object.keys(validation).length > 0) return;
 
@@ -720,7 +732,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         showErrors(folderErrors);
         return;
       }
-      const result = buildJobPayload(form, preservedRef.current);
+      const result = buildJobPayload(effectiveForm, preservedRef.current);
       const dest = form.destination.trim();
       // Review 2026-11-12 (2) #51: a Sicherung that becomes a job is deleted,
       // with its run history — asked before anything is created, like the
@@ -805,6 +817,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     }
   }, [
     form,
+    effectiveForm,
     jobId,
     workflowId,
     isEditing,
@@ -851,7 +864,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const isBackup = form.mode === 'backup';
   const multiSourceSync = hasMultiSourceSync(form);
   const currentFormatValue = formatSelectValue(form);
-  const keepSpan = form.when === 'schedule' ? keepSpanHint(form.cron, form.keepCount) : null;
+  const keepSpan = when === 'schedule' ? keepSpanHint(form.cron, form.keepCount) : null;
   // See formatSelectValue's doc comment: true only for a packed format none
   // of the four current choices can represent.
   const isLegacyFormat = form.packed && !KNOWN_FORMAT_VALUES.has(currentFormatValue);
@@ -979,7 +992,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   }
 
   // ── Sentence form ───────────────────────────────────────────────────────
-  const sourceMarker = form.when === 'auto' ? t('simpleJob.when') : t('simpleJob.sources');
+  const sourceMarker = when === 'auto' ? t('simpleJob.when') : t('simpleJob.sources');
   const showSourcesError =
     errors.sources !== undefined &&
     !(multiSourceSync && errors.sources === MULTI_SOURCE_BACKUP_ONLY);
@@ -1022,7 +1035,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         <span className="sv-simple-job__marker">{sourceMarker}</span>
         <div className="sv-simple-job__clause-body">
           <p className="sv-simple-job__intro">
-            {form.when === 'auto' ? t('simpleJob.whenIntro') : t('simpleJob.sourcesIntro')}
+            {when === 'auto' ? t('simpleJob.whenIntro') : t('simpleJob.sourcesIntro')}
           </p>
           <ul className="sv-simple-job__folders">
             {form.sources.map((src, idx) => (
@@ -1382,15 +1395,30 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               type="radio"
               name="simple-when"
               data-testid="simple-when-auto"
-              checked={form.when === 'auto'}
+              checked={when === 'auto'}
+              disabled={shareSource}
               aria-describedby={
-                isBackup && form.when === 'auto' ? 'simple-backup-auto-hint' : undefined
+                shareSource
+                  ? 'simple-when-share-hint'
+                  : isBackup && when === 'auto'
+                    ? 'simple-backup-auto-hint'
+                    : undefined
               }
               onChange={() => patchWhen('when', 'auto')}
             />
             <span>{t('simpleJob.whenAuto')}</span>
           </label>
-          {isBackup && form.when === 'auto' && (
+          {shareSource && (
+            <p
+              id="simple-when-share-hint"
+              className="sv-simple-job__hint"
+              role="note"
+              data-testid="simple-when-share-hint"
+            >
+              <span aria-hidden="true">ⓘ</span> {t('simpleJob.whenAutoShareHint')}
+            </p>
+          )}
+          {isBackup && when === 'auto' && (
             <p
               id="simple-backup-auto-hint"
               className="sv-simple-job__hint"
@@ -1400,7 +1428,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               <span aria-hidden="true">ⓘ</span> {t('simpleJob.backupAutoHint')}
             </p>
           )}
-          {form.when === 'auto' && (
+          {when === 'auto' && (
             <div className="sv-simple-job__events">
               {EVENT_KEYS.map((key) => {
                 // Review 2026-11-12 (2) #157: "jede Änderung" already wakes
@@ -1465,12 +1493,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               type="radio"
               name="simple-when"
               data-testid="simple-when-schedule"
-              checked={form.when === 'schedule'}
+              checked={when === 'schedule'}
               onChange={() => patchWhen('when', 'schedule')}
             />
             <span>{t('simpleJob.whenSchedule')}</span>
           </label>
-          {form.when === 'schedule' && (
+          {when === 'schedule' && (
             <div className="sv-simple-job__schedule">
               <SchedulePicker cron={form.cron} onChange={(cron) => patchWhen('cron', cron)} />
               {errors.cron && (
@@ -1487,7 +1515,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               type="radio"
               name="simple-when"
               data-testid="simple-when-manual"
-              checked={form.when === 'manual'}
+              checked={when === 'manual'}
               onChange={() => patchWhen('when', 'manual')}
             />
             <span>{t('simpleJob.whenManual')}</span>

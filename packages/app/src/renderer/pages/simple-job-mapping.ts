@@ -163,8 +163,7 @@ export interface EditableEntity {
 }
 
 export type BuildResult =
-  | { kind: 'job'; payload: CreateJobPayload }
-  | { kind: 'workflow'; payload: CreateWorkflowPayload };
+  { kind: 'job'; payload: CreateJobPayload } | { kind: 'workflow'; payload: CreateWorkflowPayload };
 
 function cleanSourcesOf(f: SimpleJobForm): string[] {
   // De-duplicated: the same folder listed twice produces two `source` steps
@@ -464,6 +463,19 @@ export function defaultNameTemplate(name: string): string {
   }
 }
 
+/**
+ * Review C1/D1: true when a source is a UNC path (`\\server\share`, `//…`).
+ * No watcher is ever put on a share (the scheduler refuses it, the service
+ * refuses to save it), so "Automatisch" is not offered for such a source.
+ * Lexical only — the service also refuses a local link onto a share.
+ */
+export function hasNetworkShareSource(f: Pick<SimpleJobForm, 'sources'>): boolean {
+  return f.sources.some((s) => {
+    const p = s.trim();
+    return p.startsWith('\\\\') || p.startsWith('//');
+  });
+}
+
 export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof SimpleJobForm, string>> {
   const e: Partial<Record<keyof SimpleJobForm, string>> = {};
   if (!f.name.trim()) e.name = 'simpleJob.error.name';
@@ -478,7 +490,9 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
   } else if (sources.some((s) => isSameFolder(s, f.destination.trim()))) {
     e.destination = 'simpleJob.error.sameAsSource';
   }
-  if (f.when === 'auto' && !f.events.changed && !f.events.added && !f.events.deleted) {
+  if (f.when === 'auto' && hasNetworkShareSource(f)) {
+    e.events = 'simpleJob.error.watchOnNetworkShare';
+  } else if (f.when === 'auto' && !f.events.changed && !f.events.added && !f.events.deleted) {
     e.events = 'simpleJob.error.events';
   }
   if (f.when === 'schedule') {

@@ -83,9 +83,13 @@ export function Modal({
 
   useEffect(() => {
     if (!open) return undefined;
-    // Focus the dialog after render
+    // Focus the dialog after render — unless a child already moved focus
+    // into it (review C6: the share form focuses its user-name field on
+    // mount; taking that away sent the user's typing nowhere).
     const frame = requestAnimationFrame(() => {
       const dialog = dialogRef.current;
+      const active = document.activeElement;
+      if (dialog && active !== dialog && active !== null && dialog.contains(active)) return;
       if (dialog) {
         const firstFocusable = dialog.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
         if (firstFocusable) {

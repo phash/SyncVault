@@ -117,3 +117,77 @@ describe('withDefaultRetention', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 });
+
+// Review C3: folders were compared as typed — `M:\Backup` and `m:/backup/`
+// are one Windows folder, and the fix added a second retention for it that
+// overrode the user's keepCount.
+describe('folder comparison (review C3)', () => {
+  it('treats Windows spellings of one folder as the same (case, separators, trailing)', () => {
+    expect(
+      unboundedBackupStepIds([
+        backup('b', 'M:\\Backup\\Daily'),
+        retention('r', 5, 'm:/backup/daily/'),
+      ]),
+    ).toEqual([]);
+    expect(
+      unboundedBackupStepIds([
+        backup('b', '\\\\NAS\\Share\\x'),
+        retention('r', 5, '\\\\nas\\share\\X\\'),
+      ]),
+    ).toEqual([]);
+  });
+
+  it('keeps POSIX folders case-sensitive', () => {
+    expect(
+      unboundedBackupStepIds([backup('b', '/nas/Backup'), retention('r', 5, '/nas/backup')]),
+    ).toEqual(['b']);
+  });
+
+  it('adds no duplicate retention for a folder the user already limits in another spelling', () => {
+    const out = withDefaultRetention(
+      [backup('b', 'M:\\Backup'), retention('r', 7, 'm:\\backup\\')],
+      [],
+    );
+    expect(out.addedStepIds).toEqual([]);
+    expect(out.changedStepIds).toEqual([]);
+  });
+});
+
+// Review C2: setting keepCount on a workflow-wide retention (no destDir) is
+// ONE budget across every folder — with two backup folders "keep 3" kept 3
+// in total, deleting more than the dialog promised.
+describe('workflow-wide retention with several backup folders (review C2)', () => {
+  it('adds one retention per backup folder and leaves the wide step unchanged', () => {
+    const out = withDefaultRetention(
+      [backup('b1', '/nas/a'), backup('b2', '/usb/b'), retention('r', 0)],
+      [],
+    );
+    expect(out.changedStepIds).toEqual([]);
+    expect(out.addedStepIds).toHaveLength(2);
+    const wide = out.steps.find((s) => s.id === 'r');
+    expect(wide?.config).toEqual({ keepCount: 0 });
+    const added = out.steps.filter((s) => out.addedStepIds.includes(s.id));
+    expect(added.map((s) => s.config)).toEqual([
+      { destDir: '/nas/a', keepCount: DEFAULT_KEEP_COUNT },
+      { destDir: '/usb/b', keepCount: DEFAULT_KEEP_COUNT },
+    ]);
+    expect(unboundedBackupStepIds(out.steps)).toEqual([]);
+  });
+
+  it('one retention per FOLDER, not per backup step, when two backups share a folder', () => {
+    const out = withDefaultRetention(
+      [backup('b1', '/nas/a'), backup('b2', '/nas/a/'), backup('b3', '/usb/b'), retention('r', 0)],
+      [],
+    );
+    expect(out.addedStepIds).toHaveLength(2);
+  });
+
+  it('sets keepCount on the wide step when there is exactly one backup folder', () => {
+    const out = withDefaultRetention(
+      [backup('b1', '/nas/a'), backup('b2', '/nas/a/'), retention('r', 0)],
+      [],
+    );
+    expect(out.changedStepIds).toEqual(['r']);
+    expect(out.addedStepIds).toEqual([]);
+  });
+});

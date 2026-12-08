@@ -49,6 +49,7 @@
     "modeBackupHint": "Create a backup and automatically clean up old ones",
     "backupDestIntro": "The backup is placed in this folder:",
     "whenAuto": "Automatically on changes",
+    "whenAutoShareHint": "Folders on a network share cannot be watched for changes, so this job runs on a schedule.",
     "backupAutoHint": "For a backup, every change creates a complete new backup and the oldest ones are removed – the ones kept then often go back only minutes. Usually better: “On a schedule”, daily.",
     "eventChanged": "any change (new, changed or deleted)",
     "eventAdded": "new files",
@@ -141,7 +142,8 @@
       "folderDenied": "This is a system folder and cannot be used. Please choose another folder.",
       "networkPath": "Please mount the network folder in the system and choose the mounted folder.",
       "pathRejected": "A source or destination folder cannot be used. Give a network folder as a network drive (e.g. M:); system folders are locked.",
-      "networkShareNotRegistered": "This network share is not set up yet. Set it up under Settings › Folders & access › Network shares (or with “Set up share” below the field)."
+      "networkShareNotRegistered": "This network share is not set up yet. Set it up under Settings › Folders & access › Network shares (or with “Set up share” below the field).",
+      "watchOnNetworkShare": "A folder on a network share cannot be watched for changes. Please choose a schedule, e.g. daily at 01:00."
     },
     "formatZipLimitHint": "ZIP (classic format) allows at most 4 GB per file and per archive, and 65,535 files. Choose 7z for larger backups — it has no such limits.",
     "format7zUnavailable": "7-Zip was not found on this computer. Choose ZIP, or install 7-Zip (on Linux the p7zip-full package).",
@@ -1579,7 +1581,8 @@
     "timestampsNotKept": "The files were copied, but the destination does not keep modification times, so they are copied again on every run. Check the share's settings or how the drive is mounted.",
     "networkShareAuthFailed": "Signing in to the network share failed. Nothing was written. Check user and password under Settings › Folders & access › Network shares.",
     "networkShareUnreachable": "The network share could not be reached (server off, wrong name or network down). Nothing was written.",
-    "networkSharePassword": "No valid password is stored for this network share (e.g. after a restore). Enter it again under Settings › Folders & access › Network shares."
+    "networkSharePassword": "No valid password is stored for this network share (e.g. after a restore). Enter it again under Settings › Folders & access › Network shares.",
+    "watchOnNetworkShare": "Never runs automatically: folders on a network share cannot be watched for changes. Please switch the job to a schedule."
   },
   "fileError": {
     "accessDenied": "Access denied: SyncVault may not read or write this file or folder. Please check the permissions.",
@@ -1645,8 +1648,8 @@
     "fixButton_one": "Keep only the newest",
     "fixButton_other": "Keep only the newest {{count}}",
     "confirmTitle": "Delete old backups automatically?",
-    "confirmMessage_one": "From the next successful backup of “{{name}}” on, SyncVault keeps only the newest backup and deletes older ones SyncVault created itself. Other files in the destination are never touched.",
-    "confirmMessage_other": "From the next successful backup of “{{name}}” on, SyncVault keeps only the newest {{count}} backups and deletes older ones SyncVault created itself. Other files in the destination are never touched.",
+    "confirmMessage_one": "From the next successful backup of “{{name}}” on, SyncVault keeps only the newest backup in each destination folder and deletes older ones SyncVault created itself. Other files in the destination are never touched.",
+    "confirmMessage_other": "From the next successful backup of “{{name}}” on, SyncVault keeps only the newest {{count}} backups in each destination folder and deletes older ones SyncVault created itself. Other files in the destination are never touched.",
     "confirmButton_one": "Keep {{count}}",
     "confirmButton_other": "Keep {{count}}"
   },

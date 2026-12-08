@@ -21,6 +21,7 @@ import {
   jobToEditableForm,
   workflowToEditableForm,
   validateSimpleForm,
+  hasNetworkShareSource,
   defaultSimpleForm,
   jobToSimpleForm,
   workflowToSimpleForm,
@@ -1436,5 +1437,26 @@ describe('keepSpanHint', () => {
 
   it('says nothing when everything is kept', () => {
     expect(keepSpanHint('0 3 * * *', 0)).toBeNull();
+  });
+});
+
+// Review C1/D1: a file-change trigger on a share folder never runs (the
+// scheduler puts no watcher on a share) — the form refuses it.
+describe('a source on a network share cannot be watched (review C1)', () => {
+  it('knows a UNC source in either spelling', () => {
+    expect(hasNetworkShareSource(form({ sources: ['C:\\x', '\\\\nas\\d'] }))).toBe(true);
+    expect(hasNetworkShareSource(form({ sources: ['//nas/d'] }))).toBe(true);
+    expect(hasNetworkShareSource(form({ sources: ['C:\\x', 'M:\\nas'] }))).toBe(false);
+  });
+
+  it('refuses "Automatisch" with a share source, accepts a schedule', () => {
+    const auto = validateSimpleForm(
+      form({ sources: ['\\\\nas\\d'], destination: 'D:\\b', when: 'auto' }),
+    );
+    expect(auto.events).toBe('simpleJob.error.watchOnNetworkShare');
+    const scheduled = validateSimpleForm(
+      form({ sources: ['\\\\nas\\d'], destination: 'D:\\b', when: 'schedule', cron: '0 1 * * *' }),
+    );
+    expect(scheduled.events).toBeUndefined();
   });
 });

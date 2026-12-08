@@ -500,6 +500,36 @@ describe('SimpleJobBuilderPage', () => {
     expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
   });
 
+  // Review C1/D1: "Automatisch" was the default, and on a share folder the
+  // job was saved and never ran (no watcher is ever put on a share). The
+  // option stays visible but disabled, with the reason, and the form switches
+  // to the schedule — the builder's own default time, not one picked silently.
+  it('a share source disables "Automatisch", says why and switches to the schedule', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+    );
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    expect(screen.getByTestId('simple-when-auto')).toBeChecked();
+
+    fireEvent.change(screen.getByTestId('simple-source-0'), {
+      target: { value: '\\\\nas\\daten' },
+    });
+
+    const auto = screen.getByTestId('simple-when-auto');
+    await waitFor(() => expect(auto).toBeDisabled());
+    expect(screen.getByTestId('simple-when-schedule')).toBeChecked();
+    expect(screen.getByTestId('simple-when-share-hint')).toHaveTextContent(/Netzwerkfreigabe/);
+    expect(auto).toHaveAttribute('aria-describedby', 'simple-when-share-hint');
+
+    // Back to a local folder: the automatic choice comes back.
+    fireEvent.change(screen.getByTestId('simple-source-0'), { target: { value: 'C:\\daten' } });
+    await waitFor(() => expect(screen.getByTestId('simple-when-auto')).toBeChecked());
+    expect(screen.getByTestId('simple-when-auto')).not.toBeDisabled();
+  });
+
   // Review 2026-10-04 (ENG-1): the service refuses a job whose source lies
   // inside its destination (a mirror deleted the source as an "orphan"). The
   // user must learn WHY, not read "Speichern fehlgeschlagen".

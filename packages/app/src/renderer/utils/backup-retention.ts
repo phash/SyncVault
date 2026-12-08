@@ -40,16 +40,33 @@ function effectiveKeepCount(config: Record<string, unknown>): number | null {
   return Number.isFinite(n) && n >= 1 ? n : null;
 }
 
+/**
+ * Review C3: the comparison form of a folder. A Windows path (drive letter or
+ * UNC) is case-insensitive and takes `/` for `\` — `M:\Backup` and
+ * `m:/backup/` are one folder; a POSIX path keeps its case. Trailing
+ * separators are ignored either way (a drive root keeps its one).
+ */
+function folderKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^[A-Za-z]:([\\/]|$)/.test(trimmed) || /^[\\/]{2}[^\\/]/.test(trimmed)) {
+    const win = trimmed.replace(/\//g, '\\').toLowerCase();
+    const stripped = win.replace(/\\+$/, '');
+    return /^[a-z]:$/.test(stripped) ? `${stripped}\\` : stripped;
+  }
+  const stripped = trimmed.replace(/\/+$/, '');
+  return stripped === '' && trimmed !== '' ? '/' : stripped;
+}
+
 function folderOf(config: Record<string, unknown>, key: string): string {
   const raw = config[key];
-  return typeof raw === 'string' ? raw.trim().replace(/[\\/]+$/, '') : '';
+  return typeof raw === 'string' ? folderKey(raw) : '';
 }
 
 /**
  * Whether `retention` limits the artifacts `backupDir` receives. A retention
  * without a folder prunes every destination recorded for the workflow; one
- * with a folder only that folder's. Folders are compared as typed (trailing
- * separators ignored) — a false warning costs a click, never data.
+ * with a folder only that folder's. Folders are compared in their
+ * {@link folderKey} form — a false warning costs a click, never data.
  */
 function covers(retention: RetentionGraphStep, backupDir: string): boolean {
   const dir = folderOf(retention.config, 'destDir');
@@ -80,9 +97,10 @@ export interface WithRetentionResult<S extends RetentionGraphStep, E extends Ret
 }
 
 /**
- * The one-click fix: every unbounded backup gets `keepCount` =
+ * The one-click fix: every unbounded backup FOLDER gets `keepCount` =
  * {@link DEFAULT_KEEP_COUNT}. An existing retention step for its folder that
- * keeps everything is set to the default; otherwise a retention step for the
+ * keeps everything is set to the default (a workflow-wide one only when the
+ * workflow has a single backup folder — review C2); otherwise a retention step for the
  * backup's folder is added behind it on an `on-success` edge (a failed backup
  * must never trigger a prune). A keepCount the user chose is never changed.
  * Pure: the inputs are not mutated.
@@ -107,14 +125,26 @@ export function withDefaultRetention<S extends RetentionGraphStep, E extends Ret
     return id;
   };
 
+  const backupFolders = new Set(
+    steps.filter((s) => s.type === 'backup').map((s) => folderOf(s.config, 'destDir')),
+  );
   for (const backupId of unboundedBackupStepIds(outSteps)) {
     // Re-checked per backup: a retention set for the previous one may cover this one.
     if (!unboundedBackupStepIds(outSteps).includes(backupId)) continue;
     const backupStep = outSteps.find((s) => s.id === backupId);
     if (backupStep === undefined) continue;
     const dir = folderOf(backupStep.config, 'destDir');
+    // Review C2: a retention without a folder keeps `keepCount` across EVERY
+    // folder of the workflow — with two backup folders "keep 3" would keep 3
+    // in total. It is only reused when the workflow has a single folder;
+    // otherwise each folder gets its own step and the wide one stays as is.
+    const singleFolder = backupFolders.size <= 1;
     const unlimited = outSteps.find(
-      (s) => s.type === 'retention' && effectiveKeepCount(s.config) === null && covers(s, dir),
+      (s) =>
+        s.type === 'retention' &&
+        effectiveKeepCount(s.config) === null &&
+        covers(s, dir) &&
+        (singleFolder || folderOf(s.config, 'destDir') !== ''),
     );
     if (unlimited !== undefined) {
       unlimited.config = { ...unlimited.config, keepCount };
@@ -154,15 +184,13 @@ export function workflowWithDefaultRetention(
   return {
     steps: [
       ...workflow.steps.map((orig): WorkflowStep => ({ ...orig, config: configOf(orig.id) })),
-      ...out.addedStepIds.map(
-        (id): WorkflowStep => ({
-          id,
-          type: 'retention',
-          config: configOf(id),
-          retryCount: 0,
-          retryDelayMs: 5000,
-        }),
-      ),
+      ...out.addedStepIds.map((id): WorkflowStep => ({
+        id,
+        type: 'retention',
+        config: configOf(id),
+        retryCount: 0,
+        retryDelayMs: 5000,
+      })),
     ],
     edges: [
       ...workflow.edges,
