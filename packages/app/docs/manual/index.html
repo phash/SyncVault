@@ -615,6 +615,15 @@
       <pre><code>&amp; "C:\Program Files\SyncVault\syncvault.cmd" service stop
 &amp; "C:\Program Files\SyncVault\syncvault.cmd" restore "D:\Sicherung\&lt;Ordner&gt;" --service
 &amp; "C:\Program Files\SyncVault\syncvault.cmd" service start</code></pre>
+      <p>
+        Auf demselben Weg holt ein Administrator die Jobs der App in einen neu
+        eingerichteten Dienst: Er schließt die App, gibt als Quelle die
+        Datenbank der App an
+        (<code>"$env:APPDATA\@syncvault\app\syncvault.db"</code>), verbindet
+        danach die App neu mit dem Dienst und erlaubt die Ordner der Jobs
+        unter <strong>Einstellungen → Ordner &amp; Zugriff</strong>
+        (ausführlich in <code>docs/cli.md</code> der SyncVault-Dokumentation).
+      </p>
 
       <h3>Jobs exportieren und importieren (Kommandozeile)</h3>
       <p>

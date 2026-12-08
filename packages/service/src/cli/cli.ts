@@ -3683,6 +3683,41 @@ const WORKFLOW_CREATE_FIELDS = [
   'enabled',
 ] as const;
 
+/**
+ * Field feedback 2026-12 (WP4): the import format was documented nowhere.
+ * The example below must really import — `cli-import-help.spec.ts` sends it
+ * through the real `POST /api/jobs`. Full reference: `docs/cli.md`.
+ */
+const IMPORT_HELP_TEXT = `
+The file is what "syncvault export" writes. A minimal file with one job
+(copy C:\\Users\\Public\\Documents to D:\\Backup\\Dokumente every night at 02:00):
+
+{
+  "formatVersion": 1,
+  "jobs": [
+    {
+      "name": "Dokumente sichern",
+      "type": "backup",
+      "source": { "type": "local", "path": "C:\\\\Users\\\\Public\\\\Documents" },
+      "destination": { "type": "local", "path": "D:\\\\Backup\\\\Dokumente" },
+      "triggers": [{ "type": "schedule", "cron": "0 2 * * *" }],
+      "options": { "conflictStrategy": "newer-wins", "deleteOrphans": false }
+    }
+  ],
+  "workflows": []
+}
+
+Required per job: name, type (backup | sync-one | sync-two), source,
+destination (both { "type": "local", "path": ... }; JSON needs \\\\ in paths)
+and options (conflictStrategy: newer-wins | source-wins | manual,
+deleteOrphans). Optional: description, triggers (default none = manual only),
+filters (default {}), enabled (default true). id, createdAt and updatedAt are
+ignored: the service assigns them. A bare JSON array of jobs is read too.
+Entries whose name already exists are skipped unless --allow-duplicates.
+The CLI talks to the Windows service only, never to the desktop app.
+More: docs/cli.md
+`;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -4118,6 +4153,7 @@ export function createProgram(): Command {
     .description('Import jobs and workflows from a "syncvault export" file')
     .argument('<file>', 'Path to the JSON file')
     .option('--allow-duplicates', 'Also import entries whose name already exists')
+    .addHelpText('after', IMPORT_HELP_TEXT)
     .action(async (file: string, opts: { allowDuplicates?: boolean }) => {
       await importJobs(file, opts);
     });

@@ -193,15 +193,17 @@ npm run build && npm link packages/service
 
 syncvault list                     # list all jobs
 syncvault run <jobId>              # trigger a job
-syncvault status                   # service status + active runs
-syncvault logs [--jobId] [--limit] # recent log entries
+syncvault status                   # who answers on 7432 + job count
+syncvault logs [--job] [--limit]   # recent log entries
 syncvault service start|stop|status
 syncvault export --output jobs.json
-syncvault import --file jobs.json
-syncvault completion bash          # tab completion for bash
-syncvault completion zsh           # tab completion for zsh
-syncvault completion powershell    # tab completion for PowerShell
+syncvault import jobs.json         # format + example: syncvault import --help
+syncvault completion bash|zsh|powershell
 ```
+
+The CLI controls the Windows service only. Commands, the import file format
+and moving the desktop app's jobs into the service:
+**see [`docs/cli.md`](./docs/cli.md)**.
 
 ---
 
