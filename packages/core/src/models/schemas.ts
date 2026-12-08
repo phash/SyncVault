@@ -27,7 +27,8 @@ export const LocalLocationSchema = z.object({
     .refine(
       (p) => {
         try {
-          resolveSafePath(p);
+          // Structural only (no I/O): a share path is judged at run time.
+          resolveSafePath(p, { allowUnc: true });
           return true;
         } catch {
           return false;

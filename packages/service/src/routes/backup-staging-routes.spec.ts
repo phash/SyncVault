@@ -94,6 +94,23 @@ describe('Backup staging routes (0.10.4 §C.1)', () => {
     expect(res.json()).toMatchObject({ code: 'staging-not-usable' });
   });
 
+  // Security finding on 10a: a share path is refused before ANY filesystem
+  // call — a stat / mkdir / probe on `\\\\attacker\\x` makes the service
+  // authenticate there (SEC-7). The work folder is never on a share.
+  it('refuses a backslash UNC path before any filesystem call', async () => {
+    const stat = vi.spyOn(fs.promises, 'stat');
+    const mkdir = vi.spyOn(fs.promises, 'mkdir');
+    const writeFile = vi.spyOn(fs.promises, 'writeFile');
+    const res = await put('\\\\attacker\\x\\staging');
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: 'staging-not-usable', reason: 'network-path' });
+    const touched = [...stat.mock.calls, ...mkdir.mock.calls, ...writeFile.mock.calls].some(
+      ([p]) => typeof p === 'string' && p.includes('attacker'),
+    );
+    expect(touched).toBe(false);
+    expect((await get()).stored).toBeNull();
+  });
+
   it('refuses a protected system folder', async () => {
     const res = await put(DENIED);
     expect(res.statusCode).toBe(400);

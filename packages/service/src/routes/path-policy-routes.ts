@@ -98,7 +98,9 @@ export function classifyPathCanonical(
 ): { status: PathCheckStatus; canonical?: string } {
   let structural: string;
   try {
-    structural = resolveSafePath(input);
+    // Structural only; a share path outside a registered share is refused
+    // before this (register-share), and no I/O follows on this result.
+    structural = resolveSafePath(input, { allowUnc: true });
   } catch {
     return { status: 'denied' };
   }
@@ -294,7 +296,8 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
       const inert = parsed.data.roots.filter((root) => {
         if (onSilentDrive(drives, root)) return false;
         try {
-          resolveSafePath(root);
+          // A registered share's root is a valid entry (checked above).
+          resolveSafePath(root, { allowUnc: true });
           return false;
         } catch {
           return true;

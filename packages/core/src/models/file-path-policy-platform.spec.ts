@@ -458,10 +458,41 @@ describe('createPathPolicy — registered network shares (WP10)', () => {
   const touchedOther = (asked: string[]): boolean =>
     asked.some((p) => p.toLowerCase().startsWith('\\\\nas\\other'));
 
-  it('accepts a plain UNC path structurally without touching the network', () => {
+  // Security finding on 10a: without an allowlist the policy used to hand a
+  // UNC path back unchecked, and callers that do I/O on that result (the
+  // staging folder probe) contacted any server a client named. UNC is now
+  // refused by default; only an explicit opt-in (the structural Zod refines,
+  // the allowlist PUT) or an allowlist (where the registered-root gate runs
+  // first) admits it.
+  it('refuses a plain UNC path by default (no allowlist, no opt-in), without touching the network', () => {
     const { host, asked } = spiedHost();
-    expect(createPathPolicy(host).resolveSafePath('\\\\nas\\other\\x')).toBe('\\\\nas\\other\\x');
+    const policy = createPathPolicy(host);
+    expect(() => policy.resolveSafePath('\\\\nas\\other\\x')).toThrow(PathTraversalError);
+    expect(() => policy.resolveSafeWritePath('\\\\nas\\other\\x\\new.txt')).toThrow(
+      PathTraversalError,
+    );
+    expect(() => policy.resolveSafeReadPath('\\\\nas\\other\\x\\a.txt')).toThrow(
+      PathTraversalError,
+    );
     expect(asked).toEqual([]);
+  });
+
+  it('accepts a plain UNC path structurally with allowUnc, without touching the network', () => {
+    const { host, asked } = spiedHost();
+    expect(createPathPolicy(host).resolveSafePath('\\\\nas\\other\\x', { allowUnc: true })).toBe(
+      '\\\\nas\\other\\x',
+    );
+    expect(asked).toEqual([]);
+  });
+
+  it('allowUnc never admits a device path or an admin share', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(() => policy.resolveSafePath('\\\\?\\C:\\x', { allowUnc: true })).toThrow(
+      PathTraversalError,
+    );
+    expect(() => policy.resolveSafePath('\\\\nas\\C$\\x', { allowUnc: true })).toThrow(
+      PathTraversalError,
+    );
   });
 
   it('admits a path below an allowlisted share, in its canonical form', () => {

@@ -32,7 +32,8 @@ const OptionalSafePathSchema = z
     (p) => {
       if (p === undefined || p === '') return true;
       try {
-        resolveSafePath(p);
+        // Structural only (no I/O): a share path is judged at run time.
+        resolveSafePath(p, { allowUnc: true });
         return true;
       } catch {
         return false;
@@ -40,6 +41,13 @@ const OptionalSafePathSchema = z
     },
     { error: 'Path contains an unsafe sequence (UNC, device path, null byte, or empty)' },
   );
+
+/**
+ * The schema of every path field in a step config. Exported so a spec can
+ * enumerate the path-bearing keys of each step type (`STEP_PATH_FIELDS`,
+ * which decides the folders a run connects and checks) from the union itself.
+ */
+export const STEP_PATH_SCHEMA = OptionalSafePathSchema;
 
 // ── Common fields shared by every step ────────────────────────────────────
 

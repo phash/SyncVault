@@ -18,7 +18,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { resolveSafePath } from '@syncvault/core';
+import { isNetworkSharePath, resolveSafePath } from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
 import { BACKUP_STAGING_SETTING, findStagingConflicts } from '../backup-staging-root.js';
 import { accessOf, probeFolder, type ProbeLogger } from './path-policy-routes.js';
@@ -112,6 +112,14 @@ export default function backupStagingRoutes(app: FastifyInstance): void {
       if (input === null) {
         app.repos.settings.delete(BACKUP_STAGING_SETTING);
         return reply.status(204).send();
+      }
+      // Never on a share, and refused before any filesystem call (SEC-7).
+      if (isNetworkSharePath(input)) {
+        return reply.status(400).send({
+          error: 'The work folder cannot be on a network share',
+          code: 'staging-not-usable',
+          reason: 'network-path',
+        });
       }
       if (!path.isAbsolute(input)) {
         return reply.status(400).send({

@@ -66,6 +66,17 @@ export interface PathPolicyOptions {
    * - [...paths]: only allow paths inside one of these roots.
    */
   allowedRoots?: string[];
+  /**
+   * WP10: admit a plain `\\server\share\…` path WITHOUT an allowlist. Off by
+   * default — a UNC path without an allowlist is refused, so no caller that
+   * does I/O on the result (a probe, a mkdir) can be made to contact a server
+   * a client named (SEC-7). Opt in only where the result is never touched:
+   * the structural Zod refines and the allowlist checks. With `allowedRoots`
+   * the registered-root gate decides instead and this flag is not needed.
+   * Never dereferenced without an allowlist; device paths and admin shares
+   * stay refused either way.
+   */
+  allowUnc?: boolean;
 }
 
 export interface WritePathPolicyOptions extends PathPolicyOptions {
@@ -546,7 +557,7 @@ export function createPathPolicy(
   }
 
   /** Steps 1–2: structural checks only; returns the lexical absolute path. */
-  function structural(input: string): string {
+  function structural(input: string, options: PathPolicyOptions): string {
     // ── 1. Structural: empty & null bytes ───────────────────────────────────
     if (!input || typeof input !== 'string') {
       throw new PathTraversalError('Path must be a non-empty string');
@@ -572,6 +583,11 @@ export function createPathPolicy(
       const unc = parseUncPath(input);
       if (!unc.ok) {
         throw new PathTraversalError(`UNC/device paths are not allowed (${unc.reason}): ${input}`);
+      }
+      // Default refusal: only an allowlist (checked lexically before any
+      // lookup) or an explicit opt-in admits a share path.
+      if (options.allowedRoots === undefined && options.allowUnc !== true) {
+        throw new PathTraversalError(`UNC paths are not allowed here: ${input}`);
       }
       return unc.value.path;
     }
@@ -615,7 +631,7 @@ export function createPathPolicy(
 
   /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
   function canonicalise(input: string, options: PathPolicyOptions): string {
-    const lexical = structural(input);
+    const lexical = structural(input, options);
     if (!uncMayDereference(lexical, options)) return lexical;
 
     // ── 3. Canonicalise — symlink dereference (SEC-M4) ──────────────────────
@@ -688,7 +704,7 @@ export function createPathPolicy(
     // split below only ever sees a sane absolute path. The leaf itself is
     // never dereferenced (#28: one realpath less per call) — it is checked
     // for being a link below, and a link is refused whatever it points at.
-    const lexical = structural(input);
+    const lexical = structural(input, options);
     const leaf = p.basename(lexical);
     const parent = uncMayDereference(lexical, options)
       ? canonicalOf(p.dirname(lexical))
