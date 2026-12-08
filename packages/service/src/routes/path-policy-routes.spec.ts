@@ -103,6 +103,39 @@ describe('Path Policy Routes', () => {
       expect(res.statusCode).toBe(204);
     });
 
+    // WP10: a UNC root is grantable only on a registered share — registering
+    // is the consent and puts the share root here itself. POSIX refuses UNC
+    // outright (not an absolute path there).
+    it('refuses a UNC root of an unregistered share, storing nothing', async () => {
+      const before = app.repos.settings.get('file_path_allowed_roots');
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ABS('Backup'), '\\\\nas\\other\\x'] },
+      });
+      expect(res.statusCode).toBe(400);
+      if (process.platform === 'win32') {
+        expect(
+          res.json<{ code: string; details: Array<{ reason?: string; hint?: string }> }>(),
+        ).toMatchObject({
+          code: 'root-not-usable',
+          details: [{ reason: 'network-path', hint: 'register-share' }],
+        });
+      }
+      expect(app.repos.settings.get('file_path_allowed_roots')).toBe(before);
+    });
+
+    const itWin = process.platform === 'win32' ? it : it.skip;
+    itWin('accepts a UNC root below a registered share', async () => {
+      app.repos.networkShares.create({ uncRoot: '\\\\sv-test-nas\\backup' });
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ABS('Backup'), '\\\\SV-TEST-NAS\\backup'] },
+      });
+      expect(res.statusCode).toBe(204);
+    });
+
     it('rejects a non-array value with 400', async () => {
       const res = await app.inject({
         method: 'PUT',
@@ -345,6 +378,31 @@ describe('Path Policy Routes', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json<{ data: { status: string } }>().data.status).toBe('denied');
       expect(res.json<{ data: { reason?: string } }>().data.reason).toBe('network-path');
+      // WP10: the way out is registering the share, not a grant.
+      expect(res.json<{ data: { hint?: string } }>().data.hint).toBe('register-share');
+    });
+
+    // WP10: a folder on a REGISTERED share is the policy's to judge (Windows
+    // admits it — the share root is allowlisted); POSIX never resolves UNC,
+    // so there it stays denied, without the register hint (it is registered).
+    it('lets the policy judge a folder on a registered share', async () => {
+      app.repos.networkShares.create({ uncRoot: '\\\\nas\\backup' });
+      app.repos.settings.set(
+        'file_path_allowed_roots',
+        JSON.stringify([ABS('Allowed'), '\\\\nas\\backup']),
+      );
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: '\\\\NAS\\backup\\praxis' },
+      });
+      const data = res.json<{ data: { status: string; reason?: string; hint?: string } }>().data;
+      expect(data.hint).toBeUndefined();
+      if (process.platform !== 'win32') {
+        expect(data).toMatchObject({ status: 'denied', reason: 'network-path' });
+      } else {
+        expect(data.status).not.toBe('denied');
+      }
     });
 
     it('gives an allowed path no reason', async () => {

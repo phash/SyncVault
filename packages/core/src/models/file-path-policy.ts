@@ -1,9 +1,16 @@
 // ---------------------------------------------------------------------------
 // SyncVault — FilePathPolicy (SEC-C2)
 // ---------------------------------------------------------------------------
-// Central path validator. Rejects traversal sequences, UNC/device paths,
-// null bytes, and OS-critical directories unconditionally. Optionally enforces
-// a user-configurable allowlist of root directories.
+// Central path validator. Rejects traversal sequences, device paths, null
+// bytes, and OS-critical directories unconditionally. Optionally enforces a
+// user-configurable allowlist of root directories.
+//
+// UNC (WP10): a plain `\\server\share\…` path (`unc-path.ts`) is structurally
+// fine on Windows; at run time it is admitted only below an allowlisted UNC
+// root — registering a network share puts its root there. A UNC path is never
+// dereferenced (no network I/O) unless the allowlist names its share (SEC-7:
+// a realpath of `\\attacker\x` makes the machine account authenticate
+// there). POSIX hosts refuse every UNC spelling (mount the share instead).
 //
 // Allowlist semantics:
 //   allowedRoots = undefined   → skip allowlist check (structural checks still apply)
@@ -22,6 +29,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { z } from 'zod';
 import { SyncVaultError } from './errors.js';
+import { isUncPathWithin, parseUncPath } from './unc-path.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 
 // ── Error classes ──────────────────────────────────────────────────────────
@@ -332,10 +340,37 @@ export function isOwnAppDataPath(
  * arguments must already be folded with the host's case rule.
  */
 function isWithinOrEqual(p: PlatformPath, child: string, parent: string): boolean {
+  // A share root reads `\\nas\s` or `\\nas\s\` depending on who spelt it
+  // (realpath keeps the separator); `path.relative` sees no relation between
+  // the two. Drive roots (`c:\`) keep theirs — `c:` alone means "cwd on c:".
+  if (p === path.win32) {
+    child = trimUncSeparator(child);
+    parent = trimUncSeparator(parent);
+  }
   if (child === parent) return true;
   // path.relative returns '..' if child is above parent
   const rel = p.relative(parent, child);
   return rel !== '' && !rel.startsWith('..') && !p.isAbsolute(rel);
+}
+
+function trimUncSeparator(s: string): string {
+  return s.startsWith('\\\\') ? s.replace(/\\+$/, '') : s;
+}
+
+/** A lexical, already-structural path in UNC form (Windows hosts only reach here). */
+function isUncForm(lexical: string): boolean {
+  return lexical.startsWith('\\\\');
+}
+
+/**
+ * The comparison form of a UNC path WITHOUT touching the network: the
+ * normalised spelling from `unc-path.ts`. Roots and containment use it, so
+ * only the checked path itself is ever dereferenced — and only once the
+ * allowlist names its share.
+ */
+function uncLexicalKey(lexical: string): string {
+  const parsed = parseUncPath(lexical);
+  return parsed.ok ? parsed.value.path : lexical;
 }
 
 /**
@@ -446,7 +481,15 @@ export function createPathPolicy(
   const rootKeyOf = (root: string): string => {
     const hit = cache ? rootKeys.get(root) : undefined;
     if (hit !== undefined) return hit;
-    const key = fold(canonicalOf(p.resolve(root)));
+    const lexicalRoot = p.resolve(root);
+    // A UNC root (a registered share) is compared lexically: no network I/O
+    // for roots, ever. A share that answers with another name (DFS) then
+    // falls outside the root — refused, never widened.
+    const key = fold(
+      host.platform === 'win32' && isUncForm(lexicalRoot)
+        ? uncLexicalKey(lexicalRoot)
+        : canonicalOf(lexicalRoot),
+    );
     if (cache) rootKeys.set(root, key);
     return key;
   };
@@ -513,32 +556,67 @@ export function createPathPolicy(
     }
 
     // ── 2. Structural: UNC and device paths ─────────────────────────────────
-    // Windows UNC: \\server\share  (also forward-slash variant //server/share)
-    // Windows device paths: \\?\ or \\.\
-    if (input.startsWith('\\\\') || input.startsWith('//')) {
+    // Windows device paths (\\?\, \\.\) and the forward-slash spelling
+    // //server/share are refused. A plain \\server\share\… (WP10) passes on
+    // Windows only — the allowlist decides at run time; `parseUncPath`
+    // refuses admin shares (C$, ADMIN$, IPC$, PRINT$) and device namespaces.
+    if (input.startsWith('//')) {
       throw new PathTraversalError(`UNC/device paths are not allowed: ${input}`);
+    }
+    if (input.startsWith('\\\\')) {
+      if (host.platform !== 'win32') {
+        throw new PathTraversalError(
+          `UNC paths are only supported on Windows (mount the share and use the mount path): ${input}`,
+        );
+      }
+      const unc = parseUncPath(input);
+      if (!unc.ok) {
+        throw new PathTraversalError(`UNC/device paths are not allowed (${unc.reason}): ${input}`);
+      }
+      return unc.value.path;
     }
     const lexical = p.resolve(input);
     if (host.platform === 'win32') assertWindowsStructure(input, lexical);
     return lexical;
   }
 
-  /** A canonical result on a network share is refused like a UNC input. */
-  function refuseUncResult(input: string, resolved: string): void {
+  /**
+   * A canonical result on a network share is refused unless the input was a
+   * plain UNC path itself (WP10) and the result is one too.
+   */
+  function refuseUncResult(input: string, lexical: string, resolved: string): void {
     // A local path whose link leads onto a network share: the UNC rule of
     // step 2 applies to where a path goes, not only to how it is spelt.
     // Refused here, up front, rather than by the next validation of the
     // result in the middle of a run.
     if (host.platform === 'win32' && resolved.startsWith('\\\\')) {
+      if (isUncForm(lexical) && parseUncPath(resolved).ok) return;
       throw new PathTraversalError(
         `Path resolves to a network share (UNC), which is not allowed: ${input} -> ${resolved}`,
       );
     }
   }
 
+  /**
+   * WP10 / SEC-7: a UNC path is dereferenced only when the allowlist names
+   * its share — checked LEXICALLY first, so an unlisted server is never
+   * contacted. Without an allowlist (the structural Zod refines) a UNC path
+   * is not dereferenced at all. True when the path may be dereferenced.
+   */
+  function uncMayDereference(lexical: string, options: PathPolicyOptions): boolean {
+    if (host.platform !== 'win32' || !isUncForm(lexical)) return true;
+    const { allowedRoots } = options;
+    if (allowedRoots === undefined) return false;
+    if (!allowedRoots.some((root) => isUncPathWithin(lexical, root))) {
+      throw new PathNotAllowedError(`Path is not within any allowed root: ${lexical}`);
+    }
+    return true;
+  }
+
   /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
-  function canonicalise(input: string): string {
+  function canonicalise(input: string, options: PathPolicyOptions): string {
     const lexical = structural(input);
+    if (!uncMayDereference(lexical, options)) return lexical;
 
     // ── 3. Canonicalise — symlink dereference (SEC-M4) ──────────────────────
     // SEC-M4: before v0.2.2 we only did `path.resolve()` (purely lexical). A
@@ -547,7 +625,7 @@ export function createPathPolicy(
     // check, then the scanner read the contents of the target. Realpath on
     // the longest existing ancestor also expands 8.3 short names.
     const resolved = canonicalOf(lexical);
-    refuseUncResult(input, resolved);
+    refuseUncResult(input, lexical, resolved);
     return resolved;
   }
 
@@ -612,8 +690,10 @@ export function createPathPolicy(
     // for being a link below, and a link is refused whatever it points at.
     const lexical = structural(input);
     const leaf = p.basename(lexical);
-    const parent = canonicalOf(p.dirname(lexical));
-    refuseUncResult(input, parent);
+    const parent = uncMayDereference(lexical, options)
+      ? canonicalOf(p.dirname(lexical))
+      : p.dirname(lexical);
+    refuseUncResult(input, lexical, parent);
     const target = p.join(parent, leaf);
     assertAllowed(target, options);
     if (host.isSymbolicLink(target)) {
@@ -633,7 +713,7 @@ export function createPathPolicy(
 
   return {
     resolveSafePath(input, options = {}): string {
-      const resolved = canonicalise(input);
+      const resolved = canonicalise(input, options);
       assertAllowed(resolved, options);
       return resolved;
     },
@@ -650,10 +730,18 @@ export function createPathPolicy(
     // UNC for a mapped drive. Two drive letters can name one share, and
     // compared in the drive form a mirror from N:\docs into M:\data (both on
     // \\nas\share) passed the overlap guard and deleted its own source.
+    // A UNC path is compared lexically (case-insensitive): no network I/O
+    // for an overlap check, which runs on paths not yet allowlist-checked.
     isPathWithinRoot(child, root): boolean {
-      const childKey = fold(dereferenceSymlinks(host, p.resolve(child)));
-      const rootKey = fold(dereferenceSymlinks(host, p.resolve(root)));
-      return isWithinOrEqual(p, childKey, rootKey);
+      const keyOf = (x: string): string => {
+        const lexical = p.resolve(x);
+        return fold(
+          host.platform === 'win32' && isUncForm(lexical)
+            ? uncLexicalKey(lexical)
+            : dereferenceSymlinks(host, lexical),
+        );
+      };
+      return isWithinOrEqual(p, keyOf(child), keyOf(root));
     },
   };
 }

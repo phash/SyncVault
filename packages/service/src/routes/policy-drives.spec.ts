@@ -294,13 +294,24 @@ describe('raw body path extraction (#0)', () => {
     expect(rawJobLocalPaths({ source: { type: 'local', path: 42 } })).toEqual([]);
   });
 
-  it('skips UNC and relative paths — the policy refuses them without a drive', () => {
+  it('skips device and relative paths — the policy refuses them without a drive', () => {
     expect(
       rawJobLocalPaths({
-        source: { type: 'local', path: '\\\\nas\\share' },
+        source: { type: 'local', path: '\\\\?\\C:\\x' },
         destination: { type: 'local', path: 'relative/dir' },
       }),
     ).toEqual([]);
+    expect(rawJobLocalPaths({ source: { type: 'local', path: '//nas/share' } })).toEqual([]);
+  });
+
+  // WP10: on Windows the policy dereferences a folder on a registered share,
+  // so its share is asked first like a drive (the prober contacts a share
+  // only when the allowlist names it). POSIX refuses UNC without any I/O.
+  it('takes a plain UNC path on Windows only', () => {
+    const body = { source: { type: 'local', path: '\\\\nas\\share\\x' } };
+    expect(rawJobLocalPaths(body)).toEqual(
+      process.platform === 'win32' ? [{ field: 'source', path: '\\\\nas\\share\\x' }] : [],
+    );
   });
 
   it('reads the path fields of known step types only', () => {

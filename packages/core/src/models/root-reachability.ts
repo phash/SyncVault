@@ -212,8 +212,16 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
   ];
 
   return async (paths, request) => {
-    const required = new Set(rootsOf(paths));
-    const roots = [...new Set([...required, ...rootsOf(request?.optional ?? [])])];
+    const optionalRoots = rootsOf(request?.optional ?? []);
+    // WP10 / SEC-7: a share volume (`\\server\share\`) is asked only when
+    // the allowlist names it — a registered share. Any other is left out
+    // (counts as reachable): the policy refuses it lexically, without the
+    // network I/O that would authenticate the machine account there.
+    const listedShares = new Set(optionalRoots.filter(isShareVolume));
+    const required = new Set(
+      rootsOf(paths).filter((root) => !isShareVolume(root) || listedShares.has(root)),
+    );
+    const roots = [...new Set([...required, ...optionalRoots])];
     const cap = request?.timeoutMs ?? Number.POSITIVE_INFINITY;
     const answers = await Promise.all(
       roots.map((root) => askVolume(root, required.has(root), cap)),
@@ -225,6 +233,11 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
       isReachable: (p) => dead.size === 0 || !dead.has(volumeRootOf(p, pathApi)),
     };
   };
+}
+
+/** A UNC volume root as `volumeRootOf` gives it (`\\SERVER\SHARE\`). */
+function isShareVolume(root: string): boolean {
+  return root.startsWith('\\\\');
 }
 
 /** The process-wide prober (real `fs.promises.stat`, shared in-flight map). */

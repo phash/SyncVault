@@ -132,7 +132,10 @@ describe('createPathPolicy — Windows UNC / device spellings (SEC-7)', () => {
     ['Win32 file namespace', '\\\\?\\C:\\Users\\alice\\Documents\\x'],
     ['Win32 device namespace', '\\\\.\\PHYSICALDRIVE0'],
     ['GLOBALROOT', '//?/GLOBALROOT/Device/HarddiskVolume1/x'],
-    ['plain UNC', '\\\\server\\share\\x'],
+    ['forward-slash UNC', '//server/share/x'],
+    ['Win32 file namespace UNC', '\\\\?\\UNC\\server\\share\\x'],
+    ['administrative share', '\\\\server\\C$\\Windows'],
+    ['IPC$', '\\\\server\\IPC$'],
   ])('rejects %s before anything touches the filesystem', (_label, input) => {
     expect(() => policy.resolveSafePath(input)).toThrow(PathTraversalError);
   });
@@ -416,8 +419,135 @@ describe('createPathPolicy — mapped network drives', () => {
     ).toThrow(PathTraversalError);
   });
 
-  it('still refuses the UNC spelling itself (SEC-7 unchanged)', () => {
-    expect(() => policy.resolveSafePath(`${NAS}\\vaultBackup`, ROOTS)).toThrow(PathTraversalError);
+  // WP10: a UNC path is structurally fine now, but only a registered share
+  // (its root in the allowlist) admits it — granting M:\ grants nothing on
+  // the UNC spelling of the same share.
+  it('refuses the UNC spelling of a share the allowlist does not name', () => {
+    expect(() => policy.resolveSafePath(`${NAS}\\vaultBackup`, ROOTS)).toThrow(PathNotAllowedError);
+  });
+});
+
+// WP10: a registered network share. Structurally a plain `\\server\share`
+// path is fine; at run time it is admitted only below an allowlisted UNC root
+// (registering a share puts its root there). Nothing about a share the
+// allowlist does not name ever reaches the filesystem — a realpath of
+// `\\attacker\x` makes the machine account authenticate there (SEC-7).
+describe('createPathPolicy — registered network shares (WP10)', () => {
+  const SHARE = '\\\\nas\\backup';
+  function spiedHost(): { host: PathPolicyHost; asked: string[] } {
+    const base = winHost({
+      existing: [`${SHARE}\\praxis\\a.txt`, '\\\\nas\\other\\x', ALICE_DOCS],
+      links: {
+        'M:': SHARE,
+        'C:\\Users\\alice\\Documents\\nas': SHARE,
+      },
+    });
+    const asked: string[] = [];
+    return {
+      asked,
+      host: {
+        ...base,
+        realpath: (p): string => {
+          asked.push(p);
+          return base.realpath(p);
+        },
+      },
+    };
+  }
+  const ROOTS = { allowedRoots: [SHARE] };
+  const touchedOther = (asked: string[]): boolean =>
+    asked.some((p) => p.toLowerCase().startsWith('\\\\nas\\other'));
+
+  it('accepts a plain UNC path structurally without touching the network', () => {
+    const { host, asked } = spiedHost();
+    expect(createPathPolicy(host).resolveSafePath('\\\\nas\\other\\x')).toBe('\\\\nas\\other\\x');
+    expect(asked).toEqual([]);
+  });
+
+  it('admits a path below an allowlisted share, in its canonical form', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(policy.resolveSafePath('\\\\NAS\\Backup\\praxis\\a.txt', ROOTS)).toBe(
+      `${SHARE}\\praxis\\a.txt`,
+    );
+    expect(policy.resolveSafePath(SHARE, ROOTS)).toBe(SHARE);
+  });
+
+  it('accepts its own output again (mkdirAndReverify)', async () => {
+    const policy = createPathPolicy(spiedHost().host);
+    const canonical = policy.resolveSafePath(`${SHARE}\\praxis\\2026`, ROOTS);
+    expect(policy.resolveSafePath(canonical, ROOTS)).toBe(canonical);
+    await expect(
+      mkdirAndReverify(`${SHARE}\\praxis\\2026`, {
+        resolve: (p) => policy.resolveSafePath(p, ROOTS),
+        mkdir: async () => {},
+      }),
+    ).resolves.toBe(`${SHARE}\\praxis\\2026`);
+  });
+
+  it('refuses a share the allowlist does not name, before any filesystem call for it', () => {
+    const { host, asked } = spiedHost();
+    expect(() => createPathPolicy(host).resolveSafePath('\\\\nas\\other\\x', ROOTS)).toThrow(
+      PathNotAllowedError,
+    );
+    expect(() =>
+      createPathPolicy(host).resolveSafeWritePath('\\\\nas\\other\\x\\new.txt', ROOTS),
+    ).toThrow(PathNotAllowedError);
+    expect(touchedOther(asked)).toBe(false);
+  });
+
+  it('refuses every UNC path under an allowlist of local folders only', () => {
+    const { host, asked } = spiedHost();
+    expect(() =>
+      createPathPolicy(host).resolveSafePath(`${SHARE}\\praxis`, { allowedRoots: [ALICE_DOCS] }),
+    ).toThrow(PathNotAllowedError);
+    expect(asked.some((p) => p.startsWith('\\\\'))).toBe(false);
+  });
+
+  it('still refuses a local folder whose link leads onto the share', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(() =>
+      policy.resolveSafePath('C:\\Users\\alice\\Documents\\nas\\praxis', {
+        allowedRoots: [ALICE_DOCS, SHARE],
+      }),
+    ).toThrow(PathTraversalError);
+  });
+
+  it('keeps the mapped-drive form for a path on M:', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(policy.resolveSafePath('M:\\praxis', { allowedRoots: ['M:\\'] })).toBe('M:\\praxis');
+  });
+
+  it('resolves a write path below the share inside the destination root', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(
+      policy.resolveSafeWritePath(`${SHARE}\\praxis\\new.txt`, {
+        ...ROOTS,
+        root: '\\\\NAS\\backup\\praxis',
+      }),
+    ).toBe(`${SHARE}\\praxis\\new.txt`);
+  });
+
+  // The overlap guard (assertSyncRootsDisjoint) asks isPathWithinRoot: a
+  // mirror from \\nas\s\a into \\NAS\S\a\b would delete its own source.
+  it('sees nested UNC roots case-insensitively, without touching the network', () => {
+    const { host, asked } = spiedHost();
+    const policy = createPathPolicy(host);
+    expect(policy.isPathWithinRoot('\\\\NAS\\S\\a\\b', '\\\\nas\\s\\a')).toBe(true);
+    expect(policy.isPathWithinRoot('\\\\nas\\s\\a', '\\\\NAS\\S\\a\\b')).toBe(false);
+    expect(policy.isPathWithinRoot('\\\\nas\\s\\ab', '\\\\nas\\s\\a')).toBe(false);
+    expect(asked.some((p) => p.startsWith('\\\\'))).toBe(false);
+  });
+
+  it('sees a mapped drive and the UNC spelling of its share as one place', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(policy.isPathWithinRoot(`${SHARE}\\praxis`, 'M:\\')).toBe(true);
+    expect(policy.isPathWithinRoot('M:\\praxis\\a.txt', `${SHARE}\\praxis`)).toBe(true);
+  });
+
+  it('refuses UNC paths on POSIX hosts, allowlisted or not (mount the share instead)', () => {
+    const policy = createPathPolicy(posixHost({ existing: ['/home/alice'] }));
+    expect(() => policy.resolveSafePath(`${SHARE}\\praxis`)).toThrow(PathTraversalError);
+    expect(() => policy.resolveSafePath(`${SHARE}\\praxis`, ROOTS)).toThrow(PathTraversalError);
   });
 });
 

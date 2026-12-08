@@ -19,6 +19,7 @@ import {
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
   isNetworkSharePath,
+  findShareFor,
   ACCESS_PROBE_PREFIX,
 } from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
@@ -203,6 +204,15 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
   const storedRoots = (): string[] =>
     resolveAllowedRootsForSync(repos.settings.get('file_path_allowed_roots'));
 
+  /**
+   * WP10: a network path counts only on a REGISTERED share — registering is
+   * the consent (and stores the credentials). Any other UNC path is refused
+   * here with the hint to register its share, before the policy or the drive
+   * probe ever see it.
+   */
+  const unregisteredShare = (p: string): boolean =>
+    isNetworkSharePath(p) && findShareFor(p, repos.networkShares.findAll()) === undefined;
+
   // ── GET /settings/allowed-roots ──────────────────────────────────────────
   app.get('/settings/allowed-roots', async (_request: FastifyRequest, reply: FastifyReply) => {
     // FILE-POLICY-H1 (v0.2.2): `resolveAllowedRootsForSync` returns the stored
@@ -234,6 +244,21 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
           error: 'Validation failed',
           ...(full ? { code: 'too-many-roots', max: MAX_ALLOWED_ROOTS } : {}),
           details: parsed.error.issues,
+        });
+      }
+
+      // WP10: a UNC root only on a registered share (registering grants it).
+      const unregistered = parsed.data.roots.filter(unregisteredShare);
+      if (unregistered.length > 0) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          code: 'root-not-usable',
+          details: unregistered.map((root) => ({
+            path: root,
+            message: 'Register this network share first (Settings › Folders & access)',
+            reason: 'network-path',
+            hint: 'register-share',
+          })),
         });
       }
 
@@ -304,6 +329,13 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         return reply.status(400).send({
           error: 'Validation failed',
           details: parsed.error.issues,
+        });
+      }
+
+      // WP10: a share nobody registered is never looked at.
+      if (unregisteredShare(parsed.data.path)) {
+        return reply.send({
+          data: { status: 'denied', reason: 'network-path', hint: 'register-share' },
         });
       }
 

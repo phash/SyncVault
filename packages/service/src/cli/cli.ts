@@ -4649,7 +4649,7 @@ async function allowFolders(folders: readonly string[], opts: { list?: boolean }
       refused.push(
         `  ✗ ${folder}: ` +
           (check.reason === 'network-path'
-            ? 'a network path (network-path) — map it to a drive letter first'
+            ? 'a network path (network-path) — register its share first (Windows only), then allow folders on it'
             : 'a system folder SyncVault never uses (protected)'),
       );
     } else if (check.status === 'unreachable') {

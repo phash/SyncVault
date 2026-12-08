@@ -725,6 +725,12 @@ export class ConfigBackupService {
         );
         const closed = copy.transaction(() => {
           for (const key of RESTORE_RESET_SETTINGS) del.run(key);
+          // WP10: a share password is a DPAPI blob bound to the account (and
+          // machine) that stored it. Snapshots carry none (scrubbed); a file
+          // that still does — an unscrubbed copy, another machine's, the
+          // desktop app's in service mode — must not come back as a password
+          // nobody can decrypt. The share stays; the user re-enters it.
+          copy.exec('UPDATE network_shares SET secret_blob = NULL');
           return closeRuns.run(
             RunStatus.Cancelled,
             RUN_RESTORED_SNAPSHOT_CODE,

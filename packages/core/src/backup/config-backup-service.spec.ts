@@ -892,6 +892,39 @@ describe('ConfigBackupService.restoreBackup', () => {
     expect(row.value).toBe('GOOD');
   });
 
+  // WP10: a share's password is a DPAPI blob for the account that stored it.
+  // Snapshots are scrubbed of it already; a restore drops whatever blob a
+  // file still carries (an unscrubbed copy, another machine's or the desktop
+  // app's database) — the share comes back without a password and the user
+  // enters it again. The user name and the root stay.
+  it('restores registered network shares without their password', async () => {
+    const backupDir = join(tempDir, 'backup-shares');
+    mkdirSync(backupDir, { recursive: true });
+    const snapshot = join(backupDir, 'syncvault.db');
+    seedDb(snapshot, 'GOOD');
+    const d = new Database(snapshot);
+    d.prepare(
+      `INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, created_at, updated_at)
+       VALUES ('s1', ?, ?, 'NAS\\backup', 'DPAPI-BLOB', 1, 1)`,
+    ).run('\\\\NAS\\backup', '\\\\nas\\backup');
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db.prepare('SELECT unc_root, username, secret_blob FROM network_shares').all();
+    db.close();
+    expect(rows).toEqual([
+      { unc_root: '\\\\NAS\\backup', username: 'NAS\\backup', secret_blob: null },
+    ]);
+  });
+
   it('restores from a bare syncvault.db file path', async () => {
     const bare = join(tempDir, 'standalone.db');
     seedDb(bare, 'BARE');

@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 17', () => {
+  it('should set schema version to 18', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(17);
+    expect(row.ver).toBe(18);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -506,7 +506,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
   it('keeps every run, log, undo item and ledger row, with no dangling reference', () => {
     const db = openV10();
     try {
-      expect(versionOf(db)).toBe(17);
+      expect(versionOf(db)).toBe(18);
       expect(countOf(db, 'runs')).toBe(2);
       expect(countOf(db, 'logs')).toBe(1);
       expect(countOf(db, 'undo_items')).toBe(1);
@@ -664,7 +664,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
 
     const again = createDatabase(dbPath);
     try {
-      expect(versionOf(again)).toBe(17);
+      expect(versionOf(again)).toBe(18);
       expect(again.prepare("SELECT workflow_id FROM runs WHERE id = 'w-run'").get()).toEqual({
         workflow_id: 'w1',
       });
@@ -742,7 +742,7 @@ describe('V12 migration — runs.throughput_bytes', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(17);
+      ).toBe(18);
       expect(db.prepare("SELECT * FROM runs WHERE id = 'r1'").get()).toEqual({
         id: 'r1',
         job_id: 'j1',
@@ -813,7 +813,7 @@ describe('V13 migration — logs.code and runs.error_code', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(17);
+      ).toBe(18);
       expect(db.prepare("SELECT error_code FROM runs WHERE id = 'r1'").get()).toEqual({
         error_code: 'X',
       });
@@ -850,7 +850,7 @@ describe('V14 migration — undo_items.created_at', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(17);
+      ).toBe(18);
       // V15 fills the missing write time from the run start (r1: 1).
       expect(db.prepare("SELECT created_at FROM undo_items WHERE id = 'u1'").get()).toEqual({
         created_at: 1,
@@ -891,7 +891,7 @@ describe('V15 migration — undo_items.created_at backfilled and indexed', () =>
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(17);
+      ).toBe(18);
       const createdAt = (id: string): unknown =>
         (
           db.prepare('SELECT created_at FROM undo_items WHERE id = ?').get(id) as {
@@ -1008,7 +1008,7 @@ describe('V16 migration — runs.paused_at', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(17);
+      ).toBe(18);
       const pausedAt = (id: string): number | null =>
         (
           db.prepare('SELECT paused_at FROM runs WHERE id = ?').get(id) as {
@@ -1055,7 +1055,7 @@ describe('V17 migration — logs.params', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(17);
+      ).toBe(18);
       const row = db.prepare(`SELECT message, params FROM logs WHERE run_id = 'r1'`).get() as {
         message: string;
         params: string | null;
@@ -1067,6 +1067,59 @@ describe('V17 migration — logs.params', () => {
 
     const again = createDatabase(dbPath);
     again.prepare('DELETE FROM schema_version WHERE version >= 17').run();
+    again.close();
+    createDatabase(dbPath).close();
+  });
+});
+
+// WP10: registered network shares. A config table (no FK, nothing on disk
+// it describes), created additively — an upgrade from 17 keeps every row.
+describe('V18 migration — network_shares', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('creates the table on an upgrade from 17 and runs twice without harm', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v18-'));
+    const dbPath = join(dir, 'v17.db');
+    const first = createDatabase(dbPath);
+    first.exec('DROP TABLE network_shares');
+    first.prepare('DELETE FROM schema_version WHERE version >= 18').run();
+    first.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(18);
+      const cols = (
+        db.prepare('PRAGMA table_info(network_shares)').all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(cols).toEqual([
+        'id',
+        'unc_root',
+        'unc_key',
+        'username',
+        'secret_blob',
+        'created_at',
+        'updated_at',
+      ]);
+      db.exec(
+        `INSERT INTO network_shares (id, unc_root, unc_key, created_at, updated_at) VALUES ('a','\\\\NAS\\s','\\\\nas\\s',1,1)`,
+      );
+      expect(() =>
+        db.exec(
+          `INSERT INTO network_shares (id, unc_root, unc_key, created_at, updated_at) VALUES ('b','\\\\nas\\S','\\\\nas\\s',1,1)`,
+        ),
+      ).toThrow(/UNIQUE/);
+    } finally {
+      db.close();
+    }
+
+    const again = createDatabase(dbPath);
+    again.prepare('DELETE FROM schema_version WHERE version >= 18').run();
     again.close();
     createDatabase(dbPath).close();
   });
@@ -1109,7 +1162,7 @@ describe('foreign_key_check only around the rebuild migrations (#89)', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(17);
+      ).toBe(18);
       expect(db.prepare('SELECT COUNT(*) AS n FROM logs').get()).toEqual({ n: 1 });
     } finally {
       db.close();

@@ -16,24 +16,23 @@
 
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { STEP_PATH_FIELDS, ROOT_UNREACHABLE_CODE } from '@syncvault/core';
+import { STEP_PATH_FIELDS, ROOT_UNREACHABLE_CODE, parseUncPath } from '@syncvault/core';
 import type { RootProbeResult } from '@syncvault/core';
 
 /** How long a route waits for a drive before it answers without it. */
 export const ROUTE_DRIVE_PROBE_TIMEOUT_MS = 5_000;
 
 /**
- * Whether the policy would touch the filesystem for `p` at all. A UNC or
- * device spelling is refused structurally before any fs call, and a relative
- * path is refused by the schemas — neither is a drive worth asking.
+ * Whether the policy would touch the filesystem for `p` at all. A device
+ * spelling is refused structurally before any fs call, and a relative path is
+ * refused by the schemas — neither is a drive worth asking. A plain UNC path
+ * (WP10) is dereferenced on Windows when its share is allowlisted, so its
+ * share is asked like a drive there; the prober contacts a share only when
+ * the allowlist names it. POSIX refuses UNC without any I/O.
  */
 function probeable(p: string): boolean {
-  return (
-    p !== '' &&
-    !p.startsWith('\\\\') &&
-    !p.startsWith('//') &&
-    (path.isAbsolute(p) || path.win32.isAbsolute(p))
-  );
+  if (p.startsWith('\\\\')) return process.platform === 'win32' && parseUncPath(p).ok;
+  return p !== '' && !p.startsWith('//') && (path.isAbsolute(p) || path.win32.isAbsolute(p));
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

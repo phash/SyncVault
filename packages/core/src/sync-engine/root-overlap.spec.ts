@@ -127,3 +127,19 @@ describe('overlapping roots never reach the executor (ENG-1, real folders)', () 
     expect(await readdir(join(docs, 'Mirror'))).toEqual([]);
   });
 });
+
+// WP10: registered network shares. The guard compares UNC roots lexically and
+// case-insensitively (no network I/O): a mirror from \\nas\s\a into
+// \\NAS\S\a\b would copy the previous mirror into itself. POSIX never admits
+// a UNC path, so the case only exists on Windows.
+describe('UNC roots (WP10)', () => {
+  const itWin = process.platform === 'win32' ? it : it.skip;
+
+  itWin('refuses a mirror from a share folder into a folder below it, whatever the case', () => {
+    expect(findSyncRootOverlap('\\\\nas\\s\\a', '\\\\NAS\\S\\a\\b')).toBe('dest-inside-source');
+    expect(() => assertSyncRootsDisjoint('\\\\NAS\\S\\a\\b', '\\\\nas\\s\\a')).toThrow(
+      SyncRootsOverlapError,
+    );
+    expect(findSyncRootOverlap('\\\\nas\\s\\a', '\\\\nas\\s\\ab')).toBeUndefined();
+  });
+});

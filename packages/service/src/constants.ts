@@ -70,6 +70,11 @@ export const COMPARE_PREVIEW_TIMEOUT_MS = 120_000;
 export const COMPARE_PREVIEW_MAX_ITEMS = 2000;
 /** config-backup POST /backup: triggers a DB hot-snapshot + fs writes. */
 export const RATE_LIMIT_BACKUP_MAX = 10;
+/**
+ * Network share POST / PUT / DELETE (WP10): each password change runs a
+ * PowerShell DPAPI step, and a registration changes the allowlist.
+ */
+export const RATE_LIMIT_NETWORK_SHARE_WRITE_MAX = 10;
 
 // ── M4: the backup-history route ──────────────────────────────────────────
 // `GET /workflows/:id/backups` resolves `exists` per row, and

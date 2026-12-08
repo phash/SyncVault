@@ -24,6 +24,7 @@ import {
   WorkflowRepository,
   KnownHostsRepository,
   BackupArtifactRepository,
+  NetworkShareRepository,
 } from '@syncvault/core';
 import type { Database, DamagedRowInfo, StructuredLogger } from '@syncvault/core';
 import { sweepStagingLeftovers } from './scrubbed-backup.js';
@@ -45,6 +46,8 @@ import pathPolicyRoutes from './routes/path-policy-routes.js';
 import knownHostsRoutes from './routes/known-hosts-routes.js';
 import backupRoutes from './routes/backup-routes.js';
 import backupStagingRoutes from './routes/backup-staging-routes.js';
+import networkShareRoutes from './routes/network-share-routes.js';
+import { createSecretProtector, type SecretProtector } from './network-share-secrets.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -61,6 +64,8 @@ export interface Repositories {
   /** Ledger of Sicherung artifacts — the only authority the workflow
    *  `retention` step consults before deleting a backup. */
   backupArtifacts: BackupArtifactRepository;
+  /** Registered network shares (WP10); the password blob stays inside it. */
+  networkShares: NetworkShareRepository;
 }
 
 // ---------------------------------------------------------------------------
@@ -77,6 +82,8 @@ declare module 'fastify' {
     /** Where the executor puts undo backups; '' when undo is not configured. */
     undoDir: string;
     appVersion: string;
+    /** DPAPI for network share passwords (WP10); a seam for tests. */
+    networkShareSecrets: SecretProtector;
   }
 }
 
@@ -394,9 +401,11 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     workflows: new WorkflowRepository(db, { onDamagedRow }),
     knownHosts: new KnownHostsRepository(db),
     backupArtifacts: new BackupArtifactRepository(db),
+    networkShares: new NetworkShareRepository(db),
   };
 
   app.decorate('repos', repos);
+  app.decorate('networkShareSecrets', createSecretProtector());
   app.decorate('db', db);
   const resolvedDbPath = options?.dbPath ?? ':memory:';
   app.decorate('dataDir', resolvedDbPath === ':memory:' ? '' : path.dirname(resolvedDbPath));
@@ -487,6 +496,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(knownHostsRoutes, { prefix: '/api' }),
     app.register(backupRoutes, { prefix: '/api' }),
     app.register(backupStagingRoutes, { prefix: '/api' }),
+    app.register(networkShareRoutes, { prefix: '/api' }),
   ];
   // Review 2026-11-12 #203: the companion PWA, /api/mobile/* and the relay
   // WebSocket were removed; no shipped entry point ever mounted them.

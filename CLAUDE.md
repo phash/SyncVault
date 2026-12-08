@@ -818,8 +818,8 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   refuse fails every run. `realpathSync.native` answers a mapped network
   drive (`net use M: \\nas\backup`) in UNC form; `keepDriveForm` gives such
   a result back as `M:\…`. Before that, every backup to a network drive
-  failed with "UNC/device paths are not allowed" (verified in the VM). A UNC
-  input stays refused, and so does a local link whose target is a share.
+  failed with "UNC/device paths are not allowed" (verified in the VM). A local
+  link whose target is a share stays refused.
   Two forms, two jobs: the drive form is what the policy RETURNS (and what
   every fs op and every comparison against a returned path uses — the
   empty-folder cleanup takes its root from `resolveSafePath`, never from
@@ -829,6 +829,23 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   same share deleted its own source. Regression guards:
   `file-path-policy-platform.spec.ts` "mapped network drives",
   `sync-executor-root-form.spec.ts`.
+
+  **UNC = registered network shares only (WP10).** `unc-path.ts` is the one
+  parser: exactly `\\server\share\…` (backslashes), sane server name; device
+  namespaces, `//` and mixed spellings, `C$`/`ADMIN$`/`IPC$`/`PRINT$` refused.
+  Structurally (no allowlist, the Zod refines) a plain UNC path passes WITHOUT
+  any filesystem call; at run time only below an allowlisted UNC root, checked
+  LEXICALLY before the first realpath — an unlisted server is never contacted
+  (SEC-7: a realpath authenticates the machine account there). UNC roots and
+  UNC containment (`isPathWithinRoot`, overlap guards) are compared lexically,
+  case-insensitive. The root prober asks a share only when the allowlist names
+  it. POSIX refuses every UNC path (mount the share). The allowlist `PUT` and
+  `/check` refuse a UNC folder outside a registered share (`network-path`,
+  `hint: 'register-share'`); `POST /api/network-shares` adds the share root to
+  the stored list itself (full list), `DELETE` removes every root on it and
+  answers 409 `share-in-use` while a job/workflow path lies there. Guards:
+  `unc-path.spec.ts`, `file-path-policy-platform.spec.ts` "registered network
+  shares", `network-share-routes.spec.ts`.
 
 - **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
   (2026-10-03)** — no sync path used them. The FTP adapter, `basic-ftp` and
@@ -846,6 +863,14 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `KnownHostsRepository` and its
   routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
   remote adapter means a real-sync e2e test first, per the stability rules.
+- **Network share passwords (WP10)** live only in `network_shares.secret_blob`:
+  Windows DPAPI (CurrentUser of the engine's account, constant entropy) via
+  PowerShell `ProtectedData`, password and blob passed ONLY as env vars
+  (`network-share-secrets.ts`, scripts are constants). No API answer carries
+  the blob (`hasPassword`); config snapshots and the uninstall backup null it
+  (`scrubbed-backup-worker.ts`), a config restore nulls it too (the share
+  stays, the user re-enters the password), exports never contain shares.
+  Off Windows registration answers 400 `platform-unsupported`.
 - **AI API keys live in the OS keyring** via `keytar`, NOT in the settings DB.
   Storage: `service='SyncVault'`, account=`'ai-key-' + provider`. One-shot
   migration runs on server start (skipped for `:memory:` DBs in tests).

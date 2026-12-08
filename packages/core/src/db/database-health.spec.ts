@@ -297,14 +297,14 @@ describe('database that cannot be opened or written (#30, #170)', () => {
       this: Database.Database,
       sql: string,
     ) {
-      if (sql.startsWith('ALTER TABLE logs ADD COLUMN params')) {
+      if (sql.startsWith('CREATE TABLE IF NOT EXISTS network_shares')) {
         throw new Database.SqliteError('database or disk is full', 'SQLITE_FULL');
       }
       return real.call(this, sql);
     });
-    // V17 only adds the column when it is missing.
+    // V18 (the latest step) creates the share table.
     const drop = new Database(p);
-    drop.exec('ALTER TABLE logs DROP COLUMN params');
+    drop.exec('DROP TABLE network_shares');
     drop.close();
     let err: unknown;
     try {

@@ -414,3 +414,28 @@ describe('probeUnlessAborted', () => {
     ).resolves.toBe(answer);
   });
 });
+
+// WP10 / SEC-7: a network share is contacted only when the allowlist names it
+// (`optional`) — a registered share. Any other UNC volume is left to the
+// policy, which refuses it lexically without I/O; asking it here would make
+// the machine account authenticate against whatever server a job names.
+describe('UNC volumes (WP10)', () => {
+  it('asks a share only when the allowlist names it', async () => {
+    const stat = vi.fn(async (_p: string): Promise<void> => undefined);
+    const probe = createRootProber({ stat, pathApi: win });
+
+    const result = await probe(['\\\\nas\\backup\\praxis', '\\\\evil\\loot\\x', 'D:\\x'], {
+      optional: ['\\\\NAS\\Backup'],
+    });
+
+    expect(stat.mock.calls.map((c) => c[0]).sort()).toEqual(['D:\\', '\\\\NAS\\BACKUP\\']);
+    expect(result.isReachable('\\\\evil\\loot\\x')).toBe(true);
+  });
+
+  it('never asks a share when nothing is allowlisted', async () => {
+    const stat = vi.fn(async (_p: string): Promise<void> => undefined);
+    const probe = createRootProber({ stat, pathApi: win });
+    await probe(['\\\\evil\\loot\\x']);
+    expect(stat).not.toHaveBeenCalled();
+  });
+});

@@ -304,7 +304,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-export const LATEST_SCHEMA_VERSION = 17;
+export const LATEST_SCHEMA_VERSION = 18;
 
 /**
  * The last migration that rebuilds a table (DROP TABLE + RENAME with foreign
@@ -533,6 +533,25 @@ function migrateInTransaction(db: Database.Database): void {
         db.exec('ALTER TABLE logs ADD COLUMN params TEXT');
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(17);
+    }
+
+    // Version 18 (WP10): registered network shares. `unc_root` is the share
+    // as the user wrote it, `unc_key` its comparison form (lower-cased), and
+    // `secret_blob` the password protected with Windows DPAPI for the account
+    // the engine runs as. A config table: no foreign keys, nothing on disk it
+    // describes — snapshots take it WITHOUT `secret_blob` (scrubbed), and the
+    // history prune never touches it.
+    if (currentVersion < 18) {
+      db.exec(`CREATE TABLE IF NOT EXISTS network_shares (
+        id TEXT PRIMARY KEY,
+        unc_root TEXT NOT NULL,
+        unc_key TEXT NOT NULL UNIQUE,
+        username TEXT,
+        secret_blob TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(18);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a
