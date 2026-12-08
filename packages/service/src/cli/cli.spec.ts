@@ -344,10 +344,14 @@ describe('CLI', () => {
 
   describe('status', () => {
     it('should display service status', async () => {
-      mockFetch.mockResolvedValueOnce(
-        jsonResponse(200, {
-          data: { status: 'ok', version: '0.1.0', uptime: 3661 },
-        }),
+      // The REAL /health shape — no `{ data }` envelope (field feedback
+      // 2026-12: the old envelope mock hid "No status data received.").
+      mockFetch.mockImplementation((input: string) =>
+        Promise.resolve(
+          new URL(input).pathname === '/health'
+            ? jsonResponse(200, { status: 'ok', version: '0.1.0', mode: 'service', uptime: 3661 })
+            : jsonResponse(200, { data: [] }),
+        ),
       );
 
       await runCommand(['status']);
@@ -3365,13 +3369,14 @@ describe('CLI', () => {
   // ── status (no data) ──────────────────────────────────────────
 
   describe('status (no data)', () => {
-    it('should exit with code 1 when health returns no data', async () => {
+    it('should exit with code 1 when health does not identify as SyncVault', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse(200, {}));
 
       await expect(runCommand(['status'])).rejects.toThrow('process.exit');
 
+      expect(mockExit).toHaveBeenCalledWith(1);
       const output = consoleErrors.join('\n');
-      expect(output).toContain('No status data');
+      expect(output).toContain('did not identify itself as SyncVault');
     });
   });
 

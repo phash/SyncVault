@@ -183,7 +183,17 @@ async function assertServiceIdentity(token: string): Promise<void> {
     console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
     process.exit(EXIT_UNREACHABLE);
   }
-  console.error(chalk.red(SERVICE_IDENTITY_FAILED));
+  // Field feedback 2026-12: the usual listener that cannot prove it holds the
+  // service token is the desktop app. Say so when its credential-free /health
+  // says so — the token stays here either way.
+  const who = await probeListener();
+  console.error(
+    chalk.red(
+      who.listener === 'app'
+        ? (await notTheServiceLines('app')).join('\n')
+        : SERVICE_IDENTITY_FAILED,
+    ),
+  );
   process.exit(EXIT_ERROR);
 }
 
@@ -192,6 +202,99 @@ export const SERVICE_IDENTITY_FAILED =
   'Refusing to send the SyncVault token: the program answering on port 7432 could not prove ' +
   'it is the SyncVault service (it may be the desktop app with its own database, or another ' +
   'program using the port). Check "syncvault service status".';
+
+// ---------------------------------------------------------------------------
+// Who answers on 7432? (field feedback 2026-12)
+// ---------------------------------------------------------------------------
+// The desktop app runs its own server on the same port, with its own database
+// and its own token. An elevated `syncvault list` against it used to say
+// "run from an elevated prompt". Only the public /health is asked here — it is
+// never sent a credential — and its answer only chooses a MESSAGE: no token is
+// released on its word (that is `assertServiceIdentity`'s job).
+
+/** What answers /health on 7432, or `nothing` when no one listens. */
+export type Listener = 'service' | 'app' | 'other';
+
+/** Classify a /health body. Anything that does not identify as SyncVault is `other`. */
+export function classifyListener(body: unknown): Listener {
+  if (!isRecord(body) || body['status'] !== 'ok') return 'other';
+  if (body['mode'] === 'service') return 'service';
+  if (body['mode'] === 'app') return 'app';
+  return 'other';
+}
+
+interface ListenerProbe {
+  listener: Listener | 'nothing';
+  /** The /health body when it identified as SyncVault. */
+  health: HealthData | null;
+}
+
+/** Ask the public /health who answers. Never sends a credential, never throws. */
+async function probeListener(): Promise<ListenerProbe> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(5_000) });
+  } catch (err: unknown) {
+    // A timeout is someone listening who does not answer like SyncVault.
+    return { listener: isConnectionError(err) ? 'nothing' : 'other', health: null };
+  }
+  const body: unknown = await res.json().catch(() => null);
+  const listener = res.ok ? classifyListener(body) : 'other';
+  return { listener, health: listener === 'other' ? null : healthOf(body) };
+}
+
+function healthOf(body: unknown): HealthData | null {
+  if (!isRecord(body)) return null;
+  const { status, version, uptime, mode, serviceAccount } = body;
+  if (typeof status !== 'string') return null;
+  return {
+    status,
+    version: typeof version === 'string' ? version : 'unknown',
+    uptime: typeof uptime === 'number' ? uptime : 0,
+    ...(typeof mode === 'string' ? { mode } : {}),
+    ...(typeof serviceAccount === 'string' ? { serviceAccount } : {}),
+  };
+}
+
+/** Printed when something other than SyncVault answers on 7432. */
+export const FOREIGN_LISTENER =
+  'The program answering on port 7432 did not identify itself as SyncVault, so the SyncVault ' +
+  'service is not what answers there. Check "syncvault service status".';
+
+/**
+ * What to tell an operator whose CLI reached the desktop app. The service
+ * hint comes from the same SCM read as `syncvault service status`.
+ */
+export function desktopAppAnswersLines(
+  platform: NodeJS.Platform,
+  scmState: ScmState | null,
+): string[] {
+  const lines = [
+    'The SyncVault desktop app is answering on port 7432, not the SyncVault Windows service. ' +
+      'The command line controls only the Windows service; the jobs of the desktop app are ' +
+      'managed in the app itself.',
+  ];
+  if (platform !== 'win32') return lines;
+  if (scmState === 'not-installed') {
+    lines.push(
+      'The SyncVault Windows service is not installed. To run backups without a logged-in ' +
+        'user, install it from an elevated prompt:',
+      '  syncvault service install',
+    );
+  } else if (scmState === 'stopped') {
+    lines.push(
+      'The SyncVault Windows service is installed but not running:',
+      '  syncvault service start',
+    );
+  }
+  return lines;
+}
+
+async function notTheServiceLines(listener: 'app' | 'other'): Promise<string[]> {
+  if (listener === 'other') return [FOREIGN_LISTENER];
+  const scmState = process.platform === 'win32' ? await readScmState(WINDOWS_SERVICE_KEY) : null;
+  return desktopAppAnswersLines(process.platform, scmState);
+}
 
 async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promise<ApiResponse<T>> {
   const url = `${API_BASE}${path}`;
@@ -219,7 +322,14 @@ async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promi
     if (res.status === 401 && token === undefined) {
       // The service database — and with it the token — is readable only by
       // SYSTEM and Administrators (it controls a service running as SYSTEM).
-      return { error: CLI_NEEDS_ELEVATION };
+      // But first: is it the service that refused? (field feedback 2026-12)
+      const who = await probeListener();
+      if (who.listener === 'service') return { error: CLI_NEEDS_ELEVATION };
+      if (who.listener === 'nothing') {
+        console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
+        process.exit(EXIT_UNREACHABLE);
+      }
+      return { error: (await notTheServiceLines(who.listener)).join('\n') };
     }
     if (!res.ok) {
       return {
@@ -278,7 +388,9 @@ interface JobData {
 
 interface RunData {
   id: string;
+  /** The owner's id: a job's, or — `kind: 'workflow'` — a workflow's. */
   jobId: string;
+  kind?: string;
   status: string;
   startedAt: number;
   finishedAt?: number;
@@ -302,6 +414,14 @@ interface HealthData {
   status: string;
   version: string;
   uptime: number;
+  /** 'service' for the Windows service, 'app' for the desktop app's own server. */
+  mode?: string;
+  serviceAccount?: string;
+}
+
+interface WorkflowData {
+  id: string;
+  name: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -362,18 +482,25 @@ async function runJob(jobId: string): Promise<void> {
 }
 
 async function showStatus(): Promise<void> {
-  const res = await apiFetch<HealthData>('/health');
-  if (res.error) {
-    console.error(chalk.red(`Error: ${res.error}`));
+  // /health answers its body directly (no `{ data }` envelope): through
+  // apiFetch every status ended in "No status data received.".
+  const who = await probeListener();
+  if (who.listener === 'nothing') {
+    console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
+    console.error(
+      chalk.red(
+        'Nothing is answering on port 7432: neither the SyncVault service nor the desktop app ' +
+          'is running.',
+      ),
+    );
+    process.exit(EXIT_UNREACHABLE);
+  }
+  if (who.listener === 'other' || who.health === null) {
+    console.error(chalk.red(FOREIGN_LISTENER));
     process.exit(EXIT_ERROR);
   }
 
-  const health = res.data;
-  if (!health) {
-    console.error(chalk.red('No status data received.'));
-    process.exit(EXIT_ERROR);
-  }
-
+  const health = who.health;
   const uptimeSeconds = Math.floor(health.uptime);
   const hours = Math.floor(uptimeSeconds / 3600);
   const minutes = Math.floor((uptimeSeconds % 3600) / 60);
@@ -381,12 +508,64 @@ async function showStatus(): Promise<void> {
 
   const table = new Table();
   table.push(
+    {
+      [chalk.cyan('Answering')]:
+        who.listener === 'service' ? 'SyncVault service' : 'SyncVault desktop app',
+    },
     { [chalk.cyan('Status')]: chalk.green(health.status) },
     { [chalk.cyan('Version')]: health.version },
     { [chalk.cyan('Uptime')]: `${hours}h ${minutes}m ${seconds}s` },
   );
+  if (health.serviceAccount !== undefined) {
+    table.push({ [chalk.cyan('Service account')]: health.serviceAccount });
+  }
 
+  if (who.listener === 'app') {
+    // The desktop app's token is not ours to send; its jobs live in the app.
+    console.log(table.toString());
+    console.error(chalk.yellow((await notTheServiceLines('app')).join('\n')));
+    process.exit(EXIT_ERROR);
+  }
+
+  const jobsRes = await apiFetch<JobData[]>('/api/jobs');
+  if (jobsRes.error) {
+    console.log(table.toString());
+    console.error(chalk.yellow(`Jobs and runs not shown: ${jobsRes.error}`));
+    return;
+  }
+  const jobs = jobsRes.data ?? [];
+  const workflowsRes = await apiFetch<WorkflowData[]>('/api/workflows');
+  const workflows = workflowsRes.data ?? [];
+  const runsRes = await apiFetch<RunData[]>('/api/runs?limit=1');
+
+  table.push(
+    {
+      [chalk.cyan('Jobs')]: `${jobs.length} (${jobs.filter((j) => j.enabled).length} enabled)`,
+    },
+    {
+      [chalk.cyan('Workflows')]: workflowsRes.error
+        ? `not shown: ${workflowsRes.error}`
+        : String(workflows.length),
+    },
+    {
+      [chalk.cyan('Last run')]: runsRes.error
+        ? `not shown: ${runsRes.error}`
+        : describeLastRun(runsRes.data?.[0], jobs, workflows),
+    },
+  );
   console.log(table.toString());
+}
+
+function describeLastRun(
+  run: RunData | undefined,
+  jobs: readonly JobData[],
+  workflows: readonly WorkflowData[],
+): string {
+  if (!run) return 'none yet';
+  const owners: ReadonlyArray<{ id: string; name: string }> =
+    run.kind === 'workflow' ? workflows : jobs;
+  const name = owners.find((o) => o.id === run.jobId)?.name ?? run.jobId.slice(0, 8);
+  return `${name}: ${run.status}, started ${new Date(run.startedAt).toLocaleString()}`;
 }
 
 async function showLogs(opts: { job?: string; limit?: string }): Promise<void> {
