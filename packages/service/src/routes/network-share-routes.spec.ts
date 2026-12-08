@@ -6,12 +6,13 @@
 // allowlist bookkeeping and never echoing a secret.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import { SecretProtectionError, type SecretProtector } from '../network-share-secrets.js';
 import { MAX_ALLOWED_ROOTS } from './path-policy-routes.js';
+import { serviceSid } from '../windows-acl.js';
 import os from 'node:os';
 import type { ServerVerdict } from '../network-share-self.js';
 import {
@@ -21,6 +22,8 @@ import {
 } from '../network-share-connect.js';
 
 const SHARE = '\\\\NAS\\Backup';
+/** The account a fake protect ran as (an ordinary user, not the service). */
+const USER_SID = 'S-1-5-21-1-2-3-1001';
 /** 10c: credentials are mandatory. */
 const CREDS = { username: 'u', password: 'pw' };
 
@@ -29,15 +32,20 @@ interface ShareDto {
   uncRoot: string;
   username: string | null;
   hasPassword: boolean;
+  passwordForService: boolean;
 }
 
 function fakeProtector(supported = true): SecretProtector & {
-  protect: ReturnType<typeof vi.fn>;
+  protect: Mock<SecretProtector['protect']>;
 } {
   return {
     supported,
-    protect: vi.fn(async (plain: string) => `BLOB(${plain.length})`),
+    protect: vi.fn<SecretProtector['protect']>(async (plain: string) => ({
+      blob: `BLOB(${plain.length})`,
+      scope: USER_SID,
+    })),
     unprotect: vi.fn(async () => 'never'),
+    currentScope: vi.fn(async () => USER_SID),
   };
 }
 
@@ -52,6 +60,7 @@ describe('Network share routes', () => {
     app.networkShareSecrets = protector;
     serverCheck = vi.fn(async (): Promise<ServerVerdict> => 'remote');
     app.networkShareServerCheck = serverCheck;
+    app.networkShareServerAddresses = vi.fn(async (uncRoot: string) => [`addr-of-${uncRoot}`]);
   });
 
   afterEach(async () => {
@@ -80,6 +89,9 @@ describe('Network share routes', () => {
       expect(res.body).not.toContain('BLOB');
       expect(protector.protect).toHaveBeenCalledWith('geheim');
       expect(app.repos.networkShares.getSecretBlob(body.data.id)).toBe('BLOB(6)');
+      // Review A4: the scope is stored beside the blob; not the service's.
+      expect(app.repos.networkShares.findById(body.data.id)?.secretScope).toBe(USER_SID);
+      expect(body.data.passwordForService).toBe(false);
       // The FULL list was stored: the previous roots plus the share (rule a).
       expect(roots()).toEqual([...before, SHARE]);
     });
@@ -179,6 +191,42 @@ describe('Network share routes', () => {
       await register({ uncRoot: SHARE, ...CREDS });
       expect(roots()).toEqual(['\\\\nas\\backup']);
     });
+
+    // Review C4: the allowlist was read before the password was protected
+    // (an await) and written after — a folder granted in between was lost.
+    it('keeps a folder granted while the password was being protected', async () => {
+      app.repos.settings.set('file_path_allowed_roots', JSON.stringify(['/tmp/a']));
+      protector.protect.mockImplementationOnce(async (plain: string) => {
+        app.repos.settings.set('file_path_allowed_roots', JSON.stringify(['/tmp/a', '/tmp/b']));
+        return { blob: `BLOB(${plain.length})`, scope: USER_SID };
+      });
+      const res = await register({ uncRoot: SHARE, ...CREDS });
+      expect(res.statusCode).toBe(201);
+      expect(roots()).toEqual(['/tmp/a', '/tmp/b', SHARE]);
+    });
+
+    // Review A5: `\\nas\s` and `\\192.168.1.5\s` are one share; registered
+    // twice, the overlap guard saw two shares (a mirror deleted its source).
+    it('refuses one share under a second server name with 409 share-duplicate', async () => {
+      app.networkShareServerAddresses = vi.fn(async (uncRoot: string) =>
+        /\\\\(nas|192\.168\.1\.5)\\/i.test(uncRoot) ? ['192.168.1.5'] : ['10.0.0.9'],
+      );
+      expect((await register({ uncRoot: SHARE, ...CREDS })).statusCode).toBe(201);
+      const before = roots();
+      const dup = await register({ uncRoot: '\\\\192.168.1.5\\BACKUP', ...CREDS });
+      expect(dup.statusCode).toBe(409);
+      expect(dup.json<{ code: string; existing: string }>()).toMatchObject({
+        code: 'share-duplicate',
+        existing: SHARE,
+      });
+      expect(app.repos.networkShares.findAll()).toHaveLength(1);
+      expect(roots()).toEqual(before);
+      // Another share name on the same server, or the same name elsewhere: fine.
+      expect((await register({ uncRoot: '\\\\192.168.1.5\\other', ...CREDS })).statusCode).toBe(
+        201,
+      );
+      expect((await register({ uncRoot: '\\\\files\\backup', ...CREDS })).statusCode).toBe(201);
+    });
   });
 
   describe('GET /api/network-shares', () => {
@@ -192,10 +240,21 @@ describe('Network share routes', () => {
       expect(Object.keys(body.data[0] ?? {}).sort()).toEqual([
         'hasPassword',
         'id',
+        'passwordForService',
         'uncRoot',
         'username',
       ]);
       expect(res.body).not.toContain('BLOB');
+    });
+
+    it('says a password protected by the hardened service account is ready for it', async () => {
+      protector.protect.mockImplementationOnce(async () => ({
+        blob: 'B',
+        scope: serviceSid(),
+      }));
+      await register({ uncRoot: SHARE, ...CREDS });
+      const res = await app.inject({ method: 'GET', url: '/api/network-shares' });
+      expect(res.json<{ data: ShareDto[] }>().data[0]?.passwordForService).toBe(true);
     });
   });
 

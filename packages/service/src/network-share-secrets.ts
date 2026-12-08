@@ -13,6 +13,12 @@
 // anything else (a `#< CLIXML` progress record, an error text) is a failure.
 // `Add-Type -AssemblyName` only loads the framework assembly; nothing is
 // compiled (SEC-9).
+//
+// Review A4 / D3+: the protect run also answers the SID of the account it
+// runs as — the blob's scope, stored beside it (`secret_scope`). A run under
+// another account (the service after hardening LocalSystem → virtual
+// account) then says "enter the password again" before trying, and
+// `service reconfigure` names those shares. No cross-account re-protection.
 // ---------------------------------------------------------------------------
 
 import { execFile } from 'node:child_process';
@@ -33,12 +39,22 @@ const PRELUDE = [
   '$scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser',
 ];
 
-/** In: `SV_SHARE_SECRET` (the password). Out: the blob, base64. */
+const CURRENT_SID = '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value';
+
+/** In: `SV_SHARE_SECRET` (the password). Out: `<SID of this account> <blob, base64>`. */
 export const PROTECT_SCRIPT = [
   ...PRELUDE,
   '$plain = [System.Text.Encoding]::UTF8.GetBytes($env:SV_SHARE_SECRET)',
   '$blob = [System.Security.Cryptography.ProtectedData]::Protect($plain, $entropy, $scope)',
-  '[Console]::Out.Write([Convert]::ToBase64String($blob))',
+  `[Console]::Out.Write(${CURRENT_SID} + ' ' + [Convert]::ToBase64String($blob))`,
+  'exit 0',
+].join('\n');
+
+/** Out: the SID of the account this process runs as. */
+export const SCOPE_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$ProgressPreference = 'SilentlyContinue'",
+  `[Console]::Out.Write(${CURRENT_SID})`,
   'exit 0',
 ].join('\n');
 
@@ -58,10 +74,7 @@ export type SecretRunner = (
 ) => Promise<{ code: number | null; stdout: string }>;
 
 export type SecretProtectionCode =
-  | 'platform-unsupported'
-  | 'secret-empty'
-  | 'secret-protect-failed'
-  | 'secret-unprotect-failed';
+  'platform-unsupported' | 'secret-empty' | 'secret-protect-failed' | 'secret-unprotect-failed';
 
 export class SecretProtectionError extends Error {
   constructor(
@@ -73,17 +86,26 @@ export class SecretProtectionError extends Error {
   }
 }
 
+/** A password under DPAPI and the account (SID) whose scope protected it. */
+export interface ProtectedSecret {
+  blob: string;
+  scope: string;
+}
+
 export interface SecretProtector {
   /** False off Windows: there is no DPAPI, and shares are refused there. */
   readonly supported: boolean;
-  /** The password as a DPAPI blob (base64). */
-  protect(plain: string): Promise<string>;
+  /** The password as a DPAPI blob (base64), with its scope. */
+  protect(plain: string): Promise<ProtectedSecret>;
+  /** The SID of the account this process runs as (asked once, then cached). */
+  currentScope(): Promise<string>;
   /** The password of a blob this account made. */
   unprotect(blob: string): Promise<string>;
 }
 
 const RUN_TIMEOUT_MS = 30_000;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const SID = /^S-1-\d+(?:-\d+)+$/;
 
 function defaultRunner(): SecretRunner {
   return (script, env) =>
@@ -136,12 +158,40 @@ export function createSecretProtector(deps: SecretProtectorDeps = {}): SecretPro
     return out;
   };
 
+  let scopeOfProcess: Promise<string> | undefined;
+
   return {
     supported,
-    async protect(plain): Promise<string> {
+    async protect(plain): Promise<ProtectedSecret> {
       requireSupported();
       if (plain === '') throw new SecretProtectionError('secret-empty', 'Empty password');
-      return answer(PROTECT_SCRIPT, { SV_SHARE_SECRET: plain }, 'secret-protect-failed');
+      const res = await run(PROTECT_SCRIPT, { SV_SHARE_SECRET: plain });
+      const [scope = '', blob = '', ...rest] = res.stdout.trim().split(' ');
+      if (res.code !== 0 || rest.length > 0 || !SID.test(scope) || !BASE64.test(blob)) {
+        throw new SecretProtectionError(
+          'secret-protect-failed',
+          `DPAPI protect failed (exit ${String(res.code)})`,
+        );
+      }
+      return { blob, scope };
+    },
+    currentScope(): Promise<string> {
+      requireSupported();
+      scopeOfProcess ??= run(SCOPE_SCRIPT, {}).then((res) => {
+        const out = res.stdout.trim();
+        if (res.code !== 0 || !SID.test(out)) {
+          throw new SecretProtectionError(
+            'secret-unprotect-failed',
+            `Could not read the account of this process (exit ${String(res.code)})`,
+          );
+        }
+        return out;
+      });
+      // A failure is not remembered: the next run asks again.
+      scopeOfProcess.catch(() => {
+        scopeOfProcess = undefined;
+      });
+      return scopeOfProcess;
     },
     async unprotect(blob): Promise<string> {
       requireSupported();

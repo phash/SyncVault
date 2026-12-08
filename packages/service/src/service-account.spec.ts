@@ -645,6 +645,7 @@ describe('classifyFolders', () => {
       needsUserGrant: ['C:\\Users\\m\\Docs'],
       network: ['\\\\nas\\share'],
       networkShares: [],
+      sharePasswordAgain: [],
       missing: [],
       // #93: filled in by reconfigure's subfolder walk, not by this pass.
       protectedChildren: [],
@@ -680,14 +681,41 @@ describe('classifyFolders', () => {
       sid,
       new Map(),
       [
-        { uncRoot: '\\\\nas\\backup', hasCredentials: true },
-        { uncRoot: '\\\\nas\\nopw', hasCredentials: false },
+        { uncRoot: '\\\\nas\\backup', hasCredentials: true, secretScope: sid },
+        { uncRoot: '\\\\nas\\nopw', hasCredentials: false, secretScope: null },
       ],
     );
     expect(result.networkShares).toEqual(['\\\\NAS\\backup\\praxis']);
+    expect(result.sharePasswordAgain).toEqual([]);
     expect(result.network).toEqual(['\\\\nas\\nopw\\x', '\\\\other\\s\\y']);
     expect([...result.granted, ...result.grantable, ...result.needsUserGrant]).toEqual([]);
     expect(asked).toEqual([]);
+  });
+
+  // Review A4 / D3+: hardening LocalSystem → virtual account makes a DPAPI
+  // blob of LocalSystem unreadable. Such shares are named ("enter the
+  // password again") but do NOT block the switch: a password is easy to
+  // re-enter, and blocking would keep the service on LocalSystem.
+  it('names shares whose password another account protected, without blocking', () => {
+    const result = classifyFolders(
+      ['\\\\nas\\a\\x', '\\\\nas\\b\\y', '\\\\nas\\c\\z'],
+      {
+        policyAllows: () => true,
+        lstat: () => null,
+        realpath: (p: string) => p,
+        securityOf: () => null,
+      },
+      sid,
+      new Map(),
+      [
+        { uncRoot: '\\\\nas\\a', hasCredentials: true, secretScope: sid },
+        { uncRoot: '\\\\nas\\b', hasCredentials: true, secretScope: 'S-1-5-18' },
+        { uncRoot: '\\\\nas\\c', hasCredentials: true, secretScope: null },
+      ],
+    );
+    expect(result.networkShares).toEqual(['\\\\nas\\a\\x']);
+    expect(result.sharePasswordAgain).toEqual(['\\\\nas\\b\\y', '\\\\nas\\c\\z']);
+    expect(result.network).toEqual([]);
   });
 
   // F10 (review 2026-10-04): a read-only ACE is not a grant.

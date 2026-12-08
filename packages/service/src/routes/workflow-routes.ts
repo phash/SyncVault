@@ -16,6 +16,7 @@ import {
   findWorkflowShapeProblem,
   resolveAllowedRootsForSync,
   uncAccessPermitted,
+  isNetworkPath,
 } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import {
@@ -387,8 +388,18 @@ export default function workflowRoutes(app: FastifyInstance): void {
         rows.map((a) => a.path),
         probeRows,
       );
-      // Not connected: local rows are still checked, share rows stay null.
-      const data = leased.ok ? leased.value : await probeRows();
+      // Not connected: local rows are still checked, EVERY share row is null
+      // (review A9) — this request holds no share, even when another run
+      // happens to hold one.
+      const data = leased.ok
+        ? leased.value
+        : await Promise.all(
+            rows.map((a) =>
+              isNetworkPath(a.path)
+                ? Promise.resolve<CheckedRow>({ ...a, exists: null })
+                : probeRow(a),
+            ),
+          );
       return reply.send({ data });
     },
   );

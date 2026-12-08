@@ -17,6 +17,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { NetworkShareConnectError, type ShareConnector } from '../network-share-connect.js';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
+import { uncConnections } from '@syncvault/core';
 
 const fsCalls = vi.hoisted(() => [] as string[]);
 
@@ -259,6 +260,25 @@ describe('routes connect a network share before touching it (WP10 10d)', () => {
       expect(rows.find((r) => r.id === 'a')?.exists).toBeNull();
       expect(rows.find((r) => r.id === 'b')?.exists).toBe(true);
       expect(onShare()).toEqual([]);
+    });
+
+    // Review A9: the fallback after a failed lease probed every row again —
+    // a share another run happened to hold was asked although THIS request
+    // holds nothing. Every share row is "could not check" there.
+    it('a failed lease leaves every share row null, even one another run holds', async () => {
+      const connector = fakeConnector(false);
+      connector.failWith = missing();
+      app.networkShareConnector = connector;
+      shareRow('a');
+      uncConnections.markConnected(SHARE.toLowerCase());
+      try {
+        const res = await app.inject({ method: 'GET', url: '/api/workflows/wf1/backups' });
+        const rows = res.json<{ data: Array<{ id: string; exists: boolean | null }> }>().data;
+        expect(rows.find((r) => r.id === 'a')?.exists).toBeNull();
+        expect(onShare()).toEqual([]);
+      } finally {
+        uncConnections.markDisconnected(SHARE.toLowerCase());
+      }
     });
 
     it('a share no registration covers is not stat-ed either', async () => {

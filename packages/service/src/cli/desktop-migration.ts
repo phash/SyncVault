@@ -20,6 +20,7 @@ import Database from 'better-sqlite3';
 import {
   JobRepository,
   LATEST_SCHEMA_VERSION,
+  parseUncPath,
   WorkflowRepository,
   parseAllowedRootsFromSettings,
 } from '@syncvault/core';
@@ -96,8 +97,7 @@ export function readDesktopConfig(dbPath: string): DesktopConfig {
     let version: number;
     try {
       const row = db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as
-        | { v: number | null }
-        | undefined;
+        { v: number | null } | undefined;
       version = row?.v ?? 0;
       db.prepare('SELECT 1 FROM jobs LIMIT 1').all();
       db.prepare('SELECT 1 FROM workflows LIMIT 1').all();
@@ -188,6 +188,20 @@ export function leftBehindLines(config: DesktopConfig): string[] {
       `The backup ledger stays with the app too: the ${backupArtifacts} archive(s) earlier ` +
         'Sicherungen wrote are no longer pruned by retention — delete old ones by hand once ' +
         'the service has made its own.',
+    );
+  }
+  // Review D7: a share's password is a DPAPI blob of the app user — the
+  // service cannot read it, so shares are not taken over at all.
+  const shares = new Map<string, string>();
+  for (const folder of desktopConfigFolders(config)) {
+    const parsed = parseUncPath(folder);
+    if (parsed.ok && !shares.has(parsed.value.key)) shares.set(parsed.value.key, parsed.value.root);
+  }
+  if (shares.size > 0) {
+    lines.push(
+      `Network shares and their passwords are not taken over: the jobs on ${[...shares.values()].join(', ')} ` +
+        'fail until each share is registered in the service — SyncVault app › Settings › ' +
+        'Folders & access › Network shares (user name and password).',
     );
   }
   return lines;

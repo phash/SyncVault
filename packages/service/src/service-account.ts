@@ -246,6 +246,15 @@ export interface FolderReadiness {
    */
   networkShares: string[];
   /**
+   * Review A4 / D3+: UNC paths below a share registered with credentials
+   * whose password was protected for ANOTHER account (or an unknown one, a
+   * row from before schema 19) than the service account `sid` — DPAPI makes
+   * it unreadable there, so it must be entered again after the switch. Named,
+   * never blocking: re-entering a password is easy, and blocking would keep
+   * the service on LocalSystem. No cross-account re-protection.
+   */
+  sharePasswordAgain: string[];
+  /**
    * Do not exist (yet). A destination the service must CREATE needs write
    * access to its parent — often a user's folder — so it blocks the switch
    * too rather than failing at the next run.
@@ -273,6 +282,8 @@ export interface RegisteredShareInfo {
   uncRoot: string;
   /** User name AND password stored (WP10 10c: required for any use). */
   hasCredentials: boolean;
+  /** The account (SID) whose DPAPI scope protected the password; null: unknown. */
+  secretScope: string | null;
 }
 
 export function classifyFolders(
@@ -288,6 +299,7 @@ export function classifyFolders(
     needsUserGrant: [],
     network: [],
     networkShares: [],
+    sharePasswordAgain: [],
     missing: [],
     protectedChildren: [],
     unchecked: [],
@@ -315,8 +327,9 @@ export function classifyFolders(
     if (!isUncPath(folder)) continue;
     const key = uncShareKey(folder);
     const share = key === null ? undefined : shares.find((sh) => uncShareKey(sh.uncRoot) === key);
-    if (share?.hasCredentials === true) out.networkShares.push(folder);
-    else out.network.push(folder);
+    if (share?.hasCredentials !== true) out.network.push(folder);
+    else if (share.secretScope === sid) out.networkShares.push(folder);
+    else out.sharePasswordAgain.push(folder);
   }
   return out;
 }
@@ -563,7 +576,7 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
   // the right to delete, re-own or re-permission it. The folder itself may
   // already carry the service account's own grant (a repeated grant).
   const target = path.win32.resolve(folder);
-  for (let current = target; ; ) {
+  for (let current = target; ;) {
     const security = deps.securityOf(current);
     if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
     const exposed = security.aces.some(
@@ -620,7 +633,7 @@ export function vetDataDirAncestors(
   const fold = (s: string): string => (p === path.win32 ? s.toLowerCase() : s);
   const target = p.resolve(dataDir);
   let missingBelow = false;
-  for (let current = p.dirname(target); ; ) {
+  for (let current = p.dirname(target); ;) {
     const stat = deps.lstat(current);
     if (stat === null) {
       if (options.requireExisting === true) return 'missing';

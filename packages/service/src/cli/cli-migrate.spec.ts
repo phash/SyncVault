@@ -168,6 +168,34 @@ describe('readDesktopConfig — the app database is only read', () => {
     expect(leftBehindLines(config).join('\n')).toContain('run history (1 run(s))');
   });
 
+  // Review D7: shares and their passwords are not migrated (a DPAPI blob is
+  // the app user's, unreadable for the service) — the summary says that the
+  // jobs on a share need the share registered in the SERVICE.
+  it('names the network shares the migrated jobs use: to be registered in the service', () => {
+    const lines = leftBehindLines({
+      dbPath: 'C:\\Users\\m\\syncvault.db',
+      jobs: [
+        localJob('NAS', 'D:\\praxisdaten', '\\\\NAS\\backup\\praxis') as never,
+        localJob('Lokal', 'D:\\a', 'D:\\b') as never,
+      ],
+      workflows: [],
+      allowedRoots: [],
+      leftBehind: { runs: 0, undoItems: 0, backupArtifacts: 0 },
+    }).join('\n');
+    expect(lines).toContain('\\\\NAS\\backup');
+    expect(lines).toMatch(/registered in the service/i);
+    expect(lines).toMatch(/not taken over/i);
+    expect(
+      leftBehindLines({
+        dbPath: 'x',
+        jobs: [localJob('Lokal', 'D:\\a', 'D:\\b') as never],
+        workflows: [],
+        allowedRoots: [],
+        leftBehind: { runs: 0, undoItems: 0, backupArtifacts: 0 },
+      }).join('\n'),
+    ).not.toMatch(/network share/i);
+  });
+
   it('never writes the app database: same bytes, no new files beside it', () => {
     const file = appDb((db) => {
       new JobRepository(db).create(localJob('A', dir('a'), dir('b')));

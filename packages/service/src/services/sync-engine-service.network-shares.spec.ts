@@ -241,6 +241,33 @@ describe('SyncEngineService — network shares around runs (WP10 10b)', () => {
       expect(app.repos.backupArtifacts.listByWorkflow(id)).toEqual([]);
     });
 
+    // Review C5: the share was let go BEFORE the run row was closed — the
+    // removal of the mapping takes up to 20 s, and the row (and the UI) said
+    // "running" all that time. Like a job run: row and event first.
+    it('closes the run row and says finished before it lets the share go', async () => {
+      const id = sicherung();
+      let seen: { status: string | undefined; finished: boolean } | undefined;
+      let finished = false;
+      app.syncEngine.once('workflow:finished', () => {
+        finished = true;
+      });
+      const original = connector.acquireForPaths.bind(connector);
+      let runId = '';
+      connector.acquireForPaths = async (paths) => {
+        const lease = await original(paths);
+        return {
+          release: () => {
+            seen = { status: app.repos.runs.findById(runId)?.status, finished };
+            return lease.release();
+          },
+        };
+      };
+      const released = connector.nextRelease();
+      runId = await app.syncEngine.runWorkflow(id);
+      await released;
+      expect(seen).toEqual({ status: RunStatus.Success, finished: true });
+    });
+
     it('lets go when the Sicherung is cancelled', async () => {
       const id = sicherung();
       const finished = new Promise<void>((resolve) => {

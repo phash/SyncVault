@@ -6,6 +6,13 @@
 // connect (as a run does), list the root, create a uniquely named probe file
 // (`wx`, never overwrites) and remove it, let go of the connection.
 //
+// Review A7: a connection that was there before the test (a run held it, or
+// a mapping of the session) proves nothing about the password: the saved
+// share's test still probes and answers `ok` with
+// `already-connected-not-verified`; the unsaved test answers
+// `already-connected` without touching the share (also for a competing
+// connection under another user, Win32 1219).
+//
 // The answer carries a connect error's text (already scrubbed of the password
 // by the connector) or an errno CODE — never an errno message, which embeds
 // paths.
@@ -21,6 +28,7 @@ export type ShareTestResult =
   | 'auth-failed'
   | 'unreachable'
   | 'read-only'
+  | 'already-connected'
   | 'secret-unreadable'
   | 'credentials-missing';
 
@@ -66,16 +74,27 @@ export async function testShareAccess(
   uncRoot: string,
   connect: () => Promise<ShareLease>,
   fs: ShareTestFs = realFs,
+  options: { unsaved?: boolean } = {},
 ): Promise<ShareTestAnswer> {
+  const unsaved = options.unsaved === true;
   let lease: ShareLease;
   try {
     lease = await connect();
   } catch (err) {
     if (err instanceof NetworkShareConnectError) {
+      if (unsaved && err.win32Code === 1219) return { result: 'already-connected' };
       return { result: CONNECT_RESULT[err.code], detail: err.message };
     }
     throw err;
   }
+  const reused = lease.reused === true;
+  if (unsaved && reused) {
+    await lease.release();
+    return { result: 'already-connected' };
+  }
+  const ok: ShareTestAnswer = reused
+    ? { result: 'ok', detail: 'already-connected-not-verified' }
+    : { result: 'ok' };
   try {
     try {
       await fs.readdir(uncRoot);
@@ -95,7 +114,7 @@ export async function testShareAccess(
     } catch {
       return { result: 'ok', detail: 'probe-not-removed' };
     }
-    return { result: 'ok' };
+    return ok;
   } finally {
     await lease.release();
   }

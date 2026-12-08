@@ -250,8 +250,12 @@ only their owner can grant (from the app).
 Not taken over — it stays in the app's database: the app's **settings**
 (e-mail, language, …), its **run history**, its **undo trash** and its
 **backup ledger** (so archives the app's Sicherungen wrote are no longer
-pruned by retention; delete old ones by hand). The service token and pairing
-are the service's own. If some entries could not be taken over, the install
+pruned by retention; delete old ones by hand). **Network shares and their
+passwords** are not taken over either (a share password belongs to the app
+user's Windows account and the service cannot read it): the summary names the
+shares the migrated jobs use — register each one in the service (app:
+`Einstellungen › Ordner & Zugriff › Netzwerkfreigaben`), or those jobs fail.
+The service token and pairing are the service's own. If some entries could not be taken over, the install
 ends with exit 1 after the summary (the service is installed and running);
 running the same command again is safe.
 
@@ -308,6 +312,9 @@ the app) and the run history. It does **not** take over:
   their SID with `whoami /user`). A service still running as LocalSystem
   refuses pairing: harden it first (app: "Dienst härten", or
   `& $sv service reconfigure`).
+- **Network share passwords** of shares the service database does not know
+  (the service keeps the passwords of shares it has registered itself). Enter
+  them again under `Einstellungen › Ordner & Zugriff › Netzwerkfreigaben`.
 - **The backup ledger and the undo history.** They describe the files on disk
   as the service sees them and come from the service's own database, so after
   the move retention keeps — never deletes — archives the app created

@@ -849,7 +849,7 @@ describe('CLI', () => {
         const SID = serviceSid();
 
         async function nasJob(
-          share: { root: string; withPassword: boolean } | null,
+          share: { root: string; withPassword: boolean; scope?: string | null } | null,
         ): Promise<void> {
           const { default: Database } = await import('better-sqlite3');
           const dataDir = join(tmp, 'data');
@@ -860,19 +860,21 @@ describe('CLI', () => {
               'CREATE TABLE workflows (steps_json TEXT); ' +
               'CREATE TABLE settings (key TEXT, value TEXT); ' +
               'CREATE TABLE network_shares (id TEXT, unc_root TEXT, unc_key TEXT, ' +
-              'username TEXT, secret_blob TEXT, created_at INTEGER, updated_at INTEGER);',
+              'username TEXT, secret_blob TEXT, created_at INTEGER, updated_at INTEGER, ' +
+              'secret_scope TEXT);',
           );
           db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
             JSON.stringify({ type: 'local', path: 'D:\\praxisdaten' }),
             JSON.stringify({ type: 'local', path: '\\\\NAS\\backup\\praxis' }),
           );
           if (share !== null) {
-            db.prepare('INSERT INTO network_shares VALUES (?, ?, ?, ?, ?, 1, 1)').run(
+            db.prepare('INSERT INTO network_shares VALUES (?, ?, ?, ?, ?, 1, 1, ?)').run(
               'sh1',
               share.root,
               share.root.toLowerCase(),
               'NAS\\backup',
               share.withPassword ? 'AQAAANCMnd8BFdERjHoAwE' : null,
+              share.withPassword ? (share.scope === undefined ? SID : share.scope) : null,
             );
           }
           db.close();
@@ -911,6 +913,27 @@ describe('CLI', () => {
           expect(out).toMatch(/NAS\\backup\\praxis/);
           expect(out).toMatch(/Verbindung testen|Test connection/);
           // Nothing granted on, or looked up below, the share.
+          expect(askedShare()).toBe(false);
+        });
+
+        // Review A4 / D3+: a password protected under another account (here
+        // LocalSystem's, or an unknown scope from before schema 19) cannot be
+        // read by the virtual account. Named, but the switch goes on.
+        it.each([
+          ['LocalSystem', 'S-1-5-18'],
+          ['an unknown account', null],
+        ])('switches, naming a share whose password was protected by %s', async (_label, scope) => {
+          await nasJob({ root: '\\\\nas\\backup', withPassword: true, scope });
+          mockExecFileSync.mockImplementation(tools());
+          await runCommand(['service', 'reconfigure']);
+          expect(mockExit).not.toHaveBeenCalledWith(3);
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(true);
+          const out = [...consoleLogs, ...consoleErrors].join('\n');
+          expect(out).toMatch(/enter the password again after the switch/);
+          expect(out).toMatch(/NAS\\backup\\praxis/);
           expect(askedShare()).toBe(false);
         });
 

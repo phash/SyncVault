@@ -40,15 +40,29 @@ export function currentMachineIdentity(): MachineIdentity {
 
 const IPV6_LITERAL = '.ipv6-literal.net';
 
+/**
+ * Review A8: an IPv4-mapped (`::ffff:a.b.c.d`) or -translated
+ * (`::ffff:0:a.b.c.d`) IPv6 address IS that IPv4 address — compared in its
+ * IPv6 form it never matched this machine's IPv4 interface address.
+ */
+function unmapIpv4(ip: string | undefined): string | undefined {
+  if (ip === undefined) return undefined;
+  const m = /^\[::ffff:(?:0:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(ip);
+  if (m === null) return ip;
+  const hi = parseInt(m[1] ?? '0', 16);
+  const lo = parseInt(m[2] ?? '0', 16);
+  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+}
+
 /** The canonical form of an IP literal (`[…]` for IPv6), or undefined for a name. */
 function canonicalIp(host: string): string | undefined {
   const lower = host.toLowerCase();
   if (lower.endsWith(IPV6_LITERAL)) {
     // Windows' UNC spelling of IPv6: `-` for `:`, `s` for the `%` of a scope.
     const literal = lower.slice(0, -IPV6_LITERAL.length).replace(/-/g, ':').split('s')[0] ?? '';
-    return parseHost(`[${literal}]`);
+    return unmapIpv4(parseHost(`[${literal}]`));
   }
-  if (lower.includes(':')) return parseHost(`[${lower.split('%')[0] ?? ''}]`);
+  if (lower.includes(':')) return unmapIpv4(parseHost(`[${lower.split('%')[0] ?? ''}]`));
   // WHATWG URL parsing turns every IPv4 spelling Windows accepts (`127.1`,
   // `2130706433`, `0x7f.1`) into dotted form; a name stays a name.
   const parsed = parseHost(lower);
@@ -142,6 +156,39 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
       },
     );
   });
+}
+
+/**
+ * Review A5: the canonical addresses `uncRoot`'s server resolves to (IPv4
+ * dotted, IPv6 in brackets, mapped IPv4 unmapped, each once) — the identity
+ * of a share that two different server names can share. An address literal
+ * is answered without a lookup. Undefined when the name does not resolve.
+ */
+export async function resolveShareAddresses(
+  uncRoot: string,
+  deps: Pick<ServerCheckDeps, 'lookup' | 'timeoutMs'> = {},
+): Promise<string[] | undefined> {
+  const server = serverOf(uncRoot);
+  if (server === undefined) return undefined;
+  const host = server.toLowerCase().replace(/\.$/, '');
+  const literal = canonicalIp(host);
+  if (literal !== undefined) return [literal];
+  let answers: ReadonlyArray<{ address: string }> | undefined;
+  try {
+    answers = await withTimeout(
+      (deps.lookup ?? systemLookup)(host),
+      deps.timeoutMs ?? SERVER_LOOKUP_TIMEOUT_MS,
+    );
+  } catch {
+    return undefined;
+  }
+  if (answers === undefined || answers.length === 0) return undefined;
+  const out: string[] = [];
+  for (const { address } of answers) {
+    const ip = canonicalIp(address);
+    if (ip !== undefined && !out.includes(ip)) out.push(ip);
+  }
+  return out.length === 0 ? undefined : out;
 }
 
 /**

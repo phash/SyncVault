@@ -21,6 +21,10 @@
 // COMPUTER account (machine-account NTLM; on a DC a relay into the domain).
 // The server name is resolved too: a name pointing at this machine is
 // `loopback-share`, one that does not resolve `share-unresolvable`.
+// Review A5: a share already registered under another server name (same
+// share name, a resolved address in common) is 409 `share-duplicate`.
+// Review C4: the allowlist is read again inside the registration's
+// transaction, after the password was protected.
 // ---------------------------------------------------------------------------
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -41,7 +45,8 @@ import {
   RATE_LIMIT_NETWORK_SHARE_WRITE_MAX,
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
-import { SecretProtectionError } from '../network-share-secrets.js';
+import { SecretProtectionError, type ProtectedSecret } from '../network-share-secrets.js';
+import { serviceSid } from '../windows-acl.js';
 import { isThisMachineShare, type ServerVerdict } from '../network-share-self.js';
 import { testShareAccess } from '../network-share-test.js';
 import { MAX_ALLOWED_ROOTS } from './path-policy-routes.js';
@@ -93,18 +98,25 @@ type CreateShareBody = z.infer<typeof CreateShareBodySchema>;
 type UpdateShareBody = z.infer<typeof UpdateShareBodySchema>;
 type IdParams = { id: string };
 
-/** What a client sees of a share: never the blob, never timestamps it does not need. */
+/**
+ * What a client sees of a share: never the blob, never timestamps it does not
+ * need. Review A4 / D3+: `passwordForService` — the password was protected
+ * for the hardened service account (`NT SERVICE\syncvault.exe`); false means
+ * it must be entered again once the service runs as that account.
+ */
 function toDto(share: NetworkShare): {
   id: string;
   uncRoot: string;
   username: string | null;
   hasPassword: boolean;
+  passwordForService: boolean;
 } {
   return {
     id: share.id,
     uncRoot: share.uncRoot,
     username: share.username,
     hasPassword: share.hasPassword,
+    passwordForService: share.hasPassword && share.secretScope === serviceSid(),
   };
 }
 
@@ -140,6 +152,15 @@ const credentialsRequired = {
   code: 'credentials-required',
 };
 
+const folderListFull = {
+  error: 'The folder list is full',
+  code: 'too-many-roots',
+  max: MAX_ALLOWED_ROOTS,
+};
+
+/** Thrown inside the registration transaction when the list filled up meanwhile. */
+class FolderListFullError extends Error {}
+
 const shareUnresolvable = {
   error: 'The server name of this share could not be resolved',
   code: 'share-unresolvable',
@@ -170,7 +191,7 @@ export default function networkShareRoutes(app: FastifyInstance): void {
   const protectOrReply = async (
     password: string,
     reply: FastifyReply,
-  ): Promise<string | undefined> => {
+  ): Promise<ProtectedSecret | undefined> => {
     try {
       return await app.networkShareSecrets.protect(password);
     } catch (err) {
@@ -179,6 +200,44 @@ export default function networkShareRoutes(app: FastifyInstance): void {
       await reply.status(500).send({ error: 'The password could not be stored', code });
       return undefined;
     }
+  };
+
+  /** The effective allowlist plus `uncRoot`, unless an equal root is listed. */
+  const nextAllowedRoots = (uncRoot: string): string[] => {
+    const current = resolveAllowedRootsForSync(settings.get('file_path_allowed_roots'));
+    const listed = current.some((r) => isUncPathWithin(r, uncRoot) && isUncPathWithin(uncRoot, r));
+    return listed ? current : [...current, uncRoot];
+  };
+
+  /**
+   * Review A5: a registered share with the same share name on a server that
+   * shares an address with `uncRoot`'s (`\\nas\s` / `\\192.168.1.5\s`) —
+   * one share under two names, which the lexical overlap guard reads as two.
+   * `unresolvable`: the new server name does not resolve. A registered share
+   * whose name does not resolve now is skipped (the run-time check fails
+   * closed for it).
+   */
+  const sameShareElsewhere = async (
+    uncRoot: string,
+  ): Promise<NetworkShare | 'unresolvable' | undefined> => {
+    const parsed = parseUncRoot(uncRoot);
+    if (!parsed.ok) return undefined;
+    const candidates = networkShares.findAll().filter((s) => {
+      const other = parseUncRoot(s.uncRoot);
+      return (
+        other.ok &&
+        other.value.share.toLowerCase() === parsed.value.share.toLowerCase() &&
+        other.value.server.toLowerCase() !== parsed.value.server.toLowerCase()
+      );
+    });
+    if (candidates.length === 0) return undefined;
+    const mine = await app.networkShareServerAddresses(uncRoot);
+    if (mine === undefined) return 'unresolvable';
+    for (const candidate of candidates) {
+      const theirs = await app.networkShareServerAddresses(candidate.uncRoot);
+      if (theirs?.some((a) => mine.includes(a)) === true) return candidate;
+    }
+    return undefined;
   };
 
   // ── GET /network-shares ──────────────────────────────────────────────────
@@ -227,31 +286,35 @@ export default function networkShareRoutes(app: FastifyInstance): void {
           .status(409)
           .send({ error: 'This share is registered already', code: 'share-exists' });
       }
-
-      // The effective list, plus the share root unless an equal one is there.
-      const current = resolveAllowedRootsForSync(settings.get('file_path_allowed_roots'));
-      const listed = current.some(
-        (r) => isUncPathWithin(r, root.value.root) && isUncPathWithin(root.value.root, r),
-      );
-      const nextRoots = listed ? current : [...current, root.value.root];
-      if (nextRoots.length > MAX_ALLOWED_ROOTS) {
+      const duplicate = await sameShareElsewhere(root.value.root);
+      if (duplicate === 'unresolvable') return reply.status(400).send(shareUnresolvable);
+      if (duplicate !== undefined) {
         return reply.status(409).send({
-          error: 'The folder list is full',
-          code: 'too-many-roots',
-          max: MAX_ALLOWED_ROOTS,
+          error: 'This share is registered already under another server name',
+          code: 'share-duplicate',
+          existing: duplicate.uncRoot,
         });
       }
 
-      const secretBlob = await protectOrReply(password, reply);
-      if (secretBlob === undefined) return reply;
+      if (nextAllowedRoots(root.value.root).length > MAX_ALLOWED_ROOTS) {
+        return reply.status(409).send(folderListFull);
+      }
+
+      const secret = await protectOrReply(password, reply);
+      if (secret === undefined) return reply;
 
       let created: NetworkShare;
       try {
         created = app.db.transaction(() => {
+          // Review C4: the list is read again HERE — a folder granted while
+          // the password was being protected (an await) must survive.
+          const nextRoots = nextAllowedRoots(root.value.root);
+          if (nextRoots.length > MAX_ALLOWED_ROOTS) throw new FolderListFullError();
           const share = networkShares.create({
             uncRoot: root.value.root,
             username,
-            secretBlob,
+            secretBlob: secret.blob,
+            secretScope: secret.scope,
           });
           settings.set('file_path_allowed_roots', JSON.stringify(nextRoots));
           return share;
@@ -262,6 +325,7 @@ export default function networkShareRoutes(app: FastifyInstance): void {
             .status(409)
             .send({ error: 'This share is registered already', code: 'share-exists' });
         }
+        if (err instanceof FolderListFullError) return reply.status(409).send(folderListFull);
         throw err;
       }
       request.log.info({ uncRoot: created.uncRoot, id: created.id }, 'Network share registered');
@@ -304,20 +368,20 @@ export default function networkShareRoutes(app: FastifyInstance): void {
       const nextUser = username ?? current.username;
       if (nextUser === null) return reply.status(400).send(credentialsRequired);
 
-      let secretBlob: string | undefined;
+      let secret: ProtectedSecret | undefined;
       if (password !== undefined) {
         if (!app.networkShareSecrets.supported) {
           return reply.status(400).send(platformUnsupported);
         }
         const refusal = serverRefusal(await app.networkShareServerCheck(current.uncRoot));
         if (refusal !== undefined) return reply.status(400).send(refusal);
-        secretBlob = await protectOrReply(password, reply);
-        if (secretBlob === undefined) return reply;
+        secret = await protectOrReply(password, reply);
+        if (secret === undefined) return reply;
       }
 
       const updated = networkShares.update(current.id, {
         ...(username === undefined ? {} : { username }),
-        ...(secretBlob === undefined ? {} : { secretBlob }),
+        ...(secret === undefined ? {} : { secretBlob: secret.blob, secretScope: secret.scope }),
       });
       if (updated === null) return reply.status(404).send({ error: 'Network share not found' });
       request.log.info({ uncRoot: updated.uncRoot, id: updated.id }, 'Network share changed');
@@ -385,6 +449,8 @@ export default function networkShareRoutes(app: FastifyInstance): void {
       const answer = await testShareAccess(
         uncRoot,
         async () => (await connector.acquireCredentials({ uncRoot, username, password })).lease,
+        undefined,
+        { unsaved: true },
       );
       request.log.info({ uncRoot, result: answer.result }, 'Unsaved network share tested');
       return reply.send({ data: answer });

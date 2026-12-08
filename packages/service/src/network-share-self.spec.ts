@@ -11,6 +11,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   checkShareServer,
   isThisMachineShare,
+  resolveShareAddresses,
   type MachineIdentity,
 } from './network-share-self.js';
 
@@ -124,5 +125,60 @@ describe('checkShareServer (name resolution)', () => {
         timeoutMs: 5,
       }),
     ).resolves.toBe('unresolvable');
+  });
+});
+
+// Review A8: an IPv4-mapped IPv6 answer (`::ffff:192.168.1.5`) was compared
+// in its IPv6 form against the machine's IPv4 address and passed as remote.
+describe('IPv4-mapped IPv6 addresses (review A8)', () => {
+  const lookupOf = (...addresses: string[]) =>
+    vi.fn(async (_host: string) => addresses.map((address) => ({ address })));
+
+  it.each([['::ffff:192.168.1.5'], ['::FFFF:c0a8:105'], ['::ffff:0:192.168.1.5']])(
+    'a name resolving to %s (this machine, mapped) is this machine',
+    async (address) => {
+      await expect(
+        checkShareServer('\\\\nas\\x', { lookup: lookupOf(address), machine: HOST }),
+      ).resolves.toBe('this-machine');
+    },
+  );
+
+  it('a mapped literal of this machine is this machine', () => {
+    expect(isThisMachineShare('\\\\--ffff-c0a8-105.ipv6-literal.net\\x', HOST)).toBe(true);
+  });
+});
+
+// Review A5: the identity of a share's server for the duplicate check.
+describe('resolveShareAddresses (review A5)', () => {
+  const lookupOf = (...addresses: string[]) =>
+    vi.fn(async (_host: string) => addresses.map((address) => ({ address })));
+
+  it('answers the canonical addresses a name resolves to (mapped IPv4 unmapped)', async () => {
+    await expect(
+      resolveShareAddresses('\\\\NAS\\s', {
+        lookup: lookupOf('192.168.1.20', '::ffff:192.168.1.20', 'FD00::20'),
+      }),
+    ).resolves.toEqual(['192.168.1.20', '[fd00::20]']);
+  });
+
+  it('answers an address literal without a lookup', async () => {
+    const lookup = lookupOf('10.0.0.1');
+    await expect(resolveShareAddresses('\\\\192.168.1.20\\s', { lookup })).resolves.toEqual([
+      '192.168.1.20',
+    ]);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('answers undefined when the name does not resolve', async () => {
+    await expect(
+      resolveShareAddresses('\\\\nohost\\s', { lookup: lookupOf() }),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveShareAddresses('\\\\nohost\\s', {
+        lookup: vi.fn(async () => {
+          throw new Error('ENOTFOUND');
+        }),
+      }),
+    ).resolves.toBeUndefined();
   });
 });

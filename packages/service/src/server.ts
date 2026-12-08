@@ -49,7 +49,11 @@ import backupStagingRoutes from './routes/backup-staging-routes.js';
 import networkShareRoutes from './routes/network-share-routes.js';
 import { createSecretProtector, type SecretProtector } from './network-share-secrets.js';
 import { createShareConnector, type ShareConnector } from './network-share-connect.js';
-import { checkShareServer, type ServerVerdict } from './network-share-self.js';
+import {
+  checkShareServer,
+  resolveShareAddresses,
+  type ServerVerdict,
+} from './network-share-self.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -94,6 +98,11 @@ declare module 'fastify' {
      * too; a seam for tests (no real DNS in specs).
      */
     networkShareServerCheck: (uncRoot: string) => Promise<ServerVerdict>;
+    /**
+     * Review A5: the addresses a share's server name resolves to (undefined:
+     * it does not) — the identity of one share under two names. A seam.
+     */
+    networkShareServerAddresses: (uncRoot: string) => Promise<string[] | undefined>;
   }
 }
 
@@ -417,12 +426,16 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   app.decorate('repos', repos);
   app.decorate('networkShareSecrets', createSecretProtector());
   app.decorate('networkShareServerCheck', (uncRoot: string) => checkShareServer(uncRoot));
+  app.decorate('networkShareServerAddresses', (uncRoot: string) => resolveShareAddresses(uncRoot));
   app.decorate(
     'networkShareConnector',
     createShareConnector({
       shares: repos.networkShares,
       // Late-bound: the protector is a seam tests replace after creation.
-      secrets: { unprotect: (blob) => app.networkShareSecrets.unprotect(blob) },
+      secrets: {
+        unprotect: (blob) => app.networkShareSecrets.unprotect(blob),
+        currentScope: () => app.networkShareSecrets.currentScope(),
+      },
       checkServer: (uncRoot) => app.networkShareServerCheck(uncRoot),
       onWarn: (message, meta) => {
         getFileLogger().warn(message, meta);

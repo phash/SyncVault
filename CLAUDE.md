@@ -493,8 +493,10 @@ the user first. The re-enable commands are documented in
   throws `DatabaseCorruptError` (DB_CORRUPT) or, for a schema above
   `LATEST_SCHEMA_VERSION`, `DatabaseTooNewError` — never writing, moving or
   deleting the file; the app then offers the newest snapshot through the
-  ordinary restore. A config restore takes `backup_artifacts` and
-  `undo_items` from the LIVE database, never the snapshot. The history prune
+  ordinary restore. A config restore takes `backup_artifacts`,
+  `undo_items` and the passwords of `network_shares` (`secret_blob` +
+  `secret_scope` + user, per `unc_key` the live DB knows — review D4) from the
+  LIVE database, never the snapshot. The history prune
   (`pruneHistoryChunk`, setting `historyRetentionDays`) names the finished
   statuses explicitly: a new `RunStatus` is decided there too, like the
   orphan sweep. A pause lifts itself 24 h after `runs.paused_at`.
@@ -677,7 +679,11 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   as that user, never granted (`vetFolderForGrant` → `network-share`) and
   never probed — the elevated CLI cannot read the service's DPAPI password;
   the admin is pointed to "Verbindung testen". The app's "Dienst härten"
-  list shows it as `network-share` (not blocking). A failed switch returns to the previous state; a
+  list shows it as `network-share` (not blocking). A share whose password was
+  protected under another account (`secret_scope` ≠ the service SID, or
+  unknown) is `sharePasswordAgain` / `network-share-password`: named ("enter
+  the password again after hardening"), NOT blocking, never re-protected
+  across accounts (review A4). A failed switch returns to the previous state; a
   fresh install never falls back to LocalSystem automatically (that would be
   a downgrade anyone squatting port 7432 could force). The virtual account
   can change nothing about its own permissions: at runtime it only VERIFIES
@@ -874,7 +880,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   walks the path one component at a time (`linkTarget`: lstat + readlink,
   never following; skipped on mapped drives) — a realpath through such a
   symlink opened SMB as the process identity before `refuseUncResult` saw
-  the answer (10d). Guards: `unc-connections.spec.ts`,
+  the answer (10d). Fail closed (review A1): only a relative target, a plain
+  `X:\…` (after `\\?\` / `\??\` stripping) or a volume GUID is followed;
+  `\Device\Mup`, `\GLOBAL??\`, `\??\GLOBALROOT`, a rooted target without
+  drive and an unreadable target are refused, never realpathed. Every
+  component is lstat'ed on every call, run policies too (A6). Watch roots and
+  `ownWriteRootsInside` go through the policy (`watchableRoot`) and skip
+  UNC / refused results (A2). Guards: `unc-connections.spec.ts`,
   `sync-engine-service.unc-gate.spec.ts`, `share-lease-routes.spec.ts`,
   `sync-engine-service.network-shares.spec.ts` "leftover staging files",
   `file-path-policy-platform.spec.ts` "share not connected" and "a local link
@@ -907,8 +919,16 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   PowerShell `ProtectedData`, password and blob passed ONLY as env vars
   (`network-share-secrets.ts`, scripts are constants). No API answer carries
   the blob (`hasPassword`); config snapshots and the uninstall backup null it
-  (`scrubbed-backup-worker.ts`), a config restore nulls it too (the share
-  stays, the user re-enters the password), exports never contain shares.
+  (`scrubbed-backup-worker.ts`), a config restore nulls it for every share
+  the live DB does not know (the live one keeps its own, D4), exports and the
+  desktop→service migration never contain shares (the summary says so, D7).
+  `secret_scope` (schema 19) is the SID that protected the blob (answered by
+  the protect script); a run under another account is
+  `NETWORK_SHARE_SECRET_UNREADABLE` before any unprotect (A4).
+  One share under two server names (`\\nas\s`, `\\192.168.1.5\s`): POST
+  refuses 409 `share-duplicate` (same share name, a resolved address in
+  common); at run time `uncAliasRefusal` compares the resolved identity and
+  refuses a deleting run when a name does not resolve (A5).
   Off Windows registration answers 400 `platform-unsupported`.
   A share on THIS machine (localhost, 127/8, 0.0.0.0, ::1 in every spelling,
   own names/addresses, `\\.\`, `\\?\`) is refused at POST/PUT/test with
@@ -927,8 +947,11 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   test, `PUT` cannot clear them, 400 `credentials-required`; a row without
   one fails the run `NETWORK_SHARE_CREDENTIALS_MISSING` before any connect):
   `New-SmbMapping` without `-LocalPath`,
-  `-Persistent $false`, values ONLY as env vars; an `OK` mapping that exists is
-  reused and never removed. A module-level registry counts holders per share:
+  `-Persistent $false`, values ONLY as env vars; a mapping of ANY status that
+  exists is never ours, never removed, and reused only under the registered
+  user (else 1219-like `NETWORK_SHARE_AUTH_FAILED`); removal takes only the
+  mapping without `LocalPath` (never the user's `M:`, A3). The name is
+  resolved again right after the mapping (A8; mapped IPv4 unmapped). A module-level registry counts holders per share:
   one connect, removal after the last holder, a new connect waits for a
   removal in flight. Connect failure = run error before any file,
   `NETWORK_SHARE_AUTH_FAILED` (Win32 5/86/1219/1326…; 1219 explained as a
@@ -939,7 +962,10 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   field the collector misses is a share never connected. The workflow staging
   probe skips every share path (asked by the executor after connect).
   `POST /api/network-shares/:id/test` and `/test` (unsaved) run connect, list,
-  `wx` probe file, release in the engine process (10/min). Guards:
+  `wx` probe file, release in the engine process (10/min). An existing
+  connection is no proof (A7): saved → `ok` + `already-connected-not-verified`,
+  unsaved → `already-connected`. A workflow run closes its row and emits
+  `workflow:finished` BEFORE it lets the share go (C5). Guards:
   `network-share-connect.spec.ts`, `sync-engine-service.network-shares.spec.ts`,
   `network-share-test.spec.ts`, `local-paths.spec.ts`.
 - **AI API keys live in the OS keyring** via `keytar`, NOT in the settings DB.

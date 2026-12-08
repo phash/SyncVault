@@ -4,8 +4,8 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'node:events';
-import { lstat, realpath, stat, rm, rmdir } from 'node:fs/promises';
-import { basename, dirname, join, relative, isAbsolute, resolve as resolvePath } from 'node:path';
+import { lstat, stat, rm, rmdir } from 'node:fs/promises';
+import { dirname, join, relative, isAbsolute, resolve as resolvePath } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
@@ -28,8 +28,11 @@ import {
   isPathWithinRoot,
   createWorkflowWatchIgnore,
   watchSourceRoots,
+  watchableRoot,
   sweepExecutorTempFiles,
   findSyncRootOverlap,
+  findUncAliasOverlap,
+  type ShareAddressResolver,
   describeOverlap,
   SYNC_ROOTS_OVERLAP_CODE,
   probeRoots as defaultProbeRoots,
@@ -183,15 +186,31 @@ function workflowWriteFolders(workflow: Workflow): string[] {
  * copy / move `destPath`, destination `path`) that lie INSIDE one of its
  * watched source folders once links, junctions and subst drives are resolved
  * — given in the watched folder's own spelling, the one its watcher reports.
- * Resolved on the thread pool (a silent NAS must not block the event loop);
- * a folder that does not resolve (missing, offline) is left out. A folder
+ * Review A2: every folder is resolved through the path policy (its link walk
+ * refuses a local link onto a share before any realpath — that realpath
+ * would log on to the server as the process identity); a refused folder or
+ * one that resolves onto a share is left out. A destination the first run
+ * has yet to create resolves through its nearest existing ancestor. A folder
  * equal to a source or containing it is never returned: ignoring it would
  * switch the watcher off.
  */
-export async function ownWriteRootsInside(
+export function ownWriteRootsInside(
   watched: readonly string[],
   steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
+  resolve: (p: string) => string = (p) => resolveSafePath(p),
 ): Promise<string[]> {
+  try {
+    return Promise.resolve(ownWriteRootsInsideSync(watched, steps, resolve));
+  } catch (err) {
+    return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+  }
+}
+
+function ownWriteRootsInsideSync(
+  watched: readonly string[],
+  steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
+  resolve: (p: string) => string,
+): string[] {
   // `pack` (legacy) writes its archive into its own `destDir` too.
   const keyOf = (type: string): string | null =>
     type === 'backup' || type === 'pack'
@@ -211,29 +230,19 @@ export async function ownWriteRootsInside(
       : [];
   });
   if (targets.length === 0) return [];
-  const real = async (p: string): Promise<string | null> => realpath(p).catch(() => null);
-  // A destination the first run has yet to create: its nearest existing
-  // ancestor resolved, the missing tail appended — a subst drive or junction
-  // above it still says where it will land.
-  const realOrAncestor = async (p: string): Promise<string | null> => {
-    const tail: string[] = [];
-    let current = p;
-    for (;;) {
-      try {
-        return join(await realpath(current), ...tail.reverse());
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
-        const parent = dirname(current);
-        if (parent === current) return null;
-        tail.push(basename(current));
-        current = parent;
-      }
+  // The policy resolves a missing tail through its nearest existing ancestor
+  // — a subst drive or junction above it still says where it will land.
+  const real = (p: string): string | null => {
+    if (isNetworkPath(p)) return null;
+    try {
+      const resolved = resolve(p);
+      return isNetworkPath(resolved) ? null : resolved;
+    } catch {
+      return null;
     }
   };
-  const [roots, outs] = await Promise.all([
-    Promise.all(watched.map(async (w) => ({ watched: w, real: await real(w) }))),
-    Promise.all(targets.map(realOrAncestor)),
-  ]);
+  const roots = watched.map((w) => ({ watched: w, real: real(w) }));
+  const outs = targets.map(real);
   const found: string[] = [];
   for (const out of outs) {
     if (out === null) continue;
@@ -245,6 +254,42 @@ export async function ownWriteRootsInside(
     }
   }
   return [...new Set(found)];
+}
+
+/** Review A5: a run whose two share roots could not be compared by identity. */
+export const UNC_IDENTITY_UNRESOLVED_CODE = 'share-identity-unresolved';
+
+/**
+ * Review A5: the run-time check for one share under two server names
+ * (`\\nas\s`, `\\192.168.1.5\s`), which the lexical overlap guard reads as
+ * two shares. An overlap refuses like ENG-1. A name that does not resolve
+ * refuses a run that can delete (two-way, or one-way with deleteOrphans) —
+ * fail closed; a run that never deletes goes on.
+ */
+export async function uncAliasRefusal(
+  job: { type: JobType; deleteOrphans: boolean },
+  sourceRoot: string,
+  destRoot: string,
+  resolve: ShareAddressResolver,
+): Promise<{ message: string; code: string } | undefined> {
+  const overlap = await findUncAliasOverlap(sourceRoot, destRoot, resolve);
+  if (overlap === undefined) return undefined;
+  if (overlap === 'unresolved') {
+    const canDelete =
+      job.type === JobType.SyncTwo || (job.type === JobType.SyncOne && job.deleteOrphans);
+    if (!canDelete) return undefined;
+    return {
+      message:
+        'Source and destination are network shares whose server names could not be resolved, so ' +
+        'SyncVault cannot tell whether they are the same share — a run that can delete files is ' +
+        `refused (${UNC_IDENTITY_UNRESOLVED_CODE})`,
+      code: UNC_IDENTITY_UNRESOLVED_CODE,
+    };
+  }
+  return {
+    message: `${describeOverlap(overlap)} (${SYNC_ROOTS_OVERLAP_CODE})`,
+    code: SYNC_ROOTS_OVERLAP_CODE,
+  };
 }
 
 // REL-07: persisted paused-run state. A paused run may only be resumed
@@ -2385,7 +2430,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     let partial = false;
     let executionError: string | undefined;
     // WP10 10b: the registered shares of every step's folder are connected
-    // before the first step runs, and let go once the executor is done —
+    // before the first step runs, and let go once the run is closed —
     // whatever the outcome (cancel and shutdown included). A share that
     // cannot be connected fails the run before any file is touched. Nothing
     // to connect: the executor starts synchronously, as before.
@@ -2418,7 +2463,6 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         }
         logRouteError(this.app.log, 'Workflow execution error', { workflowId, runId, err });
       })
-      .finally(() => shareLease?.release())
       .finally(() => {
         // Held-back lines are said before the run's end; no timer survives it.
         try {
@@ -2466,6 +2510,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
             err,
           });
         }
+        // Review C5: the share goes LAST, like a job run's — removing the
+        // mapping can take up to 20 s, and the row and the UI must not say
+        // "running" meanwhile. `settled` still waits for it (stop()).
+        return shareLease?.release();
       });
 
     return Promise.resolve(runId);
@@ -2846,11 +2894,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     ];
     // WP10 10c: a watcher would hold an SMB session open for good, logged on
     // as this computer (no credentialed connection exists outside a run).
-    const watchPaths = sourcePaths.filter((p) => !isNetworkPath(p));
+    // Review A2: and a local folder that leads onto a share through a link
+    // (or that the path policy refuses) is not watched either.
+    const watchPaths = sourcePaths.filter((p) => watchableRoot(p) !== null);
     if (fileTriggers.length > 0 && watchPaths.length < sourcePaths.length) {
       getFileLogger().error(
         `Workflow "${workflow.id}": file watcher triggers are not supported on a network share — ` +
-          `its share folders are not watched; use a schedule`,
+          `its share folders (or folders that lead onto one, or cannot be checked) are not watched; use a schedule`,
         { workflowId: workflow.id },
       );
     }
@@ -3202,6 +3252,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         code: SYNC_ROOTS_OVERLAP_CODE,
       };
     }
+    // Review A5: one share under two server names.
+    const alias = await uncAliasRefusal(
+      { type: job.type, deleteOrphans: job.options.deleteOrphans },
+      sourceRoot,
+      destRoot,
+      (uncRoot) => this.app.networkShareServerAddresses(uncRoot),
+    );
+    if (alias !== undefined) return { kind: 'refused', ...alias };
 
     if (signal.aborted) {
       return { kind: 'aborted' };

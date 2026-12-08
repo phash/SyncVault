@@ -163,8 +163,7 @@ async function resolveTokenFromDisk(): Promise<string | undefined> {
     const db = new Database(getDbPath(), { readonly: true, fileMustExist: true });
     try {
       const row = db.prepare("SELECT value FROM settings WHERE key = 'auth_token'").get() as
-        | { value: string }
-        | undefined;
+        { value: string } | undefined;
       return row?.value;
     } finally {
       db.close();
@@ -1954,6 +1953,7 @@ async function grantMigratedFolders(account: 'virtual' | 'localsystem'): Promise
   list('need a grant by their owner (SyncVault app, "Dienst härten")', readiness.needsUserGrant);
   list(NETWORK_SHARE_UNREGISTERED_TEXT, readiness.network);
   list(`${NETWORK_SHARE_READY_TEXT} (${NETWORK_SHARE_TEST_HINT})`, readiness.networkShares);
+  list(SHARE_PASSWORD_AGAIN_TEXT, readiness.sharePasswordAgain);
   list('do not exist — create them or fix the job', readiness.missing);
   list(
     `subfolders with their own permissions, unreachable for ${SERVICE_ACCOUNT}`,
@@ -2120,7 +2120,7 @@ export async function confirmServiceHealthy(
     return { ok: false, reason: `Windows reports the service as ${scm}` };
   }
   let healthy = await probeHealth();
-  for (let waited = 0; !healthy && waited < options.healthTimeoutMs; ) {
+  for (let waited = 0; !healthy && waited < options.healthTimeoutMs;) {
     await sleep(options.intervalMs);
     waited += options.intervalMs;
     if (scm !== 'unknown' && (await readScm()) !== 'running') {
@@ -2330,6 +2330,11 @@ const NETWORK_SHARE_UNREGISTERED_TEXT =
 /** WP10 10d: a UNC job folder below a share registered with credentials. */
 const NETWORK_SHARE_READY_TEXT =
   'network share with stored user and password, reached as that user (no grant needed)';
+/** Review A4: a share whose password another account protected (DPAPI). */
+const SHARE_PASSWORD_AGAIN_TEXT =
+  'network share whose password was saved under another Windows account — enter the password ' +
+  'again after the switch (SyncVault app: Settings › Folders & access › Network shares); until ' +
+  'then its runs fail with NETWORK_SHARE_SECRET_UNREADABLE';
 const NETWORK_SHARE_TEST_HINT =
   'Not checked here — the password is readable only by the service. Check it in the SyncVault ' +
   'app: Settings › Folders & access › Network shares › "Verbindung testen" (Test connection).';
@@ -2509,20 +2514,39 @@ async function readRegisteredShares(dbPath: string = getDbPath()): Promise<Regis
   const { default: Database } = await import('better-sqlite3');
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
+    // Review A4: `secret_scope` (schema 19) — the account whose DPAPI scope
+    // protected the password. An older schema has no column: unknown.
+    const hasScope = (
+      db.prepare('PRAGMA table_info(network_shares)').all() as Array<{ name: unknown }>
+    ).some((c) => c.name === 'secret_scope');
     const rows = db
       .prepare(
-        'SELECT unc_root, username, secret_blob IS NOT NULL AS has_secret FROM network_shares',
+        `SELECT unc_root, username, secret_blob IS NOT NULL AS has_secret, ${
+          hasScope ? 'secret_scope' : 'NULL'
+        } AS secret_scope FROM network_shares`,
       )
-      .all() as Array<{ unc_root: unknown; username: unknown; has_secret: unknown }>;
+      .all() as Array<{
+      unc_root: unknown;
+      username: unknown;
+      has_secret: unknown;
+      secret_scope: unknown;
+    }>;
     return rows
       .filter(
-        (r): r is { unc_root: string; username: unknown; has_secret: unknown } =>
-          typeof r.unc_root === 'string',
+        (
+          r,
+        ): r is {
+          unc_root: string;
+          username: unknown;
+          has_secret: unknown;
+          secret_scope: unknown;
+        } => typeof r.unc_root === 'string',
       )
       .map((r) => ({
         uncRoot: r.unc_root,
         hasCredentials:
           typeof r.username === 'string' && r.username !== '' && Number(r.has_secret) === 1,
+        secretScope: typeof r.secret_scope === 'string' ? r.secret_scope : null,
       }));
   } catch {
     return [];
@@ -2561,8 +2585,7 @@ async function readFolderRights(dbPath: string = getDbPath()): Promise<FolderRig
 /** The stored work folder for packed Sicherungen, or null when unset (#92). */
 function readStoredStagingDir(db: import('better-sqlite3').Database): string | null {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'backup_staging_dir'").get() as
-    | { value: string }
-    | undefined;
+    { value: string } | undefined;
   const value = row?.value.trim() ?? '';
   return value === '' ? null : value;
 }
@@ -2997,6 +3020,11 @@ async function reconfigureService(
   }
   if (readiness.networkShares.length > 0) {
     console.log(chalk.gray(`    ${NETWORK_SHARE_TEST_HINT}`));
+  }
+  // Review A4 / D3+: named, never blocking — a password is quickly entered
+  // again, and blocking would keep the service on LocalSystem.
+  for (const folder of readiness.sharePasswordAgain) {
+    console.error(chalk.yellow(`  ! ${SHARE_PASSWORD_AGAIN_TEXT}: ${folder}`));
   }
   const blocked =
     readiness.needsUserGrant.length > 0 ||

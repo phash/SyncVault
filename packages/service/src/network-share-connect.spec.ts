@@ -23,13 +23,14 @@ const PASSWORD = 'p\'a"s$s`w;o)r(d|&ö';
 function share(
   id: string,
   uncRoot: string,
-  creds: { username?: string; blob?: string } = {},
+  creds: { username?: string; blob?: string; scope?: string } = {},
 ): NetworkShare & { blob: string | null } {
   return {
     id,
     uncRoot,
     username: creds.username ?? null,
     hasPassword: creds.blob !== undefined,
+    secretScope: creds.scope ?? null,
     createdAt: 0,
     updatedAt: 0,
     blob: creds.blob ?? null,
@@ -117,11 +118,24 @@ describe('the SMB scripts', () => {
     expect(SMB_CONNECT_SCRIPT).toContain('Get-SmbMapping -RemotePath');
   });
 
-  it('removes only by remote path, forced, without touching the profile', () => {
-    expect(SMB_DISCONNECT_SCRIPT).toContain('Remove-SmbMapping -RemotePath');
-    expect(SMB_DISCONNECT_SCRIPT).toContain('-Force');
-    expect(SMB_DISCONNECT_SCRIPT).toContain('-UpdateProfile:$false');
-    expect(SMB_DISCONNECT_SCRIPT).not.toContain('-LocalPath');
+  // Review A3: `Remove-SmbMapping -RemotePath` removed EVERY mapping of the
+  // root — the user's own `M:` too. Only the mapping without a drive letter
+  // (the one we create) is removed.
+  it('removes only the mapping without a drive letter, forced, without touching the profile', () => {
+    expect(SMB_DISCONNECT_SCRIPT).toContain('Get-SmbMapping -RemotePath $env:SV_SMB_ROOT');
+    expect(SMB_DISCONNECT_SCRIPT).toContain('[string]::IsNullOrEmpty($_.LocalPath)');
+    expect(SMB_DISCONNECT_SCRIPT).not.toContain('Remove-SmbMapping -RemotePath');
+    expect(SMB_DISCONNECT_SCRIPT).toContain('Remove-SmbMapping -Force -UpdateProfile:$false');
+  });
+
+  // Review A3: a mapping that was not `OK` (Disconnected, Unavailable — a
+  // drive of the user's that Windows reconnects on access) counted as absent,
+  // so we "created" one and later removed the user's mapping with ours.
+  it('treats a mapping of ANY status as existing and reports the user it runs as', () => {
+    expect(SMB_CONNECT_SCRIPT).not.toContain("Status -eq 'OK'");
+    expect(SMB_CONNECT_SCRIPT).toContain('Get-SmbConnection');
+    expect(SMB_CONNECT_SCRIPT).toContain('.Credential');
+    expect(SMB_CONNECT_SCRIPT).toContain("'SV-SMB existing '");
   });
 });
 
@@ -251,7 +265,7 @@ describe('acquireForPaths', () => {
   it('reuses a connection that exists already and does not remove it afterwards', async () => {
     const { run, calls } = recordingRunner((c) => ({
       code: 0,
-      stdout: c.script === 'connect' ? 'SV-SMB existing' : 'SV-SMB removed',
+      stdout: c.script === 'connect' ? 'SV-SMB existing nas\\BACKUP' : 'SV-SMB removed',
     }));
     const lease = await connector(run).acquireForPaths(['\\\\nas\\backup\\x']);
     await lease.release();
@@ -328,6 +342,54 @@ describe('acquireForPaths', () => {
     expect(c.supported).toBe(false);
     await (await c.acquireForPaths(['\\\\nas\\backup\\a'])).release();
     expect(calls).toEqual([]);
+  });
+
+  // Review A4 / D3+: after hardening (LocalSystem → virtual account) the
+  // blob belongs to another account. Said before trying, with what to do.
+  describe('the account that protected the password (review A4)', () => {
+    const SERVICE = 'S-1-5-80-1-2-3-4-5';
+    const make = (
+      scope: string | undefined,
+      current: () => Promise<string>,
+    ): { c: ReturnType<typeof createShareConnector>; unprotect: ReturnType<typeof vi.fn> } => {
+      const unprotect = vi.fn(async (blob: string) => `${PASSWORD}-${blob}`);
+      const { run } = recordingRunner();
+      const c = createShareConnector({
+        platform: 'win32',
+        run,
+        shares: store([
+          share('s1', '\\\\nas\\backup', {
+            username: 'u',
+            blob: 'B',
+            ...(scope === undefined ? {} : { scope }),
+          }),
+        ]),
+        secrets: { unprotect, currentScope: current },
+        registry: new ShareConnectionRegistry(createUncConnectionGate()),
+        checkServer: async () => 'remote',
+      });
+      return { c, unprotect };
+    };
+
+    it('another account: NETWORK_SHARE_SECRET_UNREADABLE before any unprotect', async () => {
+      const { c, unprotect } = make('S-1-5-18', async () => SERVICE);
+      const err = await c.acquireForPaths(['\\\\nas\\backup\\x']).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: 'NETWORK_SHARE_SECRET_UNREADABLE' });
+      expect((err as Error).message).toMatch(/another Windows account/);
+      expect(unprotect).not.toHaveBeenCalled();
+    });
+
+    it('the same account, an unknown scope or an unknown process account: tries', async () => {
+      for (const [scope, current] of [
+        [SERVICE, async () => SERVICE],
+        [undefined, async () => SERVICE],
+        ['S-1-5-18', async () => Promise.reject(new Error('no'))],
+      ] as const) {
+        const { c, unprotect } = make(scope, current);
+        await (await c.acquireForPaths(['\\\\nas\\backup\\x'])).release();
+        expect(unprotect).toHaveBeenCalledTimes(1);
+      }
+    });
   });
 
   it('a password that cannot be decrypted is NETWORK_SHARE_SECRET_UNREADABLE, nothing run', async () => {
@@ -423,6 +485,83 @@ describe('connect errors', () => {
   });
 });
 
+// Review A3 / D5: an existing mapping under ANOTHER user was reused silently —
+// the run then wrote as that user, and a password that was never checked
+// counted as working. It is reused only when its user is the registered one.
+describe('an existing mapping (review A3 / D5)', () => {
+  const existing = (user: string): ReturnType<typeof recordingRunner> =>
+    recordingRunner((c) => ({
+      code: 0,
+      stdout:
+        c.script === 'connect'
+          ? `SV-SMB existing${user === '' ? '' : ` ${user}`}`
+          : 'SV-SMB removed',
+    }));
+
+  it.each([['NAS\\backup'], ['nas\\Backup'], ['backup']])(
+    'is reused when it runs as the registered user (%s)',
+    async (user) => {
+      const { run, calls } = existing(user);
+      const gate = createUncConnectionGate();
+      const c = connector(run, [NAS], new ShareConnectionRegistry(gate));
+      const lease = await c.acquireForPaths(['\\\\nas\\backup\\x']);
+      expect(lease.reused).toBe(true);
+      await lease.release();
+      expect(calls.map((x) => x.script)).toEqual(['connect']);
+    },
+  );
+
+  it.each([['OTHER\\admin'], ['admin'], ['']])(
+    'fails like 1219 when it runs as another (or an unknown) user %s — never removed',
+    async (user) => {
+      const { run, calls } = existing(user);
+      const gate = createUncConnectionGate();
+      const c = connector(run, [NAS], new ShareConnectionRegistry(gate));
+      const err = await c.acquireForPaths(['\\\\nas\\backup\\x']).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(NetworkShareConnectError);
+      expect(err).toMatchObject({ code: 'NETWORK_SHARE_AUTH_FAILED', win32Code: 1219 });
+      expect((err as Error).message).toMatch(/disconnect/i);
+      expect(gate.isConnected('\\\\nas\\backup\\x')).toBe(false);
+      expect(calls.map((x) => x.script)).toEqual(['connect']);
+    },
+  );
+});
+
+// Review A8: DNS can change between the check and `New-SmbMapping`. The
+// name is resolved again right after the mapping; pointing at this machine
+// now, our mapping is removed and the connect fails.
+describe('a server name re-pointed during the connect (review A8)', () => {
+  it('removes the mapping it created and fails', async () => {
+    const { run, calls } = recordingRunner();
+    const verdicts: ServerVerdict[] = ['remote', 'this-machine'];
+    const gate = createUncConnectionGate();
+    const c = connector(
+      run,
+      [NAS],
+      new ShareConnectionRegistry(gate),
+      async () => verdicts.shift() ?? 'this-machine',
+    );
+    await expect(c.acquireForPaths(['\\\\nas\\backup\\x'])).rejects.toMatchObject({
+      code: 'NETWORK_SHARE_UNREACHABLE',
+    });
+    expect(calls.map((x) => x.script)).toEqual(['connect', 'disconnect']);
+    expect(gate.isConnected('\\\\nas\\backup\\x')).toBe(false);
+  });
+
+  it('never removes a mapping that existed already, but still fails', async () => {
+    const { run, calls } = recordingRunner((x) => ({
+      code: 0,
+      stdout: x.script === 'connect' ? 'SV-SMB existing NAS\\backup' : 'SV-SMB removed',
+    }));
+    const verdicts: ServerVerdict[] = ['remote', 'unresolvable'];
+    const c = connector(run, [NAS], undefined, async () => verdicts.shift() ?? 'unresolvable');
+    await expect(c.acquireForPaths(['\\\\nas\\backup\\x'])).rejects.toMatchObject({
+      code: 'NETWORK_SHARE_UNREACHABLE',
+    });
+    expect(calls.map((x) => x.script)).toEqual(['connect']);
+  });
+});
+
 describe('acquireCredentials (the unsaved test)', () => {
   it('connects with the given values and removes what it created', async () => {
     const { run, calls } = recordingRunner();
@@ -453,6 +592,7 @@ describe('acquireCredentials (the unsaved test)', () => {
       password: 'pw',
     });
     expect(reused).toBe(true);
+    expect(lease.reused).toBe(true);
     await lease.release();
     expect(calls.map((x) => x.script)).toEqual(['connect']);
     await held.release();

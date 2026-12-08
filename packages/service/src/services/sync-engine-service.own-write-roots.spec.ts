@@ -56,4 +56,40 @@ describe('ownWriteRootsInside', () => {
     );
     expect(found).toEqual([]);
   });
+
+  // Review A2: the folders were realpath'ed without the policy's link walk —
+  // a local folder that is a link onto \\server\share opened an SMB session
+  // as the process identity (the computer account in service mode), outside
+  // any credentialed connection. They now go through the path policy; a
+  // refused or network result is left out.
+  it('resolves through the path policy and leaves out refused and network results', async () => {
+    const asked: string[] = [];
+    const resolve = (p: string): string => {
+      asked.push(p);
+      if (p.endsWith('via-link')) throw new Error('Path resolves to a network share (UNC)');
+      if (p.endsWith('unc-result')) return '\\\\nas\\share\\x';
+      return p;
+    };
+    const found = await ownWriteRootsInside(
+      [src],
+      [
+        { type: 'backup', config: { destDir: path.join(src, 'via-link') } },
+        { type: 'copy', config: { destPath: path.join(src, 'unc-result') } },
+        { type: 'destination', config: { path: path.join(src, 'plain') } },
+      ],
+      resolve,
+    );
+    expect(found).toEqual([path.join(src, 'plain')]);
+    expect(asked).toContain(src);
+    expect(asked).toContain(path.join(src, 'via-link'));
+  });
+
+  it('watches nothing below a source that resolves onto a share', async () => {
+    const found = await ownWriteRootsInside(
+      [src],
+      [{ type: 'destination', config: { path: path.join(src, 'plain') } }],
+      (p) => (p === src ? '\\\\nas\\share' : p),
+    );
+    expect(found).toEqual([]);
+  });
 });

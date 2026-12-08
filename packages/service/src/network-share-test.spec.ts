@@ -112,4 +112,49 @@ describe('testShareAccess', () => {
     const answer = await testShareAccess(ROOT, async () => lease(), fs);
     expect(JSON.stringify(answer)).not.toContain('something');
   });
+
+  // Review A7: a connection that existed already (a run held it, or a
+  // mapping of the session) is no proof of the password that was typed.
+  describe('an existing connection proves nothing (review A7)', () => {
+    const reusedLease = (): ShareLease & { release: ReturnType<typeof vi.fn> } => ({
+      reused: true,
+      release: vi.fn(async () => {}),
+    });
+
+    it('the saved test still probes, and says the password was not verified', async () => {
+      const held = reusedLease();
+      const fs = fakeFs();
+      expect(await testShareAccess(ROOT, async () => held, fs)).toEqual({
+        result: 'ok',
+        detail: 'already-connected-not-verified',
+      });
+      expect(fs.written).toHaveLength(1);
+      expect(held.release).toHaveBeenCalledTimes(1);
+    });
+
+    it('the unsaved test answers already-connected without touching the share', async () => {
+      const held = reusedLease();
+      const fs = fakeFs();
+      expect(await testShareAccess(ROOT, async () => held, fs, { unsaved: true })).toEqual({
+        result: 'already-connected',
+      });
+      expect(fs.readdir).not.toHaveBeenCalled();
+      expect(fs.written).toEqual([]);
+      expect(held.release).toHaveBeenCalledTimes(1);
+    });
+
+    it('the unsaved test answers already-connected for a competing connection (1219)', async () => {
+      const connect = async (): Promise<ShareLease> => {
+        throw new NetworkShareConnectError('NETWORK_SHARE_AUTH_FAILED', 'other user', ROOT, 1219);
+      };
+      expect(await testShareAccess(ROOT, connect, fakeFs(), { unsaved: true })).toEqual({
+        result: 'already-connected',
+      });
+      // The saved test keeps the explanation (disconnect the other one).
+      expect(await testShareAccess(ROOT, connect, fakeFs())).toEqual({
+        result: 'auth-failed',
+        detail: 'other user',
+      });
+    });
+  });
 });

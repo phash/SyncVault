@@ -19,7 +19,18 @@
 // - Values reach PowerShell ONLY as environment variables; the scripts are
 //   constants. The answer is a marker line on stdout (`SV-SMB …`), judged
 //   strictly: anything else (`#< CLIXML`, a killed run) is a failure.
-// - A connection that already exists is reused and never removed by us.
+// - A mapping that already exists (any status — a Disconnected drive of the
+//   user's reconnects on access) is never ours and never removed. It is
+//   reused only when it runs as the registered user; under another (or an
+//   unknown) user the connect fails like Win32 1219 (review A3 / D5).
+// - We map WITHOUT a drive letter and remove only the mapping without one
+//   (`Remove-SmbMapping -RemotePath` alone took the user's `M:` too).
+// - The server name is resolved again right after the mapping (review A8):
+//   pointing at this machine now, our mapping is removed and the connect
+//   fails. Residual window: the SMB client resolves the name itself inside
+//   `New-SmbMapping`, so a rebind exactly between our check and its lookup
+//   reaches this machine for that one mapping (with the share's own
+//   credentials, which an attacker who can change DNS would need first).
 //   A connection we created is removed when the LAST run holding it ends:
 //   the module-level registry counts holders per share (two runs on one
 //   NAS), and a new connect waits for a removal still in flight.
@@ -55,25 +66,38 @@ const ERROR_TAIL = [
 
 /**
  * In: `SV_SMB_ROOT`, `SV_SMB_USER`, `SV_SMB_PASSWORD`.
- * Out: `SV-SMB existing` (connected already: reuse, never remove),
- * `SV-SMB created`, or `SV-SMB error <win32> <message>`.
+ * Out: `SV-SMB existing [<user>]` (a mapping of any status exists: never
+ * ours; `<user>` is the account its SMB connection runs as, empty when
+ * unknown), `SV-SMB created`, or `SV-SMB error <win32> <message>`.
  */
 export const SMB_CONNECT_SCRIPT = [
   ...PRELUDE,
   'try {',
-  "  $found = @(Get-SmbMapping -RemotePath $env:SV_SMB_ROOT -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' })",
-  "  if ($found.Length -gt 0) { [Console]::Out.Write('SV-SMB existing'); exit 0 }",
+  '  $found = @(Get-SmbMapping -RemotePath $env:SV_SMB_ROOT -ErrorAction SilentlyContinue)',
+  '  if ($found.Length -gt 0) {',
+  "    $user = ''",
+  '    try {',
+  "      $conn = @(Get-SmbConnection -ErrorAction SilentlyContinue | Where-Object { ('\\\\' + $_.ServerName + '\\' + $_.ShareName) -eq $env:SV_SMB_ROOT })",
+  '      if ($conn.Length -gt 0) { $user = [string]$conn[0].Credential }',
+  '    } catch {}',
+  "    [Console]::Out.Write('SV-SMB existing ' + $user); exit 0",
+  '  }',
   '  New-SmbMapping -RemotePath $env:SV_SMB_ROOT -UserName $env:SV_SMB_USER -Password $env:SV_SMB_PASSWORD -Persistent $false | Out-Null',
   "  [Console]::Out.Write('SV-SMB created')",
   '  exit 0',
   ...ERROR_TAIL,
 ].join('\n');
 
-/** In: `SV_SMB_ROOT`. Out: `SV-SMB removed` or `SV-SMB error <win32> <message>`. */
+/**
+ * In: `SV_SMB_ROOT`. Removes only the mapping WITHOUT a drive letter (the one
+ * `SMB_CONNECT_SCRIPT` creates) — never a drive mapping of the same root.
+ * Out: `SV-SMB removed` or `SV-SMB error <win32> <message>`.
+ */
 export const SMB_DISCONNECT_SCRIPT = [
   ...PRELUDE,
   'try {',
-  '  Remove-SmbMapping -RemotePath $env:SV_SMB_ROOT -Force -UpdateProfile:$false',
+  '  $ours = @(Get-SmbMapping -RemotePath $env:SV_SMB_ROOT -ErrorAction SilentlyContinue | Where-Object { [string]::IsNullOrEmpty($_.LocalPath) })',
+  '  if ($ours.Length -gt 0) { $ours | Remove-SmbMapping -Force -UpdateProfile:$false }',
   "  [Console]::Out.Write('SV-SMB removed')",
   '  exit 0',
   ...ERROR_TAIL,
@@ -110,7 +134,24 @@ const AUTH_CODES = new Set([5, 86, 1219, 1326, 1327, 1330, 1331, 1909, 2242]);
 
 export const SMB_CONNECT_TIMEOUT_MS = 45_000;
 const SMB_DISCONNECT_TIMEOUT_MS = 20_000;
-const MARKER = /^SV-SMB (existing|created|removed|error (-?\d+) ?(.*))$/s;
+const MARKER = /^SV-SMB (existing(?: (.*))?|created|removed|error (-?\d+) ?(.*))$/s;
+
+/**
+ * True when the account an existing connection runs as is the registered
+ * one: equal ignoring case, or equal by name when one side has no domain
+ * (`backup` / `NAS\backup`). An unknown account (empty) is never the same.
+ */
+export function sameShareAccount(existing: string, registered: string): boolean {
+  const a = existing.trim().toLowerCase();
+  const b = registered.trim().toLowerCase();
+  if (a === '' || b === '') return false;
+  if (a === b) return true;
+  if (a.includes('@') || b.includes('@')) return false;
+  // One side without a domain: compare the names. Two domains: equal above.
+  if (a.includes('\\') && b.includes('\\')) return false;
+  const name = (x: string): string => x.slice(x.lastIndexOf('\\') + 1);
+  return name(a) === name(b);
+}
 
 /** `text` with every non-empty secret replaced by `***`. */
 export function scrubSecrets(text: string, secrets: readonly string[]): string {
@@ -142,10 +183,12 @@ function defaultRunner(): SmbRunner {
 // Registry: one connection per share, shared by every run that needs it
 // ---------------------------------------------------------------------------
 
+/** What a connect found: a mapping WE created (removed later) or one that existed. */
+export type ConnectOutcome = 'created' | 'existing';
+
 interface Entry {
   count: number;
-  /** Resolves `true` when WE created the mapping (and so remove it). */
-  ready: Promise<boolean>;
+  ready: Promise<ConnectOutcome>;
 }
 
 /**
@@ -165,8 +208,11 @@ export class ShareConnectionRegistry {
     return this.entries.has(key);
   }
 
-  /** Resolves `reused`: true when another holder had it already. */
-  async acquire(key: string, connect: () => Promise<boolean>): Promise<{ reused: boolean }> {
+  /**
+   * Resolves `reused`: true when the connection was there before this holder
+   * — another holder had it, or the mapping existed already (not ours).
+   */
+  async acquire(key: string, connect: () => Promise<ConnectOutcome>): Promise<{ reused: boolean }> {
     for (;;) {
       const removal = this.removals.get(key);
       if (removal !== undefined) {
@@ -182,15 +228,16 @@ export class ShareConnectionRegistry {
       }
       const entry: Entry = { count: 1, ready: connect() };
       this.entries.set(key, entry);
+      let outcome: ConnectOutcome;
       try {
-        await entry.ready;
+        outcome = await entry.ready;
       } catch (err) {
         if (this.entries.get(key) === entry) this.entries.delete(key);
         throw err;
       }
       // Connected with credentials: from now on this process may touch it.
       if (this.entries.get(key) === entry) this.gate.markConnected(key);
-      return { reused: false };
+      return { reused: outcome === 'existing' };
     }
   }
 
@@ -209,7 +256,7 @@ export class ShareConnectionRegistry {
     // and then lose its fresh mapping to this removal.
     const removal: Promise<void> = entry.ready
       .then(
-        (created) => (created ? disconnect() : undefined),
+        (outcome) => (outcome === 'created' ? disconnect() : undefined),
         () => undefined,
       )
       .catch(() => undefined)
@@ -231,6 +278,12 @@ const processRegistry = new ShareConnectionRegistry();
 export interface ShareLease {
   /** Removes what this holder created, once the last holder lets go. Never throws; idempotent. */
   release(): Promise<void>;
+  /**
+   * Review A7: true when a share of this lease was connected before it (a
+   * run held it, or a mapping existed) — the connect then proved nothing
+   * about the credentials.
+   */
+  readonly reused?: boolean;
 }
 
 export interface ShareCredentials {
@@ -267,7 +320,15 @@ export interface ShareConnectorDeps {
     findAll(): NetworkShare[];
     getSecretBlob(id: string): string | null;
   };
-  secrets: { unprotect(blob: string): Promise<string> };
+  secrets: {
+    unprotect(blob: string): Promise<string>;
+    /**
+     * Review A4: the SID of the account this process runs as. A blob whose
+     * scope is another account is NETWORK_SHARE_SECRET_UNREADABLE before any
+     * unprotect. Absent or failing: tried as before.
+     */
+    currentScope?(): Promise<string>;
+  };
   registry?: ShareConnectionRegistry;
   /** Disconnect failures (the mapping stays until logoff). Never gets a secret. */
   onWarn?: (message: string, meta: Record<string, unknown>) => void;
@@ -323,24 +384,55 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
   const checkServer =
     deps.checkServer ?? ((uncRoot: string): Promise<ServerVerdict> => checkShareServer(uncRoot));
 
-  /** True: we created the mapping. @throws NetworkShareConnectError (scrubbed). */
-  const connect = async (creds: ShareCredentials): Promise<boolean> => {
-    const verdict = await checkServer(creds.uncRoot);
+  /** Where the server name points, as a refusal (undefined: remote). */
+  const serverRefusal = (
+    uncRoot: string,
+    verdict: ServerVerdict,
+  ): NetworkShareConnectError | undefined => {
     if (verdict === 'this-machine') {
-      throw new NetworkShareConnectError(
+      return new NetworkShareConnectError(
         'NETWORK_SHARE_UNREACHABLE',
-        `Network share ${creds.uncRoot}: the server name points to this computer — ` +
+        `Network share ${uncRoot}: the server name points to this computer — ` +
           `use the local folder instead`,
-        creds.uncRoot,
+        uncRoot,
       );
     }
     if (verdict === 'unresolvable') {
-      throw new NetworkShareConnectError(
+      return new NetworkShareConnectError(
         'NETWORK_SHARE_UNREACHABLE',
-        `Network share ${creds.uncRoot}: the server name could not be resolved`,
-        creds.uncRoot,
+        `Network share ${uncRoot}: the server name could not be resolved`,
+        uncRoot,
       );
     }
+    return undefined;
+  };
+
+  /** @throws NetworkShareConnectError (scrubbed). */
+  const connect = async (creds: ShareCredentials): Promise<ConnectOutcome> => {
+    const outcome = await connectOnce(creds);
+    // Review A8: DNS may have changed while the mapping was made.
+    const after = serverRefusal(creds.uncRoot, await checkServer(creds.uncRoot));
+    if (after !== undefined) {
+      if (outcome === 'created') await disconnect(creds.uncRoot);
+      throw after;
+    }
+    return outcome;
+  };
+
+  const otherUser = (uncRoot: string): NetworkShareConnectError =>
+    new NetworkShareConnectError(
+      'NETWORK_SHARE_AUTH_FAILED',
+      `Network share ${uncRoot}: this computer is already connected to it under another user ` +
+        `(for example a mapped drive), and Windows allows only one user per server (error 1219). ` +
+        `Disconnect that connection first (for example "net use ${uncRoot} /delete" or the drive ` +
+        `letter) or register the share with the same user name`,
+      uncRoot,
+      1219,
+    );
+
+  const connectOnce = async (creds: ShareCredentials): Promise<ConnectOutcome> => {
+    const refused = serverRefusal(creds.uncRoot, await checkServer(creds.uncRoot));
+    if (refused !== undefined) throw refused;
     const secrets = [creds.password];
     let res: { code: number | null; stdout: string };
     try {
@@ -359,10 +451,13 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
     }
     const out = scrubSecrets(res.stdout.trim(), secrets);
     const m = MARKER.exec(out);
-    if (res.code === 0 && m?.[1] === 'existing') return false;
-    if (res.code === 0 && m?.[1] === 'created') return true;
-    if (m?.[2] !== undefined) {
-      throw connectError(creds.uncRoot, Number(m[2]), m[3] ?? '');
+    if (res.code === 0 && m?.[1]?.startsWith('existing') === true) {
+      if (!sameShareAccount(m[2] ?? '', creds.username)) throw otherUser(creds.uncRoot);
+      return 'existing';
+    }
+    if (res.code === 0 && m?.[1] === 'created') return 'created';
+    if (m?.[3] !== undefined) {
+      throw connectError(creds.uncRoot, Number(m[3]), m[4] ?? '');
     }
     if (res.code === null) {
       throw new NetworkShareConnectError(
@@ -416,6 +511,7 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
     return {
       reused,
       lease: {
+        reused,
         release: async (): Promise<void> => {
           if (released) return;
           released = true;
@@ -428,6 +524,7 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
   const combine = (leases: readonly ShareLease[]): ShareLease => {
     let released = false;
     return {
+      reused: leases.some((l) => l.reused === true),
       release: async (): Promise<void> => {
         if (released) return;
         released = true;
@@ -474,6 +571,25 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
         const blob = share.username === null ? null : deps.shares.getSecretBlob(share.id);
         if (blob === null) throw credentialsMissing(share);
         blobs.set(share.id, blob);
+      }
+
+      // Review A4 / D3+: a blob of another account (the service after
+      // hardening) cannot be read — said before trying.
+      const scopes = needed.filter((s) => s.secretScope !== null);
+      if (scopes.length > 0 && deps.secrets.currentScope !== undefined) {
+        const current = await deps.secrets.currentScope().catch(() => undefined);
+        const foreign =
+          current === undefined ? undefined : scopes.find((s) => s.secretScope !== current);
+        if (foreign !== undefined) {
+          throw new NetworkShareConnectError(
+            'NETWORK_SHARE_SECRET_UNREADABLE',
+            `The stored password of network share ${foreign.uncRoot} was saved under another ` +
+              `Windows account (for example before the service was hardened) and cannot be read ` +
+              `by this one — enter the password again under Settings › Folders & access › ` +
+              `Network shares`,
+            foreign.uncRoot,
+          );
+        }
       }
 
       const held: ShareLease[] = [];
