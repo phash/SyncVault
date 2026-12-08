@@ -14,8 +14,23 @@ folder. Run it from a PowerShell **as Administrator**:
 & "C:\Program Files\SyncVault\syncvault.cmd" status
 ```
 
-(Add the install folder to `PATH` to type plain `syncvault …`.) In a dev
-checkout: `npm run build && npm link packages/service`.
+Use `syncvault.cmd`, not `SyncVault.exe` with `ELECTRON_RUN_AS_NODE=1`:
+`SyncVault.exe` is a Windows GUI program, so PowerShell does not wait for it
+and its output never reaches the console (only `cmd /c` happened to show it).
+`syncvault.cmd` sets the Node mode, clears `NODE_OPTIONS` and runs the CLI
+inside the console.
+
+To type plain `syncvault …`, put the install folder on `PATH`: tick
+**"SyncVault-Befehl zur PATH-Variable hinzufügen"** on the setup page after the
+folder choice (fresh install only, off by default), or pass `/PATH=1` to a
+silent setup (`"SyncVault Setup <ver>.exe" /S /PATH=1`). The entry goes into
+the machine `PATH` (all users, new consoles); uninstalling removes it, an
+update keeps it. By hand: System Properties → Environment Variables → system
+variable `Path` → New. (Not `setx` — it cuts `PATH` at 1024 characters — and
+not `[Environment]::SetEnvironmentVariable`, which stores `PATH` as REG_SZ
+with every `%SystemRoot%` already expanded.)
+
+In a dev checkout: `npm run build && npm link packages/service`.
 
 ## Commands
 
@@ -247,6 +262,14 @@ session — started with "Run as different user", it pairs THAT account).
 `--no-pair` skips it; a failed pairing does not fail the install and the
 summary prints `syncvault service pair --user-sid <SID>`. As LocalSystem
 (folders not ready) nobody is paired until the service is hardened.
+
+**Working directory.** The service runs in `<install>\resources` (winsw
+`<workingdirectory>`), never in the folder the elevated prompt happened to be
+in. Services registered by 0.11.2 or earlier run in that folder (often
+`C:\Users\Administrator`, which the service account cannot read). An update
+keeps the existing registration; running
+`syncvault.cmd service install` once more rewrites it (it keeps the account
+and the jobs).
 
 ### Manual alternative: `restore --service`
 

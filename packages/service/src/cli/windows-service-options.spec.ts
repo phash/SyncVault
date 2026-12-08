@@ -20,6 +20,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import {
   resolveServiceMainPath,
   createDirectElevate,
@@ -30,6 +31,7 @@ import {
   parseScmState,
   scmServiceName,
   windowsServiceOptions,
+  muteWinswDebugLog,
 } from './cli.js';
 
 /** The binary names `findSevenZipInDir` looks for on this platform. */
@@ -247,7 +249,7 @@ describe('windowsServiceOptions in a packaged install (DEFECT 2)', () => {
     );
 
     expect(options.env).toContainEqual({ name: 'ELECTRON_RUN_AS_NODE', value: '1' });
-    expect(options.workingdirectory).toBe('C:\\Program Files\\SyncVault\\resources');
+    expect(options.workingDirectory).toBe('C:\\Program Files\\SyncVault\\resources');
   });
 
   it('omits ELECTRON_RUN_AS_NODE when the CLI is running under a plain node', () => {
@@ -506,5 +508,121 @@ describe('resolveServiceMainPath (#61)', () => {
 
   it('uses the bundled entry point without an override', () => {
     expect(resolveServiceMainPath({}, plainNode, () => false)).toBe(bundled);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Field feedback 2026-12 (WP9) — what node-windows really writes
+// ---------------------------------------------------------------------------
+// The field's 0.11.2 service XML said `<workingdirectory>C:\Users\Administrator`
+// — the installing admin's cwd — although the options asked for the daemon
+// root: node-windows reads `workingDirectory` (camelCase) and silently fell
+// back to `process.cwd()` for our lowercase key. And `service install`
+// printed `{ loc: 'winsw.js ~line 77', xml: [...], config }`, a console.log
+// left in node-windows' winsw.js. Both are checked against the REAL
+// node-windows daemon (its `index.js` refuses non-Windows hosts; `daemon.js`
+// itself loads anywhere), not a shape assertion.
+// ---------------------------------------------------------------------------
+
+/** The slice of node-windows' `lib/daemon.js` Service these tests read. */
+interface RealDaemon {
+  workingdirectory: string;
+  /** The winsw XML node-windows writes on install (a getter). */
+  _xml: string;
+}
+type RealDaemonCtor = new (options: import('node-windows').ServiceOptions) => RealDaemon;
+
+function realDaemon(options: import('node-windows').ServiceOptions): RealDaemon {
+  // Test-only cast: `daemon.js` ships no types; the interface above names the
+  // two members read here.
+  const Ctor = createRequire(import.meta.url)('node-windows/lib/daemon.js') as RealDaemonCtor;
+  return new Ctor(options);
+}
+
+function xmlOf(options: import('node-windows').ServiceOptions): string {
+  const restore = muteWinswDebugLog();
+  try {
+    return realDaemon(options)._xml;
+  } finally {
+    restore();
+  }
+}
+
+describe('winsw <workingdirectory> (WP9)', () => {
+  it('is the daemon root in a packaged install, as node-windows really writes it', () => {
+    const xml = xmlOf(windowsServiceOptions(PACKAGED_SCRIPT, { ProgramData: 'C:\\ProgramData' }));
+    expect(xml).toContain(
+      '<workingdirectory>C:\\Program Files\\SyncVault\\resources</workingdirectory>',
+    );
+  });
+
+  it('is the service data dir without a daemon root — never the installing cwd', () => {
+    const options = windowsServiceOptions(
+      '/home/dev/SyncVault/packages/service/dist/service-main.js',
+      { ProgramData: 'D:\\PD' },
+    );
+    expect(options.workingDirectory).toBe('D:\\PD\\SyncVault');
+    const xml = xmlOf(options);
+    expect(xml).toContain('<workingdirectory>D:\\PD\\SyncVault</workingdirectory>');
+    expect(xml).not.toContain(`<workingdirectory>${process.cwd()}</workingdirectory>`);
+  });
+
+  it('follows an explicit SYNCVAULT_DATA_DIR', () => {
+    const options = windowsServiceOptions(
+      '/home/dev/SyncVault/packages/service/dist/service-main.js',
+      { SYNCVAULT_DATA_DIR: 'E:\\SV' },
+    );
+    expect(realDaemon(options).workingdirectory).toBe('E:\\SV');
+  });
+});
+
+describe('muteWinswDebugLog (WP9: no debug object from service install)', () => {
+  let seen: unknown[][];
+  let original: typeof console.log;
+  beforeEach(() => {
+    seen = [];
+    original = console.log;
+    console.log = (...args: unknown[]) => {
+      seen.push(args);
+    };
+  });
+  afterEach(() => {
+    console.log = original;
+  });
+
+  it("swallows node-windows' own winsw.js debug log while generating the XML", () => {
+    const xml = xmlOf(windowsServiceOptions(PACKAGED_SCRIPT, {}));
+    expect(xml).toContain('<service>');
+    expect(seen).toEqual([]);
+  });
+
+  it('without it, the real node-windows does print the object (the field report)', () => {
+    // Guards the guard: if a node-windows update drops the console.log, this
+    // fails and the filter can go.
+    void realDaemon(windowsServiceOptions(PACKAGED_SCRIPT, {}))._xml;
+    expect(seen.length).toBe(1);
+    expect(seen[0]?.[0]).toMatchObject({ loc: expect.stringMatching(/^winsw\.js/) });
+  });
+
+  it('lets every other console.log through, and restores console.log', () => {
+    const stub = console.log;
+    const restore = muteWinswDebugLog();
+    console.log('Installing SyncVault Windows Service...');
+    console.log({ loc: 'somewhere else' });
+    console.log({ loc: 'winsw.js ~line 77', xml: [] });
+    restore();
+    expect(console.log).toBe(stub);
+    expect(seen).toEqual([
+      ['Installing SyncVault Windows Service...'],
+      [{ loc: 'somewhere else' }],
+    ]);
+  });
+
+  it('a later restore does not undo a console.log replaced in between', () => {
+    const restore = muteWinswDebugLog();
+    const replaced = (): void => undefined;
+    console.log = replaced;
+    restore();
+    expect(console.log).toBe(replaced);
   });
 });

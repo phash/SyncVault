@@ -2523,6 +2523,147 @@ describe('build/installer.nsh service option on a fresh install (WP8)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// build/installer.nsh — optional PATH entry on a fresh install (WP9)
+// ---------------------------------------------------------------------------
+// Field feedback 2026-12: `SyncVault.exe` is a GUI binary, so typing the
+// documented `syncvault …` needs the install folder on PATH. Offered on the
+// fresh-install page, OFF by default (the user's choice, not the installer's),
+// `/PATH=1` when silent; a real uninstall takes exactly that entry off again.
+// PATH is never read or written by NSIS itself: its strings are capped at
+// NSIS_MAX_STRLEN, and the classic ReadRegStr/StrCpy/WriteRegExpandStr round
+// trip truncates a long machine PATH for good. A PowerShell script does it,
+// with the folder in an environment variable.
+describe('build/installer.nsh PATH option (WP9)', () => {
+  const nsh = readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  const code = nsh
+    .split('\n')
+    .filter((line) => !/^\s*;/.test(line))
+    .join('\n');
+  const macroBody = (name: string): string => {
+    const m = new RegExp(`!macro ${name}\\b([\\s\\S]*?)!macroend`).exec(code);
+    expect(m, `installer.nsh defines no ${name} macro`).not.toBeNull();
+    return m?.[1] ?? '';
+  };
+  const script = (): string => {
+    const m = /!define SV_PATH_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+    expect(m, 'no SV_PATH_PS define').not.toBeNull();
+    return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+  };
+
+  it('documents the encoded script verbatim next to it', () => {
+    const doc = /; SV_PATH_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+    expect(doc, 'no "; SV_PATH_PS source:" comment block').not.toBeNull();
+    const source = (doc?.[1] ?? '')
+      .split('\n')
+      .filter((l) => l !== '')
+      .map((l) => l.slice(3))
+      .join('\n');
+    expect(script()).toBe(source);
+  });
+
+  it('takes the folder and the mode from environment variables only', () => {
+    const ps = script();
+    expect(ps).toContain('$dir = $env:SV_PATH_DIR');
+    expect(ps).toContain('$mode = $env:SV_PATH_MODE');
+    expect(ps).not.toMatch(/\$INSTDIR|Program Files/);
+    expect(ps).toMatch(/\$mode -ne 'add' -and \$mode -ne 'remove'\)\) \{ exit 3 \}/);
+  });
+
+  it('edits the machine Path in the 64-bit registry, keeping REG_EXPAND_SZ and %vars%', () => {
+    const ps = script();
+    expect(ps).toContain('[Microsoft.Win32.RegistryView]::Registry64');
+    expect(ps).toContain("'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'");
+    // The stored kind is written back; a missing value becomes REG_EXPAND_SZ.
+    expect(ps).toContain("$kind = $k.GetValueKind('Path')");
+    expect(ps).toContain('$kind = [Microsoft.Win32.RegistryValueKind]::ExpandString');
+    expect(ps).toContain("$k.SetValue('Path', $new, $kind)");
+    // Read unexpanded, or every %SystemRoot% entry would be frozen to its value.
+    expect(ps).toContain('DoNotExpandEnvironmentNames');
+    // [Environment]::SetEnvironmentVariable writes REG_SZ, and setx truncates at 1024.
+    expect(ps).not.toMatch(/SetEnvironmentVariable|setx/i);
+  });
+
+  it('adds the folder once and removes only entries naming it', () => {
+    const ps = script();
+    // One comparison for both directions: case-insensitive, trailing \ ignored.
+    expect(ps).toContain("$dir = $dir.TrimEnd('\\')");
+    expect(ps).toContain("Where-Object { $_.Trim().TrimEnd('\\') -ine $dir }");
+    // add: already present → nothing written; the old value is kept verbatim.
+    expect(ps).toMatch(/if \(\$rest\.Count -ne \$parts\.Count\) \{ exit 0 \}/);
+    expect(ps).toContain("$new = $old + ';' + $dir");
+    // remove: nothing to remove → nothing written.
+    expect(ps).toMatch(/if \(\$rest\.Count -eq \$parts\.Count\) \{ exit 0 \}/);
+    expect(ps).toContain("$new = $rest -join ';'");
+  });
+
+  it('never reads or writes PATH through NSIS strings', () => {
+    expect(code).not.toMatch(/ReadRegStr[^\n]*"Path"/i);
+    expect(code).not.toMatch(/WriteReg\w*Str[^\n]*"Path"/i);
+    expect(code).not.toMatch(/EnVar::|EnvVarUpdate/);
+  });
+
+  it('reads /PATH=1 from the command line; off otherwise, also on Windows Server', () => {
+    expect(macroBody('customInit')).toContain('!insertmacro svPathChoiceFromCmdLine');
+    const cmd = macroBody('svPathChoiceFromCmdLine');
+    expect(cmd).toMatch(/StrCpy \$SvPathChoice "0"/);
+    expect(cmd).toMatch(/\$\{GetOptions\} \$R0 "\/PATH=" \$R1/);
+    expect(cmd).toMatch(/\$\{If\} \$R1 == "1"\s*\n\s*StrCpy \$SvPathChoice "1"/);
+    expect(macroBody('svServerDefault')).not.toContain('SvPathChoice');
+  });
+
+  it('puts an unchecked checkbox on the fresh-install page, also when a service exists', () => {
+    const page = macroBody('customPageAfterChangeDir');
+    const create = /Function svServicePageCreate([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    expect(create).toContain('SyncVault-Befehl zur PATH-Variable hinzufügen');
+    expect(create).toContain('Add the SyncVault command to the PATH variable');
+    expect(create).toMatch(/\$\{NSD_CreateCheckbox\}[^\n]*\n\s*Pop \$SvPathCheckbox/);
+    // Checked only when /PATH=1 said so.
+    expect(create).toMatch(
+      /\$\{If\} \$SvPathChoice == "1"\s*\n\s*\$\{NSD_Check\} \$SvPathCheckbox/,
+    );
+    // A registered service hides the service box, not the page.
+    const query = create.indexOf('sc.exe" query ${SYNCVAULT_SERVICE_KEY}');
+    expect(query).toBeGreaterThan(-1);
+    expect(create.slice(query, create.indexOf('nsDialogs::Create'))).not.toMatch(/\bAbort\b/);
+    const leave = /Function svServicePageLeave([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    expect(leave).toContain('${NSD_GetState} $SvPathCheckbox');
+    expect(leave).toMatch(/StrCpy \$SvPathChoice "1"/);
+  });
+
+  it('adds the entry on a fresh install when chosen, through the script, and announces it', () => {
+    const install = macroBody('customInstall');
+    const add = install.indexOf('!insertmacro svAddToPathIfChosen');
+    expect(add).toBeGreaterThan(-1);
+    expect(add).toBeLessThan(install.indexOf('!insertmacro svInstallServiceIfChosen'));
+    const body = macroBody('svAddToPathIfChosen');
+    expect(body.indexOf('${If} $SvExistingInstall != "no"')).toBeGreaterThan(-1);
+    expect(body).toMatch(/\$SvPathChoice != "1"/);
+    expect(body).toContain('!insertmacro svEditMachinePath "add"');
+    const edit = macroBody('svEditMachinePath');
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_DIR", t "\$INSTDIR"\)/);
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_MODE", t "\$\{MODE\}"\)/);
+    expect(edit).toMatch(
+      /nsExec::Exec `"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -NonInteractive -EncodedCommand \$\{SV_PATH_PS\}`/,
+    );
+    expect(edit).not.toMatch(/ExecToStack/);
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_DIR", p 0\)/);
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_MODE", p 0\)/);
+    expect(edit).toMatch(
+      /SendMessage \$\{HWND_BROADCAST\} \$\{WM_SETTINGCHANGE\} 0 "STR:Environment" \/TIMEOUT=/,
+    );
+  });
+
+  it('removes the entry on a real uninstall only, never on an update', () => {
+    const un = macroBody('customUnInstall');
+    const remove = un.indexOf('!insertmacro svEditMachinePath "remove"');
+    expect(remove).toBeGreaterThan(-1);
+    const guard = un.lastIndexOf('${IfNot} ${isUpdated}', remove);
+    expect(guard).toBeGreaterThan(-1);
+    expect(un.slice(guard, remove)).not.toContain('${EndIf}');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // build/installer.nsh really compiles (TST-21)
 // ---------------------------------------------------------------------------
 // The string checks above cannot see an NSIS error. The first version of the

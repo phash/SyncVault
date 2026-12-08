@@ -65,6 +65,7 @@
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 !include "nsDialogs.nsh"
+!include "WinMessages.nsh"
 
 !define SYNCVAULT_SERVICE_KEY "syncvault.exe"
 ; Where the winsw daemon folder waits while the old uninstaller wipes
@@ -1119,8 +1120,9 @@ FunctionEnd
 ;   wants; no default from the OS. `/SERVICE=0|1` also presets the page.
 ; - NEVER over an existing installation (auto-update, a setup run over an
 ;   installed copy, InstallLocation registered) and never when a service is
-;   registered: an update does not change the service state (owner decision
-;   2026-10-03). Decided in .onInit (customInit), before any file is written.
+;   registered (the page then carries only the PATH option, WP9): an update
+;   does not change the service state (owner decision 2026-10-03). Decided in
+;   .onInit (customInit), before any file is written.
 ; - `service install --migrate-desktop-jobs-if-present` runs last in
 ;   customInstall, with no console (stdin nul, so the CLI never prompts) and
 ;   its output in ${SV_LOG_DIR}\service-install.log. It pairs the account
@@ -1136,6 +1138,9 @@ Var SvServiceChoice
 ; "no" only when nothing of SyncVault was here before this setup.
 Var SvExistingInstall
 Var SvServiceCheckbox
+; WP9: "1" = add $INSTDIR to the machine PATH. From /PATH= or the page; off by default.
+Var SvPathChoice
+Var SvPathCheckbox
 !endif
 
 !macro svDetectExistingInstall
@@ -1186,9 +1191,26 @@ Var SvServiceCheckbox
   Pop $R0
 !macroend
 
+!macro svPathChoiceFromCmdLine
+  Push $R0
+  Push $R1
+  StrCpy $SvPathChoice "0"
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/PATH=" $R1
+  ${IfNot} ${Errors}
+    ${If} $R1 == "1"
+      StrCpy $SvPathChoice "1"
+    ${EndIf}
+  ${EndIf}
+  Pop $R1
+  Pop $R0
+!macroend
+
 !macro customInit
   !insertmacro svDetectExistingInstall
   !insertmacro svServiceChoiceFromCmdLine
+  !insertmacro svPathChoiceFromCmdLine
 !macroend
 
 !macro customPageAfterChangeDir
@@ -1198,10 +1220,13 @@ Var SvServiceCheckbox
     ${If} $SvExistingInstall != "no"
       Abort
     ${EndIf}
+    ; WP9: a registered service hides the service box only — the page still
+    ; carries the PATH option.
+    StrCpy $5 "1"
     nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
     Pop $0
     ${If} $0 == 0
-      Abort
+      StrCpy $5 "0"
     ${EndIf}
     ${If} $SvServiceChoice == ""
       !insertmacro svServerDefault
@@ -1210,10 +1235,14 @@ Var SvServiceCheckbox
       StrCpy $1 "Betriebsart"
       StrCpy $2 "Als Windows-Dienst einrichten (empfohlen für Server)"
       StrCpy $3 "Als Dienst laufen geplante Sicherungen auch ohne angemeldeten Benutzer und ohne geöffnete App. Ohne Dienst laufen sie nur, solange SyncVault geöffnet ist.$\r$\n$\r$\nDie Jobs einer früheren SyncVault-Installation dieses Benutzers werden übernommen, und Ihr Konto wird mit dem Dienst verbunden. Später geht es auch mit $\"syncvault service install$\" (als Administrator)."
+      StrCpy $4 "SyncVault-Befehl zur PATH-Variable hinzufügen"
+      StrCpy $6 "Dann genügt in jeder neuen Eingabeaufforderung $\"syncvault ...$\" statt des vollen Pfads zu syncvault.cmd. Gilt für alle Benutzer; die Deinstallation entfernt den Eintrag."
     ${Else}
       StrCpy $1 "Mode of operation"
       StrCpy $2 "Install as Windows service (recommended for servers)"
       StrCpy $3 "As a service, scheduled backups also run with nobody signed in and the app closed. Without it they only run while SyncVault is open.$\r$\n$\r$\nJobs of an earlier SyncVault installation of this user are taken over, and your account is connected to the service. You can also do this later with $\"syncvault service install$\" (as administrator)."
+      StrCpy $4 "Add the SyncVault command to the PATH variable"
+      StrCpy $6 "Then $\"syncvault ...$\" works in every new command prompt instead of the full path to syncvault.cmd. For all users; uninstalling removes the entry."
     ${EndIf}
     !ifmacrodef MUI_HEADER_TEXT
       !insertmacro MUI_HEADER_TEXT "$1" "SyncVault"
@@ -1223,24 +1252,120 @@ Var SvServiceCheckbox
     ${If} $0 == error
       Abort
     ${EndIf}
-    ${NSD_CreateCheckbox} 0 0 100% 14u "$2"
-    Pop $SvServiceCheckbox
-    ${If} $SvServiceChoice == "1"
-      ${NSD_Check} $SvServiceCheckbox
+    StrCpy $SvServiceCheckbox ""
+    ${If} $5 == "1"
+      ${NSD_CreateCheckbox} 0 0 100% 12u "$2"
+      Pop $SvServiceCheckbox
+      ${If} $SvServiceChoice == "1"
+        ${NSD_Check} $SvServiceCheckbox
+      ${EndIf}
+      ${NSD_CreateLabel} 12u 14u -12u 62u "$3"
+      Pop $0
     ${EndIf}
-    ${NSD_CreateLabel} 12u 22u -12u 80u "$3"
+    ${NSD_CreateCheckbox} 0 80u 100% 12u "$4"
+    Pop $SvPathCheckbox
+    ${If} $SvPathChoice == "1"
+      ${NSD_Check} $SvPathCheckbox
+    ${EndIf}
+    ${NSD_CreateLabel} 12u 94u -12u 36u "$6"
     Pop $0
     nsDialogs::Show
   FunctionEnd
 
   Function svServicePageLeave
-    ${NSD_GetState} $SvServiceCheckbox $0
+    ${If} $SvServiceCheckbox != ""
+      ${NSD_GetState} $SvServiceCheckbox $0
+      ${If} $0 == ${BST_CHECKED}
+        StrCpy $SvServiceChoice "1"
+      ${Else}
+        StrCpy $SvServiceChoice "0"
+      ${EndIf}
+    ${EndIf}
+    ${NSD_GetState} $SvPathCheckbox $0
     ${If} $0 == ${BST_CHECKED}
-      StrCpy $SvServiceChoice "1"
+      StrCpy $SvPathChoice "1"
     ${Else}
-      StrCpy $SvServiceChoice "0"
+      StrCpy $SvPathChoice "0"
     ${EndIf}
   FunctionEnd
+!macroend
+
+; ---------------------------------------------------------------------------
+; Optional PATH entry (field feedback 2026-12, WP9)
+; ---------------------------------------------------------------------------
+; SyncVault.exe is a GUI binary: run from a console its output is lost, so the
+; command is syncvault.cmd. A fresh install can put $INSTDIR on the MACHINE
+; PATH (checkbox on the service page, OFF by default — the user's choice, not
+; the installer's; `/PATH=1` when silent); a real uninstall takes it off again,
+; an update leaves it alone.
+; PATH is never read into an NSIS string: those are capped at NSIS_MAX_STRLEN,
+; and a ReadRegStr / WriteRegExpandStr round trip truncates a long PATH for
+; good. SV_PATH_PS does it in PowerShell: the folder and the mode come in as
+; environment variables, the value is read unexpanded and written back with
+; its own kind (REG_EXPAND_SZ), the folder is added once and removed only
+; where an entry names it (case-insensitive, trailing \ ignored); nothing is
+; written when nothing changes. 32-bit PowerShell (nsExec): Registry64.
+; Exit 0 done / nothing to do, 3 bad input, 4 key missing, else an error.
+;
+; SV_PATH_PS source:
+;  $ErrorActionPreference = 'Stop'
+;  $ProgressPreference = 'SilentlyContinue'
+;  $dir = $env:SV_PATH_DIR
+;  $mode = $env:SV_PATH_MODE
+;  if ([string]::IsNullOrEmpty($dir) -or ($mode -ne 'add' -and $mode -ne 'remove')) { exit 3 }
+;  $dir = $dir.TrimEnd('\')
+;  $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+;  $k = $base.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+;  if ($null -eq $k) { exit 4 }
+;  try {
+;    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+;    $old = ''
+;    if ($k.GetValueNames() -contains 'Path') {
+;      $kind = $k.GetValueKind('Path')
+;      $old = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+;    }
+;    $parts = @($old -split ';')
+;    $rest = @($parts | Where-Object { $_.Trim().TrimEnd('\') -ine $dir })
+;    if ($mode -eq 'add') {
+;      if ($rest.Count -ne $parts.Count) { exit 0 }
+;      if ($old -eq '') { $new = $dir } elseif ($old.EndsWith(';')) { $new = $old + $dir } else { $new = $old + ';' + $dir }
+;    } else {
+;      if ($rest.Count -eq $parts.Count) { exit 0 }
+;      $new = $rest -join ';'
+;    }
+;    $k.SetValue('Path', $new, $kind)
+;  } finally { $k.Close() }
+;  exit 0
+!define SV_PATH_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAUAByAG8AZwByAGUAcwBzAFAAcgBlAGYAZQByAGUAbgBjAGUAIAA9ACAAJwBTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACcACgAkAGQAaQByACAAPQAgACQAZQBuAHYAOgBTAFYAXwBQAEEAVABIAF8ARABJAFIACgAkAG0AbwBkAGUAIAA9ACAAJABlAG4AdgA6AFMAVgBfAFAAQQBUAEgAXwBNAE8ARABFAAoAaQBmACAAKABbAHMAdAByAGkAbgBnAF0AOgA6AEkAcwBOAHUAbABsAE8AcgBFAG0AcAB0AHkAKAAkAGQAaQByACkAIAAtAG8AcgAgACgAJABtAG8AZABlACAALQBuAGUAIAAnAGEAZABkACcAIAAtAGEAbgBkACAAJABtAG8AZABlACAALQBuAGUAIAAnAHIAZQBtAG8AdgBlACcAKQApACAAewAgAGUAeABpAHQAIAAzACAAfQAKACQAZABpAHIAIAA9ACAAJABkAGkAcgAuAFQAcgBpAG0ARQBuAGQAKAAnAFwAJwApAAoAJABiAGEAcwBlACAAPQAgAFsATQBpAGMAcgBvAHMAbwBmAHQALgBXAGkAbgAzADIALgBSAGUAZwBpAHMAdAByAHkASwBlAHkAXQA6ADoATwBwAGUAbgBCAGEAcwBlAEsAZQB5ACgAWwBNAGkAYwByAG8AcwBvAGYAdAAuAFcAaQBuADMAMgAuAFIAZQBnAGkAcwB0AHIAeQBIAGkAdgBlAF0AOgA6AEwAbwBjAGEAbABNAGEAYwBoAGkAbgBlACwAIABbAE0AaQBjAHIAbwBzAG8AZgB0AC4AVwBpAG4AMwAyAC4AUgBlAGcAaQBzAHQAcgB5AFYAaQBlAHcAXQA6ADoAUgBlAGcAaQBzAHQAcgB5ADYANAApAAoAJABrACAAPQAgACQAYgBhAHMAZQAuAE8AcABlAG4AUwB1AGIASwBlAHkAKAAnAFMAWQBTAFQARQBNAFwAQwB1AHIAcgBlAG4AdABDAG8AbgB0AHIAbwBsAFMAZQB0AFwAQwBvAG4AdAByAG8AbABcAFMAZQBzAHMAaQBvAG4AIABNAGEAbgBhAGcAZQByAFwARQBuAHYAaQByAG8AbgBtAGUAbgB0ACcALAAgACQAdAByAHUAZQApAAoAaQBmACAAKAAkAG4AdQBsAGwAIAAtAGUAcQAgACQAawApACAAewAgAGUAeABpAHQAIAA0ACAAfQAKAHQAcgB5ACAAewAKACAAIAAkAGsAaQBuAGQAIAA9ACAAWwBNAGkAYwByAG8AcwBvAGYAdAAuAFcAaQBuADMAMgAuAFIAZQBnAGkAcwB0AHIAeQBWAGEAbAB1AGUASwBpAG4AZABdADoAOgBFAHgAcABhAG4AZABTAHQAcgBpAG4AZwAKACAAIAAkAG8AbABkACAAPQAgACcAJwAKACAAIABpAGYAIAAoACQAawAuAEcAZQB0AFYAYQBsAHUAZQBOAGEAbQBlAHMAKAApACAALQBjAG8AbgB0AGEAaQBuAHMAIAAnAFAAYQB0AGgAJwApACAAewAKACAAIAAgACAAJABrAGkAbgBkACAAPQAgACQAawAuAEcAZQB0AFYAYQBsAHUAZQBLAGkAbgBkACgAJwBQAGEAdABoACcAKQAKACAAIAAgACAAJABvAGwAZAAgAD0AIABbAHMAdAByAGkAbgBnAF0AJABrAC4ARwBlAHQAVgBhAGwAdQBlACgAJwBQAGEAdABoACcALAAgACcAJwAsACAAWwBNAGkAYwByAG8AcwBvAGYAdAAuAFcAaQBuADMAMgAuAFIAZQBnAGkAcwB0AHIAeQBWAGEAbAB1AGUATwBwAHQAaQBvAG4AcwBdADoAOgBEAG8ATgBvAHQARQB4AHAAYQBuAGQARQBuAHYAaQByAG8AbgBtAGUAbgB0AE4AYQBtAGUAcwApAAoAIAAgAH0ACgAgACAAJABwAGEAcgB0AHMAIAA9ACAAQAAoACQAbwBsAGQAIAAtAHMAcABsAGkAdAAgACcAOwAnACkACgAgACAAJAByAGUAcwB0ACAAPQAgAEAAKAAkAHAAYQByAHQAcwAgAHwAIABXAGgAZQByAGUALQBPAGIAagBlAGMAdAAgAHsAIAAkAF8ALgBUAHIAaQBtACgAKQAuAFQAcgBpAG0ARQBuAGQAKAAnAFwAJwApACAALQBpAG4AZQAgACQAZABpAHIAIAB9ACkACgAgACAAaQBmACAAKAAkAG0AbwBkAGUAIAAtAGUAcQAgACcAYQBkAGQAJwApACAAewAKACAAIAAgACAAaQBmACAAKAAkAHIAZQBzAHQALgBDAG8AdQBuAHQAIAAtAG4AZQAgACQAcABhAHIAdABzAC4AQwBvAHUAbgB0ACkAIAB7ACAAZQB4AGkAdAAgADAAIAB9AAoAIAAgACAAIABpAGYAIAAoACQAbwBsAGQAIAAtAGUAcQAgACcAJwApACAAewAgACQAbgBlAHcAIAA9ACAAJABkAGkAcgAgAH0AIABlAGwAcwBlAGkAZgAgACgAJABvAGwAZAAuAEUAbgBkAHMAVwBpAHQAaAAoACcAOwAnACkAKQAgAHsAIAAkAG4AZQB3ACAAPQAgACQAbwBsAGQAIAArACAAJABkAGkAcgAgAH0AIABlAGwAcwBlACAAewAgACQAbgBlAHcAIAA9ACAAJABvAGwAZAAgACsAIAAnADsAJwAgACsAIAAkAGQAaQByACAAfQAKACAAIAB9ACAAZQBsAHMAZQAgAHsACgAgACAAIAAgAGkAZgAgACgAJAByAGUAcwB0AC4AQwBvAHUAbgB0ACAALQBlAHEAIAAkAHAAYQByAHQAcwAuAEMAbwB1AG4AdAApACAAewAgAGUAeABpAHQAIAAwACAAfQAKACAAIAAgACAAJABuAGUAdwAgAD0AIAAkAHIAZQBzAHQAIAAtAGoAbwBpAG4AIAAnADsAJwAKACAAIAB9AAoAIAAgACQAawAuAFMAZQB0AFYAYQBsAHUAZQAoACcAUABhAHQAaAAnACwAIAAkAG4AZQB3ACwAIAAkAGsAaQBuAGQAKQAKAH0AIABmAGkAbgBhAGwAbAB5ACAAewAgACQAawAuAEMAbABvAHMAZQAoACkAIAB9AAoAZQB4AGkAdAAgADAA"
+
+!macro svEditMachinePath MODE
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_PATH_DIR", t "$INSTDIR")i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_PATH_MODE", t "${MODE}")i'
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_PATH_PS}`
+  Pop $0
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_PATH_DIR", p 0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_PATH_MODE", p 0)i'
+  !insertmacro svLog "path ${MODE}: exit $0"
+  ${If} $0 == 0
+    ; Running Explorer and new consoles pick the change up without a sign-out.
+    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  ${Else}
+    DetailPrint "Could not change PATH (${MODE} $INSTDIR, code $0)"
+  ${EndIf}
+!macroend
+
+!macro svAddToPathIfChosen
+  ${If} $SvExistingInstall != "no"
+    !insertmacro svLog "path option: not offered (existing installation: $SvExistingInstall)"
+  ${ElseIf} $SvPathChoice != "1"
+    !insertmacro svLog "path option: not chosen"
+  ${Else}
+    DetailPrint "Adding $INSTDIR to PATH"
+    !insertmacro svEditMachinePath "add"
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert, der Ordner ließ sich aber nicht zur PATH-Variable hinzufügen (Code $0). Der Befehl funktioniert trotzdem mit vollem Pfad: $\"$INSTDIR\syncvault.cmd$\"$\r$\n$\r$\nSyncVault was installed, but its folder could not be added to PATH (code $0). The command still works with its full path: $\"$INSTDIR\syncvault.cmd$\"" /SD IDOK
+    ${EndIf}
+  ${EndIf}
 !macroend
 
 !macro svInstallServiceIfChosen
@@ -1297,6 +1422,8 @@ Var SvServiceCheckbox
   ; for this 32-bit installer.
   WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault" "EventMessageFile" "%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll"
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault" "TypesSupported" 7
+  ; WP9: the optional PATH entry, before the service setup (which may take long).
+  !insertmacro svAddToPathIfChosen
   ; WP8: last — files, daemon and event-log source are in place.
   !insertmacro svInstallServiceIfChosen
 !macroend
@@ -1402,6 +1529,11 @@ Var SvServiceCheckbox
   ; Field feedback 2026-12: the event source goes with a real uninstall.
   ${IfNot} ${isUpdated}
     DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault"
+  ${EndIf}
+  ; WP9: the PATH entry a fresh install may have added — only entries naming
+  ; $INSTDIR, and never on an update (the new version keeps the folder).
+  ${IfNot} ${isUpdated}
+    !insertmacro svEditMachinePath "remove"
   ${EndIf}
   ${IfNot} ${isUpdated}
     nsExec::Exec `"$SYSDIR\sc.exe" delete ${SYNCVAULT_SERVICE_KEY}`

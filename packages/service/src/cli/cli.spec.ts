@@ -94,6 +94,9 @@ const nodeWindowsLifecycle = vi.hoisted(() => [] as string[]);
 // What each successive `uninstall()` emits ('none': nothing, the winsw-stderr
 // path in node-windows' daemon.js).
 const nodeWindowsUninstallEvents = vi.hoisted(() => [] as string[]);
+// WP9: node-windows 1.0.0-beta.8's winsw.js console.logs `{ loc, xml, config }`
+// while it builds the XML, i.e. during `install()` before it emits.
+const nodeWindowsDebugLog = vi.hoisted(() => ({ on: false }));
 // Review 2026-11-12 #63: in a re-registration (`install` answered
 // 'alreadyinstalled'), the uninstall really removes the service from the SCM
 // until the next install — unless a test keeps it `markedForDeletion`.
@@ -134,6 +137,9 @@ vi.mock('node-windows', () => {
     private reRegistering = false;
     install(): void {
       nodeWindowsLifecycle.push('install');
+      if (nodeWindowsDebugLog.on) {
+        console.log({ loc: 'winsw.js ~line 77', xml: [{ id: 'syncvault.exe' }], config: {} });
+      }
       const event = nodeWindowsInstallEvents.shift() ?? 'install';
       if (event === 'alreadyinstalled') this.reRegistering = true;
       else scmRegistration.removed = false;
@@ -1578,6 +1584,30 @@ describe('CLI', () => {
         expect(consoleLogs.join('\n')).toMatch(/Service is running/);
       });
 
+      // WP9 (field report): `service install` printed node-windows' debug
+      // object. Muted around the node-windows call; everything else, and
+      // console.log itself afterwards, untouched.
+      it('prints no node-windows debug object during install', async () => {
+        await emptyServiceDb();
+        const svc = liveService({ account: 'LocalSystem', healthy: () => true });
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+        nodeWindowsDebugLog.on = true;
+        const stub = console.log;
+        try {
+          await runCommand(['service', 'install']);
+        } finally {
+          nodeWindowsDebugLog.on = false;
+          svc.restore();
+        }
+
+        expect(mockExit).not.toHaveBeenCalled();
+        expect(nodeWindowsLifecycle.filter((c) => c === 'install').length).toBeGreaterThan(1);
+        expect(consoleLogs.join('\n')).not.toMatch(/\[object Object\]|winsw\.js|loc:/);
+        expect(consoleLogs.join('\n')).toMatch(/Service is running/);
+        expect(console.log).toBe(stub);
+      });
+
       it('install over a LocalSystem service confirms the virtual account once and keeps it', async () => {
         await emptyServiceDb();
         const svc = liveService({ account: 'LocalSystem', healthy: () => true });
@@ -2948,14 +2978,15 @@ describe('CLI', () => {
         expect(nodeWindowsDirectoryCalls).toEqual([resourcesDir]);
         // …and the winsw working directory travels with it, instead of
         // pointing at whatever cwd the admin happened to install from.
-        expect(nodeWindowsServiceCalls[0]?.workingdirectory).toBe(resourcesDir);
+        expect(nodeWindowsServiceCalls[0]?.workingDirectory).toBe(resourcesDir);
       });
 
       it('leaves node-windows alone for a dev checkout, where the script is a real file', async () => {
         await runCommand(['service', 'install']);
 
         expect(nodeWindowsDirectoryCalls).toEqual([]);
-        expect(nodeWindowsServiceCalls[0]?.workingdirectory).toBeUndefined();
+        // WP9: never the installing cwd — the service's own data dir.
+        expect(nodeWindowsServiceCalls[0]?.workingDirectory).toBe(join(tmp, 'data'));
       });
 
       // The install would otherwise report success over a machine with no

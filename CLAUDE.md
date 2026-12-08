@@ -788,6 +788,17 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   answered. For the same reason install/reconfigure accept only a `/health`
   whose `uptime` is younger than their start command (`isFreshServiceHealth`).
 
+- **node-windows traps (WP9).** It reads `workingDirectory` (camelCase); a
+  lowercase key is ignored and winsw runs in the installer's cwd (field 0.11.2:
+  `C:\Users\Administrator`). `windowsServiceOptions` always sets it: daemon
+  root, else the data dir. Its `winsw.js` `console.log`s the whole service
+  definition; `runServiceAction` mutes exactly that object (`muteWinswDebugLog`).
+  Guards: `windows-service-options.spec.ts` (real `daemon.js` XML).
+- **PATH entry (WP9):** optional on a fresh install (off by default, `/PATH=1`),
+  removed by a real uninstall only. PATH is edited by `SV_PATH_PS` from env
+  vars, never read into an NSIS string (NSIS_MAX_STRLEN truncates it), kind
+  (REG_EXPAND_SZ) kept. Guard: `repo-tooling.spec.ts` "PATH option (WP9)".
+
 ### Security — hard rules from the v0.1.9 audit
 
 - **Auth is mandatory** on the embedded service. `createServer()` without

@@ -1033,10 +1033,13 @@ export function windowsServiceOptions(
     script: scriptPath,
     nodeOptions: ['--max-old-space-size=4096'],
     stopparentfirst: true,
-    // winsw defaults `<workingdirectory>` to the cwd of whoever ran the
-    // install — a user's PowerShell prompt, which may not exist tomorrow.
-    // Pin it to the daemon root when we know one.
-    ...(daemonRoot === null ? {} : { workingdirectory: daemonRoot }),
+    // node-windows writes `<workingdirectory>` from `workingDirectory`
+    // (camelCase) and otherwise from the cwd of whoever ran the install — a
+    // user's PowerShell prompt (the field's 0.11.2 XML: C:\Users\Administrator),
+    // which the service account cannot read and which may not exist tomorrow.
+    // Until WP9 this key was lowercase and silently ignored. The daemon root
+    // when there is one, else the service's own data dir — never the cwd.
+    workingDirectory: daemonRoot ?? serviceDataDir(env),
     // winsw logs go into the data dir, never next to the wrapper: the service
     // account must not be able to modify files an administrator executes.
     logpath: winswLogDir(serviceDataDir(env)),
@@ -1968,6 +1971,38 @@ async function grantMigratedFolders(account: 'virtual' | 'localsystem'): Promise
  * stderr (it only logs "Error:"), and a pending promise lets the process exit
  * 0. After `serviceTiming.actionTimeoutMs` this rejects instead.
  */
+/**
+ * WP9 (field report): node-windows 1.0.0-beta.8 left a debug
+ * `console.log({ loc: 'winsw.js ~line 77', xml, config })` in `winsw.js`, so
+ * `service install` printed the whole service definition. Mute exactly that
+ * call — an object whose `loc` names winsw.js — and let everything else
+ * (node-windows' own error lines included) through. Returns the restore,
+ * which leaves a console.log replaced in the meantime alone.
+ */
+export function muteWinswDebugLog(): () => void {
+  const original = console.log;
+  const filtered = (...args: unknown[]): void => {
+    if (isWinswDebugLog(args)) return;
+    original.apply(console, args);
+  };
+  console.log = filtered;
+  return () => {
+    if (console.log === filtered) console.log = original;
+  };
+}
+
+function isWinswDebugLog(args: readonly unknown[]): boolean {
+  const first = args[0];
+  return (
+    args.length === 1 &&
+    typeof first === 'object' &&
+    first !== null &&
+    'loc' in first &&
+    typeof first.loc === 'string' &&
+    first.loc.startsWith('winsw.js')
+  );
+}
+
 function runServiceAction<
   E extends 'install' | 'uninstall' | 'alreadyinstalled' | 'alreadyuninstalled',
 >(
@@ -1977,15 +2012,20 @@ function runServiceAction<
 ): Promise<E> {
   return new Promise<E>((resolve, reject) => {
     let settled = false;
+    // WP9: node-windows builds the winsw XML (and logs it) inside the action,
+    // asynchronously — muted until the action has reported, whichever way.
+    const restoreLog = muteWinswDebugLog();
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      restoreLog();
       reject(new Error(`node-windows did not report a result for "${action}"`));
     }, serviceTiming.actionTimeoutMs);
     const settle = (fn: () => void): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      restoreLog();
       fn();
     };
     for (const event of events) {
@@ -1994,7 +2034,11 @@ function runServiceAction<
     svc.on('error', (err) =>
       settle(() => reject(err instanceof Error ? err : new Error(String(err)))),
     );
-    svc[action]();
+    try {
+      svc[action]();
+    } catch (err) {
+      settle(() => reject(err instanceof Error ? err : new Error(String(err))));
+    }
   });
 }
 
@@ -4505,6 +4549,17 @@ async function warnAboutFolderAccess(folders: readonly string[]): Promise<void> 
 // never decide that here (case folding, links and drive letters live in the
 // service's policy).
 
+/**
+ * WP9 (field report): SyncVault.exe is a Windows GUI binary — started from a
+ * console with ELECTRON_RUN_AS_NODE, its output never reaches that console.
+ */
+const PROGRAM_HELP_TEXT = `
+On Windows run the CLI as syncvault.cmd from the install folder, e.g.
+  & "C:\\Program Files\\SyncVault\\syncvault.cmd" status
+not SyncVault.exe directly: that is a GUI program, and its output is lost in a console.
+The setup option "SyncVault-Befehl zur PATH-Variable hinzufügen" (or /PATH=1) puts the
+folder on PATH, so plain "syncvault ..." works in new consoles.`;
+
 const ALLOW_HELP_TEXT = `
 Two separate permissions — a folder used by a job in service mode usually needs BOTH:
   syncvault allow "<folder>"          SyncVault's own folder list: which folders jobs may use
@@ -5068,7 +5123,8 @@ export function createProgram(): Command {
   program
     .name('syncvault')
     .description('SyncVault CLI — manage backup & sync jobs')
-    .version(SERVICE_VERSION);
+    .version(SERVICE_VERSION)
+    .addHelpText('after', PROGRAM_HELP_TEXT);
 
   program
     .command('list')

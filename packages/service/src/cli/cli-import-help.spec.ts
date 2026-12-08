@@ -74,3 +74,25 @@ describe('syncvault import --help (field feedback 2026-12, WP4)', () => {
     expect(help).toMatch(/id, createdAt and updatedAt/);
   });
 });
+
+// Field feedback 2026-12 (WP9): `SyncVault.exe` is a GUI binary — started
+// from PowerShell with ELECTRON_RUN_AS_NODE its output is lost. The root help
+// names the command that works, and why.
+describe('syncvault --help names syncvault.cmd (WP9)', () => {
+  it('says to run syncvault.cmd, not SyncVault.exe, and how to get it on PATH', () => {
+    const program = createProgram();
+    let out = '';
+    program.configureOutput({
+      writeOut: (s) => {
+        out += s;
+      },
+      writeErr: (s) => {
+        out += s;
+      },
+    });
+    program.outputHelp();
+    expect(out).toContain('syncvault.cmd');
+    expect(out).toMatch(/SyncVault\.exe[^\n]*GUI/);
+    expect(out).toMatch(/PATH/);
+  });
+});
