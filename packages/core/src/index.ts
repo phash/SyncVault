@@ -103,6 +103,9 @@ export {
   watchSourceRoots,
   isNetworkPath,
   watchableRoot,
+  networkWatchRoot,
+  hasFileEventTrigger,
+  WATCH_ON_NETWORK_SHARE_CODE,
 } from './scheduler/index.js';
 export type {
   SchedulerEvents,

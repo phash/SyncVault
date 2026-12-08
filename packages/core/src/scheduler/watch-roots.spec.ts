@@ -13,7 +13,13 @@ import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { watchableRoot, watchSourceRoots } from './watch-roots.js';
+import {
+  hasFileEventTrigger,
+  networkWatchRoot,
+  watchableRoot,
+  watchSourceRoots,
+  WATCH_ON_NETWORK_SHARE_CODE,
+} from './watch-roots.js';
 import { createPathPolicy, type PathPolicyHost } from '../models/file-path-policy.js';
 
 const noIgnore = (): (() => boolean) => () => false;
@@ -92,5 +98,37 @@ describe('watchSourceRoots (review A2)', () => {
     } finally {
       await watcher.close();
     }
+  });
+});
+
+// Review C1/D1: a file-change trigger on a share folder was saved silently and
+// never ran. The routes refuse it at save time with these helpers.
+describe('networkWatchRoot / hasFileEventTrigger (review C1)', () => {
+  it('names the first root on a share: UNC spelling or a local link onto one', () => {
+    const leads = (p: string): boolean => p === 'C:\\link';
+    expect(networkWatchRoot(['C:\\a', '\\\\nas\\x'], leads)).toBe('\\\\nas\\x');
+    expect(networkWatchRoot(['C:\\a', 'C:\\link'], leads)).toBe('C:\\link');
+    expect(networkWatchRoot(['  //nas/x  '], leads)).toBe('  //nas/x  ');
+    expect(networkWatchRoot(['C:\\a', 'D:\\b'], leads)).toBeUndefined();
+  });
+
+  it('a link check that throws counts as "on a share" (fail closed)', () => {
+    expect(
+      networkWatchRoot(['C:\\a'], () => {
+        throw new Error('EIO');
+      }),
+    ).toBe('C:\\a');
+  });
+
+  it('knows the three file-event trigger types', () => {
+    expect(hasFileEventTrigger([{ type: 'cron' }])).toBe(false);
+    expect(hasFileEventTrigger([{ type: 'cron' }, { type: 'file-watcher' }])).toBe(true);
+    expect(hasFileEventTrigger([{ type: 'file-added' }])).toBe(true);
+    expect(hasFileEventTrigger([{ type: 'file-deleted' }])).toBe(true);
+    expect(hasFileEventTrigger(undefined)).toBe(false);
+  });
+
+  it('has a stable run code', () => {
+    expect(WATCH_ON_NETWORK_SHARE_CODE).toBe('WATCH_ON_NETWORK_SHARE');
   });
 });

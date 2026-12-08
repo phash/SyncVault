@@ -978,6 +978,75 @@ describe('ConfigBackupService.restoreBackup', () => {
     ]);
   });
 
+  // Review S1: the carry-over matched on the snapshot's STORED unc_key. A
+  // crafted snapshot row `\\attacker\x` carrying the live NAS's key bound the
+  // live NAS password to the attacker's server. The key is re-derived from
+  // unc_root; a row whose stored key differs is dropped, and the live secret
+  // only follows a row whose root is the live root (case-insensitive).
+  it('never binds a live password to a snapshot row whose root is another server (S1)', async () => {
+    const backupDir = join(tempDir, 'backup-shares-s1');
+    mkdirSync(backupDir, { recursive: true });
+    const snapshot = join(backupDir, 'syncvault.db');
+    seedDb(snapshot, 'GOOD');
+    const insert =
+      'INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, secret_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)';
+    const d = new Database(snapshot);
+    d.prepare(insert).run('evil', '\\\\attacker\\x', '\\\\nas\\backup', 'x', null, null);
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+    const live = new Database(dbPath);
+    live
+      .prepare(insert)
+      .run('l1', '\\\\nas\\backup', '\\\\nas\\backup', 'NAS\\backup', 'LIVE-BLOB', 'S-1-5-80-1');
+    live.close();
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db
+      .prepare('SELECT unc_root, unc_key, username, secret_blob FROM network_shares')
+      .all() as { unc_root: string; secret_blob: string | null }[];
+    db.close();
+    expect(rows.filter((r) => r.secret_blob !== null)).toEqual([]);
+    expect(rows.map((r) => r.unc_root)).not.toContain('\\\\attacker\\x');
+  });
+
+  it('copies the live password only when the live root equals the restored root (S1)', async () => {
+    const backupDir = join(tempDir, 'backup-shares-s1b');
+    mkdirSync(backupDir, { recursive: true });
+    const snapshot = join(backupDir, 'syncvault.db');
+    seedDb(snapshot, 'GOOD');
+    const insert =
+      'INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, secret_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)';
+    const d = new Database(snapshot);
+    // Honest key for its root, but the live row with that key names another root.
+    d.prepare(insert).run('s1', '\\\\nas\\backup', '\\\\nas\\backup', 'old', null, null);
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+    const live = new Database(dbPath);
+    live
+      .prepare(insert)
+      .run('l1', '\\\\other\\y', '\\\\nas\\backup', 'NAS\\backup', 'LIVE-BLOB', 'S-1-5-80-1');
+    live.close();
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db.prepare('SELECT unc_root, username, secret_blob FROM network_shares').all();
+    db.close();
+    expect(rows).toEqual([{ unc_root: '\\\\nas\\backup', username: 'old', secret_blob: null }]);
+  });
+
   it('restores from a bare syncvault.db file path', async () => {
     const bare = join(tempDir, 'standalone.db');
     seedDb(bare, 'BARE');

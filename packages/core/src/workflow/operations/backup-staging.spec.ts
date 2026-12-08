@@ -203,6 +203,20 @@ describe('reserveStagingSpace', () => {
     });
   });
 
+  // POSIX statvfs counts f_bavail in units of f_frsize, not f_bsize; on a
+  // file system where they differ, bavail * bsize over-reports the room.
+  it('counts free blocks in frsize units when the volume reports one', async () => {
+    vi.spyOn(fsp, 'statfs').mockResolvedValue({ ...withFree(100), bsize: 4096, frsize: 1 });
+    await expect(reserveStagingSpace(path.join(tmp, 'staging'), 101)).rejects.toMatchObject({
+      code: 'BACKUP_STAGING_NO_SPACE',
+    });
+  });
+
+  it('falls back to bsize when frsize is missing or zero', async () => {
+    vi.spyOn(fsp, 'statfs').mockResolvedValue({ ...withFree(100), bsize: 2, frsize: 0 });
+    (await reserveStagingSpace(path.join(tmp, 'staging'), 200))();
+  });
+
   it('counts what a concurrent build in the same work folder has reserved', async () => {
     vi.spyOn(fsp, 'statfs').mockResolvedValue(withFree(150));
     const root = path.join(tmp, 'staging');

@@ -7,6 +7,7 @@ import {
   DatabaseTooNewError,
   type DatabaseAccessCode,
 } from '../models/errors.js';
+import { availableBytes } from '../models/free-space.js';
 
 export type { Database };
 
@@ -771,7 +772,7 @@ function enableIncrementalVacuum(
   let free: number | null;
   try {
     const st = fs.statfsSync(path.dirname(dbPath));
-    free = st.bavail * st.bsize;
+    free = availableBytes(st);
   } catch {
     free = null; // unknown: try it, a failed VACUUM changes nothing
   }

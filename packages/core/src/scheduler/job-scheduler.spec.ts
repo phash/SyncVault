@@ -461,6 +461,7 @@ describe('JobScheduler', () => {
       expect.objectContaining({
         jobId: 'unc-watch',
         error: expect.stringContaining('network share'),
+        code: 'WATCH_ON_NETWORK_SHARE',
       }),
     );
   });

@@ -26,6 +26,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { SyncVaultError } from '../../models/errors.js';
 import { system32Binary, windowsPowerShell } from '../../platform/windows-binaries.js';
+import { availableBytes } from '../../models/free-space.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -221,7 +222,7 @@ export async function reserveStagingSpace(
 ): Promise<() => void> {
   const key = await fsp.realpath(root);
   const info = await fsp.statfs(key);
-  return reserveIn(key, info.bavail * info.bsize, requiredBytes, (available) => {
+  return reserveIn(key, availableBytes(info), requiredBytes, (available) => {
     throw new StagingSpaceError(root, requiredBytes, available);
   });
 }
@@ -245,7 +246,7 @@ export async function reserveDestinationSpace(
   let free: number;
   try {
     const info = await fsp.statfs(key);
-    free = info.bavail * info.bsize;
+    free = availableBytes(info);
   } catch {
     return () => undefined;
   }

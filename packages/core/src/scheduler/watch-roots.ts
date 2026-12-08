@@ -19,7 +19,7 @@ import { lstat } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { watch, type ChokidarOptions, type FSWatcher } from 'chokidar';
 import type { WatchIgnore } from './watch-ignore.js';
-import { resolveSafePath } from '../models/file-path-policy.js';
+import { linkLeadsOntoShare, resolveSafePath } from '../models/file-path-policy.js';
 
 /** Resolves a watch root through the path policy; throws when it is refused. */
 export type WatchRootResolver = (root: string) => string;
@@ -53,6 +53,45 @@ export function watchableRoot(
     return null;
   }
   return isNetworkPath(real) ? null : real;
+}
+
+/**
+ * Review C1/D1: the stable code of a file-change trigger refused because a
+ * folder it would watch is on a network share — the run row's `error_code`
+ * (the API answers the same refusal at save time as `watch-on-network-share`).
+ */
+export const WATCH_ON_NETWORK_SHARE_CODE = 'WATCH_ON_NETWORK_SHARE';
+
+const FILE_EVENT_TRIGGER_TYPES: ReadonlySet<string> = new Set([
+  'file-watcher',
+  'file-added',
+  'file-deleted',
+]);
+
+/** True when `triggers` holds a file-change trigger (watch, added, deleted). */
+export function hasFileEventTrigger(triggers: readonly { type: string }[] | undefined): boolean {
+  return (triggers ?? []).some((t) => FILE_EVENT_TRIGGER_TYPES.has(t.type));
+}
+
+/**
+ * Review C1/D1: the first of `roots` a watcher must never be put on — a UNC
+ * spelling, or a local folder whose links lead onto a share (the policy's
+ * link walk; no realpath). A walk that fails counts as a share (fails
+ * closed). Undefined when every root is local.
+ */
+export function networkWatchRoot(
+  roots: readonly string[],
+  leadsOntoShare: (p: string) => boolean = linkLeadsOntoShare,
+): string | undefined {
+  return roots.find((raw) => {
+    const p = raw.trim();
+    if (isNetworkPath(p)) return true;
+    try {
+      return leadsOntoShare(p);
+    } catch {
+      return true;
+    }
+  });
 }
 
 function isWithin(root: string, p: string): boolean {

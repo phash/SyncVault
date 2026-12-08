@@ -115,6 +115,7 @@ export {
   resolveAllowedRootsForSync,
   isPathWithinRoot,
   isNetworkSharePath,
+  linkLeadsOntoShare,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';

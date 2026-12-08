@@ -17,6 +17,7 @@ import os from 'node:os';
 import {
   createPathPolicy,
   createRunPathPolicy,
+  linkLeadsOntoShare,
   nodePathPolicyHost,
   resolveSafeWritePath,
   PathTraversalError,
@@ -960,6 +961,40 @@ describe('createPathPolicy — a local link onto a share is refused before any l
       false,
     );
     expect(contacted).toEqual([]);
+  });
+
+  // Review P1: callers that touch a job folder BEFORE the policy (the
+  // start-up temp sweep's async existence check follows links) ask the same
+  // walk first, so a local link onto a share is never opened.
+  it('linkLeadsOntoShare answers from the walk alone, without any realpath', () => {
+    const { host, contacted } = linkHost({
+      [`${ALICE_DOCS}\\nas`]: '\\\\evil\\x',
+      [`${ALICE_DOCS}\\r`]: 'nas',
+      [`${ALICE_DOCS}\\nt`]: '\\??\\GLOBALROOT\\Device\\Mup\\evil\\x',
+      [`${ALICE_DOCS}\\j`]: 'D:\\Data',
+    });
+    const realpath = host.realpath;
+    const realpaths: string[] = [];
+    const counting: PathPolicyHost = {
+      ...host,
+      realpath: (p) => {
+        realpaths.push(p);
+        return realpath(p);
+      },
+    };
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\nas\\praxis`, counting)).toBe(true);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\r\\sub`, counting)).toBe(true);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\nt`, counting)).toBe(true);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\j\\x`, counting)).toBe(false);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\plain`, counting)).toBe(false);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\missing\\deeper`, counting)).toBe(false);
+    expect(contacted).toEqual([]);
+    expect(realpaths.filter((p) => !/^[A-Za-z]:\\$/.test(p))).toEqual([]);
+  });
+
+  it('linkLeadsOntoShare is false on POSIX (no walk there)', () => {
+    const { host } = linkHost({});
+    expect(linkLeadsOntoShare('/home/a/x', { ...host, platform: 'linux' })).toBe(false);
   });
 
   it('still resolves a junction to a local folder', () => {

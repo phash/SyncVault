@@ -984,6 +984,34 @@ export function isPathWithinRoot(child: string, root: string): boolean {
 }
 
 /**
+ * Review P1: true when touching `input` would follow a LOCAL link onto a
+ * network share (or through a link the policy refuses: an NT-namespace or an
+ * unreadable target) — answered by the policy's own link walk, one lstat /
+ * readlink per component, never a realpath through the link. For callers
+ * that touch a configured folder before the policy does (an async `stat`
+ * follows every link, and on a share that is an SMB session as the process
+ * identity). False for a UNC spelling (the caller decides those itself), on
+ * a mapped drive (its links are the server's, as in the policy) and on POSIX.
+ */
+export function linkLeadsOntoShare(
+  input: string,
+  host: PathPolicyHost = nodePathPolicyHost(),
+): boolean {
+  if (host.platform !== 'win32' || host.linkTarget === undefined) return false;
+  if (input.startsWith('\\\\') || input.startsWith('//')) return false;
+  const lexical = path.win32.resolve(input);
+  if (isUncForm(lexical)) return false;
+  if (/^[A-Za-z]:\\/.test(lexical)) {
+    try {
+      if (host.realpath(`${lexical.charAt(0).toUpperCase()}:\\`).startsWith('\\\\')) return false;
+    } catch {
+      // An unreadable drive root: walk anyway — the walk only lstats.
+    }
+  }
+  return networkHopOf(host, lexical) !== null;
+}
+
+/**
  * True for a network share written as a UNC path (`\\server\share`,
  * `//server/share`) — not a device path (`\\?\`, `\\.\`).
  *

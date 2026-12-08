@@ -21,6 +21,7 @@ import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ConfigBackupError, ConfigRestoreRefusedError } from '../models/errors.js';
 import { LATEST_SCHEMA_VERSION, createDatabase } from '../db/database.js';
 import { RunStatus } from '../models/types.js';
+import { parseUncPath } from '../models/unc-path.js';
 
 const DB_FILE_NAME = 'syncvault.db';
 const SIDECARS = ['-wal', '-shm'] as const;
@@ -295,6 +296,32 @@ function insertRow(db: Database.Database, table: string, row: Row, columns: stri
 }
 
 /**
+ * Review S1: a share row whose stored `unc_key` is not the key its own
+ * `unc_root` derives to (or whose root is no plain UNC path) cannot come from
+ * SyncVault — it is dropped, so no lookup by key can land on another server.
+ */
+function dropInconsistentShares(db: Database.Database, logger: StructuredLogger): void {
+  const shares = db.prepare('SELECT id, unc_root, unc_key FROM network_shares').all() as {
+    id: string;
+    unc_root: unknown;
+    unc_key: unknown;
+  }[];
+  const del = db.prepare('DELETE FROM network_shares WHERE id = ?');
+  let dropped = 0;
+  for (const share of shares) {
+    const parsed = typeof share.unc_root === 'string' ? parseUncPath(share.unc_root) : null;
+    if (parsed?.ok === true && parsed.value.key === share.unc_key) continue;
+    del.run(share.id);
+    dropped++;
+  }
+  if (dropped > 0) {
+    logger.warn('Config restore: dropped network shares whose key does not match their path', {
+      dropped,
+    });
+  }
+}
+
+/**
  * #96: replace the backup ledger and the undo table of the restored copy at
  * `target` with the rows of the moved-aside live database at `live`. The
  * copy is migrated first, so its columns are the live ones. An undo entry
@@ -350,7 +377,7 @@ function carryOverOperationalState(
       const shares = hasShares
         ? (source
             .prepare(
-              `SELECT unc_key, username, secret_blob, ${hasScope ? 'secret_scope' : 'NULL AS secret_scope'}
+              `SELECT unc_key, unc_root, username, secret_blob, ${hasScope ? 'secret_scope' : 'NULL AS secret_scope'}
                FROM network_shares WHERE secret_blob IS NOT NULL`,
             )
             .all() as Row[])
@@ -399,11 +426,21 @@ function carryOverOperationalState(
         insertRow(db, 'undo_items', { ...u, run_id: runId }, undoColumns);
       }
       // The user name goes with its password: they are one credential.
+      // Review S1: only onto a restored row whose ROOT is the live row's
+      // root (case-insensitive) — never by key alone; a crafted snapshot row
+      // could carry the live key under another server's root. (Rows whose
+      // key does not derive from their root were dropped before this.)
       const keepSecret = db.prepare(
-        'UPDATE network_shares SET username = ?, secret_blob = ?, secret_scope = ? WHERE unc_key = ?',
+        'UPDATE network_shares SET username = ?, secret_blob = ?, secret_scope = ? WHERE unc_key = ? AND lower(unc_root) = lower(?)',
       );
       for (const share of rows.shares) {
-        keepSecret.run(share.username, share.secret_blob, share.secret_scope, share.unc_key);
+        keepSecret.run(
+          share.username,
+          share.secret_blob,
+          share.secret_scope,
+          share.unc_key,
+          share.unc_root,
+        );
       }
     })();
     // One self-contained file again before it is moved into place.
@@ -750,6 +787,7 @@ export class ConfigBackupService {
           // Review D4: the LIVE database's passwords come back below
           // (carryOverOperationalState) for every share it knows.
           copy.exec('UPDATE network_shares SET secret_blob = NULL, secret_scope = NULL');
+          dropInconsistentShares(copy, logger);
           return closeRuns.run(
             RunStatus.Cancelled,
             RUN_RESTORED_SNAPSHOT_CODE,

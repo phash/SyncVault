@@ -17,9 +17,12 @@
 //     always answers. A hung NFS / CIFS mount below it (`/mnt/nas/...`) still
 //     reaches the synchronous realpath.
 //   - Windows: a job folder that is a local junction or symlink onto a share
-//     is probed as `C:\`; the realpath then follows the link to the share.
-// Both would need the configured folder itself probed (an async stat of the
-// path), which is not done yet.
+//     is probed as `C:\` — the probe never follows it. The policy call after
+//     it walks the link first and refuses it without a realpath (WP10 10d,
+//     review A1); callers that touch such a folder before the policy ask
+//     `linkLeadsOntoShare` first (review P1).
+// The POSIX case would need the configured folder itself probed (an async
+// stat of the path), which is not done yet.
 // ---------------------------------------------------------------------------
 
 import { stat as fsStat } from 'node:fs/promises';

@@ -7,7 +7,12 @@ import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
 import { createJobWatchIgnore } from './watch-ignore.js';
-import { isNetworkPath, watchSourceRoots, watchableRoot } from './watch-roots.js';
+import {
+  isNetworkPath,
+  watchSourceRoots,
+  watchableRoot,
+  WATCH_ON_NETWORK_SHARE_CODE,
+} from './watch-roots.js';
 import { lateRunCronOptions } from './cron-options.js';
 import { startDstGapGuard, type DstGapGuard } from './dst-gap.js';
 import type {
@@ -40,6 +45,11 @@ export interface JobFinishedEvent {
 export interface JobErrorEvent {
   jobId: string;
   error: string;
+  /**
+   * Review C1/D1: a stable code for refusals the service records as a run
+   * (`WATCH_ON_NETWORK_SHARE`: a file-change trigger on a share folder).
+   */
+  code?: string;
 }
 
 /**
@@ -323,6 +333,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
         jobId: job.id,
         error:
           'File watcher triggers are not supported on a network share — use a schedule for this job',
+        code: WATCH_ON_NETWORK_SHARE_CODE,
       });
       return;
     }
@@ -333,6 +344,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
         jobId: job.id,
         error:
           'File watcher trigger: the source folder leads onto a network share or cannot be checked — it is not watched; use a schedule for this job',
+        code: WATCH_ON_NETWORK_SHARE_CODE,
       });
       return;
     }
