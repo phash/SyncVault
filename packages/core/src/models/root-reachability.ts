@@ -25,6 +25,7 @@
 import { stat as fsStat } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { SyncVaultError } from './errors.js';
+import { uncConnections } from './unc-connections.js';
 
 /** Stable code in run and step errors for a drive that does not answer. */
 export const ROOT_UNREACHABLE_CODE = 'root-unreachable';
@@ -106,6 +107,12 @@ export interface RootProberOptions {
    * root that does not reply in time is reported.
    */
   anyReply?: boolean;
+  /**
+   * WP10 10c: true when the share a UNC volume root lies on is connected
+   * with credentials in this process. Default: the process gate
+   * (`unc-connections.ts`).
+   */
+  uncConnected?: (p: string) => boolean;
 }
 
 /** #87: short — an allowlisted folder no step uses must not hold a run up. */
@@ -140,6 +147,8 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
   const stat = options.stat ?? fsStat;
   const pathApi = options.pathApi ?? nodePath;
   const anyReply = options.anyReply === true;
+  const uncConnected =
+    options.uncConnected ?? ((p: string): boolean => uncConnections.isConnected(p));
 
   // One request per volume at a time. A drive that never answers keeps ONE
   // thread-pool thread busy, however many runs ask about it meanwhile.
@@ -212,11 +221,14 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
   ];
 
   return async (paths, request) => {
-    const optionalRoots = rootsOf(request?.optional ?? []);
     // WP10 / SEC-7: a share volume (`\\server\share\`) is asked only when
-    // the allowlist names it — a registered share. Any other is left out
-    // (counts as reachable): the policy refuses it lexically, without the
-    // network I/O that would authenticate the machine account there.
+    // the allowlist names it — a registered share — AND (10c) this process
+    // has connected it with its credentials. Any other is left out (counts
+    // as reachable): the policy refuses it without I/O, and a run connects
+    // first (the connect itself is the reachability check). Asking before
+    // that would authenticate the computer account at the server.
+    const askable = (root: string): boolean => !isShareVolume(root) || uncConnected(root);
+    const optionalRoots = rootsOf(request?.optional ?? []).filter(askable);
     const listedShares = new Set(optionalRoots.filter(isShareVolume));
     const required = new Set(
       rootsOf(paths).filter((root) => !isShareVolume(root) || listedShares.has(root)),

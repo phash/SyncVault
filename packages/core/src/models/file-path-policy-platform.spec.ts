@@ -451,10 +451,73 @@ describe('createPathPolicy — registered network shares (WP10)', () => {
           asked.push(p);
           return base.realpath(p);
         },
+        isSymbolicLink: (p): boolean => {
+          asked.push(p);
+          return base.isSymbolicLink(p);
+        },
+        // These tests run with the share connected (credentials first, 10c).
+        uncShareConnected: () => connected,
       },
     };
   }
+  let connected = true;
+  afterEach(() => {
+    connected = true;
+  });
   const ROOTS = { allowedRoots: [SHARE] };
+
+  // WP10 10c: a share is touched only after a credentialed `New-SmbMapping`
+  // for it succeeded in this process. A realpath before that authenticates
+  // the COMPUTER account at the server (NTLM coercion on a DC).
+  describe('share not connected in this process', () => {
+    it('refuses to resolve a path below an allowlisted share, without any filesystem call', () => {
+      connected = false;
+      const { host, asked } = spiedHost();
+      const policy = createPathPolicy(host);
+      expect(() => policy.resolveSafePath(`${SHARE}\\praxis\\a.txt`, ROOTS)).toThrow(
+        /not connected/,
+      );
+      expect(() => policy.resolveSafeWritePath(`${SHARE}\\praxis\\new.txt`, ROOTS)).toThrow(
+        PathNotAllowedError,
+      );
+      expect(() => policy.resolveSafeReadPath(`${SHARE}\\praxis\\a.txt`, ROOTS)).toThrow(
+        PathNotAllowedError,
+      );
+      expect(asked.filter((p) => p.startsWith('\\\\'))).toEqual([]);
+    });
+
+    it('answers lexically with uncLexical (a caller that never touches the result)', () => {
+      connected = false;
+      const { host, asked } = spiedHost();
+      expect(
+        createPathPolicy(host).resolveSafePath('\\\\NAS\\backup\\praxis', {
+          ...ROOTS,
+          uncLexical: true,
+        }),
+      ).toBe('\\\\NAS\\backup\\praxis');
+      expect(asked.filter((p) => p.startsWith('\\\\'))).toEqual([]);
+    });
+
+    it('still refuses an unlisted share with uncLexical', () => {
+      connected = false;
+      const { host } = spiedHost();
+      expect(() =>
+        createPathPolicy(host).resolveSafePath('\\\\nas\\other\\x', {
+          ...ROOTS,
+          uncLexical: true,
+        }),
+      ).toThrow(PathNotAllowedError);
+    });
+
+    it('treats a host without the gate as not connected (fails closed)', () => {
+      const { host, asked } = spiedHost();
+      const { uncShareConnected: _ignored, ...bare } = host;
+      expect(() => createPathPolicy(bare).resolveSafePath(`${SHARE}\\praxis`, ROOTS)).toThrow(
+        /not connected/,
+      );
+      expect(asked.filter((p) => p.startsWith('\\\\'))).toEqual([]);
+    });
+  });
   const touchedOther = (asked: string[]): boolean =>
     asked.some((p) => p.toLowerCase().startsWith('\\\\nas\\other'));
 

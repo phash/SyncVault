@@ -49,6 +49,7 @@ import backupStagingRoutes from './routes/backup-staging-routes.js';
 import networkShareRoutes from './routes/network-share-routes.js';
 import { createSecretProtector, type SecretProtector } from './network-share-secrets.js';
 import { createShareConnector, type ShareConnector } from './network-share-connect.js';
+import { checkShareServer, type ServerVerdict } from './network-share-self.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -87,6 +88,12 @@ declare module 'fastify' {
     networkShareSecrets: SecretProtector;
     /** Connects registered shares around runs and tests (WP10 10b); a seam for tests. */
     networkShareConnector: ShareConnector;
+    /**
+     * Where a share's server name points (security review on 10b): routes
+     * refuse a name resolving to this machine. Late-bound by the connector
+     * too; a seam for tests (no real DNS in specs).
+     */
+    networkShareServerCheck: (uncRoot: string) => Promise<ServerVerdict>;
   }
 }
 
@@ -409,12 +416,14 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   app.decorate('repos', repos);
   app.decorate('networkShareSecrets', createSecretProtector());
+  app.decorate('networkShareServerCheck', (uncRoot: string) => checkShareServer(uncRoot));
   app.decorate(
     'networkShareConnector',
     createShareConnector({
       shares: repos.networkShares,
       // Late-bound: the protector is a seam tests replace after creation.
       secrets: { unprotect: (blob) => app.networkShareSecrets.unprotect(blob) },
+      checkServer: (uncRoot) => app.networkShareServerCheck(uncRoot),
       onWarn: (message, meta) => {
         getFileLogger().warn(message, meta);
       },

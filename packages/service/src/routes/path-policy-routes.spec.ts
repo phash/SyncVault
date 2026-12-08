@@ -2,7 +2,7 @@
 // SyncVault — Path Policy Routes Tests (SEC-C2)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -398,11 +398,52 @@ describe('Path Policy Routes', () => {
       });
       const data = res.json<{ data: { status: string; reason?: string; hint?: string } }>().data;
       expect(data.hint).toBeUndefined();
+      expect(data).toMatchObject({ onShare: true });
       if (process.platform !== 'win32') {
         expect(data).toMatchObject({ status: 'denied', reason: 'network-path' });
       } else {
         expect(data.status).not.toBe('denied');
       }
+    });
+
+    // WP10 10c: outside a run no credentialed connection exists, and any
+    // listing would log on as the computer account. A share folder is judged
+    // lexically, never probed — no access verdict, no filesystem call.
+    it('never looks at a folder on a registered share (no probe, no access verdict)', async () => {
+      app.repos.networkShares.create({
+        uncRoot: '\\\\nas\\backup',
+        username: 'u',
+        secretBlob: 'B',
+      });
+      app.repos.settings.set(
+        'file_path_allowed_roots',
+        JSON.stringify([ABS('Allowed'), '\\\\nas\\backup']),
+      );
+      const asked: string[] = [];
+      for (const name of ['readdir', 'stat', 'lstat', 'realpath', 'writeFile', 'open'] as const) {
+        const real = fs.promises[name].bind(fs.promises) as (...a: unknown[]) => unknown;
+        vi.spyOn(fs.promises, name).mockImplementation(((p: unknown, ...rest: unknown[]) => {
+          if (typeof p === 'string' && p.startsWith('\\\\')) asked.push(`${name} ${p}`);
+          return real(p, ...rest);
+        }) as never);
+      }
+      onTestFinished(() => {
+        vi.restoreAllMocks();
+      });
+      app.syncEngine.usePolicyProber(async (paths) => {
+        for (const p of paths) if (p.startsWith('\\\\')) asked.push(`probe ${p}`);
+        return { unreachable: [], isReachable: () => true };
+      });
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: '\\\\NAS\\backup\\praxis' },
+      });
+      const data = res.json<{ data: Record<string, unknown> }>().data;
+      expect(data['onShare']).toBe(true);
+      expect(data['access']).toBeUndefined();
+      expect(data['readable']).toBeUndefined();
+      expect(asked).toEqual([]);
     });
 
     it('gives an allowed path no reason', async () => {

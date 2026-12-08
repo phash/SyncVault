@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // SyncVault — Network share routes (WP10)
 // GET    /api/network-shares      — registered shares, never a secret
-// POST   /api/network-shares      — register `\\server\share` (+ user, password)
-// PUT    /api/network-shares/:id  — change user / password
+// POST   /api/network-shares      — register `\\server\share` with user + password
+// PUT    /api/network-shares/:id  — change user / password (never clear them)
 // DELETE /api/network-shares/:id  — unregister (refused while in use)
 // POST   /api/network-shares/:id/test — connect, list, probe file (10b)
 // POST   /api/network-shares/test     — the same for unsaved values (10b)
@@ -14,6 +14,13 @@
 // share. The password is protected with DPAPI for the engine's account before
 // anything is stored; a share is never stored half (no root without a share,
 // no share whose password failed to protect).
+//
+// 10c (owner decision): user name AND password are mandatory — at POST, in
+// the unsaved test, and a PUT cannot clear them (400 `credentials-required`).
+// Without them the service would log on to a client-named server as the
+// COMPUTER account (machine-account NTLM; on a DC a relay into the domain).
+// The server name is resolved too: a name pointing at this machine is
+// `loopback-share`, one that does not resolve `share-unresolvable`.
 // ---------------------------------------------------------------------------
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -35,7 +42,7 @@ import {
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
 import { SecretProtectionError } from '../network-share-secrets.js';
-import { isThisMachineShare } from '../network-share-self.js';
+import { isThisMachineShare, type ServerVerdict } from '../network-share-self.js';
 import { testShareAccess } from '../network-share-test.js';
 import { MAX_ALLOWED_ROOTS } from './path-policy-routes.js';
 
@@ -127,10 +134,30 @@ const WRITE_LIMIT = {
   },
 };
 
-const passwordNeedsUsername = {
-  error: 'A password needs a user name',
-  code: 'password-needs-username',
+const credentialsRequired = {
+  error:
+    'A network share needs a user name and a password — without them Windows would log on as this computer',
+  code: 'credentials-required',
 };
+
+const shareUnresolvable = {
+  error: 'The server name of this share could not be resolved',
+  code: 'share-unresolvable',
+};
+
+/** True when a raw body leaves the user name or the password out (or empty). */
+function lacksCredentials(body: unknown, fields: readonly ('username' | 'password')[]): boolean {
+  if (typeof body !== 'object' || body === null) return false;
+  const record = body as Record<string, unknown>;
+  return fields.some((f) => record[f] === undefined || record[f] === '' || record[f] === null);
+}
+
+/** The reply for a server verdict other than `remote`, if any. */
+function serverRefusal(verdict: ServerVerdict): { error: string; code: string } | undefined {
+  if (verdict === 'this-machine') return loopbackShare;
+  if (verdict === 'unresolvable') return shareUnresolvable;
+  return undefined;
+}
 
 // ---------------------------------------------------------------------------
 // Plugin
@@ -168,6 +195,9 @@ export default function networkShareRoutes(app: FastifyInstance): void {
     '/network-shares',
     WRITE_LIMIT,
     async (request: FastifyRequest<{ Body: CreateShareBody }>, reply: FastifyReply) => {
+      if (lacksCredentials(request.body, ['username', 'password'])) {
+        return reply.status(400).send(credentialsRequired);
+      }
       const parsed = CreateShareBodySchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
@@ -179,6 +209,9 @@ export default function networkShareRoutes(app: FastifyInstance): void {
         return reply.status(400).send(loopbackShare);
       }
       const { username, password } = parsed.data;
+      if (username === undefined || password === undefined) {
+        return reply.status(400).send(credentialsRequired);
+      }
       const root = parseUncRoot(parsed.data.uncRoot);
       if (!root.ok) {
         return reply.status(400).send({
@@ -187,9 +220,8 @@ export default function networkShareRoutes(app: FastifyInstance): void {
           reason: root.reason,
         });
       }
-      if (password !== undefined && username === undefined) {
-        return reply.status(400).send(passwordNeedsUsername);
-      }
+      const refusal = serverRefusal(await app.networkShareServerCheck(root.value.root));
+      if (refusal !== undefined) return reply.status(400).send(refusal);
       if (networkShares.findByRoot(root.value.root) !== null) {
         return reply
           .status(409)
@@ -210,19 +242,16 @@ export default function networkShareRoutes(app: FastifyInstance): void {
         });
       }
 
-      let secretBlob: string | undefined;
-      if (password !== undefined) {
-        secretBlob = await protectOrReply(password, reply);
-        if (secretBlob === undefined) return reply;
-      }
+      const secretBlob = await protectOrReply(password, reply);
+      if (secretBlob === undefined) return reply;
 
       let created: NetworkShare;
       try {
         created = app.db.transaction(() => {
           const share = networkShares.create({
             uncRoot: root.value.root,
-            username: username ?? null,
-            secretBlob: secretBlob ?? null,
+            username,
+            secretBlob,
           });
           settings.set('file_path_allowed_roots', JSON.stringify(nextRoots));
           return share;
@@ -248,6 +277,15 @@ export default function networkShareRoutes(app: FastifyInstance): void {
       request: FastifyRequest<{ Params: IdParams; Body: UpdateShareBody }>,
       reply: FastifyReply,
     ) => {
+      // `''` would fail the schema with a generic message: say what is wrong.
+      const raw: unknown = request.body;
+      if (
+        typeof raw === 'object' &&
+        raw !== null &&
+        (['username', 'password'] as const).some((f) => (raw as Record<string, unknown>)[f] === '')
+      ) {
+        return reply.status(400).send(credentialsRequired);
+      }
       const parsed = UpdateShareBodySchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
@@ -258,25 +296,23 @@ export default function networkShareRoutes(app: FastifyInstance): void {
         return reply.status(400).send(loopbackShare);
       }
       const { username, password } = parsed.data;
-
-      const nextUser = username === undefined ? current.username : username;
-      const nextHasPassword = password === undefined ? current.hasPassword : password !== null;
-      if (nextHasPassword && nextUser === null) {
-        return reply.status(400).send(passwordNeedsUsername);
+      // 10c: a share keeps its credentials; a row without a password (older
+      // build, restore) may only GET one.
+      if (username === null || password === null) {
+        return reply.status(400).send(credentialsRequired);
       }
+      const nextUser = username ?? current.username;
+      if (nextUser === null) return reply.status(400).send(credentialsRequired);
 
-      let secretBlob: string | null | undefined;
-      if (typeof password === 'string') {
+      let secretBlob: string | undefined;
+      if (password !== undefined) {
         if (!app.networkShareSecrets.supported) {
-          return reply.status(400).send({
-            error: 'Network shares are supported on Windows only',
-            code: 'platform-unsupported',
-          });
+          return reply.status(400).send(platformUnsupported);
         }
+        const refusal = serverRefusal(await app.networkShareServerCheck(current.uncRoot));
+        if (refusal !== undefined) return reply.status(400).send(refusal);
         secretBlob = await protectOrReply(password, reply);
         if (secretBlob === undefined) return reply;
-      } else {
-        secretBlob = password; // null clears, undefined keeps
       }
 
       const updated = networkShares.update(current.id, {
@@ -316,6 +352,9 @@ export default function networkShareRoutes(app: FastifyInstance): void {
     '/network-shares/test',
     TEST_LIMIT,
     async (request: FastifyRequest<{ Body: CreateShareBody }>, reply: FastifyReply) => {
+      if (lacksCredentials(request.body, ['username', 'password'])) {
+        return reply.status(400).send(credentialsRequired);
+      }
       const parsed = CreateShareBodySchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
@@ -332,15 +371,20 @@ export default function networkShareRoutes(app: FastifyInstance): void {
         });
       }
       const { username, password } = parsed.data;
-      if (password !== undefined && username === undefined) {
-        return reply.status(400).send(passwordNeedsUsername);
+      if (username === undefined || password === undefined) {
+        return reply.status(400).send(credentialsRequired);
       }
       const uncRoot = root.value.root;
-      const answer = await testShareAccess(uncRoot, async () =>
-        username !== undefined && password !== undefined
-          ? (await connector.acquireCredentials({ uncRoot, username, password })).lease
-          : // No password: the engine's own identity, as in a run — no connect.
-            { release: (): Promise<void> => Promise.resolve() },
+      const verdict = await app.networkShareServerCheck(uncRoot);
+      if (verdict === 'this-machine') return reply.status(400).send(loopbackShare);
+      if (verdict === 'unresolvable') {
+        return reply.send({
+          data: { result: 'unreachable', detail: shareUnresolvable.error },
+        });
+      }
+      const answer = await testShareAccess(
+        uncRoot,
+        async () => (await connector.acquireCredentials({ uncRoot, username, password })).lease,
       );
       request.log.info({ uncRoot, result: answer.result }, 'Unsaved network share tested');
       return reply.send({ data: answer });

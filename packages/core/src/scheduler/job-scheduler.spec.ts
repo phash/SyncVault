@@ -440,6 +440,31 @@ describe('JobScheduler', () => {
     );
   });
 
+  // WP10 10c: a watcher holds the folder open for good — on a network share
+  // that is an SMB session nobody connected with credentials, i.e. the
+  // computer account's NTLM logon at the server. Refused, loudly.
+  it('never watches a network share; says so as a job error', async () => {
+    const { watch } = await import('chokidar');
+    vi.mocked(watch).mockClear();
+    const errorHandler = vi.fn();
+    scheduler.on('job:error', errorHandler);
+
+    const job = makeJob({
+      id: 'unc-watch',
+      source: { type: 'local', path: '\\\\nas\\daten\\praxis' },
+      triggers: [fileWatcherTrigger()],
+    });
+    scheduler.start([job]);
+
+    expect(watch).not.toHaveBeenCalled();
+    expect(errorHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobId: 'unc-watch',
+        error: expect.stringContaining('network share'),
+      }),
+    );
+  });
+
   // ── System start triggers ────────────────────────────────────────────────
 
   it('should emit job:trigger immediately for system-start trigger on start', () => {

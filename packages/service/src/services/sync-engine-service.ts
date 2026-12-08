@@ -47,7 +47,8 @@ import {
   parseUndoRetention,
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
-  findShareFor,
+  isNetworkPath,
+  uncAccessPermitted,
   buildComparePreview,
 } from '@syncvault/core';
 import type {
@@ -200,10 +201,14 @@ export async function ownWriteRootsInside(
         : type === 'copy' || type === 'move'
           ? 'destPath'
           : null;
+  // WP10 10c: a folder on a network share is never resolved here (no
+  // credentialed connection outside a run); a share is never watched either.
   const targets = steps.flatMap((step) => {
     const key = keyOf(step.type);
     const value = key === null ? undefined : step.config[key];
-    return typeof value === 'string' && value.trim() !== '' ? [value.trim()] : [];
+    return typeof value === 'string' && value.trim() !== '' && !isNetworkPath(value.trim())
+      ? [value.trim()]
+      : [];
   });
   if (targets.length === 0) return [];
   const real = async (p: string): Promise<string | null> => realpath(p).catch(() => null);
@@ -1649,6 +1654,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // up, that realpath can freeze every IPC call of the UI. Wait for the
         // folder asynchronously (thread pool) first: a missing or offline
         // root is skipped, a present one is then resolved without the wait.
+        // WP10 10c: a folder on a network share is left alone — no
+        // credentialed connection exists at start-up, and the stat would log
+        // on as this computer. Its leftovers wait for the next run there.
+        if (!uncAccessPermitted(root)) continue;
         if (!(await pathExists(root))) continue;
         try {
           const canonical = resolveSafePath(root, { allowedRoots });
@@ -2107,11 +2116,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // #87: the other jobs' and Sicherungen's folders are optional — one of
       // them on a dead NAS must not hold every Sicherung up for 30 s.
       //
-      // WP10 10b: folders on a share that needs credentials are not asked
-      // here — it is connected only when the run starts, and a "silent"
-      // answer from before the connect would be reused by the executor.
-      const connected = this.repos.networkShares.findAll().filter((share) => share.hasPassword);
-      const askNow = (p: string): boolean => findShareFor(p, connected) === undefined;
+      // WP10 10b/10c: folders on a network share are not asked here — a
+      // share is connected only when the run starts (asking before would log
+      // on as this computer), and a "silent" answer from before the connect
+      // would be reused by the executor.
+      const askNow = (p: string): boolean => !isNetworkPath(p);
       const required = [stored, ...collectWorkflowLocalPaths(workflow)].filter(askNow);
       const optional = paths.filter(askNow);
       return probeUnlessAborted(this.rootProber, required, signal, { optional }).then(
@@ -2758,7 +2767,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // Sicherung over two folders never started for a change in the second.
     // Review 2026-11-12 #20: each file-event trigger opened its own
     // recursive watcher on the same tree (up to three).
-    const watchPaths = [
+    const sourcePaths = [
       ...new Set(
         workflow.steps
           .filter((s) => s.type === 'source' && typeof s.config['path'] === 'string')
@@ -2766,6 +2775,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           .filter((p) => p !== ''),
       ),
     ];
+    // WP10 10c: a watcher would hold an SMB session open for good, logged on
+    // as this computer (no credentialed connection exists outside a run).
+    const watchPaths = sourcePaths.filter((p) => !isNetworkPath(p));
+    if (fileTriggers.length > 0 && watchPaths.length < sourcePaths.length) {
+      getFileLogger().error(
+        `Workflow "${workflow.id}": file watcher triggers are not supported on a network share — ` +
+          `its share folders are not watched; use a schedule`,
+        { workflowId: workflow.id },
+      );
+    }
     if (fileTriggers.length > 0 && watchPaths.length > 0) {
       const events = new Set<WatchEvent>(fileTriggers.flatMap(watchEventsOf));
       const debounceMs = Math.min(...fileTriggers.map((t) => t.debounceMs ?? 30_000));

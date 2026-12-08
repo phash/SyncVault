@@ -7,8 +7,12 @@
 // behind it.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect } from 'vitest';
-import { isThisMachineShare, type MachineIdentity } from './network-share-self.js';
+import { describe, it, expect, vi } from 'vitest';
+import {
+  checkShareServer,
+  isThisMachineShare,
+  type MachineIdentity,
+} from './network-share-self.js';
 
 const HOST: MachineIdentity = {
   names: ['PRAXIS-PC', 'praxis-pc.praxis.local'],
@@ -55,5 +59,70 @@ describe('isThisMachineShare', () => {
     '\\\\localhostx\\share',
   ])('allows %s', (root) => {
     expect(isThisMachineShare(root, HOST)).toBe(false);
+  });
+});
+
+// Security review on 10b: the literal check misses a NAME that resolves to
+// this machine (hosts file, a DNS record for 127.0.0.1 or an own address).
+describe('checkShareServer (name resolution)', () => {
+  const lookupOf = (...addresses: string[]) =>
+    vi.fn(async (_host: string) => addresses.map((address) => ({ address })));
+
+  it('a literal loopback / own name is this machine without any lookup', async () => {
+    const lookup = lookupOf('10.0.0.1');
+    await expect(checkShareServer('\\\\localhost\\x', { lookup, machine: HOST })).resolves.toBe(
+      'this-machine',
+    );
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('an IP literal of another machine needs no lookup', async () => {
+    const lookup = lookupOf('127.0.0.1');
+    await expect(checkShareServer('\\\\192.168.1.20\\x', { lookup, machine: HOST })).resolves.toBe(
+      'remote',
+    );
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['127.0.0.1'],
+    ['127.5.5.5'],
+    ['::1'],
+    ['0.0.0.0'],
+    ['::'],
+    ['::ffff:127.0.0.1'],
+    ['192.168.1.5'],
+    ['FE80::1C2B:3AFF:FE4D:5E6F'],
+  ])('a name resolving to %s is this machine', async (address) => {
+    await expect(
+      checkShareServer('\\\\nas\\x', { lookup: lookupOf('192.168.1.20', address), machine: HOST }),
+    ).resolves.toBe('this-machine');
+  });
+
+  it('a name resolving only to other machines is remote, asked with the server name', async () => {
+    const lookup = lookupOf('192.168.1.20', 'fd00::20');
+    await expect(checkShareServer('\\\\NAS\\x', { lookup, machine: HOST })).resolves.toBe('remote');
+    expect(lookup).toHaveBeenCalledWith('nas');
+  });
+
+  it('a name that does not resolve (error, empty, timeout) is unresolvable', async () => {
+    await expect(
+      checkShareServer('\\\\nohost\\x', {
+        lookup: vi.fn(async () => {
+          throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+        }),
+        machine: HOST,
+      }),
+    ).resolves.toBe('unresolvable');
+    await expect(
+      checkShareServer('\\\\nohost\\x', { lookup: lookupOf(), machine: HOST }),
+    ).resolves.toBe('unresolvable');
+    await expect(
+      checkShareServer('\\\\slow\\x', {
+        lookup: () => new Promise(() => undefined),
+        machine: HOST,
+        timeoutMs: 5,
+      }),
+    ).resolves.toBe('unresolvable');
   });
 });

@@ -4,8 +4,16 @@
 // A job or Sicherung whose folders lie on a registered share WITH credentials
 // connects that share before it touches a file: `New-SmbMapping` without a
 // drive letter, never persistent, in the logon session of the engine process
-// (service mode: the virtual account). A share without credentials is used
-// as the process identity — no call at all.
+// (service mode: the virtual account).
+//
+// 10c (owner decision): credentials are mandatory. A share without them
+// would be reached as the PROCESS identity — in service mode the computer
+// account, i.e. machine-account NTLM towards a server a paired client named
+// (relay attacks against the domain on a DC). A run touching such a share
+// (a row from a 10a/10b dev build, or one restored without its password)
+// fails with NETWORK_SHARE_CREDENTIALS_MISSING before any connect or file.
+// A share is marked in the process gate (`uncConnections`) while it is held,
+// and nothing else in the process touches a UNC path that is not marked.
 //
 // Rules (CLAUDE.md, WP10):
 // - Values reach PowerShell ONLY as environment variables; the scripts are
@@ -20,7 +28,15 @@
 // ---------------------------------------------------------------------------
 
 import { execFile } from 'node:child_process';
-import { findShareFor, parseUncRoot, SyncVaultError, type NetworkShare } from '@syncvault/core';
+import {
+  findShareFor,
+  parseUncRoot,
+  SyncVaultError,
+  uncConnections,
+  type NetworkShare,
+  type UncConnectionGate,
+} from '@syncvault/core';
+import { checkShareServer, type ServerVerdict } from './network-share-self.js';
 import { windowsPowerShell } from './windows-binaries.js';
 
 const PRELUDE = ["$ErrorActionPreference = 'Stop'", "$ProgressPreference = 'SilentlyContinue'"];
@@ -73,7 +89,8 @@ export type SmbRunner = (
 export type NetworkShareErrorCode =
   | 'NETWORK_SHARE_UNREACHABLE'
   | 'NETWORK_SHARE_AUTH_FAILED'
-  | 'NETWORK_SHARE_SECRET_UNREADABLE';
+  | 'NETWORK_SHARE_SECRET_UNREADABLE'
+  | 'NETWORK_SHARE_CREDENTIALS_MISSING';
 
 /** A run (or a test) could not connect a registered share. Never carries a password. */
 export class NetworkShareConnectError extends SyncVaultError {
@@ -140,6 +157,9 @@ export class ShareConnectionRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly removals = new Map<string, Promise<void>>();
 
+  /** `gate`: where a held share is marked (10c) — the process gate by default. */
+  constructor(private readonly gate: UncConnectionGate = uncConnections) {}
+
   /** True when the share is held (by a run or a test) right now. */
   isHeld(key: string): boolean {
     return this.entries.has(key);
@@ -168,6 +188,8 @@ export class ShareConnectionRegistry {
         if (this.entries.get(key) === entry) this.entries.delete(key);
         throw err;
       }
+      // Connected with credentials: from now on this process may touch it.
+      if (this.entries.get(key) === entry) this.gate.markConnected(key);
       return { reused: false };
     }
   }
@@ -179,6 +201,9 @@ export class ShareConnectionRegistry {
     entry.count -= 1;
     if (entry.count > 0) return;
     this.entries.delete(key);
+    // Unmarked BEFORE the mapping goes: nothing may touch the share while it
+    // falls back to the process identity.
+    this.gate.markDisconnected(key);
     // Registered synchronously, before any await: a connect arriving in the
     // meantime must find the removal and wait for it, or it would connect
     // and then lose its fresh mapping to this removal.
@@ -218,13 +243,16 @@ export interface ShareConnector {
   /** False off Windows: everything here is a no-op there. */
   readonly supported: boolean;
   /**
-   * Synchronous: true when `paths` lie on a registered share WITH a password
-   * (on Windows). A caller with nothing to connect skips the async step and
-   * keeps its own start synchronous.
+   * Synchronous: true when `paths` lie on a registered share (on Windows) —
+   * one without credentials too, whose run must fail in `acquireForPaths`.
+   * A caller with nothing to connect skips the async step and keeps its own
+   * start synchronous.
    */
   needsConnect(paths: readonly string[]): boolean;
   /**
-   * Connects every registered share WITH credentials that `paths` lie on.
+   * Connects every registered share that `paths` lie on. A share without a
+   * stored user name and password is NETWORK_SHARE_CREDENTIALS_MISSING (10c),
+   * checked before any connect.
    * @throws NetworkShareConnectError — nothing is left held then.
    */
   acquireForPaths(paths: readonly string[]): Promise<ShareLease>;
@@ -244,6 +272,12 @@ export interface ShareConnectorDeps {
   /** Disconnect failures (the mapping stays until logoff). Never gets a secret. */
   onWarn?: (message: string, meta: Record<string, unknown>) => void;
   timeoutMs?: number;
+  /**
+   * Security review on 10b: where the share's server name points, asked
+   * right before every `New-SmbMapping` (DNS can change after registration).
+   * Default: {@link checkShareServer}.
+   */
+  checkServer?: (uncRoot: string) => Promise<ServerVerdict>;
 }
 
 const NO_LEASE: ShareLease = { release: () => Promise.resolve() };
@@ -286,9 +320,27 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
   const run = deps.run ?? defaultRunner();
   const registry = deps.registry ?? processRegistry;
   const timeoutMs = deps.timeoutMs ?? SMB_CONNECT_TIMEOUT_MS;
+  const checkServer =
+    deps.checkServer ?? ((uncRoot: string): Promise<ServerVerdict> => checkShareServer(uncRoot));
 
   /** True: we created the mapping. @throws NetworkShareConnectError (scrubbed). */
   const connect = async (creds: ShareCredentials): Promise<boolean> => {
+    const verdict = await checkServer(creds.uncRoot);
+    if (verdict === 'this-machine') {
+      throw new NetworkShareConnectError(
+        'NETWORK_SHARE_UNREACHABLE',
+        `Network share ${creds.uncRoot}: the server name points to this computer — ` +
+          `use the local folder instead`,
+        creds.uncRoot,
+      );
+    }
+    if (verdict === 'unresolvable') {
+      throw new NetworkShareConnectError(
+        'NETWORK_SHARE_UNREACHABLE',
+        `Network share ${creds.uncRoot}: the server name could not be resolved`,
+        creds.uncRoot,
+      );
+    }
     const secrets = [creds.password];
     let res: { code: number | null; stdout: string };
     try {
@@ -384,18 +436,26 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
     };
   };
 
-  /** The registered shares with credentials that `paths` lie on, each once. */
+  /** The registered shares that `paths` lie on, each once (with or without credentials). */
   const sharesFor = (paths: readonly string[]): NetworkShare[] => {
     if (!supported) return [];
     const all = deps.shares.findAll();
     const needed: NetworkShare[] = [];
     for (const p of paths) {
       const share = findShareFor(p, all);
-      if (share === undefined || !share.hasPassword || share.username === null) continue;
+      if (share === undefined) continue;
       if (!needed.some((s) => s.id === share.id)) needed.push(share);
     }
     return needed;
   };
+
+  const credentialsMissing = (share: NetworkShare): NetworkShareConnectError =>
+    new NetworkShareConnectError(
+      'NETWORK_SHARE_CREDENTIALS_MISSING',
+      `Network share ${share.uncRoot} has no stored user name and password — enter the ` +
+        `password again under Settings › Folders & access › Network shares`,
+      share.uncRoot,
+    );
 
   return {
     supported,
@@ -407,12 +467,19 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
     async acquireForPaths(paths): Promise<ShareLease> {
       const needed = sharesFor(paths);
       if (needed.length === 0) return NO_LEASE;
+      // 10c: every share is checked BEFORE the first connect — a run that
+      // cannot have all of them connects none.
+      const blobs = new Map<string, string>();
+      for (const share of needed) {
+        const blob = share.username === null ? null : deps.shares.getSecretBlob(share.id);
+        if (blob === null) throw credentialsMissing(share);
+        blobs.set(share.id, blob);
+      }
 
       const held: ShareLease[] = [];
       try {
         for (const share of needed) {
-          const blob = deps.shares.getSecretBlob(share.id);
-          if (blob === null) continue;
+          const blob = blobs.get(share.id) ?? '';
           let password: string;
           try {
             password = await deps.secrets.unprotect(blob);

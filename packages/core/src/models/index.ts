@@ -128,6 +128,8 @@ export type {
 // Plain UNC paths — registered network shares (WP10)
 export { parseUncPath, parseUncRoot, isUncPathWithin, findShareFor } from './unc-path.js';
 export type { UncPath, UncParse, UncRefusal } from './unc-path.js';
+export { createUncConnectionGate, uncConnections, uncAccessPermitted } from './unc-connections.js';
+export type { UncConnectionGate } from './unc-connections.js';
 
 // Is the drive behind a folder answering? (review 2026-11-12 #0)
 export {

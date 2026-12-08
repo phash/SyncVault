@@ -422,7 +422,7 @@ describe('probeUnlessAborted', () => {
 describe('UNC volumes (WP10)', () => {
   it('asks a share only when the allowlist names it', async () => {
     const stat = vi.fn(async (_p: string): Promise<void> => undefined);
-    const probe = createRootProber({ stat, pathApi: win });
+    const probe = createRootProber({ stat, pathApi: win, uncConnected: () => true });
 
     const result = await probe(['\\\\nas\\backup\\praxis', '\\\\evil\\loot\\x', 'D:\\x'], {
       optional: ['\\\\NAS\\Backup'],
@@ -437,5 +437,28 @@ describe('UNC volumes (WP10)', () => {
     const probe = createRootProber({ stat, pathApi: win });
     await probe(['\\\\evil\\loot\\x']);
     expect(stat).not.toHaveBeenCalled();
+  });
+
+  // WP10 10c: even a registered share is asked only once THIS process has
+  // connected it with its credentials — a stat before that is the machine
+  // account's NTLM logon at the server.
+  it('never asks a registered share that is not connected (left to the run, counts as reachable)', async () => {
+    const stat = vi.fn(async (_p: string): Promise<void> => undefined);
+    const probe = createRootProber({ stat, pathApi: win, uncConnected: () => false });
+    const result = await probe(['\\\\nas\\backup\\praxis', 'D:\\x'], {
+      optional: ['\\\\NAS\\Backup', '\\\\nas\\other'],
+    });
+    expect(stat.mock.calls.map((c) => c[0])).toEqual(['D:\\']);
+    expect(result.isReachable('\\\\nas\\backup\\praxis')).toBe(true);
+  });
+
+  it('asks the gate with the share volume', async () => {
+    const stat = vi.fn(async (_p: string): Promise<void> => undefined);
+    const uncConnected = vi.fn((p: string) => p.toLowerCase().startsWith('\\\\nas\\backup'));
+    const probe = createRootProber({ stat, pathApi: win, uncConnected });
+    await probe(['\\\\nas\\backup\\praxis', '\\\\nas\\other\\x'], {
+      optional: ['\\\\NAS\\Backup', '\\\\nas\\other'],
+    });
+    expect(stat.mock.calls.map((c) => c[0])).toEqual(['\\\\NAS\\BACKUP\\']);
   });
 });

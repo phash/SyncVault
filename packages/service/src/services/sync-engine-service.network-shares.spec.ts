@@ -175,6 +175,21 @@ describe('SyncEngineService — network shares around runs (WP10 10b)', () => {
       expect(connector.released).toBe(0);
     });
 
+    // 10c: a share without a password (older build, restore) is never used
+    // as the process identity — the run fails before any file.
+    it('a share without credentials fails the run with NETWORK_SHARE_CREDENTIALS_MISSING', async () => {
+      connector.failWith = new NetworkShareConnectError(
+        'NETWORK_SHARE_CREDENTIALS_MISSING',
+        'Network share \\\\nas\\backup has no stored user name and password — enter the password again',
+        '\\\\nas\\backup',
+      );
+      const { runId } = await runJob(job());
+      const row = app.repos.runs.findById(runId);
+      expect(row?.status).toBe(RunStatus.Error);
+      expect(row?.errorCode).toBe('NETWORK_SHARE_CREDENTIALS_MISSING');
+      expect(readdirSync(dst)).toEqual([]);
+    });
+
     it('lets go when the run fails after the connect', async () => {
       rmSync(src, { recursive: true, force: true });
       writeFileSync(path.join(tmp, 'src'), 'not a folder');

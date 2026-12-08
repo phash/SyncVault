@@ -26,9 +26,9 @@ export const ROUTE_DRIVE_PROBE_TIMEOUT_MS = 5_000;
  * Whether the policy would touch the filesystem for `p` at all. A device
  * spelling is refused structurally before any fs call, and a relative path is
  * refused by the schemas — neither is a drive worth asking. A plain UNC path
- * (WP10) is dereferenced on Windows when its share is allowlisted, so its
- * share is asked like a drive there; the prober contacts a share only when
- * the allowlist names it. POSIX refuses UNC without any I/O.
+ * (WP10) is dereferenced on Windows only when its share is allowlisted AND
+ * connected in this process (10c); the prober contacts a share only then
+ * (`uncConnections`). POSIX refuses UNC without any I/O.
  */
 function probeable(p: string): boolean {
   if (p.startsWith('\\\\')) return process.platform === 'win32' && parseUncPath(p).ok;

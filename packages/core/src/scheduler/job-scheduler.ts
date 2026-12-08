@@ -7,7 +7,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
 import { createJobWatchIgnore } from './watch-ignore.js';
-import { watchSourceRoots } from './watch-roots.js';
+import { isNetworkPath, watchSourceRoots } from './watch-roots.js';
 import { lateRunCronOptions } from './cron-options.js';
 import { startDstGapGuard, type DstGapGuard } from './dst-gap.js';
 import type {
@@ -315,6 +315,17 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     }
 
     const watchPath = job.source.path;
+    // WP10 10c: a watcher keeps an SMB session open for good, and nobody
+    // connected it with the share's credentials — Windows would log on as
+    // the computer account. Network shares run on a schedule instead.
+    if (isNetworkPath(watchPath)) {
+      this.emit('job:error', {
+        jobId: job.id,
+        error:
+          'File watcher triggers are not supported on a network share — use a schedule for this job',
+      });
+      return;
+    }
     // The union of what the triggers ask for, and the shortest of their
     // waiting times. The trigger type is only logged; the first one stands
     // for the group.

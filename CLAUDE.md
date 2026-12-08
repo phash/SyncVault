@@ -843,8 +843,20 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   LEXICALLY before the first realpath — an unlisted server is never contacted
   (SEC-7: a realpath authenticates the machine account there). UNC roots and
   UNC containment (`isPathWithinRoot`, overlap guards) are compared lexically,
-  case-insensitive. The root prober asks a share only when the allowlist names
-  it. POSIX refuses every UNC path (mount the share). The allowlist `PUT` and
+  case-insensitive. POSIX refuses every UNC path (mount the share).
+  **No filesystem call on a UNC path before a credentialed `New-SmbMapping`
+  for its share succeeded in this process (10c)** — before that Windows logs
+  on as the process identity, in service mode the COMPUTER account (NTLM
+  coercion on a DC). The connector marks held shares in `uncConnections`
+  (`unc-connections.ts`); the policy refuses an unconnected share
+  (`uncLexical`: lexical answer, only for callers that never touch it — the
+  folder check, which never probes a share folder: `onShare: true`), the root
+  prober skips it, the start-up temp sweep / own-write roots / staging probe
+  skip share folders, and shares are never watched (file-watcher triggers
+  refused). Routes that do fs on a share path outside a run (undo restore,
+  photo, config backup) fail closed (403 PATH_POLICY). Guards:
+  `unc-connections.spec.ts`, `sync-engine-service.unc-gate.spec.ts`,
+  `file-path-policy-platform.spec.ts` "share not connected". The allowlist `PUT` and
   `/check` refuse a UNC folder outside a registered share (`network-path`,
   `hint: 'register-share'`); `POST /api/network-shares` adds the share root to
   the stored list itself (full list), `DELETE` removes every root on it and
@@ -879,13 +891,20 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   A share on THIS machine (localhost, 127/8, 0.0.0.0, ::1 in every spelling,
   own names/addresses, `\\.\`, `\\?\`) is refused at POST/PUT/test with
   `loopback-share` (`network-share-self.ts`): its UNC form would bypass the
-  OS denylist. Guards: `network-share-self.spec.ts`, route spec.
+  OS denylist. A NAME is resolved too (`checkShareServer`, injected
+  `networkShareServerCheck`): any address loopback/unspecified/own →
+  `loopback-share`, no answer → 400 `share-unresolvable`; re-checked before
+  every `New-SmbMapping` (`NETWORK_SHARE_UNREACHABLE`). Guards:
+  `network-share-self.spec.ts`, route spec.
 - **Runs connect their shares (WP10 10b, `network-share-connect.ts`).** A job
   run (`executeRun`, resume included), its preview and a workflow run
   (`startWorkflowRun`, over `collectWorkflowLocalPaths`) call
   `networkShareConnector.acquireForPaths` before the first file and release in
-  `finally` / `.finally` (success, error, pause, cancel, shutdown). Only shares
-  WITH a password connect: `New-SmbMapping` without `-LocalPath`,
+  `finally` / `.finally` (success, error, pause, cancel, shutdown). Shares
+  connect only WITH user + password (10c: mandatory at POST / unsaved
+  test, `PUT` cannot clear them, 400 `credentials-required`; a row without
+  one fails the run `NETWORK_SHARE_CREDENTIALS_MISSING` before any connect):
+  `New-SmbMapping` without `-LocalPath`,
   `-Persistent $false`, values ONLY as env vars; an `OK` mapping that exists is
   reused and never removed. A module-level registry counts holders per share:
   one connect, removal after the last holder, a new connect waits for a
@@ -896,7 +915,7 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   Every text from the runner is scrubbed of the password. `STEP_PATH_FIELDS`
   is pinned against `WorkflowStepSchema` (`STEP_PATH_SCHEMA`) — a new path
   field the collector misses is a share never connected. The workflow staging
-  probe skips credentialed-share paths (asked by the executor after connect).
+  probe skips every share path (asked by the executor after connect).
   `POST /api/network-shares/:id/test` and `/test` (unsaved) run connect, list,
   `wx` probe file, release in the engine process (10/min). Guards:
   `network-share-connect.spec.ts`, `sync-engine-service.network-shares.spec.ts`,

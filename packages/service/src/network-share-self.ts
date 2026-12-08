@@ -11,9 +11,15 @@
 // own interface addresses, in every spelling Windows accepts (`127.1`,
 // `2130706433`, `0x7f.1`, `…ipv6-literal.net`), plus the `\\.\` / `\\?\` forms.
 //
-// Pure string logic plus the machine's names — no lookup, no network I/O.
+// `isThisMachineShare` is pure string logic plus the machine's names. A NAME
+// that RESOLVES to this machine (a hosts entry, a DNS record for 127.0.0.1 or
+// an own interface address) passes it; `checkShareServer` resolves the name
+// too (security review on 10b) — at registration, in the unsaved test and
+// again before every connect (DNS can change after registration). A name
+// lookup sends no credentials; the SMB session after it would.
 // ---------------------------------------------------------------------------
 
+import { promises as dns } from 'node:dns';
 import os from 'node:os';
 
 export interface MachineIdentity {
@@ -102,4 +108,76 @@ export function isThisMachineShare(
   // this one reached through a search suffix is not).
   const short = host.split('.')[0];
   return machine.names.some((n) => n.toLowerCase().split('.')[0] === short);
+}
+
+/** What a share's server is, by name resolution. */
+export type ServerVerdict = 'remote' | 'this-machine' | 'unresolvable';
+
+export type ServerLookup = (host: string) => Promise<ReadonlyArray<{ address: string }>>;
+
+export interface ServerCheckDeps {
+  lookup?: ServerLookup;
+  machine?: MachineIdentity;
+  /** How long a lookup may take before the name counts as unresolvable. */
+  timeoutMs?: number;
+}
+
+/** Generous for a slow DNS, short enough for a route answer. */
+export const SERVER_LOOKUP_TIMEOUT_MS = 5_000;
+
+const systemLookup: ServerLookup = (host) => dns.lookup(host, { all: true, verbatim: true });
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
+/**
+ * `this-machine` when `uncRoot`'s server is this computer — literally
+ * ({@link isThisMachineShare}) or because ANY address its name resolves to is
+ * loopback, unspecified or one of this machine's interface addresses;
+ * `unresolvable` when the name does not resolve (in time); else `remote`.
+ */
+export async function checkShareServer(
+  uncRoot: string,
+  deps: ServerCheckDeps = {},
+): Promise<ServerVerdict> {
+  const machine = deps.machine ?? currentMachineIdentity();
+  if (isThisMachineShare(uncRoot, machine)) return 'this-machine';
+  const server = serverOf(uncRoot);
+  if (server === undefined) return 'unresolvable';
+  const host = server.toLowerCase().replace(/\.$/, '');
+  // An address literal was fully judged above.
+  if (canonicalIp(host) !== undefined) return 'remote';
+
+  let answers: ReadonlyArray<{ address: string }> | undefined;
+  try {
+    answers = await withTimeout(
+      (deps.lookup ?? systemLookup)(host),
+      deps.timeoutMs ?? SERVER_LOOKUP_TIMEOUT_MS,
+    );
+  } catch {
+    return 'unresolvable';
+  }
+  if (answers === undefined || answers.length === 0) return 'unresolvable';
+  const own = new Set(machine.addresses.map(canonicalIp).filter((a) => a !== undefined));
+  for (const { address } of answers) {
+    const ip = canonicalIp(address);
+    // Not an address we can judge: fail closed.
+    if (ip === undefined) return 'this-machine';
+    if (isLoopbackIp(ip) || own.has(ip)) return 'this-machine';
+  }
+  return 'remote';
 }

@@ -95,6 +95,7 @@ export function classifyPath(input: string, allowedRoots: string[]): PathCheckSt
 export function classifyPathCanonical(
   input: string,
   allowedRoots: string[],
+  options: { uncLexical?: boolean } = {},
 ): { status: PathCheckStatus; canonical?: string } {
   let structural: string;
   try {
@@ -105,7 +106,13 @@ export function classifyPathCanonical(
     return { status: 'denied' };
   }
   try {
-    return { status: 'allowed', canonical: resolveSafePath(input, { allowedRoots }) };
+    return {
+      status: 'allowed',
+      canonical: resolveSafePath(input, {
+        allowedRoots,
+        ...(options.uncLexical === true ? { uncLexical: true } : {}),
+      }),
+    };
   } catch {
     return { status: 'not-allowed', canonical: structural };
   }
@@ -347,6 +354,21 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
       // touched at all; an allowed folder on such a drive is left out, which
       // only narrows the allowlist.
       const roots = storedRoots();
+      // WP10 10c: a folder on a registered share is judged LEXICALLY and never
+      // looked at — no SMB connection exists outside a run, and any listing
+      // would log on as this computer. "Verbindung testen" on the share asks
+      // the real question (as the engine's account).
+      const onShare = isNetworkSharePath(parsed.data.path);
+      if (onShare) {
+        const { status } = classifyPathCanonical(parsed.data.path, roots, { uncLexical: true });
+        return reply.send({
+          data: {
+            status,
+            onShare: true,
+            ...(status === 'denied' ? { reason: 'network-path' } : {}),
+          },
+        });
+      }
       const drives = await probePolicyDrives(app, [parsed.data.path], roots);
       if (onSilentDrive(drives, parsed.data.path)) {
         return reply.send({ data: { status: 'unreachable' } });

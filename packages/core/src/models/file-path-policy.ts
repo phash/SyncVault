@@ -30,6 +30,7 @@ import os from 'node:os';
 import { z } from 'zod';
 import { SyncVaultError } from './errors.js';
 import { isUncPathWithin, parseUncPath } from './unc-path.js';
+import { uncConnections } from './unc-connections.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 
 // ── Error classes ──────────────────────────────────────────────────────────
@@ -77,6 +78,16 @@ export interface PathPolicyOptions {
    * stay refused either way.
    */
   allowUnc?: boolean;
+  /**
+   * WP10 10c: a path below an allowlisted share that THIS process has not
+   * connected with credentials is refused (`PathNotAllowedError`) — any
+   * filesystem call there would authenticate the computer account. With
+   * `uncLexical` such a path is answered in its lexical form instead, without
+   * a single filesystem call. Only for callers that never touch the result
+   * (the folder check of the job builder). A connected share is dereferenced
+   * as usual either way.
+   */
+  uncLexical?: boolean;
 }
 
 export interface WritePathPolicyOptions extends PathPolicyOptions {
@@ -103,6 +114,11 @@ export interface PathPolicyHost {
   realpath: (p: string) => string;
   /** True only when `p` itself (not its target) is a symlink / junction. */
   isSymbolicLink: (p: string) => boolean;
+  /**
+   * WP10 10c: true when the share `p` lies on is connected with credentials
+   * in this process (`unc-connections.ts`). Absent: never — fails closed.
+   */
+  uncShareConnected?: (p: string) => boolean;
 }
 
 export interface PathPolicy {
@@ -126,6 +142,7 @@ export function nodePathPolicyHost(): PathPolicyHost {
         return false;
       }
     },
+    uncShareConnected: (p) => uncConnections.isConnected(p),
   };
 }
 
@@ -617,7 +634,10 @@ export function createPathPolicy(
    * WP10 / SEC-7: a UNC path is dereferenced only when the allowlist names
    * its share — checked LEXICALLY first, so an unlisted server is never
    * contacted. Without an allowlist (the structural Zod refines) a UNC path
-   * is not dereferenced at all. True when the path may be dereferenced.
+   * is not dereferenced at all. 10c: and only once this process connected
+   * the share with its credentials — before that, any lookup authenticates
+   * the computer account (refused, or lexical with `uncLexical`). True when
+   * the path may be dereferenced.
    */
   function uncMayDereference(lexical: string, options: PathPolicyOptions): boolean {
     if (host.platform !== 'win32' || !isUncForm(lexical)) return true;
@@ -626,7 +646,11 @@ export function createPathPolicy(
     if (!allowedRoots.some((root) => isUncPathWithin(lexical, root))) {
       throw new PathNotAllowedError(`Path is not within any allowed root: ${lexical}`);
     }
-    return true;
+    if (host.uncShareConnected?.(lexical) === true) return true;
+    if (options.uncLexical === true) return false;
+    throw new PathNotAllowedError(
+      `Network share is not connected (its credentials are needed first): ${lexical}`,
+    );
   }
 
   /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
@@ -706,13 +730,13 @@ export function createPathPolicy(
     // for being a link below, and a link is refused whatever it points at.
     const lexical = structural(input, options);
     const leaf = p.basename(lexical);
-    const parent = uncMayDereference(lexical, options)
-      ? canonicalOf(p.dirname(lexical))
-      : p.dirname(lexical);
+    const mayTouch = uncMayDereference(lexical, options);
+    const parent = mayTouch ? canonicalOf(p.dirname(lexical)) : p.dirname(lexical);
     refuseUncResult(input, lexical, parent);
     const target = p.join(parent, leaf);
     assertAllowed(target, options);
-    if (host.isSymbolicLink(target)) {
+    // 10c: no lstat on a share this process has not connected.
+    if (mayTouch && host.isSymbolicLink(target)) {
       throw new PathNotAllowedError(`Refusing to ${kind} through a symbolic link: ${target}`);
     }
     if (options.root !== undefined) {

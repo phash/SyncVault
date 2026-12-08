@@ -21,7 +21,8 @@ export type ShareTestResult =
   | 'auth-failed'
   | 'unreachable'
   | 'read-only'
-  | 'secret-unreadable';
+  | 'secret-unreadable'
+  | 'credentials-missing';
 
 export interface ShareTestAnswer {
   result: ShareTestResult;
@@ -52,12 +53,14 @@ const CONNECT_RESULT: Record<NetworkShareConnectError['code'], ShareTestResult> 
   NETWORK_SHARE_AUTH_FAILED: 'auth-failed',
   NETWORK_SHARE_UNREACHABLE: 'unreachable',
   NETWORK_SHARE_SECRET_UNREADABLE: 'secret-unreadable',
+  NETWORK_SHARE_CREDENTIALS_MISSING: 'credentials-missing',
 };
 
 /**
- * @param connect  connects the share (or does nothing for one without
- *                 credentials); a `NetworkShareConnectError` is an answer,
- *                 anything else propagates.
+ * @param connect  connects the share with its credentials (10c: a share
+ *                 without them fails there, before the filesystem is asked);
+ *                 a `NetworkShareConnectError` is an answer, anything else
+ *                 propagates.
  */
 export async function testShareAccess(
   uncRoot: string,

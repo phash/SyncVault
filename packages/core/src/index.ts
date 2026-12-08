@@ -99,6 +99,7 @@ export {
   startDstGapGuard,
   createWorkflowWatchIgnore,
   watchSourceRoots,
+  isNetworkPath,
 } from './scheduler/index.js';
 export type {
   SchedulerEvents,

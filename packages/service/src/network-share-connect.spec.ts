@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi } from 'vitest';
-import type { NetworkShare } from '@syncvault/core';
+import { createUncConnectionGate, type NetworkShare } from '@syncvault/core';
 import {
   createShareConnector,
   NetworkShareConnectError,
@@ -16,6 +16,7 @@ import {
   scrubSecrets,
   type SmbRunner,
 } from './network-share-connect.js';
+import type { ServerVerdict } from './network-share-self.js';
 
 const PASSWORD = 'p\'a"s$s`w;o)r(d|&ö';
 
@@ -37,7 +38,9 @@ function share(
 
 const NAS = share('s1', '\\\\nas\\backup', { username: 'NAS\\backup', blob: 'BLOB1' });
 const OTHER = share('s2', '\\\\files\\data', { username: 'svc', blob: 'BLOB2' });
-const OPEN = share('s3', '\\\\public\\open'); // no credentials: process identity
+// No password (a 10a/10b dev build, or a restore): never used as the process identity (10c).
+const OPEN = share('s3', '\\\\public\\open');
+const USER_ONLY = share('s4', '\\\\nas\\restored', { username: 'NAS\\backup' });
 
 function store(shares: Array<NetworkShare & { blob: string | null }>): {
   findAll: () => NetworkShare[];
@@ -80,7 +83,8 @@ function recordingRunner(
 function connector(
   run: SmbRunner,
   shares = [NAS, OTHER, OPEN],
-  registry = new ShareConnectionRegistry(),
+  registry = new ShareConnectionRegistry(createUncConnectionGate()),
+  checkServer: (uncRoot: string) => Promise<ServerVerdict> = async () => 'remote',
 ): ReturnType<typeof createShareConnector> {
   return createShareConnector({
     platform: 'win32',
@@ -88,6 +92,7 @@ function connector(
     shares: store(shares),
     secrets,
     registry,
+    checkServer,
   });
 }
 
@@ -142,28 +147,104 @@ describe('acquireForPaths', () => {
     expect(calls[1]?.env).toEqual({ SV_SMB_ROOT: '\\\\nas\\backup' });
   });
 
-  it('needsConnect answers synchronously: only paths on a credentialed share', () => {
+  it('needsConnect answers synchronously: paths on any registered share', () => {
     const c = connector(recordingRunner().run);
     expect(c.needsConnect(['\\\\NAS\\backup\\x', 'D:\\x'])).toBe(true);
-    expect(c.needsConnect(['\\\\public\\open\\x', 'D:\\x', '\\\\other\\s'])).toBe(false);
+    // 10c: a share without a password must fail the run, so it "needs" the step.
+    expect(c.needsConnect(['\\\\public\\open\\x'])).toBe(true);
+    expect(c.needsConnect(['D:\\x', '\\\\other\\s'])).toBe(false);
     const linux = createShareConnector({
       platform: 'linux',
       run: recordingRunner().run,
       shares: store([NAS]),
       secrets,
-      registry: new ShareConnectionRegistry(),
+      registry: new ShareConnectionRegistry(createUncConnectionGate()),
     });
     expect(linux.needsConnect(['\\\\nas\\backup\\x'])).toBe(false);
   });
 
-  it('makes no call for a share without credentials or for local paths', async () => {
+  it('makes no call for local paths or unregistered shares', async () => {
     const { run, calls } = recordingRunner();
     const lease = await connector(run).acquireForPaths([
-      '\\\\public\\open\\x',
       'D:\\praxisdaten',
       '\\\\unregistered\\share\\x',
     ]);
     await lease.release();
+    expect(calls).toEqual([]);
+  });
+
+  // 10c (owner decision): a share without credentials would be reached as
+  // the process identity — the COMPUTER account in service mode, i.e.
+  // machine-account NTLM towards a server a client named.
+  it.each([
+    ['no user name and no password', OPEN],
+    ['a user name but no password', USER_ONLY],
+  ])(
+    'a share with %s fails NETWORK_SHARE_CREDENTIALS_MISSING, nothing run, nothing held',
+    async (_label, bare) => {
+      const { run, calls } = recordingRunner();
+      const gate = createUncConnectionGate();
+      const c = connector(run, [NAS, bare], new ShareConnectionRegistry(gate));
+      const err = await c
+        .acquireForPaths(['\\\\nas\\backup\\a', `${bare.uncRoot}\\x`])
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(NetworkShareConnectError);
+      expect(err).toMatchObject({ code: 'NETWORK_SHARE_CREDENTIALS_MISSING' });
+      expect((err as Error).message).toMatch(/enter the password again/i);
+      // Checked before ANY connect: the credentialed share was not even tried.
+      expect(calls).toEqual([]);
+      expect(gate.isConnected(bare.uncRoot)).toBe(false);
+    },
+  );
+
+  it('marks a share connected in the process gate only while it is held', async () => {
+    const { run } = recordingRunner();
+    const gate = createUncConnectionGate();
+    const c = connector(run, [NAS], new ShareConnectionRegistry(gate));
+    expect(gate.isConnected('\\\\nas\\backup\\a')).toBe(false);
+    const a = await c.acquireForPaths(['\\\\nas\\backup\\a']);
+    const b = await c.acquireForPaths(['\\\\nas\\backup\\b']);
+    expect(gate.isConnected('\\\\NAS\\Backup\\x')).toBe(true);
+    await a.release();
+    expect(gate.isConnected('\\\\nas\\backup\\x')).toBe(true);
+    await b.release();
+    expect(gate.isConnected('\\\\nas\\backup\\x')).toBe(false);
+  });
+
+  it('never marks a share whose connect failed', async () => {
+    const { run } = recordingRunner(() => ({ code: 2, stdout: 'SV-SMB error 1326 bad' }));
+    const gate = createUncConnectionGate();
+    const c = connector(run, [NAS], new ShareConnectionRegistry(gate));
+    await expect(c.acquireForPaths(['\\\\nas\\backup\\a'])).rejects.toBeInstanceOf(
+      NetworkShareConnectError,
+    );
+    expect(gate.isConnected('\\\\nas\\backup')).toBe(false);
+  });
+
+  // Security review on 10b: DNS can change after registration.
+  it.each([
+    ['this-machine', /this computer/],
+    ['unresolvable', /could not be resolved/],
+  ] as const)(
+    'a server that is %s at connect time fails NETWORK_SHARE_UNREACHABLE, no New-SmbMapping',
+    async (verdict, text) => {
+      const { run, calls } = recordingRunner();
+      const checkServer = vi.fn(async (): Promise<ServerVerdict> => verdict);
+      const c = connector(run, [NAS], undefined, checkServer);
+      const err = await c.acquireForPaths(['\\\\nas\\backup\\a']).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: 'NETWORK_SHARE_UNREACHABLE' });
+      expect((err as Error).message).toMatch(text);
+      expect(checkServer).toHaveBeenCalledWith('\\\\nas\\backup');
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it('the unsaved test checks the server too', async () => {
+    const { run, calls } = recordingRunner();
+    const c = connector(run, [], undefined, async () => 'this-machine');
+    await expect(
+      c.acquireCredentials({ uncRoot: '\\\\sneaky\\x', username: 'u', password: 'p' }),
+    ).rejects.toMatchObject({ code: 'NETWORK_SHARE_UNREACHABLE' });
     expect(calls).toEqual([]);
   });
 
@@ -179,7 +260,7 @@ describe('acquireForPaths', () => {
 
   it('ref-counts two concurrent runs on one share: one connect, one removal after the last', async () => {
     const { run, calls } = recordingRunner();
-    const registry = new ShareConnectionRegistry();
+    const registry = new ShareConnectionRegistry(createUncConnectionGate());
     const c = connector(run, [NAS], registry);
     const [a, b] = await Promise.all([
       c.acquireForPaths(['\\\\nas\\backup\\a']),
@@ -194,7 +275,7 @@ describe('acquireForPaths', () => {
 
   it('a release twice counts once', async () => {
     const { run, calls } = recordingRunner();
-    const registry = new ShareConnectionRegistry();
+    const registry = new ShareConnectionRegistry(createUncConnectionGate());
     const c = connector(run, [NAS], registry);
     const a = await c.acquireForPaths(['\\\\nas\\backup\\a']);
     const b = await c.acquireForPaths(['\\\\nas\\backup\\b']);
@@ -207,7 +288,7 @@ describe('acquireForPaths', () => {
 
   it('connects again after the removal of the previous run finished', async () => {
     const { run, calls } = recordingRunner();
-    const registry = new ShareConnectionRegistry();
+    const registry = new ShareConnectionRegistry(createUncConnectionGate());
     const c = connector(run, [NAS], registry);
     const first = await c.acquireForPaths(['\\\\nas\\backup\\a']);
     const releasing = first.release();
@@ -242,7 +323,7 @@ describe('acquireForPaths', () => {
       run,
       shares: store([NAS]),
       secrets,
-      registry: new ShareConnectionRegistry(),
+      registry: new ShareConnectionRegistry(createUncConnectionGate()),
     });
     expect(c.supported).toBe(false);
     await (await c.acquireForPaths(['\\\\nas\\backup\\a'])).release();
@@ -256,7 +337,7 @@ describe('acquireForPaths', () => {
       run,
       shares: store([NAS]),
       secrets: { unprotect: () => Promise.reject(new Error('Key not valid for use')) },
-      registry: new ShareConnectionRegistry(),
+      registry: new ShareConnectionRegistry(createUncConnectionGate()),
     });
     const err = await c.acquireForPaths(['\\\\nas\\backup\\a']).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(NetworkShareConnectError);
@@ -363,7 +444,7 @@ describe('acquireCredentials (the unsaved test)', () => {
 
   it('does not take down a connection a run holds', async () => {
     const { run, calls } = recordingRunner();
-    const registry = new ShareConnectionRegistry();
+    const registry = new ShareConnectionRegistry(createUncConnectionGate());
     const c = connector(run, [NAS], registry);
     const held = await c.acquireForPaths(['\\\\nas\\backup\\a']);
     const { lease, reused } = await c.acquireCredentials({

@@ -13,6 +13,7 @@ import { createTestServer } from '../test-helpers.js';
 import { SecretProtectionError, type SecretProtector } from '../network-share-secrets.js';
 import { MAX_ALLOWED_ROOTS } from './path-policy-routes.js';
 import os from 'node:os';
+import type { ServerVerdict } from '../network-share-self.js';
 import {
   NetworkShareConnectError,
   type ShareConnector,
@@ -20,6 +21,8 @@ import {
 } from '../network-share-connect.js';
 
 const SHARE = '\\\\NAS\\Backup';
+/** 10c: credentials are mandatory. */
+const CREDS = { username: 'u', password: 'pw' };
 
 interface ShareDto {
   id: string;
@@ -41,11 +44,14 @@ function fakeProtector(supported = true): SecretProtector & {
 describe('Network share routes', () => {
   let app: FastifyInstance;
   let protector: ReturnType<typeof fakeProtector>;
+  let serverCheck: ReturnType<typeof vi.fn<(uncRoot: string) => Promise<ServerVerdict>>>;
 
   beforeEach(async () => {
     app = await createTestServer();
     protector = fakeProtector();
     app.networkShareSecrets = protector;
+    serverCheck = vi.fn(async (): Promise<ServerVerdict> => 'remote');
+    app.networkShareServerCheck = serverCheck;
   });
 
   afterEach(async () => {
@@ -78,20 +84,37 @@ describe('Network share routes', () => {
       expect(roots()).toEqual([...before, SHARE]);
     });
 
-    it('registers a share without credentials (the engine identity)', async () => {
-      const res = await register({ uncRoot: '\\\\nas\\public\\' });
-      expect(res.statusCode).toBe(201);
-      expect(res.json<{ data: ShareDto }>().data).toMatchObject({
-        uncRoot: '\\\\nas\\public',
-        username: null,
-        hasPassword: false,
-      });
+    // 10c (owner decision): without credentials the service would log on to
+    // a client-named server as the COMPUTER account — NTLM coercion on a DC.
+    it.each([
+      ['no credentials', {}],
+      ['a user name only', { username: 'u' }],
+      ['a password only', { password: 'pw' }],
+      ['an empty password', { username: 'u', password: '' }],
+      ['an empty user name', { username: '', password: 'pw' }],
+    ])('refuses %s with 400 credentials-required, storing nothing', async (_label, creds) => {
+      const before = roots();
+      const res = await register({ uncRoot: '\\\\nas\\public\\', ...creds });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: 'credentials-required' });
+      expect(app.repos.networkShares.findAll()).toEqual([]);
+      expect(roots()).toEqual(before);
       expect(protector.protect).not.toHaveBeenCalled();
     });
 
+    it('trims the root (a trailing backslash) when it registers', async () => {
+      const res = await register({ uncRoot: '\\\\nas\\public\\', ...CREDS });
+      expect(res.statusCode).toBe(201);
+      expect(res.json<{ data: ShareDto }>().data).toMatchObject({
+        uncRoot: '\\\\nas\\public',
+        username: 'u',
+        hasPassword: true,
+      });
+    });
+
     it('refuses the same share again in another case with 409', async () => {
-      await register({ uncRoot: SHARE });
-      const res = await register({ uncRoot: '\\\\nas\\BACKUP' });
+      await register({ uncRoot: SHARE, ...CREDS });
+      const res = await register({ uncRoot: '\\\\nas\\BACKUP', ...CREDS });
       expect(res.statusCode).toBe(409);
       expect(res.json<{ code: string }>().code).toBe('share-exists');
     });
@@ -105,7 +128,7 @@ describe('Network share routes', () => {
       ['a bad server name', '\\\\n as\\backup', 'bad-server'],
     ])('refuses %s with 400', async (_label, uncRoot, reason) => {
       const before = roots();
-      const res = await register({ uncRoot });
+      const res = await register({ uncRoot, ...CREDS });
       expect(res.statusCode).toBe(400);
       expect(res.json<{ code: string; reason: string }>()).toMatchObject({
         code: 'invalid-share-root',
@@ -115,15 +138,16 @@ describe('Network share routes', () => {
       expect(roots()).toEqual(before);
     });
 
-    it('refuses a password without a user name, and unknown fields', async () => {
-      expect((await register({ uncRoot: SHARE, password: 'x' })).statusCode).toBe(400);
-      expect((await register({ uncRoot: SHARE, domain: 'x' })).statusCode).toBe(400);
-      expect((await register({ uncRoot: SHARE, username: 'a\u0000b' })).statusCode).toBe(400);
+    it('refuses unknown fields and a bad user name', async () => {
+      expect((await register({ uncRoot: SHARE, ...CREDS, domain: 'x' })).statusCode).toBe(400);
+      expect(
+        (await register({ uncRoot: SHARE, username: 'a\u0000b', password: 'x' })).statusCode,
+      ).toBe(400);
     });
 
     it('refuses registration where DPAPI is not available', async () => {
       app.networkShareSecrets = fakeProtector(false);
-      const res = await register({ uncRoot: SHARE });
+      const res = await register({ uncRoot: SHARE, ...CREDS });
       expect(res.statusCode).toBe(400);
       expect(res.json<{ code: string }>().code).toBe('platform-unsupported');
       expect(app.repos.networkShares.findAll()).toEqual([]);
@@ -144,7 +168,7 @@ describe('Network share routes', () => {
     it('refuses with 409 when the folder list is full, storing nothing', async () => {
       const full = Array.from({ length: MAX_ALLOWED_ROOTS }, (_, i) => `/tmp/r${i}`);
       app.repos.settings.set('file_path_allowed_roots', JSON.stringify(full));
-      const res = await register({ uncRoot: SHARE });
+      const res = await register({ uncRoot: SHARE, ...CREDS });
       expect(res.statusCode).toBe(409);
       expect(res.json<{ code: string }>().code).toBe('too-many-roots');
       expect(app.repos.networkShares.findAll()).toEqual([]);
@@ -152,7 +176,7 @@ describe('Network share routes', () => {
 
     it('does not add the root twice when it is in the list already', async () => {
       app.repos.settings.set('file_path_allowed_roots', JSON.stringify(['\\\\nas\\backup']));
-      await register({ uncRoot: SHARE });
+      await register({ uncRoot: SHARE, ...CREDS });
       expect(roots()).toEqual(['\\\\nas\\backup']);
     });
   });
@@ -182,7 +206,7 @@ describe('Network share routes', () => {
       }>().data;
     }
 
-    it('keeps the password when it is omitted, replaces it, and clears it with null', async () => {
+    it('keeps the password when it is omitted and replaces it', async () => {
       const share = await created();
       const put = (payload: Record<string, unknown>) =>
         app.inject({ method: 'PUT', url: `/api/network-shares/${share.id}`, payload });
@@ -197,21 +221,34 @@ describe('Network share routes', () => {
 
       expect((await put({ password: 'second' })).statusCode).toBe(200);
       expect(app.repos.networkShares.getSecretBlob(share.id)).toBe('BLOB(6)');
-
-      const cleared = await put({ password: null });
-      expect(cleared.json<{ data: ShareDto }>().data.hasPassword).toBe(false);
-      expect(app.repos.networkShares.getSecretBlob(share.id)).toBeNull();
     });
 
-    it('refuses to drop the user name while a password stays', async () => {
+    // 10c: a share always keeps its credentials.
+    it.each([
+      ['the password', { password: null }],
+      ['the user name', { username: null }],
+      ['both', { username: null, password: null }],
+    ])('refuses to clear %s with 400 credentials-required', async (_label, payload) => {
       const share = await created();
       const res = await app.inject({
         method: 'PUT',
         url: `/api/network-shares/${share.id}`,
-        payload: { username: null },
+        payload,
       });
       expect(res.statusCode).toBe(400);
-      expect(res.json<{ code: string }>().code).toBe('password-needs-username');
+      expect(res.json<{ code: string }>().code).toBe('credentials-required');
+      expect(app.repos.networkShares.getSecretBlob(share.id)).toBe('BLOB(3)');
+    });
+
+    it('lets a share without a password (older build, restore) get one again', async () => {
+      const share = app.repos.networkShares.create({ uncRoot: '\\\\nas\\old', username: 'u' });
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/network-shares/${share.id}`,
+        payload: { password: 'neu' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json<{ data: ShareDto }>().data.hasPassword).toBe(true);
     });
 
     it('answers 404 for an unknown share and 400 for a root change', async () => {
@@ -239,7 +276,7 @@ describe('Network share routes', () => {
 
   describe('DELETE /api/network-shares/:id', () => {
     it('removes the share and every allowlist root on it', async () => {
-      const share = (await register({ uncRoot: SHARE })).json<{ data: ShareDto }>().data;
+      const share = (await register({ uncRoot: SHARE, ...CREDS })).json<{ data: ShareDto }>().data;
       app.repos.settings.set(
         'file_path_allowed_roots',
         JSON.stringify([...roots(), '\\\\nas\\backup\\praxis']),
@@ -254,7 +291,7 @@ describe('Network share routes', () => {
     });
 
     it('refuses 409 share-in-use while a job or workflow path lies on the share, naming them', async () => {
-      const share = (await register({ uncRoot: SHARE })).json<{ data: ShareDto }>().data;
+      const share = (await register({ uncRoot: SHARE, ...CREDS })).json<{ data: ShareDto }>().data;
       const job = app.repos.jobs.create({
         name: 'Praxis nach NAS',
         description: '',
@@ -355,6 +392,69 @@ describe('Network share routes', () => {
     });
   });
 
+  // Security review on 10b: a NAME that resolves to this machine (a hosts
+  // entry, a DNS record pointing at 127.0.0.1 or an own interface address)
+  // passed the literal check.
+  describe('names that resolve to this machine', () => {
+    it('POST refuses loopback-share when the server resolves to this computer', async () => {
+      serverCheck.mockResolvedValue('this-machine');
+      const before = roots();
+      const res = await register({ uncRoot: '\\\\sneaky\\data', ...CREDS });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: 'loopback-share' });
+      expect(serverCheck).toHaveBeenCalledWith('\\\\sneaky\\data');
+      expect(app.repos.networkShares.findAll()).toEqual([]);
+      expect(roots()).toEqual(before);
+      expect(protector.protect).not.toHaveBeenCalled();
+    });
+
+    it('POST refuses a name that does not resolve (400 share-unresolvable), nothing stored', async () => {
+      serverCheck.mockResolvedValue('unresolvable');
+      const res = await register({ uncRoot: '\\\\nohost\\data', ...CREDS });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: 'share-unresolvable' });
+      expect(app.repos.networkShares.findAll()).toEqual([]);
+    });
+
+    it('PUT checks the stored server again', async () => {
+      const share = app.repos.networkShares.create({
+        uncRoot: '\\\\nas\\x',
+        username: 'u',
+        secretBlob: 'B',
+      });
+      serverCheck.mockResolvedValue('this-machine');
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/network-shares/${share.id}`,
+        payload: { password: 'neu' },
+      });
+      expect(res.json()).toMatchObject({ code: 'loopback-share' });
+      expect(protector.protect).not.toHaveBeenCalled();
+    });
+
+    it('the unsaved test refuses it before any connect; unresolvable answers unreachable', async () => {
+      const fake = fakeConnector();
+      app.networkShareConnector = fake;
+      serverCheck.mockResolvedValueOnce('this-machine');
+      const loop = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: '\\\\sneaky\\data', ...CREDS },
+      });
+      expect(loop.statusCode).toBe(400);
+      expect(loop.json()).toMatchObject({ code: 'loopback-share' });
+      serverCheck.mockResolvedValueOnce('unresolvable');
+      const gone = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: '\\\\nohost\\data', ...CREDS },
+      });
+      expect(gone.statusCode).toBe(200);
+      expect(gone.json()).toMatchObject({ data: { result: 'unreachable' } });
+      expect(fake.calls).toEqual([]);
+    });
+  });
+
   describe('POST /api/network-shares/:id/test and /test', () => {
     it('a saved share: connects through its registration and answers the mapped result', async () => {
       const share = app.repos.networkShares.create({
@@ -425,13 +525,30 @@ describe('Network share routes', () => {
         url: '/api/network-shares/test',
         payload: { uncRoot: SHARE, password: 'geheim' },
       });
-      expect(noUser.json()).toMatchObject({ code: 'password-needs-username' });
+      expect(noUser.json()).toMatchObject({ code: 'credentials-required' });
+      const none = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: SHARE },
+      });
+      expect(none.statusCode).toBe(400);
+      expect(none.json()).toMatchObject({ code: 'credentials-required' });
       const below = await app.inject({
         method: 'POST',
         url: '/api/network-shares/test',
-        payload: { uncRoot: `${SHARE}\\sub` },
+        payload: { uncRoot: `${SHARE}\\sub`, ...CREDS },
       });
       expect(below.json()).toMatchObject({ code: 'invalid-share-root' });
+    });
+
+    it('the test of a saved share without a password answers credentials-missing, no connect', async () => {
+      const share = app.repos.networkShares.create({ uncRoot: SHARE, username: 'u' });
+      const fake = fakeConnector(
+        new NetworkShareConnectError('NETWORK_SHARE_CREDENTIALS_MISSING', 'enter it', SHARE),
+      );
+      app.networkShareConnector = fake;
+      const res = await app.inject({ method: 'POST', url: `/api/network-shares/${share.id}/test` });
+      expect(res.json()).toMatchObject({ data: { result: 'credentials-missing' } });
     });
 
     it('is refused off Windows (platform-unsupported)', async () => {
@@ -446,7 +563,7 @@ describe('Network share routes', () => {
       const unsaved = await app.inject({
         method: 'POST',
         url: '/api/network-shares/test',
-        payload: { uncRoot: SHARE },
+        payload: { uncRoot: SHARE, ...CREDS },
       });
       expect(unsaved.json()).toMatchObject({ code: 'platform-unsupported' });
     });
@@ -460,7 +577,7 @@ describe('Network share routes', () => {
         const res = await app.inject({
           method: 'POST',
           url: '/api/network-shares/test',
-          payload: { uncRoot: SHARE },
+          payload: { uncRoot: SHARE, ...CREDS },
         });
         codes.push(res.statusCode);
       }

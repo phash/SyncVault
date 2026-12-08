@@ -12,4 +12,4 @@ export { nextDstGapSlot, startDstGapGuard } from './dst-gap.js';
 export type { DstGapGuard, DstGapGuardHandlers } from './dst-gap.js';
 export { createJobWatchIgnore, createWorkflowWatchIgnore } from './watch-ignore.js';
 export type { WatchIgnore, WatchEntryStats } from './watch-ignore.js';
-export { watchSourceRoots } from './watch-roots.js';
+export { watchSourceRoots, isNetworkPath } from './watch-roots.js';

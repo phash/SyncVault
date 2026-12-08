@@ -60,6 +60,8 @@ describe('testShareAccess', () => {
     ['NETWORK_SHARE_AUTH_FAILED', 'auth-failed'],
     ['NETWORK_SHARE_UNREACHABLE', 'unreachable'],
     ['NETWORK_SHARE_SECRET_UNREADABLE', 'secret-unreadable'],
+    // 10c: a share without credentials is never listed as the process identity.
+    ['NETWORK_SHARE_CREDENTIALS_MISSING', 'credentials-missing'],
   ] as const)('a connect failure %s answers %s with the (scrubbed) text', async (code, result) => {
     const fs = fakeFs();
     const answer = await testShareAccess(
