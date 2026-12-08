@@ -32,6 +32,7 @@ import {
   rawJobLocalPaths,
   rootUnreachableBody,
 } from './policy-drives.js';
+import { jobWatchOnShareRefusal } from './watch-on-share.js';
 
 /**
  * B2 (audit v0.4.2) / field feedback 2026-12: a job may name local folders
@@ -187,6 +188,10 @@ export default function jobRoutes(app: FastifyInstance): void {
         return reply.status(409).send(rootUnreachableBody('job', silentField));
       }
 
+      // Review C1/D1: a watcher is never put on a share — say so at save.
+      const watchOnShare = jobWatchOnShareRefusal(request.body);
+      if (watchOnShare !== undefined) return reply.status(400).send(watchOnShare);
+
       const parsed = CreateJobBodySchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({
@@ -245,6 +250,9 @@ export default function jobRoutes(app: FastifyInstance): void {
           return reply.status(409).send(rootUnreachableBody('job', silentField));
         }
       }
+
+      const watchOnShare = jobWatchOnShareRefusal(request.body, existing);
+      if (watchOnShare !== undefined) return reply.status(400).send(watchOnShare);
 
       const parsed = UpdateJobBodySchema.safeParse(request.body);
       if (!parsed.success) {

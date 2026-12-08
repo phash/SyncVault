@@ -434,6 +434,15 @@ the user first. The re-enable commands are documented in
   `if (signal?.aborted)` checks re-introduces the
   "10-minute-cancel-on-a-10k-file-plan" bug. Regression guards:
   `sync-executor.spec.ts` `AbortSignal (STABILITY-H1)` describe block.
+- **No file-change trigger on a network share (review C1/D1).** The
+  scheduler never watches a UNC folder or a local link onto one
+  (`networkWatchRoot`, link walk `linkLeadsOntoShare`, no realpath). Job
+  POST/PUT and workflow POST/PATCH refuse such a trigger with 400
+  `watch-on-network-share` (only when triggers or folders change — a legacy
+  entry stays renamable); `job add` with a UNC `--source` needs `--cron`; the
+  builder disables "Automatisch" for a share source. A stored one becomes ONE
+  failed run `WATCH_ON_NETWORK_SHARE` per entry and process. Guards:
+  `watch-on-share-routes.spec.ts`, `sync-engine-service.watch-on-share.spec.ts`.
 - **Real-sync e2e tests are non-negotiable.** Unit-tested primitives
   are not enough for sync code paths. Every new sync-engine branch
   (new mode, new filter, new conflict strategy, new adapter) gets a
@@ -496,7 +505,9 @@ the user first. The re-enable commands are documented in
   ordinary restore. A config restore takes `backup_artifacts`,
   `undo_items` and the passwords of `network_shares` (`secret_blob` +
   `secret_scope` + user, per `unc_key` the live DB knows — review D4) from the
-  LIVE database, never the snapshot. The history prune
+  LIVE database, never the snapshot — and only onto a restored row whose
+  `unc_root` equals the live one case-insensitively; a row whose `unc_key` is
+  not `parseUncPath(unc_root).key` is dropped (review S1). The history prune
   (`pruneHistoryChunk`, setting `historyRetentionDays`) names the finished
   statuses explicitly: a new `RunStatus` is decided there too, like the
   orphan sweep. A pause lifts itself 24 h after `runs.paused_at`.

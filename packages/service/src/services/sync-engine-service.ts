@@ -52,6 +52,8 @@ import {
   collectWorkflowLocalPaths,
   isNetworkPath,
   uncAccessPermitted,
+  linkLeadsOntoShare,
+  WATCH_ON_NETWORK_SHARE_CODE,
   buildComparePreview,
 } from '@syncvault/core';
 import type {
@@ -401,9 +403,13 @@ function watchEventsOf(trigger: FileEventTrigger): WatchEvent[] {
 /**
  * True if a filesystem node (file, directory, or the target of a symlink)
  * exists at `p`. Used by the start-up temp-file sweep to skip a job folder
- * that is missing or offline.
+ * that is missing or offline. Review P1: `stat` follows every link — a local
+ * link onto a share would open an SMB session as the process identity before
+ * the policy (which refuses such a folder) is asked; the policy's link walk
+ * answers first and such a folder counts as absent.
  */
 async function pathExists(p: string): Promise<boolean> {
+  if (linkLeadsOntoShare(p)) return false;
   try {
     await stat(p);
     return true;
@@ -793,6 +799,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * change in a busy folder.
    */
   private heldBackRuns: Set<string> = new Set();
+
+  /**
+   * Review C1/D1: jobs and workflows whose file-change trigger on a network
+   * share was already recorded as a failed run — once per process, not once
+   * per (re)scheduling.
+   */
+  private watchOnShareReported: Set<string> = new Set();
   /**
    * Review 2026-11-12 #9: job and workflow ids for which a FILE CHANGE
    * arrived while their run was under way. A set, so there is at most one
@@ -849,6 +862,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         jobId: event.jobId,
       });
       this.app.log.error({ jobId: event.jobId, error: event.error }, 'Scheduler error');
+      if (event.code === WATCH_ON_NETWORK_SHARE_CODE) {
+        const runId = this.recordWatchOnShare({ jobId: event.jobId }, event.jobId, event.error);
+        if (runId !== null)
+          this.emit('job:error', { jobId: event.jobId, runId, error: event.error });
+      }
     });
   }
 
@@ -2898,11 +2916,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // (or that the path policy refuses) is not watched either.
     const watchPaths = sourcePaths.filter((p) => watchableRoot(p) !== null);
     if (fileTriggers.length > 0 && watchPaths.length < sourcePaths.length) {
-      getFileLogger().error(
-        `Workflow "${workflow.id}": file watcher triggers are not supported on a network share — ` +
-          `its share folders (or folders that lead onto one, or cannot be checked) are not watched; use a schedule`,
-        { workflowId: workflow.id },
-      );
+      const message =
+        'File watcher triggers are not supported on a network share — its share folders ' +
+        '(or folders that lead onto one, or cannot be checked) are not watched; use a schedule';
+      getFileLogger().error(`Workflow "${workflow.id}": ${message}`, { workflowId: workflow.id });
+      // Review C1/D1: visible in the history, the e-mail and the event log.
+      const runId = this.recordWatchOnShare({ workflowId: workflow.id }, workflow.id, message);
+      if (runId !== null) {
+        this.emit('workflow:finished', {
+          workflowId: workflow.id,
+          runId,
+          summary: failedWorkflowSummary(workflow.id, runId, 0),
+          cancelled: false,
+          status: RunStatus.Error,
+        });
+      }
     }
     if (fileTriggers.length > 0 && watchPaths.length > 0) {
       const events = new Set<WatchEvent>(fileTriggers.flatMap(watchEventsOf));
@@ -2994,6 +3022,29 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       return;
     }
     logRouteError(this.app.log, message, { workflowId, err });
+  }
+
+  /**
+   * Review C1/D1: a stored file-change trigger on a network share is never
+   * armed. Written as ONE failed run (`WATCH_ON_NETWORK_SHARE`) per entry and
+   * process, so the history, the e-mail and the event log show why the entry
+   * never runs. Returns the run id, or null when already recorded (or the
+   * row could not be written — logged).
+   */
+  private recordWatchOnShare(owner: RunOwner, id: string, message: string): string | null {
+    if (this.stopped || this.watchOnShareReported.has(id)) return null;
+    this.watchOnShareReported.add(id);
+    try {
+      const run = this.repos.runs.create(owner);
+      this.repos.runs.markAsFinished(run.id, RunStatus.Error, message, WATCH_ON_NETWORK_SHARE_CODE);
+      return run.id;
+    } catch (err) {
+      logRouteWarn(this.app.log, 'Could not record a watch trigger on a network share', {
+        ...owner,
+        err,
+      });
+      return null;
+    }
   }
 
   /**

@@ -270,6 +270,24 @@ describe('syncvault job add', () => {
     expect(await jobs()).toHaveLength(0);
   });
 
+  // Review C1/D1: without --cron the job watched its source — on a share
+  // that never runs. Refused before anything is sent, with the fix to type.
+  it('refuses a UNC --source without --cron and names the --cron fix', async () => {
+    await runFails([
+      'job',
+      'add',
+      '--name',
+      'NAS',
+      '--source',
+      '\\\\nas\\daten',
+      '--dest',
+      '/tmp/sv-c1-dst',
+    ]);
+    expect(mockExit).toHaveBeenCalledWith(1);
+    expect(errors.join('\n')).toContain('--cron "0 1 * * *"');
+    expect(requests.filter((r) => r.method === 'POST')).toHaveLength(0);
+  });
+
   it('warns with the grant hint when a folder is not in the service allowlist', async () => {
     await run([
       'job',
@@ -571,6 +589,22 @@ describe('syncvault import --replace', () => {
     ]);
     await run(['import', file, '--replace']);
     expect((await jobs()).map((j) => j.name)).toEqual(['Fresh']);
+  });
+
+  it('prints the watch-on-network-share refusal for an entry that watches a share (review C1)', async () => {
+    const file = importFile([
+      {
+        name: 'Share watch',
+        type: 'backup',
+        source: { type: 'local', path: '\\\\nas\\daten' },
+        destination: { type: 'local', path: '/tmp/sv-c1-imp' },
+        options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+        triggers: [{ type: 'file-watcher' }],
+      },
+    ]);
+    await runFails(['import', file]);
+    expect(errors.join('\n')).toContain('watch-on-network-share');
+    expect(await jobs()).toHaveLength(0);
   });
 
   it('refuses to guess when the name exists twice in the service', async () => {

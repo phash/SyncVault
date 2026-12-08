@@ -31,6 +31,8 @@ describe('email reasons (#39)', () => {
       expect(EMAIL_REASONS.de[code], code).toBeDefined();
     }
     expect(EMAIL_REASONS.de['root-unreachable']).toBeDefined();
+    // Review C1/D1: written by the scheduler, not a RUN_REASON_CODES member.
+    expect(EMAIL_REASONS.de['WATCH_ON_NETWORK_SHARE']).toBeDefined();
   });
 
   it('uses the app’s own sentences, word for word', () => {

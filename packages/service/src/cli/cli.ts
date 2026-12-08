@@ -30,6 +30,7 @@ import {
   TriggerSchema,
   TriggerType,
   findSevenZipInDir,
+  isNetworkPath,
   newJobDeleteOrphans,
   newJobFilters,
   resolveSafePath,
@@ -4471,7 +4472,7 @@ async function importEntries(
         { method: 'PUT', body: JSON.stringify({ ...JOB_CREATE_DEFAULTS, ...fields }) },
         mode,
       );
-      error = res.error;
+      error = res.error === undefined ? undefined : res.error + (res.code ? ` [${res.code}]` : '');
     }
     if (error !== undefined) {
       counts.jobs.failed++;
@@ -4508,7 +4509,10 @@ async function importEntries(
       );
       if (res.error) {
         counts[kind].failed++;
-        console.error(chalk.red(`  Failed to import ${name ?? 'an entry'}: ${res.error}`));
+        console.error(
+          chalk.red(`  Failed to import ${name ?? 'an entry'}: ${res.error}`) +
+            (res.code ? ` [${res.code}]` : ''),
+        );
       } else {
         counts[kind].imported++;
         if (name !== null) {
@@ -5054,6 +5058,17 @@ async function addJob(opts: JobAddOptions): Promise<void> {
     process.exit(EXIT_ERROR);
   }
   if (opts.cron !== undefined) assertRunnableCron(opts.cron);
+  // Review C1/D1: without --cron the job watches its source for changes — a
+  // watcher is never put on a network share, so such a job would never run.
+  if (opts.cron === undefined && isNetworkPath(opts.source.trim())) {
+    console.error(
+      chalk.red(
+        'Error: a source on a network share cannot be watched for changes — ' +
+          'give it a schedule, e.g. --cron "0 1 * * *" (every night at 01:00).',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
 
   const body = {
     name: opts.name,
@@ -5494,7 +5509,10 @@ export function createProgram(): Command {
       '--type <type>',
       `${Object.values(JobType).join(' | ')} (default ${NEW_JOB_DEFAULTS.type}: copy, never deletes)`,
     )
-    .option('--cron <expr>', 'Run on a schedule, e.g. "0 1 * * *" (default: on file changes)')
+    .option(
+      '--cron <expr>',
+      'Run on a schedule, e.g. "0 1 * * *" (default: on file changes; required for a network share)',
+    )
     .option('--disabled', 'Create the job switched off')
     .option(
       '--conflict <strategy>',
