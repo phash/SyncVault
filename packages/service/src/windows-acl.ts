@@ -67,15 +67,33 @@ export function serviceSid(serviceName: string = SERVICE_KEY): string {
 }
 
 /**
- * icacls arguments that let the service account read and write `dir` and
- * everything below it. `(OI)(CI)` makes it inheritable, so existing children
- * that inherit pick it up and new ones get it. Nothing else is changed.
+ * The right the service account gets on a job folder (field feedback 2026-12
+ * #8): `read` = Read & execute for a folder every job only reads (a backup
+ * source), `modify` for one any job writes. See `folder-rights.ts`.
  */
-export function grantServiceAccessArgs(dir: string, sid: string = serviceSid()): string[] {
+export type FolderRight = 'read' | 'modify';
+
+/**
+ * icacls arguments that let the service account reach `dir` and everything
+ * below it. `(OI)(CI)` makes it inheritable, so existing children that
+ * inherit pick it up and new ones get it. Nothing else is changed.
+ *
+ * `modify` is a plain `/grant`: it ADDS to an existing read grant (icacls
+ * merges the SID's ACE), so a folder that becomes a destination later is
+ * upgraded, never blocked. `read` is `/grant:r`: it replaces the SID's own
+ * explicit ACE on `dir`, so an older Modify grant does not linger next to it.
+ */
+export function grantServiceAccessArgs(
+  dir: string,
+  sid: string = serviceSid(),
+  right: FolderRight = 'modify',
+): string[] {
   if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
   // `/L`: if `dir` is swapped for a junction after the caller vetted it,
   // the ACE lands on the junction object, never on whatever it points to.
-  return [dir, '/grant', `*${sid}:(OI)(CI)M`, '/C', '/L', '/Q'];
+  return right === 'read'
+    ? [dir, '/grant:r', `*${sid}:(OI)(CI)RX`, '/C', '/L', '/Q']
+    : [dir, '/grant', `*${sid}:(OI)(CI)M`, '/C', '/L', '/Q'];
 }
 
 /**
@@ -308,6 +326,28 @@ export function grantsModify(ace: AclReport['aces'][number]): boolean {
   if (ace.inheritance !== INHERIT_BOTH) return false;
   const rights = ace.rights ?? 0;
   return (rights & GENERIC_ALL) !== 0 || (rights & MODIFY_RIGHTS) === MODIFY_RIGHTS;
+}
+
+/**
+ * FileSystemRights.ReadAndExecute without Synchronize — what `RX` grants
+ * (Modify includes it).
+ */
+const READ_EXECUTE_RIGHTS = 0x200a9;
+const GENERIC_READ = 0x80000000;
+
+/**
+ * Whether `ace` gives its holder at least what a `read` grant gives: Read &
+ * execute (or more), on the folder itself, inherited by files and
+ * subfolders.
+ */
+export function grantsReadExecute(ace: AclReport['aces'][number]): boolean {
+  if (ace.type !== 'Allow' || ace.inheritOnly === true) return false;
+  if (ace.inheritance !== INHERIT_BOTH) return false;
+  const rights = ace.rights ?? 0;
+  return (
+    (rights & (GENERIC_ALL | GENERIC_READ)) !== 0 ||
+    (rights & READ_EXECUTE_RIGHTS) === READ_EXECUTE_RIGHTS
+  );
 }
 
 /** WRITE_DAC | WRITE_OWNER | GenericAll — re-permission or re-own the object. */

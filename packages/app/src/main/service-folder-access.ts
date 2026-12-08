@@ -42,55 +42,34 @@ export interface FolderAccessCheck {
   readable?: boolean;
 }
 
-/** Workflow steps that change files in the folder a `source` step read. */
-const SOURCE_WRITING_STEPS = new Set(['move', 'delete', 'delete-condition']);
+/** The right the service account needs on a folder (field feedback 2026-12 #8). */
+export type FolderRight = 'read' | 'modify';
 
 /**
- * Review 2026-11-12 #149: folders that every job and Sicherung only READS —
- * the source of a one-way job and the folder of a workflow `source` step
- * (unless that workflow moves or deletes what it collected).
- * Keyed lower-case. A folder that is also written somewhere (a destination,
- * a two-way job) is not in the set: the write requirement wins.
+ * `folderRights` + `rightFor` from @syncvault/service — the ONE role table
+ * (service `folder-rights.ts`), shared with `service grant` and `service
+ * reconfigure`: given the jobs and workflows as the API returns them, the
+ * right each folder needs. Read only when every use only reads it (review
+ * 2026-11-12 #149); Modify for a folder no job names.
  */
-export function readOnlyFolders(
-  jobs: readonly unknown[],
-  workflows: readonly unknown[],
-  folders: readonly string[],
-): Set<string> {
-  const readCount = new Map<string, number>();
-  const count = (p: unknown): void => {
-    if (typeof p !== 'string') return;
-    const key = p.toLowerCase();
-    readCount.set(key, (readCount.get(key) ?? 0) + 1);
-  };
-  for (const job of jobs) {
-    const j = record(job);
-    if (j['type'] === 'sync-two') continue;
-    count(record(j['source'])['path']);
-  }
-  for (const workflow of workflows) {
-    const steps = record(workflow)['steps'];
-    if (!Array.isArray(steps)) continue;
-    // move / delete / delete-condition unlink the collected files IN their
-    // source folder: such a workflow's sources need write access.
-    if (steps.some((step) => SOURCE_WRITING_STEPS.has(String(record(step)['type'])))) continue;
-    for (const step of steps) {
-      const st = record(step);
-      if (st['type'] !== 'source') continue;
-      const config = record(st['config']);
-      count(config['path']);
-      count(config['localPath']);
-    }
-  }
-  const total = new Map<string, number>();
-  for (const f of folders) total.set(f.toLowerCase(), (total.get(f.toLowerCase()) ?? 0) + 1);
-  const out = new Set<string>();
-  for (const [key, n] of total) if ((readCount.get(key) ?? 0) >= n) out.add(key);
-  return out;
-}
+export type RightOf = (sources: {
+  jobs: readonly unknown[];
+  workflows: readonly unknown[];
+}) => (folder: string) => FolderRight;
 
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+/**
+ * The right to grant per folder, from the service's current jobs and
+ * workflows. Without an answer from the service every folder gets Modify —
+ * unsure means Modify (a backup that cannot write is a failed backup).
+ */
+export async function grantRights(deps: {
+  getJson: (path: string) => Promise<unknown>;
+  rightOf: RightOf;
+}): Promise<(folder: string) => FolderRight> {
+  const jobs = await deps.getJson('/api/jobs');
+  const workflows = await deps.getJson('/api/workflows');
+  if (jobs === null || workflows === null) return () => 'modify';
+  return deps.rightOf({ jobs: dataArray(jobs), workflows: dataArray(workflows) });
 }
 
 export interface RegrantDeps {
@@ -112,6 +91,8 @@ export interface RegrantDeps {
    * every folder; what was found so far is returned.
    */
   shouldContinue?: () => boolean;
+  /** The shared role table (see {@link RightOf}). */
+  rightOf: RightOf;
 }
 
 /**
@@ -158,7 +139,7 @@ export async function findUnreachableJobFolders(deps: RegrantDeps): Promise<stri
   const jobs = jobRows.map((j) => JSON.stringify(j));
   const workflows = workflowRows.map((w) => JSON.stringify(w));
   const all = deps.collectFolders({ jobs, workflows, allowedRoots: null });
-  const readOnly = readOnlyFolders(jobRows, workflowRows, all);
+  const rightOf = deps.rightOf({ jobs: jobRows, workflows: workflowRows });
   const folders = dedupeFolders(all);
   const unreachable: string[] = [];
   for (const folder of folders) {
@@ -166,7 +147,7 @@ export async function findUnreachableJobFolders(deps: RegrantDeps): Promise<stri
     const check = await deps.checkAccess(folder);
     if (check?.access !== 'no-access') continue;
     // #149: a folder that is only read needs only read access.
-    if (readOnly.has(folder.toLowerCase()) && check.readable === true) continue;
+    if (rightOf(folder) === 'read' && check.readable === true) continue;
     unreachable.push(folder);
   }
   return unreachable;

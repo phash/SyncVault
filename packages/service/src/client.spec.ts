@@ -48,6 +48,9 @@ describe('@syncvault/service/client', () => {
       'grantsModify',
       'serviceSid',
       'collectConfiguredFolders',
+      'folderRights',
+      'grantsFolderRight',
+      'rightFor',
     ] as const;
     for (const name of names) {
       expect(client[name], name).toBeDefined();

@@ -3,7 +3,19 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi } from 'vitest';
-import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
+import { folderRights, rightFor } from '@syncvault/service/client';
+import {
+  findUnreachableJobFolders,
+  grantAsOwner,
+  grantRights,
+  type RightOf,
+} from './service-folder-access.js';
+
+/** The production role table (`@syncvault/service`), as service-pairing-deps wires it. */
+const rightOf: RightOf = (sources) => {
+  const rights = folderRights(sources);
+  return (folder) => rightFor(folder, rights);
+};
 
 const ICACLS = 'C:\\Windows\\System32\\icacls.exe';
 const grantArgs = (f: string): string[] => [
@@ -39,6 +51,7 @@ describe('findUnreachableJobFolders', () => {
         access: f === 'C:\\Users\\m\\Docs' ? 'no-access' : 'ok',
         readable: f !== 'C:\\Users\\m\\Docs',
       }),
+      rightOf,
       collectFolders: ({ jobs }) =>
         jobs.flatMap((j) => {
           const job = JSON.parse(j) as { source: { path: string }; destination: { path: string } };
@@ -57,6 +70,7 @@ describe('findUnreachableJobFolders — one entry per folder (F11)', () => {
     const left = await findUnreachableJobFolders({
       getJson: async () => ({ data: [] }),
       checkAccess,
+      rightOf,
       collectFolders: () => ['D:\\Fotos', 'd:\\fotos', 'D:\\Fotos', 'E:\\B'],
     });
     expect(left).toEqual(['D:\\Fotos', 'E:\\B']);
@@ -76,6 +90,7 @@ describe('findUnreachableJobFolders — stops when told to', () => {
     const left = await findUnreachableJobFolders({
       getJson: async () => ({ data: [] }),
       checkAccess,
+      rightOf,
       collectFolders: () => ['D:\\A', 'D:\\B', 'D:\\C'],
       shouldContinue: () => go,
     });
@@ -118,6 +133,7 @@ describe('findUnreachableJobFolders — read-only sources (#149)', () => {
             }
           : { data: [] },
       checkAccess: readOnlyOk,
+      rightOf,
       collectFolders: collect,
     });
     expect(left).toEqual(['E:\\dst']);
@@ -134,6 +150,7 @@ describe('findUnreachableJobFolders — read-only sources (#149)', () => {
             }
           : { data: [] },
       checkAccess: readOnlyOk,
+      rightOf,
       collectFolders: collect,
     });
     expect(left).toEqual(['D:\\src', 'E:\\dst']);
@@ -159,6 +176,7 @@ describe('findUnreachableJobFolders — read-only sources (#149)', () => {
               }
             : { data: [] },
         checkAccess: readOnlyOk,
+        rightOf,
         collectFolders: collect,
       });
       expect(left).toEqual(['D:\\inbox']);
@@ -172,6 +190,7 @@ describe('findUnreachableJobFolders — read-only sources (#149)', () => {
           ? { data: [{ steps: [{ type: 'source', config: { path: 'D:\\src' } }] }] }
           : { data: [] },
       checkAccess: async () => ({ access: 'no-access', readable: false }),
+      rightOf,
       collectFolders: collect,
     });
     expect(left).toEqual(['D:\\src']);
@@ -189,9 +208,38 @@ describe('findUnreachableJobFolders — read-only sources (#149)', () => {
             }
           : { data: [] },
       checkAccess: readOnlyOk,
+      rightOf,
       collectFolders: collect,
     });
     expect(left).toContain('D:\\x');
     expect(left).not.toContain('F:\\z');
+  });
+});
+
+// Field feedback 2026-12 #8: the app's own grant follows the same role
+// table as `service grant` — RX for a folder every job only reads.
+describe('grantRights', () => {
+  const jobs = {
+    data: [
+      { type: 'backup', source: { path: 'E:\\T2medBackup' }, destination: { path: 'M:\\NAS' } },
+    ],
+  };
+
+  it('read for a backup source, modify for its destination and unknown folders', async () => {
+    const right = await grantRights({
+      getJson: async (p) => (p === '/api/jobs' ? jobs : { data: [] }),
+      rightOf,
+    });
+    expect(right('E:\\T2medBackup')).toBe('read');
+    expect(right('M:\\NAS')).toBe('modify');
+    expect(right('F:\\Neu')).toBe('modify');
+  });
+
+  it('modify for every folder when the service does not answer', async () => {
+    const right = await grantRights({
+      getJson: async (p) => (p === '/api/jobs' ? jobs : null),
+      rightOf,
+    });
+    expect(right('E:\\T2medBackup')).toBe('modify');
   });
 });

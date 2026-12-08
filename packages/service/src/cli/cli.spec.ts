@@ -2331,6 +2331,116 @@ describe('CLI', () => {
         });
       });
 
+      // Field feedback 2026-12 #8: `service grant` gave Modify to a folder
+      // that was only the SOURCE of a backup. The right follows the
+      // folder's role in the service's jobs; `--read-only` asks for RX.
+      describe('service grant — right by role (field feedback 2026-12 #8)', () => {
+        async function dbWithBackupJob(typed = true): Promise<void> {
+          const { default: Database } = await import('better-sqlite3');
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.exec(
+            (typed
+              ? 'CREATE TABLE jobs (type TEXT, source TEXT, destination TEXT); '
+              : 'CREATE TABLE jobs (source TEXT, destination TEXT); ') +
+              'CREATE TABLE workflows (steps_json TEXT); ' +
+              'CREATE TABLE settings (key TEXT, value TEXT);',
+          );
+          const src = JSON.stringify({ type: 'local', path: 'E:\\T2medBackup' });
+          const dst = JSON.stringify({ type: 'local', path: 'M:\\NAS' });
+          if (typed) db.prepare('INSERT INTO jobs VALUES (?, ?, ?)').run('backup', src, dst);
+          else db.prepare('INSERT INTO jobs VALUES (?, ?)').run(src, dst);
+          db.close();
+        }
+        function grants(): string[][] {
+          return execCalls()
+            .filter((c) => /icacls\.exe$/i.test(c.file) && /^\/grant/.test(c.args[1] ?? ''))
+            .map((c) => c.args);
+        }
+        const SID = serviceSid();
+
+        beforeEach(() => {
+          vetHook.verdict = () => null;
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Running'));
+          mockExecFileSync.mockClear();
+        });
+        afterEach(() => {
+          vetHook.verdict = null;
+        });
+
+        it('grants read & execute to a folder that is only a backup source', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', 'E:\\T2medBackup']);
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(grants()).toEqual([
+            ['E:\\T2medBackup', '/grant:r', `*${SID}:(OI)(CI)RX`, '/C', '/L', '/Q'],
+          ]);
+          expect(consoleLogs.join('\n')).toMatch(/read & execute \(RX\).*only reads/i);
+        });
+
+        it('grants Modify to a destination, saying why', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', 'M:\\NAS']);
+          expect(grants()).toEqual([['M:\\NAS', '/grant', `*${SID}:(OI)(CI)M`, '/C', '/L', '/Q']]);
+          expect(consoleLogs.join('\n')).toMatch(/modify \(M\).*writes/i);
+        });
+
+        it('keeps Modify for a folder no job uses', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', 'F:\\Neu']);
+          expect(grants()[0]?.[2]).toBe(`*${SID}:(OI)(CI)M`);
+          expect(consoleLogs.join('\n')).toMatch(/no job or workflow uses it/);
+        });
+
+        it('--read-only grants RX to a folder no job uses', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', '--read-only', 'F:\\Neu']);
+          expect(grants()).toEqual([
+            ['F:\\Neu', '/grant:r', `*${SID}:(OI)(CI)RX`, '/C', '/L', '/Q'],
+          ]);
+        });
+
+        it('--read-only refuses a folder a job writes into — that backup would fail', async () => {
+          await dbWithBackupJob();
+          await expect(runCommand(['service', 'grant', '--read-only', 'M:\\NAS'])).rejects.toThrow(
+            'process.exit called',
+          );
+          expect(grants()).toEqual([]);
+          expect(consoleErrors.join('\n')).toMatch(/M:\\NAS: .*writes into it/);
+        });
+
+        it('a database without job types (older schema) means Modify', async () => {
+          await dbWithBackupJob(false);
+          await runCommand(['service', 'grant', 'E:\\T2medBackup']);
+          expect(grants()[0]?.[2]).toBe(`*${SID}:(OI)(CI)M`);
+        });
+
+        // An RX grant on a folder every job only reads is ready for the
+        // switch; before, only Modify counted and it blocked (exit 3).
+        it('reconfigure accepts an RX grant on a backup source as ready', async () => {
+          await dbWithBackupJob();
+          const ace = (rights: number): string =>
+            `OWNER S-1-5-32-544\r\nPROTECTED False\r\nACE ${SID} Allow ${rights} 0 3\r\n`;
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              acl: (target) =>
+                target === 'E:\\T2medBackup'
+                  ? ace(0x1200a9)
+                  : target === 'M:\\NAS'
+                    ? ace(0x1301bf)
+                    : undefined,
+            }),
+          );
+          await runCommand(['service', 'reconfigure']);
+          expect(mockExit).not.toHaveBeenCalledWith(3);
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(true);
+        });
+      });
+
       // Review 2026-11-12 #115: the uninstaller's copy of the databases goes
       // to an admin-only ProgramData folder, scrubbed (uninstall-backup.spec
       // covers the copy itself). The uninstaller reads only the exit code.

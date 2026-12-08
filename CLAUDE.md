@@ -661,6 +661,15 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   from API-written jobs, so the app lists them and grants what the user
   ticks. The access probe (`probeAccess`) lists the folder and creates a
   probe file — `fs.access` ignores ACLs on Windows.
+- **A job folder's right follows its role** (field feedback 2026-12 #8):
+  `folderRights` (`service/src/folder-rights.ts`, the ONE table — CLI
+  `grant`/`reconfigure` and the app all use it) gives `(OI)(CI)RX` via
+  `/grant:r` to a folder every job only reads (backup / `sync-one` source,
+  workflow `source` without move/delete), Modify via additive `/grant` to
+  anything written or not used by a job — unsure means Modify. `service grant
+--read-only` is refused on a written folder. `/remove:g` revokes both.
+  Data dir and staging lock keep Modify. Regression guards:
+  `folder-rights.spec.ts`, cli.spec `right by role`.
 - **The uninstall backup never touches the Desktop (#115).** A real uninstall
   runs `syncvault service uninstall-backup` (`uninstall-backup.ts`): every DB
   is copied, scrubbed like a config snapshot, into the admin-only

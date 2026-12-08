@@ -19,6 +19,7 @@ import {
   assessSubfolders,
   treeMarkerTrusted,
 } from './service-account.js';
+import { folderRights } from './folder-rights.js';
 import {
   parseSubfolderReport,
   protectedSubfolderScript,
@@ -646,6 +647,47 @@ describe('classifyFolders', () => {
     );
     expect(result.granted).toEqual([]);
     expect(result.grantable).toEqual(['D:\\ReadOnly', 'D:\\ThisFolderOnly']);
+  });
+
+  // Field feedback 2026-12 #8: a folder every job only reads needs RX — an
+  // RX grant there is enough, and a missing one is granted as RX.
+  it('counts an RX grant on a read-only folder as granted, never on a written one', () => {
+    const securityOf = (): AclReport => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces: [{ sid, type: 'Allow', rights: 0x1200a9, inheritance: 3 }],
+    });
+    const rights = folderRights({
+      jobs: [{ type: 'backup', source: { path: 'E:\\Src' }, destination: { path: 'M:\\Dst' } }],
+      workflows: [],
+    });
+    const result = classifyFolders(['E:\\Src', 'M:\\Dst'], { ...base, securityOf }, sid, rights);
+    expect(result.granted).toEqual(['E:\\Src']);
+    expect(result.grantable).toEqual(['M:\\Dst']);
+  });
+});
+
+describe('planReconfigure — rights per folder (field feedback 2026-12 #8)', () => {
+  it('grants RX to a folder only read and Modify to the rest', () => {
+    const rights = folderRights({
+      jobs: [{ type: 'backup', source: { path: 'E:\\Src' }, destination: { path: 'M:\\Dst' } }],
+      workflows: [],
+    });
+    const grants = planReconfigure({
+      dataDir: 'C:\\ProgramData\\SyncVault',
+      folders: ['E:\\Src', 'M:\\Dst', 'F:\\Unused'],
+      dataDirHasChildren: false,
+      rights,
+      ...TOOLS,
+    })
+      .filter((c) => c.label.startsWith('access to'))
+      .map((c) => [c.args[0], c.args[1], c.args[2]]);
+    const sid = serviceSid();
+    expect(grants).toEqual([
+      ['E:\\Src', '/grant:r', `*${sid}:(OI)(CI)RX`],
+      ['M:\\Dst', '/grant', `*${sid}:(OI)(CI)M`],
+      ['F:\\Unused', '/grant', `*${sid}:(OI)(CI)M`],
+    ]);
   });
 });
 

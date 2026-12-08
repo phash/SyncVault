@@ -95,6 +95,29 @@ describe('grantServiceAccessArgs', () => {
       '/Q',
     ]);
   });
+
+  // Field feedback 2026-12 #8: a folder that is only read gets Read & execute.
+  // `/grant:r` replaces the SID's own explicit ACE, so a former Modify grant
+  // does not linger next to it.
+  it('grants read & execute for a read-only folder, replacing an older grant', () => {
+    expect(grantServiceAccessArgs('E:\\T2medBackup', 'S-1-5-80-1-2-3-4-5', 'read')).toEqual([
+      'E:\\T2medBackup',
+      '/grant:r',
+      '*S-1-5-80-1-2-3-4-5:(OI)(CI)RX',
+      '/C',
+      '/L',
+      '/Q',
+    ]);
+  });
+
+  // An upgrade to Modify must never be blocked or reduced by an RX ACE: a
+  // plain `/grant` adds (icacls merges it into the SID's ACE).
+  it('modify is additive, never /grant:r, never /T', () => {
+    const args = grantServiceAccessArgs('D:\\Backups', 'S-1-5-80-1-2-3-4-5', 'modify');
+    expect(args[1]).toBe('/grant');
+    expect(args).not.toContain('/T');
+    expect(grantServiceAccessArgs('D:\\x', 'S-1-5-80-1-2-3-4-5', 'read')).not.toContain('/T');
+  });
 });
 
 // Review 2026-11-12 #190: a real uninstall left the service SID's inheritable

@@ -27,6 +27,9 @@ vi.mock('@syncvault/service/client', () => ({
   parseOwnedFileRead: () => null,
   ACL_TARGET_ENV: 'SV_ACL_TARGET',
   serviceSid: () => 'S-1-5-80-1',
+  // Field feedback 2026-12 #8: the shared role table — no folder named here.
+  folderRights: () => new Map(),
+  rightFor: () => 'modify',
 }));
 
 import {

@@ -14,8 +14,8 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
+import { grantsFolderRight, rightFor, type FolderRights } from './folder-rights.js';
 import {
-  grantsModify,
   grantsCreateChild,
   grantsReplace,
   grantServiceAccessArgs,
@@ -112,6 +112,11 @@ export interface ReconfigurePlanInput {
    * re-own and reset walks are not repeated; the data dir's own ACL is.
    */
   treeHardened?: boolean;
+  /**
+   * Field feedback 2026-12 #8: the right each folder needs (`folderRights`);
+   * a folder missing from it gets Modify.
+   */
+  rights?: FolderRights;
   sc: string;
   icacls: string;
   powershell: string;
@@ -159,7 +164,7 @@ export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
     plan.push({
       label: `access to ${folder}`,
       file: input.icacls,
-      args: grantServiceAccessArgs(folder, sid),
+      args: grantServiceAccessArgs(folder, sid, rightFor(folder, input.rights ?? new Map())),
     });
   }
   return plan;
@@ -254,6 +259,7 @@ export function classifyFolders(
   folders: readonly string[],
   deps: GrantVetDeps,
   sid: string = serviceSid(),
+  rights: FolderRights = new Map(),
 ): FolderReadiness {
   const out: FolderReadiness = {
     granted: [],
@@ -269,8 +275,11 @@ export function classifyFolders(
     const security = deps.securityOf(folder);
     // F10: only a grant that really lets the account write — Modify (or
     // more), inherited by files and subfolders — counts; a read-only ACE
-    // would let the switch break every backup INTO the folder.
-    if (security?.aces.some((ace) => ace.sid === sid && grantsModify(ace))) {
+    // would let the switch break every backup INTO the folder. Field
+    // feedback 2026-12 #8: a folder every job only reads needs no more than
+    // an inherited Read & execute.
+    const right = rightFor(folder, rights);
+    if (security?.aces.some((ace) => ace.sid === sid && grantsFolderRight(ace, right))) {
       out.granted.push(folder);
       continue;
     }

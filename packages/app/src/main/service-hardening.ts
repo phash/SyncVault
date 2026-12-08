@@ -9,7 +9,7 @@
 // refuses to switch while a folder is still not ready.
 // ---------------------------------------------------------------------------
 
-import { dedupeFolders } from './service-folder-access.js';
+import { dedupeFolders, type FolderRight, type RightOf } from './service-folder-access.js';
 
 /**
  * `mapped-drive` (review 2026-11-12 #80): a drive letter mapped in the user's
@@ -41,10 +41,16 @@ export interface HardeningDeps {
     allowedRoots: string | null;
   }) => string[];
   /**
-   * Whether the service SID holds an Allow ACE on `folder` — read with the
-   * user's own rights; null when the folder does not exist.
+   * Whether the service SID holds an Allow ACE on `folder` that gives it
+   * `right` — read with the user's own rights; null when the folder does not
+   * exist.
    */
-  hasServiceAce: (folder: string) => Promise<boolean | null>;
+  hasServiceAce: (folder: string, right: FolderRight) => Promise<boolean | null>;
+  /**
+   * Field feedback 2026-12 #8: the shared role table — a folder every job
+   * only reads needs Read & execute. Absent: every folder needs Modify.
+   */
+  rightOf?: RightOf;
   /** Whether `folder` is on a drive letter mapped to a share (user session). */
   isMappedDrive?: (folder: string) => Promise<boolean>;
 }
@@ -87,8 +93,12 @@ export async function hardeningOffer(getJson: HardeningDeps['getJson']): Promise
 export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningStatus> {
   if (!(await hardeningOffer(deps.getJson))) return { offer: false, folders: [] };
 
-  const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
-  const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));
+  const jobRows = dataArray(await deps.getJson('/api/jobs'));
+  const workflowRows = dataArray(await deps.getJson('/api/workflows'));
+  const jobs = jobRows.map((j) => JSON.stringify(j));
+  const workflows = workflowRows.map((w) => JSON.stringify(w));
+  const rightOf =
+    deps.rightOf?.({ jobs: jobRows, workflows: workflowRows }) ?? ((): FolderRight => 'modify');
   const folders: HardeningStatus['folders'] = [];
   // Review 2026-11-12 #92: a stored work folder for packed Sicherungen is
   // written by the service too. The default sits in the data dir (prepared).
@@ -105,7 +115,7 @@ export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningSta
       folders.push({ path: folder, state: 'mapped-drive' });
       continue;
     }
-    const ace = await deps.hasServiceAce(folder);
+    const ace = await deps.hasServiceAce(folder, rightOf(folder));
     folders.push({
       path: folder,
       state: ace === null ? 'missing' : ace ? 'granted' : 'needs-grant',

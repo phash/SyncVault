@@ -11,10 +11,16 @@ import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
 import { parseWhoamiSid, readAdminOwnedHandover } from './service-pairing.js';
-import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
+import {
+  findUnreachableJobFolders,
+  grantAsOwner,
+  grantRights,
+  type RightOf,
+} from './service-folder-access.js';
 import { verifiedServiceToken } from './service-identity.js';
 import { hardeningOffer, hardeningStatus, type HardeningStatus } from './service-hardening.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
+import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
 function system32(name: string): string {
@@ -274,17 +280,51 @@ async function runCode(file: string, args: string[]): Promise<number> {
   return (await run(file, args)).code;
 }
 
+/** The shared role table from @syncvault/service (field feedback 2026-12 #8). */
+function serviceRightOf(service: typeof import('@syncvault/service/client')): RightOf {
+  return (sources) => {
+    const rights = service.folderRights(sources);
+    return (folder) => service.rightFor(folder, rights);
+  };
+}
+
+/** GET a service API path with the current token; null on any failure. */
+async function serviceGetJson(baseUrl: string, p: string): Promise<unknown> {
+  const token = await currentServiceToken(baseUrl);
+  if (token === null) return null;
+  try {
+    const res = await fetch(`${baseUrl}${p}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
+    });
+    return res.ok ? ((await res.json()) as unknown) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * SEC-6: grant the service account access — first as the folder's owner
  * (no UAC), then elevated for what this user does not own. The elevated CLI
  * refuses user-owned trees itself, so nothing falls through unsafely.
+ * Field feedback 2026-12 #8: the right follows the folder's role in the
+ * service's jobs (RX for a folder they only read); the elevated CLI derives
+ * the same from the service database.
  */
-export async function grantServiceAccess(folders: readonly string[]): Promise<number> {
+export async function grantServiceAccess(
+  folders: readonly string[],
+  baseUrl: string = SERVICE_BASE_URL,
+): Promise<number> {
   const service = await import('@syncvault/service/client');
+  const rightOf = await grantRights({
+    getJson: (p) => serviceGetJson(baseUrl, p),
+    rightOf: serviceRightOf(service),
+  });
   const remaining = await grantAsOwner(folders, {
     icacls: system32('icacls.exe'),
     run: runCode,
-    grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid()),
+    grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid(), rightOf(f)),
   });
   return remaining.length === 0 ? 0 : runElevatedCli(['service', 'grant', ...remaining]);
 }
@@ -325,6 +365,7 @@ export async function findUnreachableAfterConnect(baseUrl: string): Promise<stri
   };
   const found = await findUnreachableJobFolders({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
+    rightOf: serviceRightOf(service),
     shouldContinue: () => !withheld,
     getJson: async (p) => {
       const headers = await authHeaders();
@@ -437,6 +478,7 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
   const token = await currentServiceToken(baseUrl);
   return hardeningStatus({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
+    rightOf: serviceRightOf(service),
     getJson: async (p) => {
       try {
         const res = await fetch(`${baseUrl}${p}`, {
@@ -454,7 +496,7 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
     },
     isMappedDrive: (folder) => isMappedNetworkDrive(folder),
     // Read with the user's own rights — no elevation needed to look.
-    hasServiceAce: async (folder) => {
+    hasServiceAce: async (folder, right) => {
       const { existsSync } = await import('node:fs');
       if (!existsSync(folder)) return null;
       // The folder comes from job configurations OTHER paired users may have
@@ -466,10 +508,14 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
         POWERSHELL_READ_TIMEOUT_MS,
       );
       const report = code === 0 ? service.parseAclReport(stdout) : null;
-      // Modify inherited by files and subfolders, like the service's own
-      // classifyFolders — a read-only grant would let the switch go ahead
-      // and every backup into that folder fail.
-      return report?.aces.some((ace) => ace.sid === sid && service.grantsModify(ace)) ?? false;
+      // The folder's right inherited by files and subfolders, like the
+      // service's own classifyFolders — Modify unless every job only reads
+      // it: a read-only grant on a destination would let the switch go
+      // ahead and every backup into that folder fail.
+      return (
+        report?.aces.some((ace) => ace.sid === sid && service.grantsFolderRight(ace, right)) ??
+        false
+      );
     },
   });
 }

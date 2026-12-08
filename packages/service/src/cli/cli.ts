@@ -74,6 +74,14 @@ import {
   type ServiceAccountKind,
 } from '../service-account.js';
 import {
+  folderRightKey,
+  folderRights,
+  rightFor,
+  rightReason,
+  type FolderRight,
+  type FolderRights,
+} from '../folder-rights.js';
+import {
   UNINSTALL_BACKUP_ENV,
   runUninstallBackup,
   scrubbedUninstallSnapshot,
@@ -2087,6 +2095,33 @@ async function readConfiguredFolders(dbPath: string = getDbPath()): Promise<stri
   }
 }
 
+/**
+ * Field feedback 2026-12 #8: the right each job/workflow folder needs, from
+ * the service DB (`folderRights`). Empty — every folder Modify — when there
+ * is no database or its jobs carry no type (an older schema): unsure means
+ * Modify.
+ */
+async function readFolderRights(dbPath: string = getDbPath()): Promise<FolderRights> {
+  const { existsSync } = await import('node:fs');
+  if (!existsSync(dbPath)) return new Map();
+  const { default: Database } = await import('better-sqlite3');
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    let jobs: unknown[];
+    try {
+      jobs = db.prepare('SELECT type, source, destination FROM jobs').all();
+    } catch {
+      return new Map();
+    }
+    const workflows = (
+      db.prepare('SELECT steps_json FROM workflows').all() as Array<{ steps_json: string }>
+    ).map((r) => r.steps_json);
+    return folderRights({ jobs, workflows });
+  } finally {
+    db.close();
+  }
+}
+
 /** The stored work folder for packed Sicherungen, or null when unset (#92). */
 function readStoredStagingDir(db: import('better-sqlite3').Database): string | null {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'backup_staging_dir'").get() as
@@ -2436,13 +2471,21 @@ async function reconfigureService(
       );
       throw new ReconfigureStop();
     }
-    const result = classifyFolders(configured, vet);
+    // Field feedback 2026-12 #8: a folder every job only reads gets RX.
+    let rights: FolderRights;
+    try {
+      rights = await readFolderRights();
+    } catch {
+      rights = new Map();
+    }
+    const result = classifyFolders(configured, vet, serviceSid(), rights);
     for (const folder of result.grantable) {
+      const right = rightFor(folder, rights);
       try {
         await runPlanned({
-          label: `access to ${folder}`,
+          label: `${RIGHT_LABEL[right]} access to ${folder}`,
           file: system32Binary('icacls.exe'),
-          args: grantServiceAccessArgs(folder),
+          args: grantServiceAccessArgs(folder, serviceSid(), right),
         });
       } catch (err) {
         result.needsUserGrant.push(folder);
@@ -3073,27 +3116,69 @@ async function stopWindowsService(): Promise<void> {
   process.exit(EXIT_ERROR);
 }
 
+/** How `service grant` names a right. */
+const RIGHT_LABEL: Record<FolderRight, string> = {
+  read: 'read & execute (RX)',
+  modify: 'modify (M)',
+};
+
 /**
- * `syncvault service grant <folder...>` — let the service account read and
- * write folders a user wants to back up (elevated; the desktop app runs it
- * through UAC when a folder check says the service cannot reach it).
+ * `syncvault service grant [--read-only] <folder...>` — let the service
+ * account reach folders a user wants to back up (elevated; the desktop app
+ * runs it through UAC when a folder check says the service cannot reach it).
+ * Field feedback 2026-12 #8: the right follows the folder's role in the
+ * service's jobs and workflows — RX for a folder they only read, Modify for
+ * one they write or do not use. `--read-only` asks for RX and is refused for
+ * a folder a job writes into (that backup would fail).
  */
-async function grantServiceFolders(folders: readonly string[]): Promise<void> {
+async function grantServiceFolders(
+  folders: readonly string[],
+  opts: { readOnly?: boolean } = {},
+): Promise<void> {
   if (folders.length === 0) {
-    console.error(chalk.red('Usage: syncvault service grant <folder> [<folder> ...]'));
+    console.error(
+      chalk.red('Usage: syncvault service grant [--read-only] <folder> [<folder> ...]'),
+    );
     process.exit(EXIT_ERROR);
   }
   const vet = await grantVetDeps();
+  let rights: FolderRights;
+  try {
+    rights = await readFolderRights();
+  } catch (err) {
+    // Unsure means Modify, the grant of every version before.
+    console.error(
+      chalk.yellow(
+        `  ! could not read the job configuration (${err instanceof Error ? err.message : String(err)}); ` +
+          'folders get modify (M)',
+      ),
+    );
+    rights = new Map();
+  }
   let failures = 0;
   for (const folder of folders) {
     try {
+      const role = rightFor(folder, rights);
+      if (opts.readOnly === true && rights.get(folderRightKey(folder)) === 'modify') {
+        throw new Error(
+          `${rightReason(folder, rights)} — read-only access would make it fail; ` +
+            'grant without --read-only',
+        );
+      }
       const refusal = vetFolderForGrant(folder, vet);
       if (refusal !== null) throw new Error(GRANT_REFUSAL_TEXT[refusal]);
+      const right: FolderRight = opts.readOnly === true ? 'read' : role;
       await runPlanned({
-        label: `access to ${folder}`,
+        label: `${RIGHT_LABEL[right]} access to ${folder}`,
         file: system32Binary('icacls.exe'),
-        args: grantServiceAccessArgs(folder),
+        args: grantServiceAccessArgs(folder, serviceSid(), right),
       });
+      console.log(
+        chalk.gray(
+          `    ${RIGHT_LABEL[right]}: ` +
+            (opts.readOnly === true ? 'asked for with --read-only' : rightReason(folder, rights)),
+        ),
+      );
     } catch (err) {
       failures++;
       console.error(
@@ -3275,6 +3360,8 @@ interface PairOptions {
   name?: string;
   /** reconfigure: switch even if job folders would stop working. */
   force?: boolean;
+  /** grant: read & execute only (field feedback 2026-12 #8). */
+  readOnly?: boolean;
 }
 
 /** `service reconfigure` refused to switch because job folders are not ready. */
@@ -3495,7 +3582,7 @@ async function manageService(
       break;
     }
     case 'grant': {
-      await grantServiceFolders(extra);
+      await grantServiceFolders(extra, { readOnly: opts.readOnly === true });
       break;
     }
     case 'revoke-grants': {
@@ -3998,6 +4085,11 @@ export function createProgram(): Command {
       'reconfigure: switch even if job folders would stop working, or away from a custom ' +
         'service account; install: re-register over a custom service account (the job-folder ' +
         'check still keeps it on LocalSystem until the folders are ready)',
+    )
+    .option(
+      '--read-only',
+      'grant: read & execute only (RX) — for a folder the jobs only read; without it the ' +
+        "right follows the folder's role in the jobs (RX if only read, else modify)",
     )
     .action(async (action: string, args: string[], opts: PairOptions) => {
       await manageService(action, args[0], opts, args);

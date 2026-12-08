@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
+import { folderRights, rightFor } from '@syncvault/service/client';
 import { hardeningOffer, hardeningStatus } from './service-hardening.js';
 
 const collect = ({ jobs }: { jobs: readonly string[] }): string[] =>
@@ -145,5 +146,40 @@ describe('hardeningOffer', () => {
 
   it('offers nothing when /health does not answer', async () => {
     expect(await hardeningOffer(async () => null)).toBe(false);
+  });
+});
+
+// Field feedback 2026-12 #8: a folder every job only reads needs no more
+// than Read & execute — the ACE check is asked for the folder's own right.
+describe('hardeningStatus — right per folder', () => {
+  it('asks for read on a backup source and modify on its destination', async () => {
+    const asked: Array<[string, string]> = [];
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return {
+            data: [
+              { type: 'backup', source: { path: 'E:\\Src' }, destination: { path: 'M:\\Dst' } },
+            ],
+          };
+        }
+        return { data: [] };
+      },
+      collectFolders: collect,
+      rightOf: (sources) => {
+        const rights = folderRights(sources);
+        return (folder) => rightFor(folder, rights);
+      },
+      hasServiceAce: async (f, right) => {
+        asked.push([f, right]);
+        return true;
+      },
+    });
+    expect(asked).toEqual([
+      ['E:\\Src', 'read'],
+      ['M:\\Dst', 'modify'],
+    ]);
+    expect(status.folders.every((f) => f.state === 'granted')).toBe(true);
   });
 });
