@@ -76,9 +76,12 @@ contextBridge.exposeInMainWorld('syncvault', {
       state: string;
       error?: 'cancelled' | 'refused' | 'failed';
     }> => ipcRenderer.invoke('service:pair'),
-    /** SEC-6: let the service account reach these folders (UAC). */
+    /**
+     * SEC-6: let the service account reach these folders (UAC). Review B1:
+     * `{ path, needsWrite }` asks Modify where the folder is written.
+     */
     grant: (
-      folders: string[],
+      folders: Array<string | { path: string; needsWrite: boolean }>,
     ): Promise<{
       ok: boolean;
       error?: 'invalid' | 'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive';

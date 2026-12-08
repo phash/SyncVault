@@ -1141,7 +1141,57 @@ Var SvServiceCheckbox
 ; WP9: "1" = add $INSTDIR to the machine PATH. From /PATH= or the page; off by default.
 Var SvPathChoice
 Var SvPathCheckbox
+; Review B7: ProgramData of the elevated user, put back after `service install`.
+Var SvSavedProgramData
 !endif
+
+; Review D6: ${OUT} = "1" when $INSTDIR lies below Program Files (64- or
+; 32-bit). Only administrators can write there; a machine PATH entry for a
+; folder a standard user can write would let them plant a syncvault.cmd that
+; every administrator's console then runs. A path with `..` (could climb
+; out) or `/` (a second spelling) is untrusted - GetFullPathName cannot help:
+; it fails for a folder that does not exist yet, and the page runs before the
+; files are written. 8.3 names are untrusted too (safe side). LogicLib `==`
+; is StrCmp, case-insensitive. Built-ins only: it also runs in a page Function.
+!macro svInstDirTrusted OUT
+  Push $R1
+  Push $R2
+  Push $R3
+  StrCpy ${OUT} "0"
+  StrCpy $R1 "ok"
+  StrCpy $R3 0
+  ${Do}
+    StrCpy $R2 $INSTDIR 2 $R3
+    ${If} $R2 == ""
+      ${ExitDo}
+    ${EndIf}
+    ${If} $R2 == ".."
+      StrCpy $R1 "bad"
+    ${EndIf}
+    StrCpy $R2 $INSTDIR 1 $R3
+    ${If} $R2 == "/"
+      StrCpy $R1 "bad"
+    ${EndIf}
+    IntOp $R3 $R3 + 1
+  ${Loop}
+  ${If} $R1 == "ok"
+    StrCpy $R1 "$PROGRAMFILES64\"
+    StrLen $R3 $R1
+    StrCpy $R2 $INSTDIR $R3
+    ${If} $R2 == $R1
+      StrCpy ${OUT} "1"
+    ${EndIf}
+    StrCpy $R1 "$PROGRAMFILES\"
+    StrLen $R3 $R1
+    StrCpy $R2 $INSTDIR $R3
+    ${If} $R2 == $R1
+      StrCpy ${OUT} "1"
+    ${EndIf}
+  ${EndIf}
+  Pop $R3
+  Pop $R2
+  Pop $R1
+!macroend
 
 !macro svDetectExistingInstall
   Push $R0
@@ -1231,6 +1281,15 @@ Var SvPathCheckbox
     ${If} $SvServiceChoice == ""
       !insertmacro svServerDefault
     ${EndIf}
+    ; Review D6: no PATH option for a folder outside Program Files - and no
+    ; page at all when the service box is hidden too.
+    !insertmacro svInstDirTrusted $7
+    ${If} $7 != "1"
+      StrCpy $SvPathChoice "0"
+      ${If} $5 == "0"
+        Abort
+      ${EndIf}
+    ${EndIf}
     ${If} $LANGUAGE == 1031
       StrCpy $1 "Betriebsart"
       StrCpy $2 "Als Windows-Dienst einrichten (empfohlen für Server)"
@@ -1262,13 +1321,16 @@ Var SvPathCheckbox
       ${NSD_CreateLabel} 12u 14u -12u 62u "$3"
       Pop $0
     ${EndIf}
-    ${NSD_CreateCheckbox} 0 80u 100% 12u "$4"
-    Pop $SvPathCheckbox
-    ${If} $SvPathChoice == "1"
-      ${NSD_Check} $SvPathCheckbox
+    StrCpy $SvPathCheckbox ""
+    ${If} $7 == "1"
+      ${NSD_CreateCheckbox} 0 80u 100% 12u "$4"
+      Pop $SvPathCheckbox
+      ${If} $SvPathChoice == "1"
+        ${NSD_Check} $SvPathCheckbox
+      ${EndIf}
+      ${NSD_CreateLabel} 12u 94u -12u 36u "$6"
+      Pop $0
     ${EndIf}
-    ${NSD_CreateLabel} 12u 94u -12u 36u "$6"
-    Pop $0
     nsDialogs::Show
   FunctionEnd
 
@@ -1281,11 +1343,13 @@ Var SvPathCheckbox
         StrCpy $SvServiceChoice "0"
       ${EndIf}
     ${EndIf}
-    ${NSD_GetState} $SvPathCheckbox $0
-    ${If} $0 == ${BST_CHECKED}
-      StrCpy $SvPathChoice "1"
-    ${Else}
-      StrCpy $SvPathChoice "0"
+    ${If} $SvPathCheckbox != ""
+      ${NSD_GetState} $SvPathCheckbox $0
+      ${If} $0 == ${BST_CHECKED}
+        StrCpy $SvPathChoice "1"
+      ${Else}
+        StrCpy $SvPathChoice "0"
+      ${EndIf}
     ${EndIf}
   FunctionEnd
 !macroend
@@ -1360,12 +1424,44 @@ Var SvPathCheckbox
   ${ElseIf} $SvPathChoice != "1"
     !insertmacro svLog "path option: not chosen"
   ${Else}
+    ; Review D6: /PATH=1 with a custom folder is ignored, and the log says so.
+    !insertmacro svInstDirTrusted $R9
+  ${EndIf}
+  ${If} $SvExistingInstall == "no"
+  ${AndIf} $SvPathChoice == "1"
+  ${AndIf} $R9 != "1"
+    !insertmacro svLog "path option: refused - $INSTDIR is not below Program Files (a user-writable folder on PATH)"
+  ${ElseIf} $SvExistingInstall == "no"
+  ${AndIf} $SvPathChoice == "1"
     DetailPrint "Adding $INSTDIR to PATH"
     !insertmacro svEditMachinePath "add"
     ${If} $0 != 0
       MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert, der Ordner ließ sich aber nicht zur PATH-Variable hinzufügen (Code $0). Der Befehl funktioniert trotzdem mit vollem Pfad: $\"$INSTDIR\syncvault.cmd$\"$\r$\n$\r$\nSyncVault was installed, but its folder could not be added to PATH (code $0). The command still works with its full path: $\"$INSTDIR\syncvault.cmd$\"" /SD IDOK
     ${EndIf}
   ${EndIf}
+!macroend
+
+; Review B3: one message per outcome of `service install`. Only the
+; incomplete box says the service runs - it is shown for exit 10 (the CLI
+; confirmed RUNNING) or when Windows says Running right now.
+!macro svServiceIncompleteBox
+  MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert und läuft als Windows-Dienst, aber nicht alles ließ sich einrichten (Code $0) - zum Beispiel Jobs der bisherigen App oder Ordner, die der Dienst noch nicht verwenden darf. Details (Zusammenfassung am Ende): ${SV_LOG_DIR}\service-install.log. Erneut versuchen als Administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs$\r$\n$\r$\nSyncVault was installed and runs as a Windows service, but not everything could be set up (code $0) - for example jobs of the previous app or folders the service may not use yet. Details (summary at the end): ${SV_LOG_DIR}\service-install.log. To retry, as administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs" /SD IDOK
+!macroend
+
+!macro svServiceNotRunningBox
+  MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert und als Windows-Dienst eingerichtet, der Dienst läuft aber nicht (Code $0). Geplante Sicherungen laufen erst, wenn er läuft - bis dahin nur, solange SyncVault geöffnet ist. Details: ${SV_LOG_DIR}\service-install.log und %ProgramData%\SyncVault\logs\winsw. Danach als Administrator: $\"$INSTDIR\syncvault.cmd$\" service start$\r$\n$\r$\nSyncVault was installed and registered as a Windows service, but the service is not running (code $0). Scheduled backups only run once it does - until then only while SyncVault is open. Details: ${SV_LOG_DIR}\service-install.log and %ProgramData%\SyncVault\logs\winsw. Then, as administrator: $\"$INSTDIR\syncvault.cmd$\" service start" /SD IDOK
+!macroend
+
+!macro svServiceFailedBox
+  MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert, der Windows-Dienst konnte aber nicht eingerichtet werden (Code $0). Sicherungen laufen vorerst nur, solange SyncVault geöffnet ist. Details: ${SV_LOG_DIR}\service-install.log. Später als Administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs$\r$\n$\r$\nSyncVault was installed, but the Windows service could not be set up (code $0). For now backups only run while SyncVault is open. Details: ${SV_LOG_DIR}\service-install.log. Later, as administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs" /SD IDOK
+!macroend
+
+; Review B3: ${OUT} = 0 the service is RUNNING, 1 registered but not running,
+; 2 not registered (or not readable). Judged by the exit code only (nsExec
+; output carries CLIXML on stderr); no `$` in the script, so nothing to escape.
+!macro svServiceStateNow OUT
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "try { if ((Get-Service -Name '${SYNCVAULT_SERVICE_KEY}' -ErrorAction Stop).Status -eq 'Running') { exit 0 } else { exit 1 } } catch { exit 2 }"`
+  Pop ${OUT}
 !macroend
 
 !macro svInstallServiceIfChosen
@@ -1383,6 +1479,10 @@ Var SvPathCheckbox
       !insertmacro svMachineDataDir $SvMachineDir
       !insertmacro svRestoreShellContext
       System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", t "$SvMachineDir")i'
+      ; Review B7: the CLI computes paths from ProgramData too; the elevated
+      ; setup inherited the user's value (HKCU\Environment can redirect it).
+      ReadEnvStr $SvSavedProgramData "ProgramData"
+      System::Call 'kernel32::SetEnvironmentVariable(t "ProgramData", t "$SvMachineDir")i'
       System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
       System::Call 'kernel32::SetEnvironmentVariable(t "NODE_PATH", p 0)i'
       System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
@@ -1390,16 +1490,26 @@ Var SvPathCheckbox
       Pop $0
       System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
       System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "ProgramData", t "$SvSavedProgramData")i'
       !insertmacro svLog "service option: service install exit $0"
       ${If} $0 != 0
-        ; Exit 1 with the service registered = installed, but not every job
-        ; was taken over (WP7). Anything else: no service.
-        nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
-        Pop $1
-        ${If} $1 == 0
-          MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert und läuft als Windows-Dienst, aber nicht alles ließ sich einrichten (Code $0) - zum Beispiel Jobs der bisherigen App. Details: ${SV_LOG_DIR}\service-install.log. Erneut versuchen als Administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs$\r$\n$\r$\nSyncVault was installed and runs as a Windows service, but not everything could be set up (code $0) - for example jobs of the previous app. Details: ${SV_LOG_DIR}\service-install.log. To retry, as administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs" /SD IDOK
+        ; Review B3: 10 = running, not everything set up; 11 = registered,
+        ; not running. Any other code: ask Windows whether it RUNS now -
+        ; registered (sc query) alone never reads as "runs as a service".
+        ${If} $0 == 10
+          !insertmacro svServiceIncompleteBox
+        ${ElseIf} $0 == 11
+          !insertmacro svServiceNotRunningBox
         ${Else}
-          MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert, der Windows-Dienst konnte aber nicht eingerichtet werden (Code $0). Sicherungen laufen vorerst nur, solange SyncVault geöffnet ist. Details: ${SV_LOG_DIR}\service-install.log. Später als Administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs$\r$\n$\r$\nSyncVault was installed, but the Windows service could not be set up (code $0). For now backups only run while SyncVault is open. Details: ${SV_LOG_DIR}\service-install.log. Later, as administrator: $\"$INSTDIR\syncvault.cmd$\" service install --migrate-desktop-jobs" /SD IDOK
+          !insertmacro svServiceStateNow $1
+          !insertmacro svLog "service option: service state after exit $0: $1 (0 running, 1 stopped, 2 missing)"
+          ${If} $1 == 0
+            !insertmacro svServiceIncompleteBox
+          ${ElseIf} $1 == 1
+            !insertmacro svServiceNotRunningBox
+          ${Else}
+            !insertmacro svServiceFailedBox
+          ${EndIf}
         ${EndIf}
       ${EndIf}
     ${EndIf}

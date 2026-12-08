@@ -72,6 +72,46 @@ export async function grantRights(deps: {
   return deps.rightOf({ jobs: dataArray(jobs), workflows: dataArray(workflows) });
 }
 
+/** One folder the app asks the service account access to (review B1). */
+export interface GrantRequest {
+  path: string;
+  /** The folder notice needs write access there (a destination). */
+  needsWrite: boolean;
+}
+
+/**
+ * Review B1: the right to grant per folder — the larger of the folder's role
+ * in the service's jobs and the right its notice needs. A photo or
+ * config-backup destination is no job folder, so the role table alone said
+ * RX for it and the next copy failed.
+ */
+export function grantRightOf(
+  requests: readonly GrantRequest[],
+  roleOf: (folder: string) => FolderRight,
+): (folder: string) => FolderRight {
+  const writes = new Set(requests.filter((r) => r.needsWrite).map((r) => r.path.toLowerCase()));
+  return (folder) => (writes.has(folder.toLowerCase()) ? 'modify' : roleOf(folder));
+}
+
+/**
+ * The elevated `syncvault service grant` calls for the folders this user
+ * could not grant as their owner: `--modify` for those that need write
+ * access, the role from the service database for the rest. Usually one call
+ * (one UAC prompt) — a notice grants one folder at a time.
+ */
+export function elevatedGrantCalls(
+  remaining: readonly string[],
+  requests: readonly GrantRequest[],
+): string[][] {
+  const right = grantRightOf(requests, () => 'read');
+  const modify = remaining.filter((f) => right(f) === 'modify');
+  const byRole = remaining.filter((f) => right(f) !== 'modify');
+  const calls: string[][] = [];
+  if (modify.length > 0) calls.push(['service', 'grant', '--modify', ...modify]);
+  if (byRole.length > 0) calls.push(['service', 'grant', ...byRole]);
+  return calls;
+}
+
 export interface RegrantDeps {
   /** GET a JSON API path with the client token; null on failure. */
   getJson: (path: string) => Promise<unknown>;

@@ -186,7 +186,8 @@ export function FolderAccessNotice({
     setGranting(true);
     setFailure(null);
     try {
-      const result = await window.syncvault?.service?.grant?.([path]);
+      // Review B1: the right this field needs travels with the folder.
+      const result = await window.syncvault?.service?.grant?.([{ path, needsWrite }]);
       if (result?.ok === true) {
         setVerdict(await check(path));
       } else {
@@ -207,7 +208,7 @@ export function FolderAccessNotice({
     } finally {
       setGranting(false);
     }
-  }, [check, path, t]);
+  }, [check, needsWrite, path, t]);
 
   /** The drive did not answer: check again (and grant a picked folder). */
   const handleRecheck = useCallback(async () => {

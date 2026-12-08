@@ -55,8 +55,11 @@ export interface SyncVaultAPI {
       state: string;
       error?: 'cancelled' | 'refused' | 'failed' | 'harden-first' | 'dir-foreign';
     }>;
-    /** SEC-6: let the service account reach these folders (UAC). */
-    grant: (folders: string[]) => Promise<{
+    /**
+     * SEC-6: let the service account reach these folders (UAC). Review B1:
+     * `{ path, needsWrite }` asks Modify where the folder is written.
+     */
+    grant: (folders: Array<string | { path: string; needsWrite: boolean }>) => Promise<{
       ok: boolean;
       error?: 'invalid' | 'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive';
     }>;

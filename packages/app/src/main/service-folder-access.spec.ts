@@ -8,6 +8,8 @@ import {
   findUnreachableJobFolders,
   grantAsOwner,
   grantRights,
+  grantRightOf,
+  elevatedGrantCalls,
   type RightOf,
 } from './service-folder-access.js';
 
@@ -241,5 +243,43 @@ describe('grantRights', () => {
       rightOf,
     });
     expect(right('E:\\T2medBackup')).toBe('modify');
+  });
+});
+
+// Review B1 (pre-0.12.0): a folder the role table does not know as written
+// (photo destination, config backup) still needs Modify when the notice
+// says so. Main grants the larger of role and need; the elevated CLI gets
+// `--modify` for those folders, the role for the rest.
+describe('grantRightOf / elevatedGrantCalls', () => {
+  const role = (f: string): 'read' | 'modify' => (f.startsWith('E:') ? 'read' : 'modify');
+
+  it('grants the larger of the role and the needed right', () => {
+    const right = grantRightOf(
+      [
+        { path: 'E:\\Fotos', needsWrite: true },
+        { path: 'E:\\Quelle', needsWrite: false },
+        { path: 'M:\\NAS', needsWrite: false },
+      ],
+      role,
+    );
+    expect(right('E:\\Fotos')).toBe('modify');
+    expect(right('e:\\fotos')).toBe('modify');
+    expect(right('E:\\Quelle')).toBe('read');
+    expect(right('M:\\NAS')).toBe('modify');
+  });
+
+  it('asks the elevated CLI with --modify only for folders that need write access', () => {
+    const requests = [
+      { path: 'E:\\Fotos', needsWrite: true },
+      { path: 'E:\\Quelle', needsWrite: false },
+    ];
+    expect(elevatedGrantCalls(['E:\\Fotos', 'E:\\Quelle'], requests)).toEqual([
+      ['service', 'grant', '--modify', 'E:\\Fotos'],
+      ['service', 'grant', 'E:\\Quelle'],
+    ]);
+    expect(elevatedGrantCalls(['E:\\Quelle'], requests)).toEqual([
+      ['service', 'grant', 'E:\\Quelle'],
+    ]);
+    expect(elevatedGrantCalls([], requests)).toEqual([]);
   });
 });

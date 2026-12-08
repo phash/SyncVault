@@ -714,14 +714,20 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   ticks. The access probe (`probeAccess`) lists the folder and creates a
   probe file — `fs.access` ignores ACLs on Windows.
 - **A job folder's right follows its role** (field feedback 2026-12 #8):
-  `folderRights` (`service/src/folder-rights.ts`, the ONE table — CLI
-  `grant`/`reconfigure` and the app all use it) gives `(OI)(CI)RX` via
-  `/grant:r` to a folder every job only reads (backup / `sync-one` source,
-  workflow `source` without move/delete), Modify via additive `/grant` to
-  anything written or not used by a job — unsure means Modify. `service grant
---read-only` is refused on a written folder. `/remove:g` revokes both.
-  Data dir and staging lock keep Modify. Regression guards:
-  `folder-rights.spec.ts`, cli.spec `right by role`.
+  `folderRights` + `rightFor` (`service/src/folder-rights.ts`, the ONE table —
+  CLI `grant`/`reconfigure` and the app all use it) give `(OI)(CI)RX` to a
+  folder every job only reads (backup / `sync-one` source, workflow `source`
+  without move/delete), Modify to anything written, to a folder with a written
+  folder BELOW it (children inherit, review B2) and to one no job uses —
+  unsure means Modify. BOTH rights are an additive `/grant`, never `/grant:r`
+  (review B1: it stripped a Modify a photo / config-backup destination needed),
+  so least privilege holds for new grants only: a folder granted Modify before
+  keeps it. The app's `service:grant` carries `{ path, needsWrite }` from the
+  folder notice and grants max(role, need) (elevated: `service grant
+--modify`). `--read-only` is refused on a written folder. `/remove:g` revokes
+  both. Data dir and staging lock keep Modify. Regression guards:
+  `folder-rights.spec.ts`, `windows-acl.spec.ts`, cli.spec `right by role`,
+  `service-folder-access.spec.ts` `grantRightOf`.
 - **The uninstall backup never touches the Desktop (#115).** A real uninstall
   runs `syncvault service uninstall-backup` (`uninstall-backup.ts`): every DB
   is copied, scrubbed like a config snapshot, into the admin-only
@@ -773,7 +779,14 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   window. Rollback returns to the account read BEFORE the change and
   restores the winsw XML; every rollback failure is printed. winsw does not
   create its `<logpath>` — the folder is created (one level at a time,
-  link + owner checked) before every start.
+  link + owner checked) before every start. `service install` exits 10 =
+  running but incomplete (migration, folder list, owner grants), 11 =
+  registered but not running (review B3); the setup shows one message per
+  code and for any other asks `Get-Service` — "runs" never from `sc query`.
+  Its migration reports failures, never exits (B5), and takes over the app's
+  EFFECTIVE allowlist for the migrated folders (computed defaults of the app
+  user's home, B4). The setup offers / applies the PATH entry only for an
+  `$INSTDIR` below Program Files (`svInstDirTrusted`, D6).
 - **NSIS `nsExec::ExecToStack` mixes stderr into the output**, where Windows
   PowerShell writes `#< CLIXML` progress records — never parse a value from
   it. Pass inputs via env vars, judge by exit code (`nsExec::Exec`).

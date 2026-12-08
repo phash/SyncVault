@@ -26,6 +26,7 @@ import {
   PAIR_HARDEN_FIRST_EXIT,
 } from './service-pairing.js';
 import { setPairedClient } from './service-identity.js';
+import type { GrantRequest } from './service-folder-access.js';
 import {
   RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT,
   RECONFIGURE_LEFT_STOPPED_EXIT,
@@ -195,6 +196,16 @@ export function forwardMaximizedState(win: BrowserWindow): void {
   win.on('unmaximize', () => send(false));
 }
 
+/** One `service:grant` entry, validated; null when it is not one (review B1). */
+function grantRequestOf(entry: unknown): GrantRequest | null {
+  const isFolder = (p: unknown): p is string => typeof p === 'string' && /^[A-Za-z]:[\\/]/.test(p);
+  if (isFolder(entry)) return { path: entry, needsWrite: false };
+  if (entry === null || typeof entry !== 'object') return null;
+  const folder: unknown = Reflect.get(entry, 'path');
+  const needsWrite: unknown = Reflect.get(entry, 'needsWrite');
+  return isFolder(folder) && typeof needsWrite === 'boolean' ? { path: folder, needsWrite } : null;
+}
+
 export function registerIpcHandlers(
   mainWindow: BrowserWindow,
   serviceManager: ServiceManager,
@@ -303,24 +314,28 @@ export function registerIpcHandlers(
   });
 
   // SEC-6: let the service account reach a folder the user picked (UAC).
-  ipcMainHandle('service:grant', async (_event, folders: unknown) => {
+  // Review B1: an entry is a folder (its right follows its role in the jobs)
+  // or `{ path, needsWrite }` from a folder notice (Modify when it writes).
+  ipcMainHandle('service:grant', async (_event, entries: unknown) => {
+    const requests = Array.isArray(entries) ? entries.map(grantRequestOf) : null;
     if (
-      !Array.isArray(folders) ||
-      folders.length === 0 ||
-      folders.length > 32 ||
-      !folders.every((f) => typeof f === 'string' && /^[A-Za-z]:[\\/]/.test(f))
+      requests === null ||
+      requests.length === 0 ||
+      requests.length > 32 ||
+      !requests.every((r): r is GrantRequest => r !== null)
     ) {
       return { ok: false, error: 'invalid' };
     }
+    const folders = requests.map((r) => r.path);
     // Review 2026-11-12 #80: a drive letter mapped in this session does not
     // exist for the service — no icacls, no UAC prompt that cannot help.
-    for (const folder of folders as string[]) {
+    for (const folder of folders) {
       if (await isMappedNetworkDrive(folder)) return { ok: false, error: 'mapped-drive' };
     }
     try {
-      const code = await grantServiceAccess(folders as string[]);
+      const code = await grantServiceAccess(requests);
       if (code === 0) {
-        const granted = new Set((folders as string[]).map((f) => f.toLowerCase()));
+        const granted = new Set(folders.map((f) => f.toLowerCase()));
         setUnreachableJobFolders(
           getUnreachableJobFolders().filter((f) => !granted.has(f.toLowerCase())),
         );

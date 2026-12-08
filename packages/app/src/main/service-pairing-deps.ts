@@ -15,6 +15,9 @@ import {
   findUnreachableJobFolders,
   grantAsOwner,
   grantRights,
+  grantRightOf,
+  elevatedGrantCalls,
+  type GrantRequest,
   type RightOf,
 } from './service-folder-access.js';
 import { verifiedServiceToken } from './service-identity.js';
@@ -313,20 +316,30 @@ async function serviceGetJson(baseUrl: string, p: string): Promise<unknown> {
  * the same from the service database.
  */
 export async function grantServiceAccess(
-  folders: readonly string[],
+  requests: readonly GrantRequest[],
   baseUrl: string = SERVICE_BASE_URL,
 ): Promise<number> {
   const service = await import('@syncvault/service/client');
-  const rightOf = await grantRights({
+  const roleOf = await grantRights({
     getJson: (p) => serviceGetJson(baseUrl, p),
     rightOf: serviceRightOf(service),
   });
-  const remaining = await grantAsOwner(folders, {
-    icacls: system32('icacls.exe'),
-    run: runCode,
-    grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid(), rightOf(f)),
-  });
-  return remaining.length === 0 ? 0 : runElevatedCli(['service', 'grant', ...remaining]);
+  // Review B1: max(role, need) — a destination the jobs do not name still
+  // needs Modify. RX is additive, so it never strips a Modify already there.
+  const rightOf = grantRightOf(requests, roleOf);
+  const remaining = await grantAsOwner(
+    requests.map((r) => r.path),
+    {
+      icacls: system32('icacls.exe'),
+      run: runCode,
+      grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid(), rightOf(f)),
+    },
+  );
+  for (const args of elevatedGrantCalls(remaining, requests)) {
+    const code = await runElevatedCli(args);
+    if (code !== 0) return code;
+  }
+  return 0;
 }
 
 /**

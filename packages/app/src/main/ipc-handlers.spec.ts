@@ -526,8 +526,33 @@ describe('registerIpcHandlers', () => {
       expect(await grant(undefined, bad)).toEqual({ ok: false, error: 'invalid' });
     }
     expect(deps.grantServiceAccess).not.toHaveBeenCalled();
+    for (const bad of [
+      [{ path: 'C:\\x', needsWrite: 'yes' }],
+      [{ path: 'rel', needsWrite: true }],
+    ]) {
+      expect(await grant(undefined, bad)).toEqual({ ok: false, error: 'invalid' });
+    }
+    expect(deps.grantServiceAccess).not.toHaveBeenCalled();
     expect(await grant(undefined, ['C:\\Users\\m\\Fotos'])).toEqual({ ok: true });
-    expect(deps.grantServiceAccess).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
+    expect(deps.grantServiceAccess).toHaveBeenCalledWith([
+      { path: 'C:\\Users\\m\\Fotos', needsWrite: false },
+    ]);
+  });
+
+  // Review B1: the notice says which right the folder needs; main grants
+  // max(role, need) — a photo destination is no job folder.
+  it('service:grant passes the needed right per folder on to the grant', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const grant = await getHandler('service:grant');
+    expect(await grant(undefined, [{ path: 'E:\\Fotos', needsWrite: true }, 'D:\\Quelle'])).toEqual(
+      { ok: true },
+    );
+    expect(deps.grantServiceAccess).toHaveBeenCalledWith([
+      { path: 'E:\\Fotos', needsWrite: true },
+      { path: 'D:\\Quelle', needsWrite: false },
+    ]);
   });
 
   // Review 2026-11-12 #77: only a declined UAC prompt is "cancelled". An

@@ -420,10 +420,23 @@ describe('FolderAccessNotice — what the service itself can reach', () => {
     const button = await screen.findByTestId('folder-access-service-grant');
     expect(screen.getByRole('alert')).toHaveTextContent(/Dienst/);
     fireEvent.click(button);
-    await waitFor(() => expect(grant).toHaveBeenCalledWith([DOCS]));
+    // Review B1: the grant carries the right this field needs (default: write).
+    await waitFor(() => expect(grant).toHaveBeenCalledWith([{ path: DOCS, needsWrite: true }]));
     await waitFor(() =>
       expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
     );
+  });
+
+  it('asks the service grant for read access only where the field only reads', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    const grant = vi.fn(async () => ({ ok: false, error: 'cancelled' }));
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: async () => 't', getLink: async () => 'paired', grant },
+    });
+
+    render(<FolderAccessNotice path={DOCS} needsWrite={false} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-service-grant'));
+    await waitFor(() => expect(grant).toHaveBeenCalledWith([{ path: DOCS, needsWrite: false }]));
   });
 
   // F4: main was still adopting the service when the notice mounted and
