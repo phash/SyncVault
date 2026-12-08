@@ -48,6 +48,7 @@ import backupRoutes from './routes/backup-routes.js';
 import backupStagingRoutes from './routes/backup-staging-routes.js';
 import networkShareRoutes from './routes/network-share-routes.js';
 import { createSecretProtector, type SecretProtector } from './network-share-secrets.js';
+import { createShareConnector, type ShareConnector } from './network-share-connect.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -84,6 +85,8 @@ declare module 'fastify' {
     appVersion: string;
     /** DPAPI for network share passwords (WP10); a seam for tests. */
     networkShareSecrets: SecretProtector;
+    /** Connects registered shares around runs and tests (WP10 10b); a seam for tests. */
+    networkShareConnector: ShareConnector;
   }
 }
 
@@ -406,6 +409,17 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   app.decorate('repos', repos);
   app.decorate('networkShareSecrets', createSecretProtector());
+  app.decorate(
+    'networkShareConnector',
+    createShareConnector({
+      shares: repos.networkShares,
+      // Late-bound: the protector is a seam tests replace after creation.
+      secrets: { unprotect: (blob) => app.networkShareSecrets.unprotect(blob) },
+      onWarn: (message, meta) => {
+        getFileLogger().warn(message, meta);
+      },
+    }),
+  );
   app.decorate('db', db);
   const resolvedDbPath = options?.dbPath ?? ':memory:';
   app.decorate('dataDir', resolvedDbPath === ':memory:' ? '' : path.dirname(resolvedDbPath));

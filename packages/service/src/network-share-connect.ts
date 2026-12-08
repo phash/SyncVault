@@ -1,0 +1,447 @@
+// ---------------------------------------------------------------------------
+// SyncVault — connecting registered network shares around a run (WP10 10b)
+// ---------------------------------------------------------------------------
+// A job or Sicherung whose folders lie on a registered share WITH credentials
+// connects that share before it touches a file: `New-SmbMapping` without a
+// drive letter, never persistent, in the logon session of the engine process
+// (service mode: the virtual account). A share without credentials is used
+// as the process identity — no call at all.
+//
+// Rules (CLAUDE.md, WP10):
+// - Values reach PowerShell ONLY as environment variables; the scripts are
+//   constants. The answer is a marker line on stdout (`SV-SMB …`), judged
+//   strictly: anything else (`#< CLIXML`, a killed run) is a failure.
+// - A connection that already exists is reused and never removed by us.
+//   A connection we created is removed when the LAST run holding it ends:
+//   the module-level registry counts holders per share (two runs on one
+//   NAS), and a new connect waits for a removal still in flight.
+// - The password never leaves this module: every text built from a runner's
+//   answer (or a runner's own error) is scrubbed first.
+// ---------------------------------------------------------------------------
+
+import { execFile } from 'node:child_process';
+import { findShareFor, parseUncRoot, SyncVaultError, type NetworkShare } from '@syncvault/core';
+import { windowsPowerShell } from './windows-binaries.js';
+
+const PRELUDE = ["$ErrorActionPreference = 'Stop'", "$ProgressPreference = 'SilentlyContinue'"];
+
+/** The Win32 code of a failed SMB cmdlet (MSFT_WmiError), else the HRESULT's low word. */
+const ERROR_TAIL = [
+  '} catch {',
+  '  $code = $null',
+  "  try { $code = $_.Exception.ErrorData.CimInstanceProperties['error_Code'].Value } catch {}",
+  '  if ($null -eq $code) { $code = $_.Exception.HResult -band 0xFFFF }',
+  "  $msg = ($_.Exception.Message -replace '[\\r\\n]+', ' ')",
+  "  [Console]::Out.Write('SV-SMB error ' + $code + ' ' + $msg)",
+  '  exit 2',
+  '}',
+];
+
+/**
+ * In: `SV_SMB_ROOT`, `SV_SMB_USER`, `SV_SMB_PASSWORD`.
+ * Out: `SV-SMB existing` (connected already: reuse, never remove),
+ * `SV-SMB created`, or `SV-SMB error <win32> <message>`.
+ */
+export const SMB_CONNECT_SCRIPT = [
+  ...PRELUDE,
+  'try {',
+  "  $found = @(Get-SmbMapping -RemotePath $env:SV_SMB_ROOT -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' })",
+  "  if ($found.Length -gt 0) { [Console]::Out.Write('SV-SMB existing'); exit 0 }",
+  '  New-SmbMapping -RemotePath $env:SV_SMB_ROOT -UserName $env:SV_SMB_USER -Password $env:SV_SMB_PASSWORD -Persistent $false | Out-Null',
+  "  [Console]::Out.Write('SV-SMB created')",
+  '  exit 0',
+  ...ERROR_TAIL,
+].join('\n');
+
+/** In: `SV_SMB_ROOT`. Out: `SV-SMB removed` or `SV-SMB error <win32> <message>`. */
+export const SMB_DISCONNECT_SCRIPT = [
+  ...PRELUDE,
+  'try {',
+  '  Remove-SmbMapping -RemotePath $env:SV_SMB_ROOT -Force -UpdateProfile:$false',
+  "  [Console]::Out.Write('SV-SMB removed')",
+  '  exit 0',
+  ...ERROR_TAIL,
+].join('\n');
+
+/** Runs `script` with `env` ADDED to the environment; exit code (null: killed / timed out) and stdout. */
+export type SmbRunner = (
+  script: string,
+  env: Record<string, string>,
+  timeoutMs: number,
+) => Promise<{ code: number | null; stdout: string }>;
+
+export type NetworkShareErrorCode =
+  | 'NETWORK_SHARE_UNREACHABLE'
+  | 'NETWORK_SHARE_AUTH_FAILED'
+  | 'NETWORK_SHARE_SECRET_UNREADABLE';
+
+/** A run (or a test) could not connect a registered share. Never carries a password. */
+export class NetworkShareConnectError extends SyncVaultError {
+  constructor(
+    override readonly code: NetworkShareErrorCode,
+    message: string,
+    readonly uncRoot: string,
+    readonly win32Code?: number,
+  ) {
+    super(message, code, { uncRoot, ...(win32Code === undefined ? {} : { win32Code }) });
+    this.name = 'NetworkShareConnectError';
+  }
+}
+
+/** Access denied, logon failure, wrong password, a competing session, account locks. */
+const AUTH_CODES = new Set([5, 86, 1219, 1326, 1327, 1330, 1331, 1909, 2242]);
+
+export const SMB_CONNECT_TIMEOUT_MS = 45_000;
+const SMB_DISCONNECT_TIMEOUT_MS = 20_000;
+const MARKER = /^SV-SMB (existing|created|removed|error (-?\d+) ?(.*))$/s;
+
+/** `text` with every non-empty secret replaced by `***`. */
+export function scrubSecrets(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret !== '') out = out.split(secret).join('***');
+  }
+  return out;
+}
+
+function defaultRunner(): SmbRunner {
+  return (script, env, timeoutMs) =>
+    new Promise((resolve) => {
+      execFile(
+        windowsPowerShell(),
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { env: { ...process.env, ...env }, windowsHide: true, timeout: timeoutMs },
+        (err, stdout) => {
+          const out = typeof stdout === 'string' ? stdout : '';
+          if (err === null) resolve({ code: 0, stdout: out });
+          // A timeout kills the child: `killed` / a signal, no numeric code.
+          else resolve({ code: typeof err.code === 'number' ? err.code : null, stdout: out });
+        },
+      );
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Registry: one connection per share, shared by every run that needs it
+// ---------------------------------------------------------------------------
+
+interface Entry {
+  count: number;
+  /** Resolves `true` when WE created the mapping (and so remove it). */
+  ready: Promise<boolean>;
+}
+
+/**
+ * Holders per share (key: the lower-cased `\\server\share`). The first holder
+ * connects; the last one removes what was created. A connect that arrives
+ * while a removal is in flight waits for it, so the two never race.
+ */
+export class ShareConnectionRegistry {
+  private readonly entries = new Map<string, Entry>();
+  private readonly removals = new Map<string, Promise<void>>();
+
+  /** True when the share is held (by a run or a test) right now. */
+  isHeld(key: string): boolean {
+    return this.entries.has(key);
+  }
+
+  /** Resolves `reused`: true when another holder had it already. */
+  async acquire(key: string, connect: () => Promise<boolean>): Promise<{ reused: boolean }> {
+    for (;;) {
+      const removal = this.removals.get(key);
+      if (removal !== undefined) {
+        await removal;
+        continue;
+      }
+      const existing = this.entries.get(key);
+      if (existing !== undefined) {
+        existing.count += 1;
+        // A failed first connect rejects every waiter; its entry is gone then.
+        await existing.ready;
+        return { reused: true };
+      }
+      const entry: Entry = { count: 1, ready: connect() };
+      this.entries.set(key, entry);
+      try {
+        await entry.ready;
+      } catch (err) {
+        if (this.entries.get(key) === entry) this.entries.delete(key);
+        throw err;
+      }
+      return { reused: false };
+    }
+  }
+
+  /** Never throws: `disconnect` failures are the caller's to log. */
+  async release(key: string, disconnect: () => Promise<void>): Promise<void> {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return;
+    entry.count -= 1;
+    if (entry.count > 0) return;
+    this.entries.delete(key);
+    // Registered synchronously, before any await: a connect arriving in the
+    // meantime must find the removal and wait for it, or it would connect
+    // and then lose its fresh mapping to this removal.
+    const removal: Promise<void> = entry.ready
+      .then(
+        (created) => (created ? disconnect() : undefined),
+        () => undefined,
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.removals.get(key) === removal) this.removals.delete(key);
+      });
+    this.removals.set(key, removal);
+    await removal;
+  }
+}
+
+/** The one registry of this process: jobs, Sicherungen and the test button share it. */
+const processRegistry = new ShareConnectionRegistry();
+
+// ---------------------------------------------------------------------------
+// Connector
+// ---------------------------------------------------------------------------
+
+export interface ShareLease {
+  /** Removes what this holder created, once the last holder lets go. Never throws; idempotent. */
+  release(): Promise<void>;
+}
+
+export interface ShareCredentials {
+  uncRoot: string;
+  username: string;
+  password: string;
+}
+
+export interface ShareConnector {
+  /** False off Windows: everything here is a no-op there. */
+  readonly supported: boolean;
+  /**
+   * Synchronous: true when `paths` lie on a registered share WITH a password
+   * (on Windows). A caller with nothing to connect skips the async step and
+   * keeps its own start synchronous.
+   */
+  needsConnect(paths: readonly string[]): boolean;
+  /**
+   * Connects every registered share WITH credentials that `paths` lie on.
+   * @throws NetworkShareConnectError — nothing is left held then.
+   */
+  acquireForPaths(paths: readonly string[]): Promise<ShareLease>;
+  /** Connects `uncRoot` with the given values (the unsaved test). */
+  acquireCredentials(creds: ShareCredentials): Promise<{ lease: ShareLease; reused: boolean }>;
+}
+
+export interface ShareConnectorDeps {
+  platform?: NodeJS.Platform;
+  run?: SmbRunner;
+  shares: {
+    findAll(): NetworkShare[];
+    getSecretBlob(id: string): string | null;
+  };
+  secrets: { unprotect(blob: string): Promise<string> };
+  registry?: ShareConnectionRegistry;
+  /** Disconnect failures (the mapping stays until logoff). Never gets a secret. */
+  onWarn?: (message: string, meta: Record<string, unknown>) => void;
+  timeoutMs?: number;
+}
+
+const NO_LEASE: ShareLease = { release: () => Promise.resolve() };
+
+function connectError(
+  uncRoot: string,
+  win32Code: number | undefined,
+  windowsText: string,
+): NetworkShareConnectError {
+  const text = windowsText.trim();
+  const suffix = text === '' ? '' : ` — ${text}`;
+  if (win32Code === 1219) {
+    return new NetworkShareConnectError(
+      'NETWORK_SHARE_AUTH_FAILED',
+      `Network share ${uncRoot}: there is already a connection to this server under another user ` +
+        `(for example a mapped drive of the same session), and Windows allows only one user per server ` +
+        `(error 1219). Disconnect it or use the same user name${suffix}`,
+      uncRoot,
+      win32Code,
+    );
+  }
+  if (win32Code !== undefined && AUTH_CODES.has(win32Code)) {
+    return new NetworkShareConnectError(
+      'NETWORK_SHARE_AUTH_FAILED',
+      `Network share ${uncRoot}: user name or password was refused (error ${win32Code})${suffix}`,
+      uncRoot,
+      win32Code,
+    );
+  }
+  return new NetworkShareConnectError(
+    'NETWORK_SHARE_UNREACHABLE',
+    `Network share ${uncRoot} could not be reached${win32Code === undefined ? '' : ` (error ${win32Code})`}${suffix}`,
+    uncRoot,
+    win32Code,
+  );
+}
+
+export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
+  const supported = (deps.platform ?? process.platform) === 'win32';
+  const run = deps.run ?? defaultRunner();
+  const registry = deps.registry ?? processRegistry;
+  const timeoutMs = deps.timeoutMs ?? SMB_CONNECT_TIMEOUT_MS;
+
+  /** True: we created the mapping. @throws NetworkShareConnectError (scrubbed). */
+  const connect = async (creds: ShareCredentials): Promise<boolean> => {
+    const secrets = [creds.password];
+    let res: { code: number | null; stdout: string };
+    try {
+      res = await run(
+        SMB_CONNECT_SCRIPT,
+        {
+          SV_SMB_ROOT: creds.uncRoot,
+          SV_SMB_USER: creds.username,
+          SV_SMB_PASSWORD: creds.password,
+        },
+        timeoutMs,
+      );
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      throw connectError(creds.uncRoot, undefined, scrubSecrets(text, secrets));
+    }
+    const out = scrubSecrets(res.stdout.trim(), secrets);
+    const m = MARKER.exec(out);
+    if (res.code === 0 && m?.[1] === 'existing') return false;
+    if (res.code === 0 && m?.[1] === 'created') return true;
+    if (m?.[2] !== undefined) {
+      throw connectError(creds.uncRoot, Number(m[2]), m[3] ?? '');
+    }
+    if (res.code === null) {
+      throw new NetworkShareConnectError(
+        'NETWORK_SHARE_UNREACHABLE',
+        `Network share ${creds.uncRoot} did not answer within ${Math.round(timeoutMs / 1000)} s`,
+        creds.uncRoot,
+      );
+    }
+    // No marker: never read as success, and never echoed (it may be anything).
+    throw new NetworkShareConnectError(
+      'NETWORK_SHARE_UNREACHABLE',
+      `Network share ${creds.uncRoot} could not be connected (exit ${String(res.code)})`,
+      creds.uncRoot,
+    );
+  };
+
+  const disconnect = async (uncRoot: string): Promise<void> => {
+    try {
+      const res = await run(
+        SMB_DISCONNECT_SCRIPT,
+        { SV_SMB_ROOT: uncRoot },
+        SMB_DISCONNECT_TIMEOUT_MS,
+      );
+      if (res.code !== 0 || MARKER.exec(res.stdout.trim())?.[1] !== 'removed') {
+        deps.onWarn?.('Could not remove a network share connection', {
+          uncRoot,
+          exit: res.code,
+        });
+      }
+    } catch (err) {
+      deps.onWarn?.('Could not remove a network share connection', {
+        uncRoot,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  /** One holder of one share; the lease releases it once. */
+  const hold = async (creds: ShareCredentials): Promise<{ lease: ShareLease; reused: boolean }> => {
+    const parsed = parseUncRoot(creds.uncRoot);
+    if (!parsed.ok) {
+      throw new NetworkShareConnectError(
+        'NETWORK_SHARE_UNREACHABLE',
+        `Not a network share root: ${creds.uncRoot}`,
+        creds.uncRoot,
+      );
+    }
+    const key = parsed.value.key;
+    const { reused } = await registry.acquire(key, () => connect(creds));
+    let released = false;
+    return {
+      reused,
+      lease: {
+        release: async (): Promise<void> => {
+          if (released) return;
+          released = true;
+          await registry.release(key, () => disconnect(creds.uncRoot));
+        },
+      },
+    };
+  };
+
+  const combine = (leases: readonly ShareLease[]): ShareLease => {
+    let released = false;
+    return {
+      release: async (): Promise<void> => {
+        if (released) return;
+        released = true;
+        for (const lease of [...leases].reverse()) await lease.release();
+      },
+    };
+  };
+
+  /** The registered shares with credentials that `paths` lie on, each once. */
+  const sharesFor = (paths: readonly string[]): NetworkShare[] => {
+    if (!supported) return [];
+    const all = deps.shares.findAll();
+    const needed: NetworkShare[] = [];
+    for (const p of paths) {
+      const share = findShareFor(p, all);
+      if (share === undefined || !share.hasPassword || share.username === null) continue;
+      if (!needed.some((s) => s.id === share.id)) needed.push(share);
+    }
+    return needed;
+  };
+
+  return {
+    supported,
+
+    needsConnect(paths): boolean {
+      return sharesFor(paths).length > 0;
+    },
+
+    async acquireForPaths(paths): Promise<ShareLease> {
+      const needed = sharesFor(paths);
+      if (needed.length === 0) return NO_LEASE;
+
+      const held: ShareLease[] = [];
+      try {
+        for (const share of needed) {
+          const blob = deps.shares.getSecretBlob(share.id);
+          if (blob === null) continue;
+          let password: string;
+          try {
+            password = await deps.secrets.unprotect(blob);
+          } catch {
+            throw new NetworkShareConnectError(
+              'NETWORK_SHARE_SECRET_UNREADABLE',
+              `The stored password of network share ${share.uncRoot} cannot be read on this ` +
+                `machine or account (for example after a restore) — enter the password again ` +
+                `under Settings › Folders & access`,
+              share.uncRoot,
+            );
+          }
+          const { lease } = await hold({
+            uncRoot: share.uncRoot,
+            username: share.username ?? '',
+            password,
+          });
+          held.push(lease);
+        }
+      } catch (err) {
+        await combine(held).release();
+        throw err;
+      }
+      return combine(held);
+    },
+
+    async acquireCredentials(creds): Promise<{ lease: ShareLease; reused: boolean }> {
+      if (!supported) return { lease: NO_LEASE, reused: false };
+      return hold(creds);
+    },
+  };
+}

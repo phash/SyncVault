@@ -12,6 +12,12 @@ import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import { SecretProtectionError, type SecretProtector } from '../network-share-secrets.js';
 import { MAX_ALLOWED_ROOTS } from './path-policy-routes.js';
+import os from 'node:os';
+import {
+  NetworkShareConnectError,
+  type ShareConnector,
+  type ShareLease,
+} from '../network-share-connect.js';
 
 const SHARE = '\\\\NAS\\Backup';
 
@@ -94,7 +100,7 @@ describe('Network share routes', () => {
       ['a folder below the share', '\\\\nas\\backup\\sub', 'below-share'],
       ['an admin share', '\\\\nas\\C$', 'admin-share'],
       ['IPC$', '\\\\nas\\IPC$', 'admin-share'],
-      ['a device path', '\\\\?\\UNC\\nas\\backup', 'device-path'],
+      // Device paths (`\\?\`, `\\.\`) address this machine: loopback-share, below.
       ['a local folder', 'D:\\backup', 'not-unc'],
       ['a bad server name', '\\\\n as\\backup', 'bad-server'],
     ])('refuses %s with 400', async (_label, uncRoot, reason) => {
@@ -298,4 +304,191 @@ describe('Network share routes', () => {
       expect(res.statusCode).toBe(404);
     });
   });
+
+  // Security finding on 10a: a share on THIS machine would expose folders the
+  // OS denylist refuses (C:\Windows, other profiles) through the UNC form.
+  describe('shares on this machine (loopback-share)', () => {
+    const shortName = os.hostname().split('.')[0] ?? 'self';
+    it.each([
+      '\\\\localhost\\data',
+      '\\\\127.0.0.1\\data',
+      '\\\\127.1\\data',
+      '\\\\0.0.0.0\\data',
+      '\\\\--1.ipv6-literal.net\\data',
+      `\\\\${shortName}\\data`,
+      `\\\\${shortName.toUpperCase()}.corp.local\\data`,
+      '\\\\.\\data',
+      '\\\\?\\UNC\\nas\\data',
+    ])('POST refuses %s with loopback-share, nothing stored or granted', async (uncRoot) => {
+      const before = roots();
+      const res = await register({ uncRoot, username: 'u', password: 'geheim' });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: 'loopback-share' });
+      expect(app.repos.networkShares.findAll()).toEqual([]);
+      expect(roots()).toEqual(before);
+      expect(protector.protect).not.toHaveBeenCalled();
+    });
+
+    it('PUT refuses to change a share on this machine (registered before the check)', async () => {
+      const share = app.repos.networkShares.create({ uncRoot: '\\\\localhost\\data' });
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/network-shares/${share.id}`,
+        payload: { username: 'u', password: 'geheim' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: 'loopback-share' });
+      expect(protector.protect).not.toHaveBeenCalled();
+    });
+
+    it('the unsaved test refuses it before any connect', async () => {
+      const fake = fakeConnector();
+      app.networkShareConnector = fake;
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: '\\\\localhost\\data', username: 'u', password: 'geheim' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: 'loopback-share' });
+      expect(fake.calls).toEqual([]);
+    });
+  });
+
+  describe('POST /api/network-shares/:id/test and /test', () => {
+    it('a saved share: connects through its registration and answers the mapped result', async () => {
+      const share = app.repos.networkShares.create({
+        uncRoot: SHARE,
+        username: 'u',
+        secretBlob: 'BLOB',
+      });
+      const fake = fakeConnector(
+        new NetworkShareConnectError(
+          'NETWORK_SHARE_AUTH_FAILED',
+          'Network share \\\\NAS\\Backup: user name or password was refused (error 1326)',
+          SHARE,
+          1326,
+        ),
+      );
+      app.networkShareConnector = fake;
+      const res = await app.inject({ method: 'POST', url: `/api/network-shares/${share.id}/test` });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({
+        data: {
+          result: 'auth-failed',
+          detail: 'Network share \\\\NAS\\Backup: user name or password was refused (error 1326)',
+        },
+      });
+      expect(fake.calls).toEqual([['paths', SHARE]]);
+      expect(res.body).not.toContain('BLOB');
+    });
+
+    it('a saved share whose password cannot be decrypted: secret-unreadable', async () => {
+      const share = app.repos.networkShares.create({
+        uncRoot: SHARE,
+        username: 'u',
+        secretBlob: 'B',
+      });
+      app.networkShareConnector = fakeConnector(
+        new NetworkShareConnectError('NETWORK_SHARE_SECRET_UNREADABLE', 'enter it again', SHARE),
+      );
+      const res = await app.inject({ method: 'POST', url: `/api/network-shares/${share.id}/test` });
+      expect(res.json()).toMatchObject({ data: { result: 'secret-unreadable' } });
+    });
+
+    it('answers 404 for an unknown share', async () => {
+      app.networkShareConnector = fakeConnector();
+      const res = await app.inject({ method: 'POST', url: '/api/network-shares/nope/test' });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('the unsaved test connects with the body values and never echoes the password', async () => {
+      const fake = fakeConnector(
+        new NetworkShareConnectError('NETWORK_SHARE_UNREACHABLE', 'could not be reached', SHARE),
+      );
+      app.networkShareConnector = fake;
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: SHARE, username: 'NAS\\backup', password: 'geheim' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ data: { result: 'unreachable' } });
+      expect(fake.calls).toEqual([['credentials', SHARE, 'NAS\\backup', 'geheim']]);
+      expect(res.body).not.toContain('geheim');
+    });
+
+    it('the unsaved test refuses a password without a user name and a root below a share', async () => {
+      app.networkShareConnector = fakeConnector();
+      const noUser = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: SHARE, password: 'geheim' },
+      });
+      expect(noUser.json()).toMatchObject({ code: 'password-needs-username' });
+      const below = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: `${SHARE}\\sub` },
+      });
+      expect(below.json()).toMatchObject({ code: 'invalid-share-root' });
+    });
+
+    it('is refused off Windows (platform-unsupported)', async () => {
+      app.networkShareConnector = { ...fakeConnector(), supported: false };
+      const share = app.repos.networkShares.create({ uncRoot: SHARE });
+      const saved = await app.inject({
+        method: 'POST',
+        url: `/api/network-shares/${share.id}/test`,
+      });
+      expect(saved.statusCode).toBe(400);
+      expect(saved.json()).toMatchObject({ code: 'platform-unsupported' });
+      const unsaved = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: SHARE },
+      });
+      expect(unsaved.json()).toMatchObject({ code: 'platform-unsupported' });
+    });
+
+    it('is rate limited to 10 per minute', async () => {
+      app.networkShareConnector = fakeConnector(
+        new NetworkShareConnectError('NETWORK_SHARE_UNREACHABLE', 'x', SHARE),
+      );
+      const codes: number[] = [];
+      for (let i = 0; i < 11; i++) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/network-shares/test',
+          payload: { uncRoot: SHARE },
+        });
+        codes.push(res.statusCode);
+      }
+      expect(codes.slice(0, 10).every((c) => c === 200)).toBe(true);
+      expect(codes[10]).toBe(429);
+    });
+  });
 });
+
+/** A connector whose connect fails with `failWith` (so no filesystem is touched). */
+function fakeConnector(failWith?: NetworkShareConnectError): ShareConnector & {
+  calls: unknown[][];
+} {
+  const calls: unknown[][] = [];
+  const lease: ShareLease = { release: () => Promise.resolve() };
+  const answer = (): Promise<ShareLease> =>
+    failWith === undefined ? Promise.resolve(lease) : Promise.reject(failWith);
+  return {
+    supported: true,
+    needsConnect: () => true,
+    calls,
+    acquireForPaths: (paths) => {
+      calls.push(['paths', ...paths]);
+      return answer();
+    },
+    acquireCredentials: (creds) => {
+      calls.push(['credentials', creds.uncRoot, creds.username, creds.password]);
+      return answer().then((l) => ({ lease: l, reused: false }));
+    },
+  };
+}

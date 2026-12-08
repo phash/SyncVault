@@ -75,6 +75,8 @@ export const RATE_LIMIT_BACKUP_MAX = 10;
  * PowerShell DPAPI step, and a registration changes the allowlist.
  */
 export const RATE_LIMIT_NETWORK_SHARE_WRITE_MAX = 10;
+/** WP10 10b: "Verbindung testen" — each test connects to a server and writes a probe. */
+export const RATE_LIMIT_NETWORK_SHARE_TEST_MAX = 10;
 
 // ── M4: the backup-history route ──────────────────────────────────────────
 // `GET /workflows/:id/backups` resolves `exists` per row, and

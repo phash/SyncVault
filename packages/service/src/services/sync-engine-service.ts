@@ -47,6 +47,7 @@ import {
   parseUndoRetention,
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
+  findShareFor,
   buildComparePreview,
 } from '@syncvault/core';
 import type {
@@ -90,6 +91,7 @@ import { RUN_LOG_LINE_CODES, WorkflowRunLog } from './workflow-run-log.js';
 import { LiveLogLimiter } from './live-log-limiter.js';
 import { classifyDestinationRoot } from './destination-root.js';
 import { RUN_ID_PATTERN, isStrictlyInside, locateUndoBackup } from './undo-trash-path.js';
+import { NetworkShareConnectError, type ShareLease } from '../network-share-connect.js';
 import { COMPARE_PREVIEW_MAX_ITEMS, SHUTDOWN_ROOT_PROBE_TIMEOUT_MS } from '../constants.js';
 
 // Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
@@ -2104,12 +2106,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       const signal = entry.abortController.signal;
       // #87: the other jobs' and Sicherungen's folders are optional — one of
       // them on a dead NAS must not hold every Sicherung up for 30 s.
-      const required = [stored, ...collectWorkflowLocalPaths(workflow)];
-      return probeUnlessAborted(this.rootProber, required, signal, { optional: paths }).then(
+      //
+      // WP10 10b: folders on a share that needs credentials are not asked
+      // here — it is connected only when the run starts, and a "silent"
+      // answer from before the connect would be reused by the executor.
+      const connected = this.repos.networkShares.findAll().filter((share) => share.hasPassword);
+      const askNow = (p: string): boolean => findShareFor(p, connected) === undefined;
+      const required = [stored, ...collectWorkflowLocalPaths(workflow)].filter(askNow);
+      const optional = paths.filter(askNow);
+      return probeUnlessAborted(this.rootProber, required, signal, { optional }).then(
         (probe) =>
           probe === undefined || signal.aborted || this.stopped
             ? abandonStart()
-            : start({ paths, probe }),
+            : start({ paths: optional, probe }),
         (err: unknown) => failStart(err),
       );
     } catch (err) {
@@ -2299,15 +2308,39 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     let partial = false;
     let executionError: string | undefined;
-    entry.settled = executor
-      .execute(workflow, runId, abortController.signal)
+    // WP10 10b: the registered shares of every step's folder are connected
+    // before the first step runs, and let go once the executor is done —
+    // whatever the outcome (cancel and shutdown included). A share that
+    // cannot be connected fails the run before any file is touched. Nothing
+    // to connect: the executor starts synchronously, as before.
+    let shareLease: ShareLease | undefined;
+    const connector = this.app.networkShareConnector;
+    const workflowPaths = collectWorkflowLocalPaths(workflow);
+    const executed = connector.needsConnect(workflowPaths)
+      ? connector.acquireForPaths(workflowPaths).then((lease) => {
+          shareLease = lease;
+          return executor.execute(workflow, runId, abortController.signal);
+        })
+      : executor.execute(workflow, runId, abortController.signal);
+    entry.settled = executed
       .then((result) => {
         partial = result.partial === true;
       })
       .catch((err: unknown) => {
         executionError = err instanceof Error ? err.message : String(err);
+        if (err instanceof NetworkShareConnectError) {
+          // The run's reason, with its code, in the run's own log.
+          runLog.error(err.message, err.code);
+          getFileLogger().error(`Workflow "${workflow.name}" could not start: ${err.message}`, {
+            workflowId,
+            runId,
+            code: err.code,
+          });
+          return;
+        }
         logRouteError(this.app.log, 'Workflow execution error', { workflowId, runId, err });
       })
+      .finally(() => shareLease?.release())
       .finally(() => {
         // Held-back lines are said before the run's end; no timer survives it.
         try {
@@ -3205,7 +3238,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // must not run on past before-quit against a database being closed.
     const own = new AbortController();
     this.previewAborts.add(own);
+    // WP10 10b: a preview scans both folders — a share needing credentials
+    // is connected for it like for a run.
+    let shareLease: ShareLease | undefined;
     try {
+      const jobPaths = collectJobLocalPaths(job);
+      if (this.app.networkShareConnector.needsConnect(jobPaths)) {
+        try {
+          shareLease = await this.app.networkShareConnector.acquireForPaths(jobPaths);
+        } catch (err) {
+          if (!(err instanceof NetworkShareConnectError)) throw err;
+          return { kind: 'refused', message: err.message, code: err.code };
+        }
+      }
       const planned = await this.planJob(job, AbortSignal.any([signal, own.signal]), {
         preview: true,
       });
@@ -3227,6 +3272,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       throw err;
     } finally {
       this.previewAborts.delete(own);
+      await shareLease?.release();
     }
   }
 
@@ -3405,6 +3451,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       this.emit('job:error', { jobId: job.id, runId: run.id, error: message });
     };
 
+    // WP10 10b: the registered shares this run's folders lie on, connected
+    // before the first file is touched and let go in `finally` — on success,
+    // error, pause, cancel and shutdown alike (a resume connects again).
+    let shareLease: ShareLease | undefined;
     try {
       if (signal.aborted || this.stopped) {
         abandon();
@@ -3421,6 +3471,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           code: JOB_LOG_LINE_CODES.started,
           params: { job: job.name },
         });
+      }
+
+      const jobPaths = collectJobLocalPaths(job);
+      if (this.app.networkShareConnector.needsConnect(jobPaths)) {
+        try {
+          shareLease = await this.app.networkShareConnector.acquireForPaths(jobPaths);
+        } catch (err) {
+          if (!(err instanceof NetworkShareConnectError)) throw err;
+          failEarly(err.message, err.code);
+          return;
+        }
+        if (signal.aborted || this.stopped) {
+          abandon();
+          return;
+        }
       }
 
       let planning: PlanOutcome | undefined = await this.planJob(job, signal, {
@@ -3846,6 +3911,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       release();
       this.emit('job:error', { jobId: job.id, runId: run.id, error: message });
+    } finally {
+      await shareLease?.release();
     }
   }
 

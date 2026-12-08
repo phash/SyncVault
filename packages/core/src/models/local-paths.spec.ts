@@ -17,7 +17,12 @@ import { describe, it, expect } from 'vitest';
 import { JobType, TriggerType, ConflictStrategy } from './types.js';
 import type { Job, Location } from './types.js';
 import type { Workflow, WorkflowStep, WorkflowStepType } from '../workflow/workflow-types.js';
-import { VALID_WORKFLOW_STEP_TYPES } from './workflow-schemas.js';
+import {
+  STEP_PATH_SCHEMA,
+  VALID_WORKFLOW_STEP_TYPES,
+  WorkflowStepSchema,
+} from './workflow-schemas.js';
+import { z } from 'zod';
 import {
   collectWorkflowLocalPaths,
   collectJobLocalPaths,
@@ -131,6 +136,25 @@ describe('collectWorkflowLocalPaths', () => {
   // STEP_PATH_FIELDS or the removal warning silently under-reports.
   it('has a STEP_PATH_FIELDS entry for every step type the schema accepts', () => {
     expect(Object.keys(STEP_PATH_FIELDS).sort()).toEqual([...VALID_WORKFLOW_STEP_TYPES].sort());
+  });
+
+  // WP10 10b: a run connects the network shares of exactly these paths. A
+  // path field missing here is a folder the run never connects — the step
+  // then fails on a share that needs credentials. Enumerated from the schema
+  // itself: every config key validated as a path must be listed, and every
+  // key whose name says path/dir must be validated as one.
+  it('lists every path-bearing config key of every step type in WorkflowStepSchema', () => {
+    for (const member of WorkflowStepSchema.options) {
+      const type = member.shape.type.value;
+      let config: z.ZodType = member.shape.config;
+      while (config instanceof z.ZodDefault) config = config.unwrap() as z.ZodType;
+      expect(config).toBeInstanceOf(z.ZodObject);
+      const shape = (config as z.ZodObject).shape as Record<string, z.ZodType>;
+      const pathKeys = Object.keys(shape).filter((key) => shape[key] === STEP_PATH_SCHEMA);
+      const namedLikePaths = Object.keys(shape).filter((key) => /path|dir/i.test(key));
+      expect(namedLikePaths.sort(), type).toEqual([...pathKeys].sort());
+      expect([...STEP_PATH_FIELDS[type]].sort(), type).toEqual([...pathKeys].sort());
+    }
   });
 });
 

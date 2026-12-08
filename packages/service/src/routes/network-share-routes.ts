@@ -4,6 +4,8 @@
 // POST   /api/network-shares      — register `\\server\share` (+ user, password)
 // PUT    /api/network-shares/:id  — change user / password
 // DELETE /api/network-shares/:id  — unregister (refused while in use)
+// POST   /api/network-shares/:id/test — connect, list, probe file (10b)
+// POST   /api/network-shares/test     — the same for unsaved values (10b)
 // ---------------------------------------------------------------------------
 // Registering a share is the consent for its folders: its root goes into the
 // allowlist in the same step (like `autoGrant` for a picked folder), always as
@@ -28,10 +30,13 @@ import {
 } from '@syncvault/core';
 import {
   MAX_PATH_LEN,
+  RATE_LIMIT_NETWORK_SHARE_TEST_MAX,
   RATE_LIMIT_NETWORK_SHARE_WRITE_MAX,
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
 import { SecretProtectionError } from '../network-share-secrets.js';
+import { isThisMachineShare } from '../network-share-self.js';
+import { testShareAccess } from '../network-share-test.js';
 import { MAX_ALLOWED_ROOTS } from './path-policy-routes.js';
 
 // ---------------------------------------------------------------------------
@@ -96,6 +101,26 @@ function toDto(share: NetworkShare): {
   };
 }
 
+const TEST_LIMIT = {
+  config: {
+    rateLimit: { max: RATE_LIMIT_NETWORK_SHARE_TEST_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
+  },
+};
+
+/**
+ * Security finding on 10a: a share on this machine would hand out folders the
+ * OS denylist refuses (C:\Windows, other profiles) under their UNC spelling.
+ */
+const loopbackShare = {
+  error: 'A share on this computer cannot be registered — use the local folder instead',
+  code: 'loopback-share',
+};
+
+const platformUnsupported = {
+  error: 'Network shares are supported on Windows only — mount the share and use its folder',
+  code: 'platform-unsupported',
+};
+
 const WRITE_LIMIT = {
   config: {
     rateLimit: { max: RATE_LIMIT_NETWORK_SHARE_WRITE_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
@@ -148,11 +173,10 @@ export default function networkShareRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
       }
       if (!app.networkShareSecrets.supported) {
-        return reply.status(400).send({
-          error:
-            'Network shares are supported on Windows only — mount the share and use its folder',
-          code: 'platform-unsupported',
-        });
+        return reply.status(400).send(platformUnsupported);
+      }
+      if (isThisMachineShare(parsed.data.uncRoot)) {
+        return reply.status(400).send(loopbackShare);
       }
       const { username, password } = parsed.data;
       const root = parseUncRoot(parsed.data.uncRoot);
@@ -230,6 +254,9 @@ export default function networkShareRoutes(app: FastifyInstance): void {
       }
       const current = networkShares.findById(request.params.id);
       if (current === null) return reply.status(404).send({ error: 'Network share not found' });
+      if (isThisMachineShare(current.uncRoot)) {
+        return reply.status(400).send(loopbackShare);
+      }
       const { username, password } = parsed.data;
 
       const nextUser = username === undefined ? current.username : username;
@@ -259,6 +286,64 @@ export default function networkShareRoutes(app: FastifyInstance): void {
       if (updated === null) return reply.status(404).send({ error: 'Network share not found' });
       request.log.info({ uncRoot: updated.uncRoot, id: updated.id }, 'Network share changed');
       return reply.send({ data: toDto(updated) });
+    },
+  );
+
+  // ── POST /network-shares/:id/test ────────────────────────────────────────
+  // In the engine process, so in service mode AS THE SERVICE ACCOUNT: the
+  // question is whether a run will reach the share, not whether the
+  // signed-in user can.
+  app.post(
+    '/network-shares/:id/test',
+    TEST_LIMIT,
+    async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
+      const connector = app.networkShareConnector;
+      if (!connector.supported) return reply.status(400).send(platformUnsupported);
+      const share = networkShares.findById(request.params.id);
+      if (share === null) return reply.status(404).send({ error: 'Network share not found' });
+      if (isThisMachineShare(share.uncRoot)) return reply.status(400).send(loopbackShare);
+      const answer = await testShareAccess(share.uncRoot, () =>
+        connector.acquireForPaths([share.uncRoot]),
+      );
+      request.log.info({ uncRoot: share.uncRoot, result: answer.result }, 'Network share tested');
+      return reply.send({ data: answer });
+    },
+  );
+
+  // ── POST /network-shares/test ────────────────────────────────────────────
+  // Unsaved values, so the dialog can test before it registers anything.
+  app.post(
+    '/network-shares/test',
+    TEST_LIMIT,
+    async (request: FastifyRequest<{ Body: CreateShareBody }>, reply: FastifyReply) => {
+      const parsed = CreateShareBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
+      }
+      const connector = app.networkShareConnector;
+      if (!connector.supported) return reply.status(400).send(platformUnsupported);
+      if (isThisMachineShare(parsed.data.uncRoot)) return reply.status(400).send(loopbackShare);
+      const root = parseUncRoot(parsed.data.uncRoot);
+      if (!root.ok) {
+        return reply.status(400).send({
+          error: 'Not a network share root (\\\\server\\share)',
+          code: 'invalid-share-root',
+          reason: root.reason,
+        });
+      }
+      const { username, password } = parsed.data;
+      if (password !== undefined && username === undefined) {
+        return reply.status(400).send(passwordNeedsUsername);
+      }
+      const uncRoot = root.value.root;
+      const answer = await testShareAccess(uncRoot, async () =>
+        username !== undefined && password !== undefined
+          ? (await connector.acquireCredentials({ uncRoot, username, password })).lease
+          : // No password: the engine's own identity, as in a run — no connect.
+            { release: (): Promise<void> => Promise.resolve() },
+      );
+      request.log.info({ uncRoot, result: answer.result }, 'Unsaved network share tested');
+      return reply.send({ data: answer });
     },
   );
 

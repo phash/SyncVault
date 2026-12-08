@@ -833,8 +833,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   **UNC = registered network shares only (WP10).** `unc-path.ts` is the one
   parser: exactly `\\server\share\…` (backslashes), sane server name; device
   namespaces, `//` and mixed spellings, `C$`/`ADMIN$`/`IPC$`/`PRINT$` refused.
-  Structurally (no allowlist, the Zod refines) a plain UNC path passes WITHOUT
-  any filesystem call; at run time only below an allowlisted UNC root, checked
+  WITHOUT an allowlist `resolveSafePath` refuses UNC unless the caller passes
+  `allowUnc: true` — only the structural Zod refines, the allowlist `PUT` /
+  `/check` and the executor's own validated root do; never a caller that does
+  I/O on the result (security finding on 10a: the staging probe contacted any
+  server a client named). Opted in, nothing is dereferenced. The staging work
+  folder (route and `resolveStagingRoot`) refuses UNC before any fs call or
+  drive probe. With an allowlist: only below an allowlisted UNC root, checked
   LEXICALLY before the first realpath — an unlisted server is never contacted
   (SEC-7: a realpath authenticates the machine account there). UNC roots and
   UNC containment (`isPathWithinRoot`, overlap guards) are compared lexically,
@@ -871,6 +876,31 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   (`scrubbed-backup-worker.ts`), a config restore nulls it too (the share
   stays, the user re-enters the password), exports never contain shares.
   Off Windows registration answers 400 `platform-unsupported`.
+  A share on THIS machine (localhost, 127/8, 0.0.0.0, ::1 in every spelling,
+  own names/addresses, `\\.\`, `\\?\`) is refused at POST/PUT/test with
+  `loopback-share` (`network-share-self.ts`): its UNC form would bypass the
+  OS denylist. Guards: `network-share-self.spec.ts`, route spec.
+- **Runs connect their shares (WP10 10b, `network-share-connect.ts`).** A job
+  run (`executeRun`, resume included), its preview and a workflow run
+  (`startWorkflowRun`, over `collectWorkflowLocalPaths`) call
+  `networkShareConnector.acquireForPaths` before the first file and release in
+  `finally` / `.finally` (success, error, pause, cancel, shutdown). Only shares
+  WITH a password connect: `New-SmbMapping` without `-LocalPath`,
+  `-Persistent $false`, values ONLY as env vars; an `OK` mapping that exists is
+  reused and never removed. A module-level registry counts holders per share:
+  one connect, removal after the last holder, a new connect waits for a
+  removal in flight. Connect failure = run error before any file,
+  `NETWORK_SHARE_AUTH_FAILED` (Win32 5/86/1219/1326…; 1219 explained as a
+  competing connection under another user), `NETWORK_SHARE_UNREACHABLE`,
+  `NETWORK_SHARE_SECRET_UNREADABLE` (DPAPI blob from another account/machine).
+  Every text from the runner is scrubbed of the password. `STEP_PATH_FIELDS`
+  is pinned against `WorkflowStepSchema` (`STEP_PATH_SCHEMA`) — a new path
+  field the collector misses is a share never connected. The workflow staging
+  probe skips credentialed-share paths (asked by the executor after connect).
+  `POST /api/network-shares/:id/test` and `/test` (unsaved) run connect, list,
+  `wx` probe file, release in the engine process (10/min). Guards:
+  `network-share-connect.spec.ts`, `sync-engine-service.network-shares.spec.ts`,
+  `network-share-test.spec.ts`, `local-paths.spec.ts`.
 - **AI API keys live in the OS keyring** via `keytar`, NOT in the settings DB.
   Storage: `service='SyncVault'`, account=`'ai-key-' + provider`. One-shot
   migration runs on server start (skipped for `:memory:` DBs in tests).

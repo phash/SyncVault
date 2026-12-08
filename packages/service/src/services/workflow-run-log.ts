@@ -128,6 +128,18 @@ export class WorkflowRunLog {
     this.push(LogLevel.Info, message, this.now(), code, params);
   }
 
+  /**
+   * An error of the run itself, before any step (WP10 10b: a network share
+   * that could not be connected). The first one is the run's reason.
+   */
+  error(message: string, code?: string): void {
+    if (this.errorLine === undefined) {
+      this.errorLine = message;
+      this.errorCode = code;
+    }
+    this.push(LogLevel.Error, message, this.now(), code);
+  }
+
   stepStarted(event: StepStartedEvent): void {
     this.startedTypes.set(event.stepId, event.stepType);
     this.push(
