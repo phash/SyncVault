@@ -34,33 +34,38 @@ import {
 } from './policy-drives.js';
 
 /**
- * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
- * but the `SyncEngineService` currently hard-codes the sync-engine read/write
- * loops to local file-system paths only. Creating a job with a non-local
- * source or destination is therefore a "save now, fail at first run" trap.
- *
- * Until the adapters are wired into the sync engine (a sizable refactor
- * touching FileScanner, DiffCalculator, SyncExecutor, and the resume /
- * dedup paths), reject non-local jobs at the API boundary with a clear
- * error so the UI can render a 400 next to the dropdown instead of creating
- * a job that silently errors on every schedule tick. The same guard in the
- * engine (`sync-engine-service.ts:625-642`) stays as a second line of
- * defense for any row that slips through (legacy installs, direct DB edits,
- * future refactor mistakes).
+ * B2 (audit v0.4.2) / field feedback 2026-12: a job may name local folders
+ * only. The FTP / SFTP adapters are gone and so are their schemas, so Zod
+ * alone would answer an old export file or script with a bare "Validation
+ * failed". This answers first, from the raw body, with a sentence that says
+ * what is wrong — the CLI's `import` prints it per entry — and the code the
+ * app maps to its own message. A job STORED with such a location is read as
+ * `unsupported` and refused when it runs (`LOCATION_TYPE_UNSUPPORTED`).
  */
+function removedLocationType(
+  body: unknown,
+): { field: 'source' | 'destination'; type: string } | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  for (const field of ['source', 'destination'] as const) {
+    const location: unknown = (body as Record<string, unknown>)[field];
+    if (typeof location !== 'object' || location === null) continue;
+    const type: unknown = (location as Record<string, unknown>)['type'];
+    if (typeof type === 'string' && type !== 'local') return { field, type };
+  }
+  return undefined;
+}
+
 function rejectNonLocalLocation(
   reply: FastifyReply,
-  which: 'source' | 'destination',
-  type: string,
+  removed: { field: 'source' | 'destination'; type: string },
 ): FastifyReply {
   return reply.status(400).send({
     error:
-      `Adapter "${type}" is not yet wired into the sync engine. ` +
-      `Only local ${which}s are currently supported. ` +
-      'Remove the adapter or change to "local" to save this job.',
+      `The ${removed.field} type "${removed.type}" is not supported (FTP and SFTP were removed). ` +
+      'Choose a local folder or a mapped network drive.',
     code: 'adapter-not-wired',
-    field: which,
-    adapter: type,
+    field: removed.field,
+    adapter: removed.type,
   });
 }
 
@@ -174,6 +179,9 @@ export default function jobRoutes(app: FastifyInstance): void {
   app.post(
     '/jobs',
     async (request: FastifyRequest<{ Body: CreateJobBody }>, reply: FastifyReply) => {
+      const removed = removedLocationType(request.body);
+      if (removed !== undefined) return rejectNonLocalLocation(reply, removed);
+
       const silentField = await silentDriveField(app, rawJobLocalPaths(request.body));
       if (silentField !== undefined) {
         return reply.status(409).send(rootUnreachableBody('job', silentField));
@@ -187,12 +195,6 @@ export default function jobRoutes(app: FastifyInstance): void {
         });
       }
 
-      if (parsed.data.source.type !== 'local') {
-        return rejectNonLocalLocation(reply, 'source', parsed.data.source.type);
-      }
-      if (parsed.data.destination.type !== 'local') {
-        return rejectNonLocalLocation(reply, 'destination', parsed.data.destination.type);
-      }
       const overlapping = rejectOverlappingRoots(
         reply,
         parsed.data.source,
@@ -222,6 +224,9 @@ export default function jobRoutes(app: FastifyInstance): void {
       return reply.status(404).send({ error: 'Job not found' });
     }
 
+    const removed = removedLocationType(request.body);
+    if (removed !== undefined) return rejectNonLocalLocation(reply, removed);
+
     // #0: a changed root is compared with the kept one (overlap check), so
     // both drives are asked — only when a root changes at all.
     const changed = rawJobLocalPaths(request.body);
@@ -243,12 +248,6 @@ export default function jobRoutes(app: FastifyInstance): void {
       });
     }
 
-    if (parsed.data.source && parsed.data.source.type !== 'local') {
-      return rejectNonLocalLocation(reply, 'source', parsed.data.source.type);
-    }
-    if (parsed.data.destination && parsed.data.destination.type !== 'local') {
-      return rejectNonLocalLocation(reply, 'destination', parsed.data.destination.type);
-    }
     // ENG-1: checked against the MERGED job, but only when a root changes —
     // a legacy job that already overlaps must stay editable (disable,
     // rename); the engine refuses to run it.

@@ -85,46 +85,16 @@ describe('compilePipeline', () => {
     expect(result.enabled).toBe(true);
   });
 
-  it('compiles FTP source + SFTP dest', () => {
+  // No connection form is left to compile: a node that is not a local folder
+  // is refused loudly, never turned into a location nobody chose.
+  it('refuses to compile a source or destination that is not a local folder', () => {
     const nodes = [
-      makeNode('s1', 'source', 'ftp-source', {
-        host: 'ftp.example.com',
-        port: 21,
-        username: 'user',
-        password: 'pass',
-        path: '/data',
-        secure: true,
-      }),
-      makeNode('d1', 'destination', 'sftp-dest', {
-        host: 'sftp.example.com',
-        port: 22,
-        username: 'sftpuser',
-        password: 'sftppass',
-        path: '/backup',
-      }),
+      makeNode('s1', 'source', 'unsupported-source', { adapter: 'ftp' }),
+      makeNode('d1', 'destination', 'local-dest', { path: '/backup' }),
     ];
-    const edges = [makeEdge('s1', 'd1')];
-
-    const result = compilePipeline(nodes, edges, baseMeta);
-
-    expect(result.source).toEqual({
-      type: 'ftp',
-      host: 'ftp.example.com',
-      port: 21,
-      username: 'user',
-      password: 'pass',
-      path: '/data',
-      secure: true,
-    });
-    expect(result.destination).toEqual({
-      type: 'sftp',
-      host: 'sftp.example.com',
-      port: 22,
-      username: 'sftpuser',
-      password: 'sftppass',
-      privateKey: undefined,
-      path: '/backup',
-    });
+    expect(() => compilePipeline(nodes, [makeEdge('s1', 'd1')], baseMeta)).toThrow(
+      /unsupported-source/,
+    );
   });
 
   it('compiles source + filter + dest with filters populated', () => {
@@ -324,25 +294,22 @@ describe('decompilePipeline', () => {
     expect(metadata.triggers[0]?.cron).toBe('0 3 * * *');
   });
 
-  it('handles FTP source in decompilation', () => {
-    const ftpJob: Job = {
-      ...baseJob,
-      source: {
-        type: 'ftp',
-        host: 'ftp.example.com',
-        port: 21,
-        username: 'user',
-        password: 'pass',
-        path: '/data',
-        secure: false,
-      },
-    };
+  // A job stored with an FTP / SFTP location (removed) is read by the
+  // service as `unsupported`; the editor shows it as the "no longer
+  // supported" node, which validatePipeline refuses to save.
+  it('decompiles an unsupported (removed ftp) source to the unsupported node', () => {
+    const ftpJob: Job = { ...baseJob, source: { type: 'unsupported', adapter: 'ftp' } };
 
-    const { nodes } = decompilePipeline(ftpJob);
+    const { nodes, edges } = decompilePipeline(ftpJob);
 
-    expect(nodes[0]?.data.nodeType).toBe('ftp-source');
-    expect(nodes[0]?.data.config['host']).toBe('ftp.example.com');
-    expect(nodes[0]?.data.config['port']).toBe(21);
+    expect(nodes[0]?.data.nodeType).toBe('unsupported-source');
+    expect(nodes[0]?.data.label).toBe('pipeline.nodes.unsupportedSource');
+    expect(validatePipeline(nodes, edges)).toContainEqual(
+      expect.objectContaining({
+        nodeId: nodes[0]?.id,
+        messageKey: 'pipeline.errorAdapterNotWired',
+      }),
+    );
   });
 });
 
@@ -382,13 +349,13 @@ describe('roundtrip', () => {
 // ── validatePipeline ───────────────────────────────────────────────────────
 
 describe('validatePipeline', () => {
-  // Review: a legacy FTP / SFTP node maps to the step type 'source' /
+  // Review: a legacy FTP / SFTP node mapped to the step type 'source' /
   // 'destination', whose config allowlist keeps only `path`. Compiled into a
   // workflow, an FTP source became a LOCAL folder source nobody chose, and the
   // original job was deleted. Such a graph is refused before any save.
-  it.each(['ftp-source', 'sftp-source'])('refuses a legacy %s node', (nodeType) => {
+  it.each(['unsupported-source'])('refuses a legacy %s node', (nodeType) => {
     const nodes = [
-      makeNode('s1', 'source', nodeType, { host: 'ftp.example.com', path: '/backup' }),
+      makeNode('s1', 'source', nodeType, { adapter: 'ftp' }),
       makeNode('b1', 'action', 'backup-action', { destDir: '/out', format: 'zip' }),
     ];
     const errors = validatePipeline(nodes, [makeEdge('s1', 'b1')]);
@@ -397,10 +364,10 @@ describe('validatePipeline', () => {
     );
   });
 
-  it.each(['ftp-dest', 'sftp-dest'])('refuses a legacy %s node', (nodeType) => {
+  it.each(['unsupported-dest'])('refuses a legacy %s node', (nodeType) => {
     const nodes = [
       makeNode('s1', 'source', 'local-source', { path: '/in' }),
-      makeNode('d1', 'destination', nodeType, { host: 'h', path: '/backup' }),
+      makeNode('d1', 'destination', nodeType, { adapter: 'sftp' }),
     ];
     const errors = validatePipeline(nodes, [makeEdge('s1', 'd1')]);
     expect(errors).toContainEqual(

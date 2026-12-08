@@ -110,36 +110,17 @@ function walkPipeline(nodes: Node<PipelineNodeData>[], edges: Edge[]): Node<Pipe
   return ordered;
 }
 
-/** Build a Location object from node config + type. */
+/**
+ * Build a Location object from node config + type. Only a local folder can
+ * be saved (FTP / SFTP were removed); `validatePipeline` refuses the
+ * unsupported nodes first, so anything else here is a bug — loud, never a
+ * location nobody chose.
+ */
 function buildLocation(nodeType: string, config: Record<string, unknown>): Location {
-  const locationType = nodeType.replace('-source', '').replace('-dest', '');
-
-  if (locationType === 'local') {
+  if (nodeType === 'local-source' || nodeType === 'local-dest') {
     return { type: 'local', path: toStr(config['path']) };
   }
-
-  if (locationType === 'ftp') {
-    return {
-      type: 'ftp',
-      host: toStr(config['host']),
-      port: Number(config['port'] ?? 21),
-      username: toStr(config['username']),
-      password: toStr(config['password']),
-      path: toStr(config['path'], '/'),
-      secure: Boolean(config['secure'] ?? false),
-    };
-  }
-
-  // sftp
-  return {
-    type: 'sftp',
-    host: toStr(config['host']),
-    port: Number(config['port'] ?? 22),
-    username: toStr(config['username']),
-    password: config['password'] ? toStr(config['password']) : undefined,
-    privateKey: config['privateKey'] ? toStr(config['privateKey']) : undefined,
-    path: toStr(config['path'], '/'),
-  };
+  throw new Error(`compilePipeline cannot save a "${nodeType}" node as a job location`);
 }
 
 // ── Validate ───────────────────────────────────────────────────────────────
@@ -257,9 +238,8 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
     errors.push({ type: 'no-destination', messageKey: 'pipeline.validation.noDestination' });
   }
 
-  // A removed FTP / SFTP adapter: the service refuses it as a job, and as a
-  // workflow step its connection keys are dropped by the step-config
-  // allowlist — the remote folder would quietly become a local one.
+  // A job stored with a removed FTP / SFTP location: the service refuses it
+  // as a job and the workflow schema has no such step.
   for (const node of realNodes) {
     if (LEGACY_NODE_TYPES.has(node.data.nodeType)) {
       errors.push({
@@ -1161,8 +1141,6 @@ function toStepConfig(config: Record<string, unknown>, stepType: string): Record
 function mapNodeTypeToStepType(nodeType: string): string {
   const mapping: Record<string, string> = {
     'local-source': 'source',
-    'ftp-source': 'source',
-    'sftp-source': 'source',
     filter: 'filter',
     'copy-action': 'copy',
     'move-action': 'move',
@@ -1173,8 +1151,6 @@ function mapNodeTypeToStepType(nodeType: string): string {
     'retention-action': 'retention',
     'wait-action': 'wait',
     'local-dest': 'destination',
-    'ftp-dest': 'destination',
-    'sftp-dest': 'destination',
   };
   return mapping[nodeType] ?? nodeType;
 }

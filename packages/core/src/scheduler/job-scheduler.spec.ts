@@ -427,15 +427,7 @@ describe('JobScheduler', () => {
 
     const job = makeJob({
       id: 'remote-watch',
-      source: {
-        type: 'ftp',
-        host: 'example.com',
-        port: 21,
-        username: 'user',
-        password: 'pass',
-        path: '/remote/path',
-        secure: false,
-      },
+      source: { type: 'unsupported', adapter: 'ftp' },
       triggers: [fileWatcherTrigger()],
     });
     scheduler.start([job]);
@@ -813,15 +805,7 @@ describe('JobScheduler', () => {
       const errorHandler = vi.fn();
       scheduler.on('job:error', errorHandler);
       const job = makeJob({
-        source: {
-          type: 'ftp',
-          host: 'example.com',
-          port: 21,
-          username: 'user',
-          password: 'pass',
-          path: '/remote/path',
-          secure: false,
-        },
+        source: { type: 'unsupported', adapter: 'ftp' },
         triggers: [fileWatcherTrigger(), fileAddedTrigger()],
       });
       scheduler.start([job]);

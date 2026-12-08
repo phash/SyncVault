@@ -10,9 +10,8 @@
 // have. Hence the exhaustive Record below rather than a lookup that returns
 // `undefined` for unknown step types.
 //
-// Only LOCAL paths are collected. An FTP/SFTP `path` names a directory on the
-// remote host and is not subject to `FilePathPolicy`, so a local root removal
-// can never break it.
+// Only LOCAL paths are collected. A stored FTP / SFTP location (removed
+// adapters) is read as `unsupported` and has no local path.
 // ---------------------------------------------------------------------------
 
 import type { Job } from './types.js';

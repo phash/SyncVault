@@ -28,7 +28,7 @@ export const Success: Story = {
 export const Error: Story = {
   args: {
     type: 'error',
-    message: 'Connection to FTP server failed.',
+    message: 'The destination drive is not reachable.',
     onClose: () => {},
   },
 };

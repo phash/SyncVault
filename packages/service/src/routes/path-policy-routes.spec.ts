@@ -415,29 +415,28 @@ describe('Path Policy Routes', () => {
       expect(usageFor(res.json())).toEqual([]);
     });
 
-    // An FTP path is a path on the remote host. Removing a local root cannot
-    // break it, so warning about it would send the user hunting for a problem
-    // that does not exist.
-    it('ignores a remote destination whose path string sits under the root', async () => {
-      app.repos.jobs.create({
-        name: 'FTP-Upload',
-        description: '',
-        type: JobType.Backup,
-        source: { type: 'local', path: ABS('Docs') },
-        destination: {
-          type: 'ftp',
-          host: 'example.com',
-          port: 21,
-          username: 'u',
-          password: 'p',
-          path: path.join(ROOT, 'remote'),
-          secure: true,
-        },
-        triggers: [{ type: TriggerType.Manual }],
-        filters: {},
-        options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: false },
-        enabled: true,
-      });
+    // A job stored with an FTP destination (removed adapter): its remote path
+    // is no local folder, so removing a local root cannot break it. The row
+    // predates the schema removal, hence raw SQL.
+    it('ignores a stored ftp destination whose path string sits under the root', async () => {
+      app.db
+        .prepare(
+          `INSERT INTO jobs (id, name, description, type, source, destination, triggers, filters, options, enabled, created_at, updated_at)
+           VALUES ('ftp-upload', 'FTP-Upload', NULL, ?, ?, ?, '[]', '{}', '{"conflictStrategy":"source-wins","deleteOrphans":false}', 1, 1, 1)`,
+        )
+        .run(
+          JobType.Backup,
+          JSON.stringify({ type: 'local', path: ABS('Docs') }),
+          JSON.stringify({
+            type: 'ftp',
+            host: 'example.com',
+            port: 21,
+            username: 'u',
+            password: 'p',
+            path: path.join(ROOT, 'remote'),
+            secure: true,
+          }),
+        );
 
       const res = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots/usage' });
 

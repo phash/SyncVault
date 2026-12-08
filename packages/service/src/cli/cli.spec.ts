@@ -3096,7 +3096,9 @@ describe('CLI', () => {
   // ── list (non-local / disabled jobs) ──────────────────────────
 
   describe('list (non-local and disabled)', () => {
-    it('should display host label for non-local source/destination', async () => {
+    // A job stored with a removed location type (FTP / SFTP) comes from the
+    // API as `{ type: 'unsupported', adapter }`: the list names it as such.
+    it('labels a stored ftp location as unsupported, naming the old type', async () => {
       mockFetch.mockResolvedValueOnce(
         jsonResponse(200, {
           data: [
@@ -3105,7 +3107,7 @@ describe('CLI', () => {
               name: 'FTP Backup',
               type: 'backup',
               enabled: true,
-              source: { type: 'ftp', host: 'ftp.example.com' },
+              source: { type: 'unsupported', adapter: 'ftp' },
               destination: { type: 'local', path: 'D:\\backup' },
               createdAt: Date.now(),
             },
@@ -3117,7 +3119,7 @@ describe('CLI', () => {
 
       const output = consoleLogs.join('\n');
       expect(output).toContain('FTP Backup');
-      expect(output).toContain('ftp.example.com');
+      expect(output).toContain('unsupported (ftp)');
     });
 
     it('should display fallback type when host is missing', async () => {
@@ -3322,6 +3324,52 @@ describe('CLI', () => {
 
       expect(consoleErrors.join('\n')).toContain('Validation failed');
       expect(consoleLogs.join('\n')).toContain('2 failed');
+    });
+
+    // Field feedback 2026-12: an export from before the FTP / SFTP removal.
+    // The service refuses that entry with a sentence naming the type (see
+    // job-routes.spec "exported FTP job entry"); the CLI prints it for that
+    // entry, imports the others, and exits 1.
+    it('imports the other entries when the service refuses an ftp job', async () => {
+      const refusal =
+        'The source type "ftp" is not supported (FTP and SFTP were removed). ' +
+        'Choose a local folder or a mapped network drive.';
+      const ftpJob = {
+        name: 'Old FTP',
+        type: 'backup',
+        source: { type: 'ftp', host: 'h', port: 21, username: 'u', password: '***', path: '/' },
+        destination: { type: 'local', path: '/dst' },
+      };
+      writeFileSync(
+        tmpFile,
+        JSON.stringify({ formatVersion: 1, jobs: [ftpJob, job], workflows: [workflow] }),
+        'utf-8',
+      );
+      mockFetch.mockImplementation((input: string, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === 'POST') {
+          const body = JSON.parse(typeof init.body === 'string' ? init.body : 'null') as {
+            source?: { type?: string };
+          };
+          posts.push({ url, body });
+          return Promise.resolve(
+            body.source?.type === 'ftp'
+              ? jsonResponse(400, { error: refusal, code: 'adapter-not-wired', field: 'source' })
+              : jsonResponse(201, { data: { id: 'new' } }),
+          );
+        }
+        return Promise.resolve(jsonResponse(200, { data: [] }));
+      });
+
+      await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
+
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(consoleErrors.join('\n')).toContain(`Failed to import Old FTP: ${refusal}`);
+      expect(posts.filter((p) => p.url.endsWith('/api/jobs'))).toHaveLength(2);
+      expect(posts.some((p) => p.url.endsWith('/api/workflows'))).toBe(true);
+      const out = consoleLogs.join('\n');
+      expect(out).toContain('Imported 1 job(s) and 1 workflow(s)');
+      expect(out).toContain('1 failed');
     });
 
     it('rejects a file that is neither an export nor a job list', async () => {

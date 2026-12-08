@@ -279,9 +279,9 @@ describe('jobToSimpleForm', () => {
     expect(f?.events).toEqual({ changed: true, added: false, deleted: true });
   });
 
-  it('returns null for a non-local source', () => {
+  it('returns null for an unsupported (removed ftp) source', () => {
     const job = {
-      source: { type: 'ftp' },
+      source: { type: 'unsupported', adapter: 'ftp' },
       destination: { type: 'local', path: 'x' },
     } as unknown as Job;
     expect(jobToSimpleForm(job)).toBeNull();

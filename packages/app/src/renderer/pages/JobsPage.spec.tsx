@@ -60,7 +60,7 @@ const sampleJobs = [
     description: 'Syncs photos bidirectionally',
     type: 'sync-two',
     source: { type: 'local', path: 'C:\\photos' },
-    destination: { type: 'sftp', host: 'nas.local', port: 22, username: 'user', path: '/photos' },
+    destination: { type: 'unsupported', adapter: 'sftp' },
     triggers: [{ type: 'manual' }],
     filters: { include: ['*.jpg', '*.png'] },
     options: {

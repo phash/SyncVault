@@ -11,6 +11,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
 import {
   JobScheduler,
+  LOCATION_TYPE_UNSUPPORTED_CODE,
   FileScanner,
   DiffCalculator,
   hashEqualSizePairs,
@@ -2977,6 +2978,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       onDriveWait,
     }: { preview?: boolean; onDriveWait?: (volume: string) => void } = {},
   ): Promise<PlanOutcome> {
+    // A job stored with a removed location type (FTP / SFTP, read as
+    // `unsupported`): refused with its own code, so the history and the job
+    // card say why — every run of it, a schedule tick included.
+    const unsupported = [job.source, job.destination].find((l) => l.type === 'unsupported');
+    if (unsupported?.type === 'unsupported') {
+      return {
+        kind: 'refused',
+        message:
+          `This job uses the location type "${unsupported.adapter}", which SyncVault no longer ` +
+          'supports (FTP and SFTP were removed). Choose a local folder or a mapped network drive.',
+        code: LOCATION_TYPE_UNSUPPORTED_CODE,
+      };
+    }
     const sourceRoot = job.source.type === 'local' ? job.source.path : '';
     const destRoot = job.destination.type === 'local' ? job.destination.path : '';
     if (!sourceRoot || !destRoot) {

@@ -2,11 +2,9 @@ import type { Meta, StoryObj } from '@storybook/react';
 import { Select } from './Select';
 
 const sampleOptions = [
-  { value: 'local', label: 'Local Folder' },
-  { value: 'ftp', label: 'FTP Server' },
-  { value: 'sftp', label: 'SFTP Server' },
-  { value: 's3', label: 'Amazon S3' },
-  { value: 'onedrive', label: 'OneDrive' },
+  { value: 'mirror', label: 'Mirror' },
+  { value: 'backup', label: 'Copy' },
+  { value: 'sync-two', label: 'Two-way sync' },
 ];
 
 const meta: Meta<typeof Select> = {
@@ -21,14 +19,14 @@ type Story = StoryObj<typeof Select>;
 
 export const Default: Story = {
   args: {
-    label: 'Adapter',
+    label: 'Job type',
     options: sampleOptions,
   },
 };
 
 export const WithHint: Story = {
   args: {
-    label: 'Adapter',
+    label: 'Job type',
     options: sampleOptions,
     hint: 'Choose the storage backend for this backup job.',
   },
@@ -36,7 +34,7 @@ export const WithHint: Story = {
 
 export const WithError: Story = {
   args: {
-    label: 'Adapter',
+    label: 'Job type',
     options: sampleOptions,
     error: 'Please select an adapter.',
   },
@@ -44,7 +42,7 @@ export const WithError: Story = {
 
 export const Disabled: Story = {
   args: {
-    label: 'Adapter',
+    label: 'Job type',
     options: sampleOptions,
     disabled: true,
   },

@@ -37,31 +37,10 @@ export const LocalLocationSchema = z.object({
     ),
 });
 
-export const FtpLocationSchema = z.object({
-  type: z.literal('ftp'),
-  host: z.string().min(1),
-  port: z.number().int().positive(),
-  username: z.string().min(1),
-  password: z.string(),
-  path: z.string().min(1),
-  secure: z.boolean(),
-});
-
-export const SftpLocationSchema = z.object({
-  type: z.literal('sftp'),
-  host: z.string().min(1),
-  port: z.number().int().positive(),
-  username: z.string().min(1),
-  password: z.string().optional(),
-  privateKey: z.string().optional(),
-  path: z.string().min(1),
-});
-
-export const LocationSchema = z.discriminatedUnion('type', [
-  LocalLocationSchema,
-  FtpLocationSchema,
-  SftpLocationSchema,
-]);
+// FTP / SFTP were removed (field feedback 2026-12): a job may name a local
+// folder only. Still a discriminated union, so the next location type (and
+// the route's refusal of a removed one) slots in without a shape change.
+export const LocationSchema = z.discriminatedUnion('type', [LocalLocationSchema]);
 
 // ── Trigger Schemas (discriminated union on `type`) ────────────────────────
 

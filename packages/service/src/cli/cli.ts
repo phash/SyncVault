@@ -389,9 +389,23 @@ interface JobData {
   name: string;
   type: string;
   enabled: boolean;
-  source: { type: string; path?: string; host?: string };
-  destination: { type: string; path?: string; host?: string };
+  source: JobLocationData;
+  destination: JobLocationData;
   createdAt: number;
+}
+
+/** A job's location as the API sends it: a local folder, or `unsupported`. */
+interface JobLocationData {
+  type: string;
+  path?: string;
+  /** `unsupported` only: the removed type the job was stored with (`ftp`, `sftp`). */
+  adapter?: string;
+}
+
+/** The list column of a location: the folder, else the type (and the old one). */
+function locationLabel(location: JobLocationData): string {
+  if (location.type === 'local') return location.path ?? '';
+  return location.adapter === undefined ? location.type : `${location.type} (${location.adapter})`;
 }
 
 interface RunData {
@@ -456,12 +470,8 @@ async function listJobs(): Promise<void> {
   });
 
   for (const job of jobs) {
-    const srcLabel =
-      job.source.type === 'local' ? (job.source.path ?? '') : (job.source.host ?? job.source.type);
-    const dstLabel =
-      job.destination.type === 'local'
-        ? (job.destination.path ?? '')
-        : (job.destination.host ?? job.destination.type);
+    const srcLabel = locationLabel(job.source);
+    const dstLabel = locationLabel(job.destination);
 
     table.push([
       job.id.slice(0, 8),

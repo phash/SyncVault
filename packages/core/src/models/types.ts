@@ -57,27 +57,26 @@ export interface LocalLocation {
   path: string;
 }
 
-export interface FtpLocation {
-  type: 'ftp';
-  host: string;
-  port: number;
-  username: string;
-  password: string;
-  path: string;
-  secure: boolean;
+/**
+ * A source or destination of a removed location type. The FTP and SFTP
+ * adapters went on 2026-10-03, their schemas with the field feedback of
+ * 2026-12; a job saved before can still hold one. `JobRepository` reads every
+ * stored location that is not `local` as this shape: the stored type and
+ * nothing else — host, user, password and key stay in the database row,
+ * which is never rewritten. The job API refuses such a location
+ * (`adapter-not-wired`), and a run of the job ends as an error with
+ * `LOCATION_TYPE_UNSUPPORTED_CODE`.
+ */
+export interface UnsupportedLocation {
+  type: 'unsupported';
+  /** The stored `type` (`'ftp'`, `'sftp'`), `'unknown'` when there was none. */
+  adapter: string;
 }
 
-export interface SftpLocation {
-  type: 'sftp';
-  host: string;
-  port: number;
-  username: string;
-  password?: string;
-  privateKey?: string;
-  path: string;
-}
+/** Code of a run refused because a job location is an `UnsupportedLocation`. */
+export const LOCATION_TYPE_UNSUPPORTED_CODE = 'LOCATION_TYPE_UNSUPPORTED';
 
-export type Location = LocalLocation | FtpLocation | SftpLocation;
+export type Location = LocalLocation | UnsupportedLocation;
 
 // ── Trigger (discriminated union on `type`) ────────────────────────────────
 

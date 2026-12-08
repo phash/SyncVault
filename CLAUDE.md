@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1409 keys per locale;
+i18n: German (default), English, Italian, French, Spanish (1398 keys per locale;
 it/fr/es add a `_many` plural form next to each of the 21 `_other` keys).
 
 ## Monorepo Structure
@@ -773,6 +773,15 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   (2026-10-03)** — no sync path used them. The FTP adapter, `basic-ftp` and
   `POST /settings/test-ftp` followed (review 2026-11-12 #145); a declared
   core/service dependency nothing imports fails `dependency-hygiene.spec.ts`.
+  The `ftp`/`sftp` location schemas followed (field feedback 2026-12):
+  `LocationSchema` is local-only and the job routes refuse any other type from
+  the raw body (400 `adapter-not-wired`, a sentence naming the type).
+  `JobRepository` reads a STORED non-local location as
+  `{ type: 'unsupported', adapter }` — listed, editable, never dropped, the row
+  never rewritten, no credential leaves it — and a run ends as error
+  `LOCATION_TYPE_UNSUPPORTED`. The redact paths and the snapshot scrub of
+  FTP/SFTP credentials stay for those rows. Guards:
+  `legacy-location-jobs.spec.ts`, `job-repository.spec.ts`.
   `KnownHostsRepository` and its
   routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
   remote adapter means a real-sync e2e test first, per the stability rules.

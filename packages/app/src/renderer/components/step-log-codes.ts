@@ -155,6 +155,8 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   SOURCE_LINK_SKIPPED: 'fileError.linkSkipped',
   // Source and destination nested (ENG-1), refused when the run starts.
   'nested-sync-roots': 'runReason.nestedRoots',
+  // A job stored with an FTP / SFTP location (removed), refused when it runs.
+  LOCATION_TYPE_UNSUPPORTED: 'pipeline.errorAdapterNotWired',
 
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a

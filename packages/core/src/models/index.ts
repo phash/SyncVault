@@ -3,12 +3,18 @@
 // ---------------------------------------------------------------------------
 
 // Types & Enums
-export { JobType, TriggerType, RunStatus, LogLevel, ConflictStrategy } from './types.js';
+export {
+  JobType,
+  TriggerType,
+  RunStatus,
+  LogLevel,
+  ConflictStrategy,
+  LOCATION_TYPE_UNSUPPORTED_CODE,
+} from './types.js';
 
 export type {
   LocalLocation,
-  FtpLocation,
-  SftpLocation,
+  UnsupportedLocation,
   Location,
   ManualTrigger,
   ScheduleTrigger,
@@ -49,8 +55,6 @@ export {
   LogLevelSchema,
   ConflictStrategySchema,
   LocalLocationSchema,
-  FtpLocationSchema,
-  SftpLocationSchema,
   LocationSchema,
   ManualTriggerSchema,
   ScheduleTriggerSchema,
@@ -77,7 +81,6 @@ export {
   SyncVaultError,
   InvalidPathError,
   JobNotFoundError,
-  FtpConnectionError,
   SyncAbortedError,
   DatabaseError,
   VSSError,

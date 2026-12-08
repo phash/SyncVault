@@ -161,15 +161,7 @@ describe('describeJob (de)', () => {
 
     it('a job with a non-local source gets no What line, but still a When line', () => {
       const remote = job({
-        source: {
-          type: 'ftp',
-          host: 'nas',
-          port: 21,
-          username: 'u',
-          password: 'p',
-          path: '/share',
-          secure: true,
-        },
+        source: { type: 'unsupported', adapter: 'ftp' },
       });
       const summary = describeJob(remote, undefined, t);
       expect(summary?.what).toBeUndefined();

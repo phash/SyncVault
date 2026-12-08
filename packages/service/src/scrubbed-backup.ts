@@ -33,9 +33,10 @@ export const SECRETS_NOTE =
 
 /**
  * Review 2026-11-12 #117: job rows saved before the FTP/SFTP adapters were
- * removed can still carry their credentials. The FTP schema requires a
- * `password` string, so it is blanked; SFTP's are optional and removed —
- * every row still parses after a restore.
+ * removed can still carry their credentials. The FTP schema required a
+ * `password` string, so it is blanked; SFTP's were optional and are removed.
+ * Kept after the schemas went (field feedback 2026-12): the rows are still
+ * in old databases, and a snapshot must not carry their secrets.
  */
 const JOB_CREDENTIAL_SCRUBS: readonly string[] = ['source', 'destination'].flatMap((col) => [
   `UPDATE jobs SET ${col} = json_set(${col}, '$.password', '') ` +

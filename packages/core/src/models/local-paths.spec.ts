@@ -142,31 +142,13 @@ describe('collectJobLocalPaths', () => {
     expect(collectJobLocalPaths(j).sort()).toEqual(['C:\\Docs', 'E:\\Backup']);
   });
 
-  // An FTP/SFTP path is a path on the remote host. It is not subject to the
-  // local filesystem allowlist, so removing a local root can never break it —
-  // reporting it would send the user hunting for a problem that isn't there.
-  it('ignores the remote end of a local-to-ftp job', () => {
-    const j = job(
-      { type: 'local', path: 'C:\\Docs' },
-      {
-        type: 'ftp',
-        host: 'example.com',
-        port: 21,
-        username: 'u',
-        password: 'p',
-        path: '/remote/backup',
-        secure: true,
-      },
-    );
+  // A stored FTP / SFTP location (removed adapters) is read as `unsupported`
+  // and has no local path: removing a local root can never break it.
+  it('ignores an unsupported (removed ftp / sftp) end', () => {
+    const j = job({ type: 'local', path: 'C:\\Docs' }, { type: 'unsupported', adapter: 'ftp' });
     expect(collectJobLocalPaths(j)).toEqual(['C:\\Docs']);
-  });
-
-  it('ignores an sftp source', () => {
-    const j = job(
-      { type: 'sftp', host: 'example.com', port: 22, username: 'u', path: '/remote/src' },
-      { type: 'local', path: 'E:\\Backup' },
-    );
-    expect(collectJobLocalPaths(j)).toEqual(['E:\\Backup']);
+    const k = job({ type: 'unsupported', adapter: 'sftp' }, { type: 'local', path: 'E:\\Backup' });
+    expect(collectJobLocalPaths(k)).toEqual(['E:\\Backup']);
   });
 
   it('returns each distinct path once when both ends are the same folder', () => {

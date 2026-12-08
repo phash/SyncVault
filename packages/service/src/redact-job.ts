@@ -13,37 +13,29 @@
 // body serializer — separate redact paths in logger-config.ts handle that
 // side; this module handles the API response itself.
 //
-// Design choices:
-// - Replace with '***' (like settings-routes.ts does for SENSITIVE_KEYS),
-//   so the shape is preserved and the UI can decide to show a pill like
-//   "••••••" instead of the raw value.
-// - Work from a defensive copy. Never mutate the input — callers may reuse
-//   the Job objects (cache, event emit) and silent mutation is a footgun.
-// - Handle both discriminated-union variants (ftp / sftp); local has no
-//   secrets so it passes through unchanged.
+// Since the FTP / SFTP location types were removed (field feedback 2026-12)
+// `JobRepository` reads a stored FTP / SFTP location as
+// `{ type: 'unsupported', adapter }` and no location it returns carries a
+// credential. This stays as the second line: whatever a location object
+// holds, a `password`, `privateKey` or `passphrase` key never leaves the API.
+// Works from a defensive copy — callers may reuse the Job objects.
 // ---------------------------------------------------------------------------
 
 import type { Job, Location } from '@syncvault/core';
 
-const REDACTED = '***';
+const CREDENTIAL_KEYS: readonly string[] = ['password', 'privateKey', 'passphrase'];
 
 function redactLocation(loc: Location): Location {
-  if (loc.type === 'ftp') {
-    return { ...loc, password: loc.password ? REDACTED : loc.password };
-  }
-  if (loc.type === 'sftp') {
-    const clone: Location = { ...loc };
-    if (clone.password) clone.password = REDACTED;
-    if (clone.privateKey) clone.privateKey = REDACTED;
-    return clone;
-  }
-  return loc;
+  if (!CREDENTIAL_KEYS.some((key) => key in loc)) return loc;
+  const clone: Record<string, unknown> = { ...loc };
+  for (const key of CREDENTIAL_KEYS) delete clone[key];
+  // Only keys were removed, none that `Location` declares: still a Location.
+  return clone as unknown as Location;
 }
 
 /**
- * Return a defensive copy of `job` with all credential fields in
- * `source` and `destination` replaced by '***'. The original is never
- * mutated.
+ * Return a defensive copy of `job` without credential fields in `source`
+ * and `destination`. The original is never mutated.
  */
 export function redactJobSecrets(job: Job): Job {
   return {

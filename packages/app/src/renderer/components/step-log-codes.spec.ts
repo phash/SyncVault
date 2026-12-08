@@ -43,3 +43,11 @@ describe("step-log codes — a plain job's file errors (review 2026-11-12 #40)",
     expect(stepLogCodeKey(code)).toBe(key);
   });
 });
+
+// Field feedback 2026-12: a job stored with an FTP / SFTP location (removed)
+// is refused when it runs; the history says so in the user's language.
+describe('step-log codes — a removed location type (field feedback 2026-12)', () => {
+  it('explains LOCATION_TYPE_UNSUPPORTED', () => {
+    expect(stepLogCodeKey('LOCATION_TYPE_UNSUPPORTED')).toBe('pipeline.errorAdapterNotWired');
+  });
+});
