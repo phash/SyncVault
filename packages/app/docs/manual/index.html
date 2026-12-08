@@ -172,6 +172,14 @@
       border-radius: 4px;
       color: #9cdcfe;
     }
+    pre {
+      margin: 0.75rem 0 1rem;
+      padding: 0.75rem 1rem;
+      background: rgba(255,255,255,0.05);
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+    pre code { background: none; padding: 0; }
 
     /* ── Figures / Screenshots ───────────────────────────────── */
     figure {
@@ -286,6 +294,7 @@
       <li><a href="#photo-sync">Foto-Synchronisierung</a></li>
       <li><a href="#ai-assistant">KI-Job-Assistent</a></li>
       <li><a href="#keyboard">Tastaturkürzel</a></li>
+      <li><a href="#transfer">Jobs übertragen &amp; sichern</a></li>
     </ol>
   </nav>
 
@@ -566,6 +575,74 @@
           </tr>
         </tbody>
       </table>
+    </section>
+
+    <!-- 11. Jobs übertragen & sichern -->
+    <section id="transfer">
+      <h2>11. Jobs übertragen &amp; sichern</h2>
+      <p>
+        Es gibt zwei Wege, Ihre Jobs zu sichern oder auf einen anderen Rechner
+        zu bringen: die <strong>Konfigurationssicherung</strong> in der App und
+        den <strong>Export</strong> über die Kommandozeile.
+      </p>
+
+      <h3>Konfigurationssicherung (in der App)</h3>
+      <p>
+        Unter <strong>Einstellungen → Konfigurationssicherung</strong> sichert
+        <strong>Konfiguration jetzt sichern</strong> die gesamte Konfiguration:
+        Jobs, Einstellungen und Verlauf. Mit <strong>In Ordner exportieren …</strong>
+        wählen Sie selbst einen Zielordner, etwa einen USB-Stick. Vor jedem
+        Update sichert SyncVault automatisch.
+      </p>
+      <p>
+        Zum Zurückholen wählen Sie eine Sicherung aus der Liste und klicken auf
+        <strong>Wiederherstellen</strong>, oder Sie wählen
+        <strong>Aus Ordner wiederherstellen …</strong> und geben den
+        exportierten Ordner an.
+      </p>
+      <div class="note">
+        <strong>Hinweis:</strong> Eine Wiederherstellung <em>ersetzt</em> alle
+        Jobs und Einstellungen. Sie fügt nichts hinzu. Die bisherige Datenbank
+        wird umbenannt, nicht gelöscht. Passwörter und Schlüssel
+        (SMTP-Passwort, KI-API-Schlüssel) sind nicht Teil der Sicherung und
+        müssen danach neu eingetragen werden. Solange Jobs laufen, ist die
+        Wiederherstellung gesperrt.
+      </div>
+      <p>
+        Läuft SyncVault als Windows-Dienst, stellt ein Administrator die
+        Sicherung bei gestopptem Dienst an der Kommandozeile wieder her:
+      </p>
+      <pre><code>&amp; "C:\Program Files\SyncVault\syncvault.cmd" service stop
+&amp; "C:\Program Files\SyncVault\syncvault.cmd" restore "D:\Sicherung\&lt;Ordner&gt;" --service
+&amp; "C:\Program Files\SyncVault\syncvault.cmd" service start</code></pre>
+
+      <h3>Jobs exportieren und importieren (Kommandozeile)</h3>
+      <p>
+        <code>syncvault export</code> schreibt alle Jobs und Workflows in eine
+        JSON-Datei. <code>syncvault import</code> fügt sie auf einem anderen
+        Rechner zu den vorhandenen Jobs <em>hinzu</em>. Dieser Weg funktioniert
+        nur, wenn SyncVault als <strong>Windows-Dienst</strong> läuft. Öffnen
+        Sie dafür eine PowerShell
+        <strong>als Administrator</strong>.
+      </p>
+      <pre><code>&amp; "C:\Program Files\SyncVault\syncvault.cmd" export --output D:\jobs.json
+&amp; "C:\Program Files\SyncVault\syncvault.cmd" import D:\jobs.json</code></pre>
+      <ul>
+        <li>Ein Job oder Workflow, dessen Name schon existiert, wird übersprungen.
+          Mit <code>--allow-duplicates</code> wird er trotzdem angelegt.</li>
+        <li>Exportiert werden immer alle Jobs und Workflows, keine Auswahl.</li>
+        <li>Läuft nur die App (ohne Dienst), verweigert die Kommandozeile den
+          Export. Nutzen Sie dann die Konfigurationssicherung.</li>
+      </ul>
+
+      <h3>Auf einem neuen Rechner</h3>
+      <p>
+        Jobs enthalten die Ordnerpfade des alten Rechners. Prüfen Sie nach dem
+        Übertragen jeden Job: Gibt es die Ordner dort? Erlauben Sie jeden
+        Quell- und Zielordner unter <strong>Einstellungen → Ordner &amp;
+        Zugriff</strong>. Im Dienst-Modus ist diese Liste anfangs leer: Ohne
+        Freigabe läuft kein Job.
+      </p>
     </section>
 
   </article>
