@@ -119,7 +119,22 @@ export interface PathPolicyHost {
    * in this process (`unc-connections.ts`). Absent: never — fails closed.
    */
   uncShareConnected?: (p: string) => boolean;
+  /**
+   * WP10 10d: what `p` ITSELF is, without following it (lstat, then
+   * readlink for a link): `missing` (or unreadable), `plain`, or a symlink /
+   * junction with its raw target (null when it cannot be read). With it, the
+   * policy walks a local path one component at a time before any realpath
+   * and refuses a link whose target is a network path — a realpath through
+   * it would open an SMB session as the process identity. Absent: no walk.
+   */
+  linkTarget?: (p: string) => LinkProbe;
 }
+
+/** One path component as {@link PathPolicyHost.linkTarget} sees it. */
+export type LinkProbe =
+  | { kind: 'missing' }
+  | { kind: 'plain' }
+  | { kind: 'link'; target: string | null };
 
 export interface PathPolicy {
   resolveSafePath(input: string, options?: PathPolicyOptions): string;
@@ -143,6 +158,20 @@ export function nodePathPolicyHost(): PathPolicyHost {
       }
     },
     uncShareConnected: (p) => uncConnections.isConnected(p),
+    linkTarget: (p): LinkProbe => {
+      let isLink: boolean;
+      try {
+        isLink = fs.lstatSync(p).isSymbolicLink();
+      } catch {
+        return { kind: 'missing' };
+      }
+      if (!isLink) return { kind: 'plain' };
+      try {
+        return { kind: 'link', target: fs.readlinkSync(p) };
+      } catch {
+        return { kind: 'link', target: null };
+      }
+    },
   };
 }
 
@@ -434,6 +463,99 @@ function assertWindowsStructure(input: string, lexical: string): void {
 }
 
 /**
+ * More reparse hops than Windows follows itself (63): a longer chain cannot
+ * be opened by anyone, so the walk stops there and nothing is looked up.
+ */
+const MAX_LINK_HOPS = 64;
+
+/**
+ * A raw link target in the form the walk compares: the `\\?\` / `\??\`
+ * prefixes of NT and Win32 file names dropped (`\\?\UNC\srv\s` →
+ * `\\srv\s`, `\??\C:\x` → `C:\x`). A volume GUID path stays as it is.
+ */
+function plainLinkTarget(target: string): string {
+  const t = target.replace(/\//g, '\\');
+  const m = /^(?:\\\\\?\\|\\\?\?\\)(.*)$/.exec(t);
+  if (m === null) return t;
+  const rest = m[1] ?? '';
+  if (/^unc\\/i.test(rest)) return `\\\\${rest.slice(4)}`;
+  if (/^[A-Za-z]:(\\|$)/.test(rest)) return rest;
+  return t;
+}
+
+/** A local volume without a drive letter (`\\?\Volume{…}\`) — a mount folder. */
+function isVolumeGuidPath(t: string): boolean {
+  return /^\\\\\?\\volume\{[0-9a-f-]+\}(\\|$)/i.test(t);
+}
+
+/**
+ * WP10 10d: walk `lexical` (a local Windows path) from its root one component
+ * at a time, never following anything — each `linkTarget` call lstat's a
+ * component whose parents are all known to be plain folders. A link is
+ * replaced by its target and the walk goes on there; the first hop onto a
+ * network path (or a device) ends it. Returns that network path with the
+ * rest of the input appended, or null when no such hop exists (a missing
+ * component ends the walk: nothing below it can be opened either).
+ *
+ * `plainDirs`: folded folders already seen plain in this policy's lifetime
+ * (run policies only, #28 — a component is lstat'ed once per run).
+ */
+function networkHopOf(
+  host: PathPolicyHost,
+  lexical: string,
+  fold: (s: string) => string,
+  plainDirs: Set<string> | undefined,
+): string | null {
+  const linkTarget = host.linkTarget;
+  if (linkTarget === undefined) return null;
+  const p = path.win32;
+  const split = (abs: string): { root: string; rest: string[] } => {
+    const root = p.parse(abs).root;
+    return {
+      root,
+      rest: abs
+        .slice(root.length)
+        .split('\\')
+        .filter((s) => s !== ''),
+    };
+  };
+  const start = split(lexical);
+  let current = start.root;
+  let rest = start.rest;
+  let hops = 0;
+  while (rest.length > 0) {
+    const segment = rest.shift() ?? '';
+    const next = p.join(current, segment);
+    const key = fold(next);
+    if (plainDirs?.has(key) === true) {
+      current = next;
+      continue;
+    }
+    const probe = linkTarget(next);
+    if (probe.kind === 'missing') return null;
+    if (probe.kind === 'plain') {
+      // Only a folder can carry a further component; the leaf is not kept.
+      if (rest.length > 0) plainDirs?.add(key);
+      current = next;
+      continue;
+    }
+    // A link whose target cannot be read: left to realpath as before.
+    if (probe.target === null) return null;
+    hops += 1;
+    if (hops > MAX_LINK_HOPS) return null;
+    const target = plainLinkTarget(probe.target);
+    if (target.startsWith('\\\\') && !isVolumeGuidPath(target)) {
+      return rest.length === 0 ? target : p.join(target, ...rest);
+    }
+    const resolved = p.isAbsolute(target) ? p.resolve(target) : p.resolve(current, target);
+    const there = split(resolved);
+    current = there.root;
+    rest = [...there.rest, ...rest];
+  }
+  return null;
+}
+
+/**
  * Dereference symlinks along a path by walking upward to the longest existing
  * ancestor, calling realpath on it, then re-appending the trailing
  * non-existing segments.
@@ -568,9 +690,34 @@ export function createPathPolicy(
     return real;
   }
 
+  /** #28: folders a run policy has already seen plain (10d link walk). */
+  const plainDirs = cache ? new Set<string>() : undefined;
+
+  /**
+   * WP10 10d: the realpath of a local path follows every link on it — one
+   * onto `\\server\share` opens an SMB session as the process identity
+   * (the computer account in service mode) before anything here could refuse
+   * the answer. The path is walked first ({@link networkHopOf}); a network
+   * hop is returned as is, never looked up, and `refuseUncResult` refuses
+   * it. Skipped on a mapped drive: its links are the server's (remote-to-
+   * remote / remote-to-local evaluation is off by default), and every lstat
+   * there would be a round trip.
+   */
+  function dereference(lexical: string): string {
+    if (host.platform === 'win32' && host.linkTarget !== undefined && !isUncForm(lexical)) {
+      const drive = /^[A-Za-z]:\\/.test(lexical) ? `${lexical.charAt(0).toUpperCase()}:\\` : null;
+      const mapped = drive !== null && (shareOf(drive)?.startsWith('\\\\') ?? false);
+      if (!mapped) {
+        const hop = networkHopOf(host, lexical, fold, plainDirs);
+        if (hop !== null) return hop;
+      }
+    }
+    return dereferenceSymlinks(host, lexical);
+  }
+
   /** Symlink dereference (SEC-M4) in the form every comparison here uses. */
   function canonicalOf(lexical: string): string {
-    return keepDriveForm(lexical, dereferenceSymlinks(host, lexical));
+    return keepDriveForm(lexical, dereference(lexical));
   }
 
   /** Steps 1–2: structural checks only; returns the lexical absolute path. */
@@ -778,7 +925,7 @@ export function createPathPolicy(
         return fold(
           host.platform === 'win32' && isUncForm(lexical)
             ? uncLexicalKey(lexical)
-            : dereferenceSymlinks(host, lexical),
+            : dereference(lexical),
         );
       };
       return isWithinOrEqual(p, keyOf(child), keyOf(root));

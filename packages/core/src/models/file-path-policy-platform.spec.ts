@@ -17,6 +17,7 @@ import os from 'node:os';
 import {
   createPathPolicy,
   createRunPathPolicy,
+  nodePathPolicyHost,
   resolveSafeWritePath,
   PathTraversalError,
   PathNotAllowedError,
@@ -848,5 +849,153 @@ describe('createRunPathPolicy — one run, roots resolved once (#28)', () => {
         { allowedRoots: ROOTS },
       ),
     ).toThrow(/network share/);
+  });
+});
+
+// WP10 10d: `realpathSync.native` opens the path and FOLLOWS every link on
+// it. A local symlink whose target is `\\server\share` (Windows evaluates
+// local-to-remote links by default) made the policy open an SMB session as
+// the PROCESS identity — in service mode the computer account (NTLM
+// coercion, the reason share credentials are mandatory) — before
+// `refuseUncResult` refused the answer. The policy now walks the path one
+// component at a time (lstat + readlink, never following) and refuses a hop
+// onto a network target without any lookup through it.
+describe('createPathPolicy — a local link onto a share is refused before any lookup (WP10 10d)', () => {
+  const ROOTS = { allowedRoots: [ALICE_DOCS, 'D:\\Data'] };
+
+  /** The followed form of `p` (every link prefix applied, chains included). */
+  function followAll(links: ReadonlyMap<string, string>, p: string): string {
+    let cur = p;
+    for (let i = 0; i < 20; i++) {
+      const lower = cur.toLowerCase();
+      let next: string | undefined;
+      for (const [from, to] of links) {
+        if (lower === from) next = to;
+        else if (lower.startsWith(from + '\\')) next = to + cur.slice(from.length);
+        if (next !== undefined) break;
+      }
+      if (next === undefined) return cur;
+      cur = path.win32.isAbsolute(next.replace(/^\\\\\?\\UNC\\/i, '\\\\'))
+        ? next
+        : path.win32.resolve(path.win32.dirname(cur), next);
+    }
+    return cur;
+  }
+
+  function linkHost(links: Record<string, string>): { host: PathPolicyHost; contacted: string[] } {
+    const map = new Map(Object.entries(links).map(([k, v]) => [k.toLowerCase(), v] as const));
+    const base = winHost({ existing: [`${ALICE_DOCS}\\plain\\a.txt`, 'D:\\Data\\x\\f.txt'] });
+    const contacted: string[] = [];
+    const host: PathPolicyHost = {
+      ...base,
+      // What Windows would open: every link on the path followed. A network
+      // target there is an SMB session as the process identity.
+      realpath: (p) => {
+        const followed = followAll(map, p);
+        if (/^(\\\\|\/\/)/.test(followed.replace(/^\\\\\?\\UNC\\/i, '\\\\'))) {
+          contacted.push(p);
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        }
+        return base.realpath(followed);
+      },
+      isSymbolicLink: (p) => map.has(p.toLowerCase()),
+      linkTarget: (p) => {
+        const target = map.get(p.toLowerCase());
+        if (target !== undefined) return { kind: 'link', target };
+        try {
+          base.realpath(p);
+          return { kind: 'plain' };
+        } catch {
+          return { kind: 'missing' };
+        }
+      },
+    };
+    return { host, contacted };
+  }
+
+  it('refuses a symlink onto \\\\server\\share without opening it', () => {
+    const { host, contacted } = linkHost({ [`${ALICE_DOCS}\\nas`]: '\\\\evil\\x' });
+    expect(() =>
+      createPathPolicy(host).resolveSafePath(`${ALICE_DOCS}\\nas\\praxis`, ROOTS),
+    ).toThrow(PathTraversalError);
+    expect(contacted).toEqual([]);
+  });
+
+  it('refuses the \\\\?\\UNC\\ spelling of the target too', () => {
+    const { host, contacted } = linkHost({ [`${ALICE_DOCS}\\nas`]: '\\\\?\\UNC\\evil\\x' });
+    expect(() => createPathPolicy(host).resolveSafePath(`${ALICE_DOCS}\\nas`, ROOTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(contacted).toEqual([]);
+  });
+
+  it('follows a chain of local links (absolute and relative) to the network hop', () => {
+    const { host, contacted } = linkHost({
+      [`${ALICE_DOCS}\\a`]: `${ALICE_DOCS}\\b`,
+      [`${ALICE_DOCS}\\r`]: 'a',
+      [`${ALICE_DOCS}\\b`]: '\\\\evil\\x',
+    });
+    const policy = createPathPolicy(host);
+    expect(() => policy.resolveSafePath(`${ALICE_DOCS}\\a\\sub`, ROOTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(() => policy.resolveSafePath(`${ALICE_DOCS}\\r\\sub`, ROOTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(contacted).toEqual([]);
+  });
+
+  it('never opens it for a write path, a run policy or a containment check', () => {
+    const { host, contacted } = linkHost({ [`${ALICE_DOCS}\\nas`]: '\\\\evil\\x' });
+    expect(() =>
+      createPathPolicy(host).resolveSafeWritePath(`${ALICE_DOCS}\\nas\\new.txt`, {
+        ...ROOTS,
+        root: ALICE_DOCS,
+      }),
+    ).toThrow(PathTraversalError);
+    expect(() => createRunPathPolicy(host).resolveSafePath(`${ALICE_DOCS}\\nas\\x`, ROOTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(createPathPolicy(host).isPathWithinRoot(`${ALICE_DOCS}\\nas\\x`, ALICE_DOCS)).toBe(
+      false,
+    );
+    expect(contacted).toEqual([]);
+  });
+
+  it('still resolves a junction to a local folder', () => {
+    const { host, contacted } = linkHost({ [`${ALICE_DOCS}\\j`]: 'D:\\Data' });
+    expect(createPathPolicy(host).resolveSafePath(`${ALICE_DOCS}\\j\\x`, ROOTS)).toBe(
+      'D:\\Data\\x',
+    );
+    expect(contacted).toEqual([]);
+  });
+});
+
+// The real host on Windows: readlink gives the UNC target of a directory
+// symlink back in the `\\server\share` form the walk above relies on.
+describe('nodePathPolicyHost().linkTarget on Windows (WP10 10d)', () => {
+  const itWin = process.platform === 'win32' ? it : it.skip;
+  itWin('reports a directory symlink onto a share without following it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-linkhop-'));
+    const link = path.join(dir, 'nas');
+    try {
+      try {
+        fs.symlinkSync('\\\\sv-unc-test-nowhere\\share', link, 'dir');
+      } catch {
+        return; // no symlink privilege (no Developer Mode): nothing to check
+      }
+      const started = Date.now();
+      expect(nodePathPolicyHost().linkTarget?.(link)).toEqual({
+        kind: 'link',
+        target: '\\\\sv-unc-test-nowhere\\share',
+      });
+      expect(() => resolveSafeWritePath(path.join(link, 'x.txt'), { allowedRoots: [dir] })).toThrow(
+        PathTraversalError,
+      );
+      // No SMB lookup of a server that does not exist (that takes seconds).
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
