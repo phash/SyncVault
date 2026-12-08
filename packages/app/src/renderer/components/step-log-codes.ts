@@ -121,6 +121,9 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   BACKUP_TRANSFER_FAILED: 'simpleJob.error.transferFailed',
   // The work folder has less free space than the files to be packed.
   BACKUP_STAGING_NO_SPACE: 'simpleJob.error.stagingNoSpace',
+  // Field feedback 2026-12: an unpacked backup's destination cannot hold the
+  // sources — checked before anything is written.
+  BACKUP_DEST_NO_SPACE: 'simpleJob.error.destNoSpace',
   // The private per-run folder could not be restricted to this account.
   BACKUP_STAGING_NOT_PRIVATE: 'simpleJob.error.stagingNotPrivate',
 

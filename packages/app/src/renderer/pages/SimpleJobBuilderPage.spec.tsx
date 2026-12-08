@@ -1156,6 +1156,22 @@ describe('Sicherung mode fields', () => {
       expect(screen.getByTestId(id)).toHaveAccessibleName();
     }
   });
+
+  // Field feedback 2026-12 (WP6): "keep all" filled a NAS within a week.
+  it('warns when every backup is kept and offers the default in one click', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    expect(screen.queryByTestId('simple-unbounded-warning')).toBeNull();
+    await user.clear(screen.getByTestId('simple-keep-count'));
+    await user.type(screen.getByTestId('simple-keep-count'), '0');
+    expect(screen.getByTestId('simple-unbounded-warning')).toHaveTextContent(
+      i18n.t('retention.unboundedWarning'),
+    );
+    await user.click(screen.getByTestId('simple-limit-backups'));
+    expect(screen.getByTestId('simple-keep-count')).toHaveValue(3);
+    expect(screen.queryByTestId('simple-unbounded-warning')).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------

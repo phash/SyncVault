@@ -101,6 +101,7 @@ import {
   serviceDataDirFromWinswXml,
   uninstallBackupSources,
 } from '../uninstall-backup.js';
+import { registerEventSource } from '../services/event-log.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1556,6 +1557,17 @@ async function installWindowsService(force = false): Promise<void> {
     );
   }
   console.log(chalk.green('Service installed.'));
+  // Field feedback 2026-12: failed runs go to the Application event log
+  // (source SyncVault). The installer registers the source too; this covers a
+  // manual setup. A failure costs the event log entries, never the install.
+  if (!(await registerEventSource())) {
+    console.log(
+      chalk.yellow(
+        '  Could not register the "SyncVault" event source — failed runs will not appear in ' +
+          'the Windows event log.',
+      ),
+    );
+  }
   // SEC-6: never start it as LocalSystem — switch to the virtual account and
   // prepare what that account cannot prepare itself, first. An existing
   // virtual service stays virtual (F6).

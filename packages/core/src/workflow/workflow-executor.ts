@@ -178,6 +178,8 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // 0.10.4 §C: the work folder cannot hold this backup. Free space does not
   // appear between two attempts of one run.
   'BACKUP_STAGING_NO_SPACE',
+  // Field feedback 2026-12: the same for an unpacked backup's destination.
+  'BACKUP_DEST_NO_SPACE',
   // The private work folder cannot be locked down to this account — a
   // permissions property of the machine, identical on attempt 3.
   'BACKUP_STAGING_NOT_PRIVATE',

@@ -743,6 +743,19 @@ export function JobsPage(): React.JSX.Element {
     [api, workflows, loadData, t],
   );
 
+  // Field feedback 2026-12 (WP6): the card's confirmed "keep N backups" fix.
+  const handleLimitBackups = useCallback(
+    async (id: string, patch: Pick<Workflow, 'steps' | 'edges'>) => {
+      try {
+        await api.updateWorkflow(id, patch);
+      } catch (err: unknown) {
+        setErrorDialog(t(apiErrorKey(err)));
+      }
+      void loadData();
+    },
+    [api, loadData, t],
+  );
+
   // -- Find matching workflow run progress ----------------------------------
 
   // W2-16: the NEWEST run, not the first match. `workflowRuns` is keyed by run
@@ -966,6 +979,7 @@ export function JobsPage(): React.JSX.Element {
                       onResume={handleResume}
                       onShowLog={handleShowLog}
                       onToggleEnabled={handleToggleEnabled}
+                      onLimitBackups={handleLimitBackups}
                     />
                   );
                 })}
@@ -1001,6 +1015,7 @@ export function JobsPage(): React.JSX.Element {
                 onResume={handleResume}
                 onShowLog={handleShowLog}
                 onToggleEnabled={handleToggleEnabled}
+                onLimitBackups={handleLimitBackups}
               />
             );
           })}

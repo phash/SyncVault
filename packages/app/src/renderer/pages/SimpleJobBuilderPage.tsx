@@ -30,6 +30,7 @@ import {
   type BackupVerifyResult,
 } from '../components/BackupHistoryList.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { DEFAULT_KEEP_COUNT } from '../utils/backup-retention.js';
 import {
   applyTemplate,
   DEFAULT_BACKUP_CRON,
@@ -1302,6 +1303,25 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                 <p id="backup-keep-hint" className="sv-simple-job__hint">
                   {t('simpleJob.keepCountHint')}
                 </p>
+                {/* Field feedback 2026-12 (WP6): 0 keeps every backup, and
+                    the destination grows with each run until it is full. */}
+                {form.keepCount === 0 && (
+                  <p
+                    className="sv-status-message sv-status-message--warning"
+                    data-testid="simple-unbounded-warning"
+                  >
+                    <span aria-hidden="true">⚠ </span>
+                    {t('retention.unboundedWarning')}{' '}
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--ghost sv-btn--sm"
+                      onClick={() => patch('keepCount', DEFAULT_KEEP_COUNT)}
+                      data-testid="simple-limit-backups"
+                    >
+                      {t('retention.fixButton', { count: DEFAULT_KEEP_COUNT })}
+                    </button>
+                  </p>
+                )}
                 {errors.keepCount && (
                   <p
                     id="backup-keep-error"

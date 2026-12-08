@@ -4416,6 +4416,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   text-overflow: ellipsis;
 }
 
+/* Field feedback 2026-12 (WP6): wraps, so the fix button is never clipped
+   (a single-line ellipsis hid it under its own container). */
+.sv-job-card__retention-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sv-space-1) var(--sv-space-2);
+  margin: var(--sv-space-1) 0 0;
+  font-size: 0.75rem;
+  color: var(--sv-text-secondary);
+}
+
 .sv-job-card__meta {
   display: flex;
   gap: var(--sv-space-2);

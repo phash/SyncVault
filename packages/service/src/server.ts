@@ -30,6 +30,7 @@ import { sweepStagingLeftovers } from './scrubbed-backup.js';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import { migrateLegacyEmailSettings } from './settings-keys.js';
 import { attachEmailNotifications } from './services/email-notifier.js';
+import { attachEventLogNotifications } from './services/event-log.js';
 import { initFileLogger, getFileLogger } from './logger.js';
 import authPlugin, { authenticateToken, type TokenIdentity } from './auth.js';
 import jobRoutes from './routes/job-routes.js';
@@ -455,6 +456,9 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   app.decorate('syncEngine', syncEngine);
   // SVC-5: completion / failure mails. Reads the enable flag per event.
   attachEmailNotifications(syncEngine, repos);
+  // Field feedback 2026-12: failed runs also go to the Windows Application
+  // event log (no-op elsewhere, and while the source is unregistered).
+  attachEventLogNotifications(syncEngine, repos);
 
   // Register auth plugin (optional, enabled by default)
   if (options?.enableAuth !== false) {

@@ -136,6 +136,7 @@
       "verifyMismatch": "La copia de seguridad no llegó intacta al destino: la suma de comprobación del archivo en el destino no coincide con el archivo creado. No se registró nada y las copias anteriores están intactas. Comprueba la unidad de destino o el recurso compartido de red y vuelve a iniciar la ejecución.",
       "transferFailed": "El archivo se creó localmente pero no se pudo copiar al destino, ni siquiera tras varios intentos. No se registró nada y las copias anteriores están intactas. Comprueba la conexión con la unidad de destino o el recurso compartido de red.",
       "stagingNoSpace": "No hay suficiente espacio libre en la carpeta de trabajo para archivos. No se escribió nada. Libera espacio o elige otra carpeta de trabajo en Configuración › Carpetas y acceso.",
+      "destNoSpace": "No hay suficiente espacio libre en el destino de la copia. No se escribió nada. Libera espacio allí (también copias antiguas) o conserva menos copias.",
       "stagingNotPrivate": "No se pudo restringir la carpeta de trabajo de este archivo a ti y a los administradores. No se escribió nada. Elige otra carpeta de trabajo en Configuración › Carpetas y acceso.",
       "tooManyEntries": "Demasiados archivos para el formato ZIP (máximo 65.535). Elige 7z o haz la copia de menos archivos a la vez.",
       "folderNotGranted": "SyncVault aún no tiene acceso a esta carpeta. Autorízala con «Autorizar carpeta» y vuelve a guardar.",
@@ -1577,5 +1578,18 @@
       "unreadable": "no legible",
       "unreachable": "servicio no accesible"
     }
+  },
+  "retention": {
+    "unboundedWarning": "Las copias antiguas nunca se eliminan: el destino crece con cada copia hasta llenarse.",
+    "fixButton_one": "Conservar solo la más reciente",
+    "fixButton_other": "Conservar solo las {{count}} más recientes",
+    "fixButton_many": "Conservar solo las {{count}} más recientes",
+    "confirmTitle": "¿Eliminar automáticamente las copias antiguas?",
+    "confirmMessage_one": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva solo la copia más reciente y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
+    "confirmMessage_other": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva solo las {{count}} copias más recientes y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
+    "confirmMessage_many": "A partir de la próxima copia correcta de «{{name}}», SyncVault conserva solo las {{count}} copias más recientes y elimina las más antiguas que creó el propio SyncVault. Los demás archivos del destino nunca se tocan.",
+    "confirmButton_one": "Conservar {{count}}",
+    "confirmButton_other": "Conservar {{count}}",
+    "confirmButton_many": "Conservar {{count}}"
   }
 }

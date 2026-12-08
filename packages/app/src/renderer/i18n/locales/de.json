@@ -133,6 +133,7 @@
       "verifyMismatch": "Die Sicherung ist am Ziel nicht unverändert angekommen: Die Prüfsumme der Datei auf dem Ziel stimmt nicht mit dem gebauten Archiv überein. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte das Ziellaufwerk bzw. die Netzwerkfreigabe prüfen und den Lauf erneut starten.",
       "transferFailed": "Das Archiv wurde lokal erstellt, ließ sich aber auch nach mehreren Versuchen nicht vollständig zum Ziel übertragen. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte die Verbindung zum Ziellaufwerk bzw. zur Netzwerkfreigabe prüfen.",
       "stagingNoSpace": "Im Arbeitsordner für Archive ist nicht genug Platz frei. Es wurde nichts geschrieben. Bitte Platz schaffen oder unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
+      "destNoSpace": "Auf dem Sicherungsziel ist nicht genug Platz frei. Es wurde nichts geschrieben. Bitte dort Platz schaffen (auch alte Sicherungen löschen) oder weniger Sicherungen behalten.",
       "stagingNotPrivate": "Der Arbeitsordner für dieses Archiv ließ sich nicht so schützen, dass nur Sie und Administratoren darauf zugreifen. Es wurde nichts geschrieben. Bitte unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
       "tooManyEntries": "Zu viele Dateien für das ZIP-Format (höchstens 65.535). Bitte 7z als Format wählen oder weniger auf einmal sichern.",
       "folderNotGranted": "SyncVault darf diesen Ordner noch nicht verwenden. Klicken Sie unter dem Feld auf „Zugriff erlauben“ und speichern Sie dann erneut.",
@@ -1556,5 +1557,15 @@
       "unreadable": "nicht lesbar",
       "unreachable": "Dienst nicht erreichbar"
     }
+  },
+  "retention": {
+    "unboundedWarning": "Alte Sicherungen werden nie gelöscht – das Ziel wächst mit jeder Sicherung, bis es voll ist.",
+    "fixButton_one": "Nur die neueste behalten",
+    "fixButton_other": "Nur die neuesten {{count}} behalten",
+    "confirmTitle": "Alte Sicherungen löschen lassen?",
+    "confirmMessage_one": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault nur die neueste Sicherung und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
+    "confirmMessage_other": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault nur die neuesten {{count}} Sicherungen und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
+    "confirmButton_one": "{{count}} behalten",
+    "confirmButton_other": "{{count}} behalten"
   }
 }

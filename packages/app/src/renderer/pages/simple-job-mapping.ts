@@ -31,6 +31,7 @@ import {
 } from '@syncvault/core';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 import { isRunnableCron } from '../utils/cron-utils.js';
+import { DEFAULT_KEEP_COUNT } from '../utils/backup-retention.js';
 
 export type SimpleMode = 'copy' | 'mirror' | 'two-way' | 'backup';
 export type SimpleWhen = 'auto' | 'schedule' | 'manual';
@@ -83,7 +84,7 @@ export function defaultSimpleForm(): SimpleJobForm {
     packed: true,
     packFormat: '7z',
     nameTemplate: '',
-    keepCount: 3,
+    keepCount: DEFAULT_KEEP_COUNT,
   };
 }
 

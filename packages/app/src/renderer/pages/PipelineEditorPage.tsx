@@ -60,6 +60,12 @@ import { checkFolderForSave, folderCheckErrorKey } from '../utils/check-folders.
 import { PickedFoldersContext } from '../pipeline/picked-folders.js';
 import type { PickedFolders } from '../pipeline/picked-folders.js';
 import { motionDuration } from '../utils/reduced-motion.js';
+import {
+  DEFAULT_KEEP_COUNT,
+  unboundedBackupStepIds,
+  withDefaultRetention,
+  type RetentionGraphStep,
+} from '../utils/backup-retention.js';
 import type {
   PipelineNodeData,
   NodeDefinition,
@@ -376,6 +382,25 @@ function PipelineEditorInner(): React.JSX.Element {
     const realNodes = nodes.filter((n) => n.type !== 'addNode');
     return validatePipeline(realNodes as Node<PipelineNodeData>[], edges);
   }, [nodes, edges]);
+
+  // Field feedback 2026-12 (WP6): a `backup` block no `retention` block
+  // limits grows its destination with every run until it is full.
+  const retentionGraph = useMemo((): RetentionGraphStep[] => {
+    const stepType: Record<string, string> = {
+      'backup-action': 'backup',
+      'retention-action': 'retention',
+    };
+    return nodes
+      .filter((n) => n.type !== 'addNode')
+      .map((n) => {
+        const data = n.data as PipelineNodeData;
+        return { id: n.id, type: stepType[data.nodeType] ?? data.nodeType, config: data.config };
+      });
+  }, [nodes]);
+  const hasUnboundedBackup = useMemo(
+    () => unboundedBackupStepIds(retentionGraph).length > 0,
+    [retentionGraph],
+  );
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 
@@ -919,6 +944,70 @@ function PipelineEditorInner(): React.JSX.Element {
     setIsDirty(true);
   }, [deleteConfirmNodeId, expandedNodeId, nodes, edges, history, setNodes, setEdges]);
 
+  // Field feedback 2026-12 (WP6): the banner's fix — an ordinary, undoable,
+  // unsaved edit: sets the keep count of an unlimited retention block or adds
+  // one behind each unbounded backup block (on-success).
+  const handleLimitBackups = useCallback(() => {
+    const realEdges = edges.filter(
+      (e) => !e.source.startsWith('add-node') && !e.target.startsWith('add-node'),
+    );
+    const out = withDefaultRetention(
+      retentionGraph,
+      realEdges.map((e) => ({ id: e.id, from: e.source, to: e.target })),
+    );
+    const definition = getNodeDefinition('retention-action');
+    if (!definition) return;
+    history.push({ nodes: [...nodes], edges: [...edges] });
+    const changed = new Set(out.changedStepIds);
+    const configOf = (id: string): Record<string, unknown> =>
+      out.steps.find((x) => x.id === id)?.config ?? {};
+    const added: Node[] = [];
+    const addedEdges: Edge[] = [];
+    for (const id of out.addedStepIds) {
+      const edge = out.edges.find((e) => e.to === id);
+      const from = nodes.find((n) => n.id === edge?.from);
+      added.push({
+        id,
+        type: 'pipelineNode',
+        position: {
+          x: (from?.position.x ?? NODE_START_X) + NODE_SPACING_X,
+          y: from?.position.y ?? NODE_Y,
+        },
+        data: {
+          category: definition.category,
+          nodeType: definition.type,
+          label: definition.labelKey,
+          icon: definition.icon,
+          config: { ...initialNodeConfig(definition.type, metadata), ...configOf(id) },
+          isConfigured: true,
+        } satisfies PipelineNodeData,
+      });
+      if (edge) {
+        addedEdges.push({
+          id: edge.id,
+          source: edge.from,
+          target: id,
+          type: 'pipelineEdge',
+          data: { condition: 'on-success' },
+        });
+      }
+    }
+    setNodes((nds) => [
+      ...nds.map((n) =>
+        changed.has(n.id)
+          ? {
+              ...n,
+              data: { ...(n.data as PipelineNodeData), config: configOf(n.id) },
+            }
+          : n,
+      ),
+      ...added,
+    ]);
+    setEdges((eds) => [...eds, ...addedEdges]);
+    setIsDirty(true);
+    scheduleRefit();
+  }, [edges, nodes, retentionGraph, history, metadata, setNodes, setEdges, scheduleRefit]);
+
   // ── Auto-layout ────────────────────────────────────────────────────────────
   const handleAutoLayout = useCallback(() => {
     history.push({ nodes: [...nodes], edges: [...edges] });
@@ -1105,6 +1194,23 @@ function PipelineEditorInner(): React.JSX.Element {
         >
           <span aria-hidden="true">⚠</span>{' '}
           {t('pipeline.legacyStepsWarning', { types: legacyStepTypes.join(', ') })}
+        </div>
+      )}
+      {hasUnboundedBackup && (
+        <div
+          className="sv-status-message sv-status-message--warning"
+          style={{ margin: 'var(--sv-space-3)' }}
+          data-testid="pipeline-unbounded-backup"
+        >
+          <span aria-hidden="true">⚠</span> {t('retention.unboundedWarning')}{' '}
+          <button
+            type="button"
+            className="sv-btn sv-btn--ghost sv-btn--sm"
+            onClick={handleLimitBackups}
+            data-testid="pipeline-limit-backups"
+          >
+            {t('retention.fixButton', { count: DEFAULT_KEEP_COUNT })}
+          </button>
         </div>
       )}
       <PipelineToolbar

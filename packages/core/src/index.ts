@@ -220,6 +220,7 @@ export {
   StagingLeftoverError,
   StagingNotPrivateError,
   StagingSpaceError,
+  DestinationSpaceError,
   stagingWorkDirName,
   sweepOrphanPrivateStagingDirs,
 } from './workflow/operations/backup-staging.js';

@@ -207,6 +207,45 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
   });
 
   // ─────────────────────────────────────────────────────────────────────────
+  // Field feedback 2026-12 (WP6): a daily run folder kept forever filled a
+  // NAS. The card warns, the confirmed fix limits it — and the limit really
+  // deletes on disk.
+  test('the card warns about unlimited run folders and its fix keeps three', async () => {
+    writeFileRel(srcA, 'f.txt', 'x');
+    const id = await createBackupWorkflowViaApi(page, {
+      name: 't2backup',
+      sources: [srcA],
+      destDir: dirs.destDir,
+      format: 'unpacked',
+      nameTemplate: 't2backup_%YYYY%MM%DD_%HH%mm%ss',
+      keepCount: 0,
+    });
+
+    await page.keyboard.press('Control+2');
+    await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+    await expect(page.getByTestId(`job-unbounded-backup-${id}`)).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId(`job-limit-backups-${id}`).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '3 behalten' }).click();
+    await expect(page.getByTestId(`job-unbounded-backup-${id}`)).toHaveCount(0, {
+      timeout: 15_000,
+    });
+
+    const produced: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const run = await runBackupWorkflowInUi(page, id);
+      expect(run.success, `run ${i + 1} succeeded`).toBe(true);
+      const fresh = destEntries(dirs.destDir).filter((n) => !produced.includes(n));
+      expect(fresh, `run ${i + 1} wrote exactly one new run folder`).toHaveLength(1);
+      produced.push(fresh[0] ?? '');
+      if (i < 3) await new Promise((r) => setTimeout(r, 1100));
+    }
+    expect(destEntries(dirs.destDir)).toEqual(produced.slice(1).sort());
+    expect(fs.readFileSync(path.join(dirs.destDir, produced[3] ?? '', 'a', 'f.txt'), 'utf8')).toBe(
+      'x',
+    );
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
   test('never touches a stranger file in the destination', async () => {
     writeFileRel(srcA, 'f.txt', 'x');
     // One unrelated name, one that deliberately shares the job's prefix — the

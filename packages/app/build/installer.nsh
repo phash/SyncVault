@@ -1117,6 +1117,12 @@ FunctionEnd
   !insertmacro svRelocateDesktopServiceBackups
   !insertmacro svDropOldInstall
   !insertmacro svDropRecreatedDesktopLink
+  ; Field feedback 2026-12: failed runs go to the Application event log
+  ; (service/src/services/event-log.ts), app and service mode alike. Only an
+  ; elevated setup can register the source; HKLM\SYSTEM is not redirected
+  ; for this 32-bit installer.
+  WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault" "EventMessageFile" "%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll"
+  WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault" "TypesSupported" 7
 !macroend
 
 ; The 0.10.0 uninstaller — which runs during this very update — copied the
@@ -1216,6 +1222,10 @@ FunctionEnd
       System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)i'
       System::Call 'kernel32::SetEnvironmentVariable(t "SV_MACHINE_DATA_DIR", p 0)i'
     ${EndIf}
+  ${EndIf}
+  ; Field feedback 2026-12: the event source goes with a real uninstall.
+  ${IfNot} ${isUpdated}
+    DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault"
   ${EndIf}
   ${IfNot} ${isUpdated}
     nsExec::Exec `"$SYSDIR\sc.exe" delete ${SYNCVAULT_SERVICE_KEY}`

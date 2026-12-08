@@ -136,6 +136,7 @@
       "verifyMismatch": "Il backup non è arrivato integro nella destinazione: il checksum del file nella destinazione non corrisponde all’archivio creato. Non è stato registrato nulla e i backup precedenti sono intatti. Controlla l’unità di destinazione o la condivisione di rete, poi riavvia l’esecuzione.",
       "transferFailed": "L’archivio è stato creato in locale ma non è stato possibile copiarlo nella destinazione, nemmeno dopo diversi tentativi. Non è stato registrato nulla e i backup precedenti sono intatti. Controlla la connessione all’unità di destinazione o alla condivisione di rete.",
       "stagingNoSpace": "Non c’è abbastanza spazio libero nella cartella di lavoro per gli archivi. Non è stato scritto nulla. Libera spazio o scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",
+      "destNoSpace": "Non c’è abbastanza spazio libero nella destinazione del backup. Non è stato scritto nulla. Libera spazio lì (anche backup vecchi) o conserva meno backup.",
       "stagingNotPrivate": "Non è stato possibile limitare la cartella di lavoro di questo archivio a te e agli amministratori. Non è stato scritto nulla. Scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",
       "tooManyEntries": "Troppi file per il formato ZIP (massimo 65.535). Scegli 7z o esegui il backup di meno file alla volta.",
       "folderNotGranted": "SyncVault non ha ancora accesso a questa cartella. Autorizzala con «Autorizza cartella» e poi salva di nuovo.",
@@ -1577,5 +1578,18 @@
       "unreadable": "non leggibile",
       "unreachable": "servizio non raggiungibile"
     }
+  },
+  "retention": {
+    "unboundedWarning": "I backup vecchi non vengono mai eliminati – la destinazione cresce a ogni backup finché non è piena.",
+    "fixButton_one": "Conserva solo il più recente",
+    "fixButton_other": "Conserva solo i {{count}} più recenti",
+    "fixButton_many": "Conserva solo i {{count}} più recenti",
+    "confirmTitle": "Eliminare automaticamente i backup vecchi?",
+    "confirmMessage_one": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva solo il backup più recente ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
+    "confirmMessage_other": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva solo i {{count}} backup più recenti ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
+    "confirmMessage_many": "Dal prossimo backup riuscito di «{{name}}» SyncVault conserva solo i {{count}} backup più recenti ed elimina quelli più vecchi creati da SyncVault stesso. Gli altri file nella destinazione non vengono mai toccati.",
+    "confirmButton_one": "Conserva {{count}}",
+    "confirmButton_other": "Conserva {{count}}",
+    "confirmButton_many": "Conserva {{count}}"
   }
 }

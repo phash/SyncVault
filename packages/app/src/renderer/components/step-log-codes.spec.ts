@@ -8,6 +8,7 @@ describe('step-log codes — work folder for archives (0.10.4 §C)', () => {
     ['BACKUP_VERIFY_MISMATCH', 'simpleJob.error.verifyMismatch'],
     ['BACKUP_TRANSFER_FAILED', 'simpleJob.error.transferFailed'],
     ['BACKUP_STAGING_NO_SPACE', 'simpleJob.error.stagingNoSpace'],
+    ['BACKUP_DEST_NO_SPACE', 'simpleJob.error.destNoSpace'],
     ['BACKUP_STAGING_NOT_PRIVATE', 'simpleJob.error.stagingNotPrivate'],
   ])('explains %s', (code, key) => {
     expect(stepLogCodeKey(code)).toBe(key);

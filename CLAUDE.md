@@ -535,6 +535,15 @@ the user first. The re-enable commands are documented in
   deletion would report a _successful backup_ as a failed run. Guard
   violations and delete errors go out as `step:log` warnings/errors and
   the step still returns success.
+- **Unbounded Sicherungen are shown, never fixed silently (field feedback
+  2026-12).** A `backup` step that no retention with keepCount ≥ 1 limits
+  (same folder, or a retention without folder) warns on the job card, in the
+  builder (keepCount 0) and in the pipeline editor
+  (`renderer/utils/backup-retention.ts`). The fix (keep `DEFAULT_KEEP_COUNT`,
+  the builder default) runs only on the user's click, on the card after a
+  confirmation — setting a keepCount on its own would delete user backups.
+  Guards: `backup-retention.spec.ts`, `JobCard.retention.spec.tsx`,
+  `PipelineEditorPage.retention.spec.tsx`.
 - **Reduced motion stops animations; it never shortens endless loops.**
   Under `prefers-reduced-motion: reduce`, `tokens.css` sets
   `animation: none !important`. Shortening to `animation-duration: 0.01ms`
@@ -567,6 +576,21 @@ the user first. The re-enable commands are documented in
   Regression guards: `backup-staging.spec.ts`, `backup-staging-dir.spec.ts`,
   `backup-private-staging.spec.ts`, `workflow-executor.staging.spec.ts`,
   `backup-staging-routes.spec.ts`, `22-backup-staging.spec.ts`.
+- **An unpacked Sicherung reserves its bytes on the DESTINATION first (field
+  feedback 2026-12: a daily 130 GB run folder filled a NAS).** Before the run
+  folder exists, `reserveDestinationSpace` compares the pre-flight source
+  bytes with `statfs` of the destination (shared per-folder reservation map
+  with the work folder) and throws `BACKUP_DEST_NO_SPACE` (not retried): nothing
+  written, nothing recorded, retention not run. Space retention would free is
+  never counted. A volume whose `statfs` fails is not refused (ENOSPC then
+  fails the copy loudly). Guard: `workflow-executor.dest-space.spec.ts`.
+- **Failed runs go to the Windows Application event log** (source `SyncVault`,
+  id 1001 job / 1002 workflow; `service/src/services/event-log.ts`, attached in
+  `createServer`, so app and service mode). Status error only — no warnings, no
+  cancels; one entry per run, burst-capped, fire-and-forget with a timeout,
+  never throwing. Constant script, message and id via env vars. The source is
+  registered by the setup (`customInstall`; removed on a real uninstall only)
+  and by `service install`; unregistered = skipped, said once at debug.
 - **Every workflow step `config` schema is `.strict()`.** An extra key
   is not stripped — it is a 400 for the whole workflow. Any code that
   BUILDS a step config (today: `simple-job-mapping.ts`) needs a test

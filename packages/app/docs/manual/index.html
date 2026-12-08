@@ -454,6 +454,25 @@
         zu erweitern. Sie können Läufe nach Job, Status oder Datumsbereich
         filtern und die aktuelle Ansicht als CSV-Datei exportieren.
       </p>
+      <h3>Alte Sicherungen, freier Platz und das Windows-Ereignisprotokoll</h3>
+      <p>
+        Eine Sicherung legt bei jedem Lauf eine neue Kopie im Ziel an. Ohne
+        <strong>Aufbewahrung</strong> („Anzahl behalten“ größer als 0)
+        werden alte Kopien nie gelöscht und das Ziel läuft irgendwann voll.
+        Die Job-Karte, der Job-Assistent und der Pipeline-Editor weisen darauf
+        hin; ein Klick auf <strong>Nur die neuesten 3 behalten</strong> legt
+        die Aufbewahrung an. Gelöscht werden nur Sicherungen, die SyncVault
+        selbst angelegt hat, und erst nach einer erfolgreichen neuen
+        Sicherung. Vor dem Schreiben prüft SyncVault, ob im Ziel (bei einer
+        Sicherung als Ordner) bzw. im Arbeitsordner (bei einem Archiv) genug
+        Platz frei ist; reicht er nicht, bricht der Lauf ab, ohne etwas zu
+        schreiben (Platz, den die Aufbewahrung danach freigeben
+        würde, zählt dabei nicht mit). Jeder fehlgeschlagene Lauf steht
+        außerdem im Windows-Ereignisprotokoll unter
+        <em>Windows-Protokolle › Anwendung</em>, Quelle <code>SyncVault</code>
+        (Ereignis-ID 1001 für Jobs, 1002 für Workflows und Sicherungen) —
+        auch ohne E-Mail-Benachrichtigung.
+      </p>
       <figure>
         <img src="./screenshots/screen-06-logs.png"
              alt="Verlauf-Seite mit einer Liste von Job-Läufen und Statusindikatoren" />
