@@ -13,6 +13,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
   resolveAllowedRootsForSync,
+  parseAllowedRootsFromSettings,
   resolveSafePath,
   isPathWithinRoot,
   collectJobLocalPaths,
@@ -209,7 +210,12 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
     // Same helper is used by the sync engine — GET and the engine now return
     // the same answer, which was NOT the case before v0.2.2 (the UI hinted
     // defaults but the engine silently skipped the allowlist).
-    return reply.send({ data: storedRoots() });
+    // `stored`: whether a list was saved (WP5b, `syncvault allow --list`) —
+    // until then the answer is the computed default, and the first PUT
+    // freezes whatever it receives.
+    const stored =
+      parseAllowedRootsFromSettings(repos.settings.get('file_path_allowed_roots')) !== undefined;
+    return reply.send({ data: storedRoots(), stored });
   });
 
   // ── PUT /settings/allowed-roots ──────────────────────────────────────────

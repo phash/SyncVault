@@ -284,8 +284,9 @@ describe('syncvault job add', () => {
     expect(await jobs()).toHaveLength(1);
     const out = [...logs, ...errors].join('\n');
     expect(out).toContain('/opt/sv-wp5-not-allowed-src');
-    expect(out).toContain('syncvault service grant');
-    expect(out).toContain('Ordner & Zugriff');
+    // WP5b: both steps as exact commands — SyncVault's list AND the NTFS rights.
+    expect(out).toContain('syncvault allow "/opt/sv-wp5-not-allowed-src"');
+    expect(out).toContain('syncvault service grant "/opt/sv-wp5-not-allowed-src"');
   });
 });
 
@@ -506,7 +507,9 @@ describe('completion lists the new commands', () => {
     it(shell, async () => {
       await run(['completion', shell]);
       const out = logs.join('\n');
-      for (const cmd of ['job', 'workflow', 'backup', 'restore']) expect(out).toContain(cmd);
+      for (const cmd of ['job', 'workflow', 'backup', 'restore', 'allow', 'disallow']) {
+        expect(out).toContain(cmd);
+      }
       if (shell !== 'powershell') expect(out).toMatch(/add.*remove.*set.*show/);
     });
   }

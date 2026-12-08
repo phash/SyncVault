@@ -192,7 +192,8 @@ chore:            dependencies, config
 npm run build && npm link packages/service
 
 syncvault list                     # list all jobs
-syncvault run <jobId>              # trigger a job
+syncvault run <job>                # trigger a job (id, id start or name)
+syncvault allow <folder> / --list  # service folder list (+ service grant for NTFS)
 syncvault status                   # who answers on 7432 + job count
 syncvault logs [--job] [--limit]   # recent log entries
 syncvault service start|stop|status

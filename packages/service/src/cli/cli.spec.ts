@@ -317,7 +317,11 @@ describe('CLI', () => {
   // ── run ──────────────────────────────────────────────────────────
 
   describe('run', () => {
+    // WP5b: `run` resolves its argument (id, unique prefix, exact name) first.
     it('should trigger a job and display run ID', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse(200, { data: [{ id: 'job-123', name: 'Nightly' }] }),
+      );
       mockFetch.mockResolvedValueOnce(jsonResponse(202, { data: { runId: 'run-abc123' } }));
 
       await runCommand(['run', 'job-123']);
@@ -331,12 +335,21 @@ describe('CLI', () => {
     });
 
     it('should handle job not found', async () => {
-      mockFetch.mockResolvedValueOnce(jsonResponse(404, { error: 'Job not found' }));
+      mockFetch.mockResolvedValueOnce(jsonResponse(200, { data: [] }));
 
       await expect(runCommand(['run', 'bad-id'])).rejects.toThrow('process.exit');
 
       const output = consoleErrors.join('\n');
-      expect(output).toContain('Job not found');
+      expect(output).toContain('no job with the name or id "bad-id"');
+    });
+
+    it('should print the refusal of the run itself', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(200, { data: [{ id: 'job-123', name: 'A' }] }));
+      mockFetch.mockResolvedValueOnce(jsonResponse(404, { error: 'Job not found' }));
+
+      await expect(runCommand(['run', 'job-123'])).rejects.toThrow('process.exit');
+
+      expect(consoleErrors.join('\n')).toContain('Job not found');
     });
   });
 

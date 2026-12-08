@@ -49,6 +49,25 @@ describe('Path Policy Routes', () => {
       // (may be empty in CI if USERPROFILE is not set, which is fine)
     });
 
+    // WP5b: `syncvault allow --list` says whether the list is the computed
+    // default or a stored one; the first PUT freezes the defaults.
+    it('says stored: false while nothing (or nothing valid) is stored, true after a PUT', async () => {
+      const get = async (): Promise<boolean | undefined> =>
+        (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+          stored?: boolean;
+        }>().stored;
+      app.repos.settings.delete('file_path_allowed_roots');
+      expect(await get()).toBe(false);
+      app.repos.settings.set('file_path_allowed_roots', '{not-json');
+      expect(await get()).toBe(false);
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ABS('Documents')] },
+      });
+      expect(await get()).toBe(true);
+    });
+
     it('returns the stored roots after a PUT', async () => {
       const roots = [ABS('Documents'), ABS('Pictures')];
 

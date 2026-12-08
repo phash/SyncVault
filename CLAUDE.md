@@ -578,9 +578,10 @@ the user first. The re-enable commands are documented in
 
 - **The allowlist is reachable from the UI, and `PUT` replaces the whole
   list.** `Settings › Ordner & Zugriff` (`AllowedRootsSettings.tsx`) and the
-  `FolderAccessNotice` under every folder field in the job builder are the
-  only way a user can grant a folder outside `~/Documents` & co. Two rules
-  hold them together: (a) any caller of `saveAllowedRoots` MUST send the
+  `FolderAccessNotice` under every folder field in the job builder, and the
+  CLI's `syncvault allow|disallow` (WP5b), are the only way a user can grant a
+  folder outside `~/Documents` & co. Two rules hold them together: (a) any
+  caller of `saveAllowedRoots` (and the CLI) MUST send the
   full effective list — `GET` answers with the computed defaults while
   nothing is stored and the first `PUT` freezes whatever it receives, so a
   delta silently revokes Documents and Desktop; (b) the renderer must never
@@ -592,10 +593,11 @@ the user first. The re-enable commands are documented in
   not offer a "grant" button for a path the OS denylist refuses regardless —
   the `PUT` rejects such a root with 400 for the same reason. Regression
   guards: `path-policy-routes.spec.ts`, `AllowedRootsSettings.spec.tsx`,
-  `FolderAccessNotice.spec.tsx` and `18-allowed-roots.spec.ts` (grants from
-  the UI, then asserts the file really lands in the destination). A folder
-  picked in the folder dialog is granted on the spot (`autoGrant` — the pick
-  is the consent); a typed path never is, and keeps the grant button.
+  `FolderAccessNotice.spec.tsx`, `cli-allow.spec.ts` and
+  `18-allowed-roots.spec.ts` (grants from the UI, then asserts the file really
+  lands in the destination). A folder picked in the folder dialog is granted
+  on the spot (`autoGrant` — the pick is the consent); a typed path never is,
+  and keeps the grant button.
 
 ### Windows Service mode — hard rules (review 2026-10-03)
 
@@ -727,8 +729,9 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   it. Pass inputs via env vars, judge by exit code (`nsExec::Exec`).
 - **In service mode the default allowlist is empty** (it resolves against the
   service profile): every job folder must be granted
-  (`PUT /api/settings/allowed-roots`) before a sync runs — a VM job "doing
-  nothing" is this.
+  (`syncvault allow`, i.e. `PUT /api/settings/allowed-roots`; NTFS rights
+  separately via `service grant`) before a sync runs — a VM job "doing
+  nothing" is this. `GET` says `stored: true|false` beside `data`.
 - **service-main ends itself when its wrapper dies** (`'disconnect'` on the
   IPC channel → `parent-lost`, quick shutdown without SystemShutdown jobs),
   and retries a taken port for 20 s (`listenWithRetry`). winsw's own stop is

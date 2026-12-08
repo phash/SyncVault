@@ -502,8 +502,10 @@ async function listJobs(): Promise<void> {
   console.log(table.toString());
 }
 
-async function runJob(jobId: string): Promise<void> {
-  const res = await apiFetch<{ runId: string }>(`/api/jobs/${jobId}/run`, {
+/** `ref`: full id, unique id prefix (4+) or exact name — see {@link resolveEntry}. */
+async function runJob(ref: string): Promise<void> {
+  const { id } = await resolveEntry('job', ref);
+  const res = await apiFetch<{ runId: string }>(`/api/jobs/${encodeURIComponent(id)}/run`, {
     method: 'POST',
   });
 
@@ -4044,8 +4046,8 @@ async function warnAboutFolderAccess(folders: readonly string[]): Promise<void> 
       console.error(
         chalk.yellow(
           `  ! ${folder} is not in the service's folder list — the job will not run until it is.\n` +
-            '    Allow it in the paired app under Einstellungen → Ordner & Zugriff, and give the ' +
-            `service account NTFS access: syncvault service grant "${folder}"`,
+            `    Allow it:                         syncvault allow "${folder}"\n` +
+            `    and give the service account NTFS access: syncvault service grant "${folder}"`,
         ),
       );
     } else if (status === 'denied') {
@@ -4056,6 +4058,179 @@ async function warnAboutFolderAccess(folders: readonly string[]): Promise<void> 
       console.error(chalk.yellow(`  ! The drive of ${folder} does not answer.`));
     } else if (res.data?.access === 'missing') {
       console.error(chalk.yellow(`  ! ${folder} does not exist yet.`));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// allow / disallow — the service's folder allowlist (field feedback WP5b)
+// ---------------------------------------------------------------------------
+// In service mode the list starts EMPTY, and until now only the paired app
+// could edit it. Same two rules as the app (CLAUDE.md, "The allowlist is
+// reachable from the UI, and `PUT` replaces the whole list"): GET the full
+// effective list and PUT the full list — a delta would freeze a list without
+// the computed defaults — and ask the service whether a folder is covered,
+// never decide that here (case folding, links and drive letters live in the
+// service's policy).
+
+const ALLOW_HELP_TEXT = `
+Two separate permissions — a folder used by a job in service mode usually needs BOTH:
+  syncvault allow "<folder>"          SyncVault's own folder list: which folders jobs may use
+                                      at all (the app's Einstellungen → Ordner & Zugriff).
+  syncvault service grant "<folder>"  Windows (NTFS) rights for the service account on it.
+
+The list is replaced as a whole: allow/disallow read the current list first and send it back
+complete, so the default folders stay. "syncvault allow --list" shows it.`;
+
+interface AllowedRootsAnswer {
+  roots: string[];
+  stored: boolean;
+}
+
+async function fetchAllowedRoots(): Promise<AllowedRootsAnswer> {
+  const res = await apiFetch<string[]>('/api/settings/allowed-roots');
+  if (res.error !== undefined || !Array.isArray(res.data)) {
+    printApiError(res.error !== undefined ? res : { error: 'no folder list received' });
+    process.exit(EXIT_ERROR);
+  }
+  // `stored` sits next to `data` (the app's `request` unwraps `data` only).
+  const stored = isRecord(res) && res['stored'] === true;
+  return { roots: res.data, stored };
+}
+
+async function putAllowedRoots(roots: readonly string[]): Promise<void> {
+  const res = await apiFetch('/api/settings/allowed-roots', {
+    method: 'PUT',
+    body: JSON.stringify({ roots }),
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+}
+
+interface PathCheck {
+  status: string;
+  reason?: string;
+}
+
+async function checkFolder(folder: string): Promise<PathCheck> {
+  const res = await apiFetch<PathCheck>('/api/settings/allowed-roots/check', {
+    method: 'POST',
+    body: JSON.stringify({ path: folder }),
+  });
+  if (res.error !== undefined || res.data === undefined) {
+    printApiError(res.error !== undefined ? res : { error: 'no answer from the folder check' });
+    process.exit(EXIT_ERROR);
+  }
+  return res.data;
+}
+
+function printAllowedRoots(answer: AllowedRootsAnswer): void {
+  console.log(
+    answer.stored
+      ? chalk.bold('Allowed folders (stored list):')
+      : chalk.bold(
+          "Allowed folders (computed default — nothing stored yet; from the service account's " +
+            'profile, empty for a hardened service):',
+        ),
+  );
+  if (answer.roots.length === 0) console.log('  (none — every job folder must be allowed)');
+  for (const root of answer.roots) console.log(`  ${root}`);
+}
+
+async function allowFolders(folders: readonly string[], opts: { list?: boolean }): Promise<void> {
+  if (folders.length === 0) {
+    if (opts.list === true) {
+      printAllowedRoots(await fetchAllowedRoots());
+      return;
+    }
+    console.error(chalk.red('Error: name at least one folder, or --list to show the list.'));
+    process.exit(EXIT_ERROR);
+  }
+
+  const current = await fetchAllowedRoots();
+  const toAdd: string[] = [];
+  const refused: string[] = [];
+  for (const folder of [...new Set(folders.map((f) => path.resolve(f)))]) {
+    const check = await checkFolder(folder);
+    if (check.status === 'allowed') {
+      console.log(chalk.gray(`  = ${folder} is already allowed`));
+    } else if (check.status === 'not-allowed') {
+      toAdd.push(folder);
+    } else if (check.status === 'denied') {
+      refused.push(
+        `  ✗ ${folder}: ` +
+          (check.reason === 'network-path'
+            ? 'a network path (network-path) — map it to a drive letter first'
+            : 'a system folder SyncVault never uses (protected)'),
+      );
+    } else if (check.status === 'unreachable') {
+      refused.push(`  ✗ ${folder}: its drive does not answer (unreachable)`);
+    } else {
+      refused.push(`  ✗ ${folder}: ${check.status}`);
+    }
+  }
+  if (refused.length > 0) {
+    console.error(chalk.red('Error: not allowed — the folder list was left unchanged:'));
+    for (const line of refused) console.error(chalk.red(line));
+    process.exit(EXIT_ERROR);
+  }
+  if (toAdd.length > 0) {
+    await putAllowedRoots([...current.roots, ...toAdd]);
+    for (const folder of toAdd) console.log(chalk.green(`  + ${folder}`));
+  }
+  for (const folder of toAdd) {
+    console.log(
+      chalk.gray(
+        `    In service mode the service account also needs NTFS rights: ` +
+          `syncvault service grant "${folder}"`,
+      ),
+    );
+  }
+  if (opts.list === true) printAllowedRoots(await fetchAllowedRoots());
+}
+
+/** Same entry, spelled with or without a trailing separator (and any case on Windows). */
+function sameEntry(a: string, b: string): boolean {
+  const norm = (p: string): string =>
+    process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+  return norm(a) === norm(b);
+}
+
+async function disallowFolders(folders: readonly string[]): Promise<void> {
+  const current = await fetchAllowedRoots();
+  const remove = new Set<string>();
+  const unknown: string[] = [];
+  for (const folder of folders) {
+    const entry = current.roots.find((root) => sameEntry(root, folder));
+    if (entry === undefined) unknown.push(folder);
+    else remove.add(entry);
+  }
+  if (unknown.length > 0) {
+    console.error(
+      chalk.red('Error: not an entry of the folder list — nothing was changed:\n') +
+        unknown.map((f) => chalk.red(`  ${f}`)).join('\n'),
+    );
+    printAllowedRoots(current);
+    process.exit(EXIT_ERROR);
+  }
+
+  // Name the jobs that will stop running — the app shows the same before a removal.
+  const usage = await apiFetch<Array<{ root: string; entities: Array<{ name: string }> }>>(
+    '/api/settings/allowed-roots/usage',
+  );
+  await putAllowedRoots(current.roots.filter((root) => !remove.has(root)));
+  for (const root of remove) {
+    console.log(chalk.green(`  - ${root}`));
+    const users = usage.data?.find((u) => u.root === root)?.entities ?? [];
+    if (users.length > 0) {
+      console.error(
+        chalk.yellow(
+          `    ! used by: ${users.map((u) => u.name).join(', ')} — these stop running ` +
+            'unless another entry covers their folders.',
+        ),
+      );
     }
   }
 }
@@ -4341,6 +4516,8 @@ const SHELL_COMMANDS = [
   'run',
   'job',
   'workflow',
+  'allow',
+  'disallow',
   'status',
   'logs',
   'service',
@@ -4396,6 +4573,8 @@ function generateCompletion(shell: string): void {
           "        'run:Trigger a job run'",
           "        'job:Add, remove, change or show a job'",
           "        'workflow:Remove a workflow'",
+          "        'allow:Allow folders for jobs (service folder list)'",
+          "        'disallow:Remove folders from the service folder list'",
           "        'status:Show service status'",
           "        'logs:Show recent logs'",
           "        'service:Manage Windows service'",
@@ -4469,9 +4648,28 @@ export function createProgram(): Command {
   program
     .command('run')
     .description('Trigger a job run')
-    .argument('<jobId>', 'The job ID to run')
-    .action(async (jobId: string) => {
-      await runJob(jobId);
+    .argument('<job>', 'Job id (or the 8 characters "list" shows) or exact name')
+    .action(async (ref: string) => {
+      await runJob(ref);
+    });
+
+  program
+    .command('allow')
+    .description("Add folders to the service's folder list (which folders jobs may use)")
+    .argument('[folders...]', 'Folders to allow')
+    .option('--list', 'Show the folder list (and whether it is stored or the computed default)')
+    .addHelpText('after', ALLOW_HELP_TEXT)
+    .action(async (folders: string[], opts: { list?: boolean }) => {
+      await allowFolders(folders, opts);
+    });
+
+  program
+    .command('disallow')
+    .description("Remove folders from the service's folder list")
+    .argument('<folders...>', 'Entries of the list (as "allow --list" shows them)')
+    .addHelpText('after', ALLOW_HELP_TEXT)
+    .action(async (folders: string[]) => {
+      await disallowFolders(folders);
     });
 
   const job = program.command('job').description('Add, remove, change or show a job');

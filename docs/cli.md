@@ -19,26 +19,28 @@ checkout: `npm run build && npm link packages/service`.
 
 ## Commands
 
-| Command                                                     | What it does                                                                                       |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `list`                                                      | List the service's jobs                                                                            |
-| `run <jobId>`                                               | Start a job now                                                                                    |
-| `job add --name … --source … --dest … [options]`            | Create a job ([below](#single-jobs))                                                               |
-| `job remove <job> [--yes]`                                  | Delete a job (asks first)                                                                          |
-| `job set <job> [--enabled …] [--cron …] [--name …]`         | Switch a job on/off, change its schedule or name                                                   |
-| `job show <job>`                                            | Print a job as JSON                                                                                |
-| `workflow remove <workflow> [--yes]`                        | Delete a workflow (Sicherung)                                                                      |
-| `status`                                                    | Who answers on 7432 (service, app, nothing), job count, last run                                   |
-| `logs [--job <id>] [--limit <n>]`                           | Recent log entries (default 20)                                                                    |
-| `export [--output <file>]`                                  | All jobs and workflows as JSON (stdout without `--output`)                                         |
-| `import <file> [--allow-duplicates \| --replace]`           | Add jobs and workflows from a JSON file (format below)                                             |
-| `backup [-o <dir>]`                                         | Snapshot of the service configuration database                                                     |
-| `restore <source> [--service]`                              | Replace the app's database (`--service`: the service's) from a snapshot folder or a `syncvault.db` |
-| `service install\|uninstall\|start\|stop\|status`           | Manage the Windows service                                                                         |
-| `service pair --user-sid <SID>` / `clients` / `unpair <id>` | Let a user's desktop app control the service; list / revoke                                        |
-| `service reconfigure [--force]`                             | Switch an existing service from LocalSystem to its own account ("harden")                          |
-| `service grant [--read-only] <folder…>`                     | Give the service account NTFS access to folders                                                    |
-| `completion bash\|zsh\|powershell`                          | Shell completion script                                                                            |
+| Command                                                     | What it does                                                                                              |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `list`                                                      | List the service's jobs                                                                                   |
+| `run <job>`                                                 | Start a job now (`<job>`: id, unique id start or exact name)                                              |
+| `allow <folder…>` / `allow --list`                          | Add folders to the service's folder list / show the list ([below](#folder-access-allow-vs-service-grant)) |
+| `disallow <folder…>`                                        | Remove entries from the service's folder list                                                             |
+| `job add --name … --source … --dest … [options]`            | Create a job ([below](#single-jobs))                                                                      |
+| `job remove <job> [--yes]`                                  | Delete a job (asks first)                                                                                 |
+| `job set <job> [--enabled …] [--cron …] [--name …]`         | Switch a job on/off, change its schedule or name                                                          |
+| `job show <job>`                                            | Print a job as JSON                                                                                       |
+| `workflow remove <workflow> [--yes]`                        | Delete a workflow (Sicherung)                                                                             |
+| `status`                                                    | Who answers on 7432 (service, app, nothing), job count, last run                                          |
+| `logs [--job <id>] [--limit <n>]`                           | Recent log entries (default 20)                                                                           |
+| `export [--output <file>]`                                  | All jobs and workflows as JSON (stdout without `--output`)                                                |
+| `import <file> [--allow-duplicates \| --replace]`           | Add jobs and workflows from a JSON file (format below)                                                    |
+| `backup [-o <dir>]`                                         | Snapshot of the service configuration database                                                            |
+| `restore <source> [--service]`                              | Replace the app's database (`--service`: the service's) from a snapshot folder or a `syncvault.db`        |
+| `service install\|uninstall\|start\|stop\|status`           | Manage the Windows service                                                                                |
+| `service pair --user-sid <SID>` / `clients` / `unpair <id>` | Let a user's desktop app control the service; list / revoke                                               |
+| `service reconfigure [--force]`                             | Switch an existing service from LocalSystem to its own account ("harden")                                 |
+| `service grant [--read-only] <folder…>`                     | Give the service account NTFS access to folders                                                           |
+| `completion bash\|zsh\|powershell`                          | Shell completion script                                                                                   |
 
 `syncvault <command> --help` shows every option.
 
@@ -75,9 +77,10 @@ service refuses (source and destination nested, a system or network path, a
 drive that does not answer) prints the service's message and code and exits
 
 1. After creating the job the command checks both folders: one outside the
-   service's folder list is named with what to do (allow it under
-   `Einstellungen → Ordner & Zugriff` in the paired app, and
-   `syncvault service grant "<folder>"`) — without that the job does not run.
+   service's folder list is named with the two commands that fix it:
+   `syncvault allow "<folder>"` and `syncvault service grant "<folder>"`
+   ([below](#folder-access-allow-vs-service-grant)) — without them the job
+   does not run.
 
 `job remove` and `workflow remove` ask `[y/N]`; without an interactive
 console (a script, a scheduled task) they refuse unless `--yes` is given. A
@@ -86,6 +89,36 @@ running run of the job is stopped first; its run history goes with it.
 `job set` changes only what it is given. `--cron` replaces the job's schedule
 and keeps its other triggers (file events, system start); `--enabled false`
 switches the job off without touching anything else.
+
+## Folder access: `allow` vs. `service grant`
+
+Two separate permissions; a job folder in service mode usually needs **both**:
+
+| Command                              | What it changes                                                                                                                       |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `syncvault allow "<folder>"`         | SyncVault's own folder list: which folders jobs may use at all (the app's `Einstellungen → Ordner & Zugriff`). Stored in the service. |
+| `syncvault service grant "<folder>"` | Windows (NTFS) rights of the service account on the folder. Without them the service may use the folder but cannot read or write it.  |
+
+```powershell
+& $sv allow "D:\praxisdaten" "M:\Backup"
+& $sv service grant "D:\praxisdaten" "M:\Backup"
+& $sv allow --list
+& $sv disallow "M:\Backup"
+```
+
+- The list is replaced as a whole. `allow` and `disallow` read the current
+  list and send it back complete, so the default folders (Documents, Pictures
+  … of the account the service runs as — none for a hardened service) stay in
+  it. Until the first change, `allow --list` says the list is the computed
+  default; after it, the stored list.
+- Whether a folder is covered is the service's answer (the same check the
+  app's job builder uses), not the CLI's. A folder inside an entry is already
+  allowed and is not added again. A system folder or a network path
+  (`\\server\share` — map it to a drive letter) is refused with the reason,
+  and nothing is changed when any named folder is refused.
+- `disallow` takes entries as `allow --list` prints them and names the jobs
+  that used the removed entry — they stop running unless another entry covers
+  their folders.
 
 ## Export / import format
 
@@ -209,10 +242,11 @@ the app) and the run history. It does **not** take over:
   every password) — then enter it again under `Einstellungen → E-Mail`.
 - **Folder access.** In service mode the folder allowlist starts empty (it
   would resolve against the service's own profile): allow every source and
-  destination folder under `Einstellungen → Ordner & Zugriff` in the paired
-  app. The service account also needs NTFS rights on them:
+  destination folder with `& $sv allow "D:\Daten" "E:\Backup"` (or under
+  `Einstellungen → Ordner & Zugriff` in the paired app). The service account
+  also needs NTFS rights on them:
   `& $sv service grant "D:\Daten" "E:\Backup"` for admin-owned folders; a
   folder the user owns is granted from the app (the job builder offers it).
   Without both, a job "does nothing" or fails with an access error.
 
-Then start one job by hand (`& $sv run <jobId>`) and check its destination.
+Then start one job by hand (`& $sv run <job>`) and check its destination.
