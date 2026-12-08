@@ -269,6 +269,57 @@ describe('Job Routes', () => {
       const body = res.json<{ data: { enabled: boolean } }>();
       expect(body.data.enabled).toBe(false);
     });
+
+    // Field feedback 2026-12 (WP5): `syncvault import --replace` must not
+    // rewrite a job under its own running run. The app still edits a running
+    // job (disable, rename) — only a caller that asks with ?ifIdle=1 is refused.
+    describe('?ifIdle=1 (import --replace)', () => {
+      async function createJob(): Promise<string> {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/jobs',
+          payload: makeJobPayload(),
+        });
+        return res.json<{ data: { id: string } }>().data.id;
+      }
+
+      it('refuses with 409 already-running while the job runs, and changes nothing', async () => {
+        const id = await createJob();
+        vi.spyOn(app.syncEngine, 'getRunningJobs').mockReturnValue([id]);
+
+        const res = await app.inject({
+          method: 'PUT',
+          url: `/api/jobs/${id}?ifIdle=1`,
+          payload: { name: 'Replaced' },
+        });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.json<{ code: string }>().code).toBe(JobStateErrorCode.AlreadyRunning);
+        const after = await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
+        expect(after.json<{ data: { name: string } }>().data.name).toBe('Test Backup Job');
+      });
+
+      it('updates an idle job', async () => {
+        const id = await createJob();
+        const res = await app.inject({
+          method: 'PUT',
+          url: `/api/jobs/${id}?ifIdle=1`,
+          payload: { name: 'Replaced' },
+        });
+        expect(res.statusCode).toBe(200);
+      });
+
+      it('without ?ifIdle a running job is still editable (app toggle)', async () => {
+        const id = await createJob();
+        vi.spyOn(app.syncEngine, 'getRunningJobs').mockReturnValue([id]);
+        const res = await app.inject({
+          method: 'PUT',
+          url: `/api/jobs/${id}`,
+          payload: { enabled: false },
+        });
+        expect(res.statusCode).toBe(200);
+      });
+    });
   });
 
   // ── DELETE /api/jobs/:id ────────────────────────────────────────────

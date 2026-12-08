@@ -198,3 +198,12 @@ export {
   isValidUndoRetentionValue,
 } from './undo-retention.js';
 export type { UndoRetention } from './undo-retention.js';
+
+// Defaults of a new job — app builder and `syncvault job add` (field feedback 2026-12)
+export {
+  NEW_JOB_DEFAULTS,
+  newJobDeleteOrphans,
+  newJobFilters,
+  triggersForWatchEvents,
+} from './types.js';
+export type { WatchEvents } from './types.js';

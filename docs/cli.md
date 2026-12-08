@@ -23,10 +23,15 @@ checkout: `npm run build && npm link packages/service`.
 | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `list`                                                      | List the service's jobs                                                                            |
 | `run <jobId>`                                               | Start a job now                                                                                    |
+| `job add --name … --source … --dest … [options]`            | Create a job ([below](#single-jobs))                                                               |
+| `job remove <job> [--yes]`                                  | Delete a job (asks first)                                                                          |
+| `job set <job> [--enabled …] [--cron …] [--name …]`         | Switch a job on/off, change its schedule or name                                                   |
+| `job show <job>`                                            | Print a job as JSON                                                                                |
+| `workflow remove <workflow> [--yes]`                        | Delete a workflow (Sicherung)                                                                      |
 | `status`                                                    | Who answers on 7432 (service, app, nothing), job count, last run                                   |
 | `logs [--job <id>] [--limit <n>]`                           | Recent log entries (default 20)                                                                    |
 | `export [--output <file>]`                                  | All jobs and workflows as JSON (stdout without `--output`)                                         |
-| `import <file> [--allow-duplicates]`                        | Add jobs and workflows from a JSON file (format below)                                             |
+| `import <file> [--allow-duplicates \| --replace]`           | Add jobs and workflows from a JSON file (format below)                                             |
 | `backup [-o <dir>]`                                         | Snapshot of the service configuration database                                                     |
 | `restore <source> [--service]`                              | Replace the app's database (`--service`: the service's) from a snapshot folder or a `syncvault.db` |
 | `service install\|uninstall\|start\|stop\|status`           | Manage the Windows service                                                                         |
@@ -36,6 +41,51 @@ checkout: `npm run build && npm link packages/service`.
 | `completion bash\|zsh\|powershell`                          | Shell completion script                                                                            |
 
 `syncvault <command> --help` shows every option.
+
+## Single jobs
+
+`<job>` is the job's id, the 8 characters `list` shows (any unique start of
+the id, 4 characters or more), or its exact name. A name two jobs share is
+refused with both ids — give the id then.
+
+```powershell
+$sv = "C:\Program Files\SyncVault\syncvault.cmd"
+& $sv job add --name "Praxisdaten" --source "D:\praxisdaten" --dest "M:\Backup" --cron "0 1 * * *"
+& $sv job set Praxisdaten --enabled false
+& $sv job show Praxisdaten
+& $sv job remove Praxisdaten --yes
+```
+
+`job add` options and what a job gets without them — the same defaults the
+app's job builder uses for a new job (one definition in core,
+`NEW_JOB_DEFAULTS` in `packages/core/src/models/types.ts`):
+
+| Option                                       | Default                                                                                      |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `--type backup\|sync-one\|sync-two`          | `backup` (copy, never deletes in the destination). `sync-one` = mirror, `sync-two` = two-way |
+| `--cron "<expr>"`                            | none: the job runs when a file in the source changes or is added                             |
+| `--conflict newer-wins\|source-wins\|manual` | `newer-wins`                                                                                 |
+| `--delete-orphans` / `--no-delete-orphans`   | on for `sync-one` (a mirror), off otherwise                                                  |
+| `--disabled`                                 | the job is created switched on                                                               |
+
+Files and folders whose name starts with a dot are copied by `backup` and
+skipped by `sync-one` / `sync-two` (as in the app). The cron expression is
+checked with the scheduler's own validator before anything is sent. A job the
+service refuses (source and destination nested, a system or network path, a
+drive that does not answer) prints the service's message and code and exits
+
+1. After creating the job the command checks both folders: one outside the
+   service's folder list is named with what to do (allow it under
+   `Einstellungen → Ordner & Zugriff` in the paired app, and
+   `syncvault service grant "<folder>"`) — without that the job does not run.
+
+`job remove` and `workflow remove` ask `[y/N]`; without an interactive
+console (a script, a scheduled task) they refuse unless `--yes` is given. A
+running run of the job is stopped first; its run history goes with it.
+
+`job set` changes only what it is given. `--cron` replaces the job's schedule
+and keeps its other triggers (file events, system start); `--enabled false`
+switches the job off without touching anything else.
 
 ## Export / import format
 
@@ -91,10 +141,20 @@ service assigns them, so an exported file imports as new jobs. In JSON a
 Windows path needs doubled backslashes (`"D:\\Backup"`). Both drives must be
 reachable when you import, or the job is refused (`409`).
 
-Import never replaces anything: an entry whose name already exists is
-skipped (`skipped (exists): …`). `--allow-duplicates` creates it anyway — the
-service then has two jobs with the same folders and schedule. The command
-exits non-zero when any entry failed; the others are still imported.
+By default import never replaces anything: an entry whose name already
+exists is skipped (`skipped (exists): …`). `--allow-duplicates` creates it
+anyway — the service then has two jobs with the same folders and schedule.
+
+`--replace` replaces a job whose name exists, in place: it keeps its id, so its
+run history stays attached, and becomes exactly what the file says (fields the
+entry leaves out get the create defaults above, not their old values; the
+entry needs `type`, `source`, `destination` and `options`). It is refused for a
+job that is running at that moment — run the import again when it has
+finished — and for a name that two jobs share. Workflows whose name exists are
+still skipped. `--replace` and `--allow-duplicates` cannot be combined.
+
+The command exits non-zero when any entry failed; the others are still
+imported.
 
 Imported folders still need access in service mode (next section).
 

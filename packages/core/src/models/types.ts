@@ -531,3 +531,57 @@ export { PAUSE_AUTO_LIFT_MS, pauseEndsAt } from './pause.js';
  */
 export const CONFLICT_RESOLUTIONS = ['overwrite', 'overwrite-if-newer', 'skip'] as const;
 export type ConflictResolution = (typeof CONFLICT_RESOLUTIONS)[number];
+
+// ---------------------------------------------------------------------------
+// Defaults of a NEW job (field feedback 2026-12, WP5)
+// ---------------------------------------------------------------------------
+// The app's simple job builder and the CLI's `syncvault job add` create jobs.
+// What a job gets when the user says nothing is decided HERE, once. Here and
+// not in a module of its own because the renderer bundle aliases
+// `@syncvault/core` to this file.
+
+/** Which file-system events start a job that runs "automatically". */
+export interface WatchEvents {
+  changed: boolean;
+  added: boolean;
+  deleted: boolean;
+}
+
+export const NEW_JOB_DEFAULTS: {
+  readonly type: JobType;
+  readonly conflictStrategy: ConflictStrategy;
+  readonly watchEvents: Readonly<WatchEvents>;
+  readonly cron: string;
+} = {
+  /** Copy: never deletes anything in the destination. */
+  type: JobType.Backup,
+  conflictStrategy: ConflictStrategy.NewerWins,
+  /** "automatisch": when a file changes or is added — a delete starts nothing. */
+  watchEvents: { changed: true, added: true, deleted: false },
+  /** The schedule offered when the user picks one (02:00 every night). */
+  cron: '0 2 * * *',
+};
+
+/** Only a one-way sync (the builder's "mirror") removes what is gone from the source. */
+export function newJobDeleteOrphans(type: JobType): boolean {
+  return type === JobType.SyncOne;
+}
+
+/**
+ * Review 2026-11-12 #50: a copy includes names starting with a dot (.git,
+ * .ssh, .env). A mirror skips them on both sides, so it never deletes a NAS's
+ * .@__thumb or .snapshot as orphans; two-way skips them so such trees never
+ * land in the user's folder.
+ */
+export function newJobFilters(type: JobType): FileFilter {
+  return type === JobType.Backup ? { includeHidden: true } : {};
+}
+
+/** One trigger per selected event, changed → added → deleted; none selected = by hand. */
+export function triggersForWatchEvents(events: Readonly<WatchEvents>): Trigger[] {
+  const triggers: Trigger[] = [];
+  if (events.changed) triggers.push({ type: TriggerType.FileWatcher });
+  if (events.added) triggers.push({ type: TriggerType.FileAdded });
+  if (events.deleted) triggers.push({ type: TriggerType.FileDeleted });
+  return triggers.length > 0 ? triggers : [{ type: TriggerType.Manual }];
+}

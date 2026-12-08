@@ -218,60 +218,76 @@ export default function jobRoutes(app: FastifyInstance): void {
   });
 
   // ── PUT /jobs/:id ─────────────────────────────────────────────────────
-  app.put<{ Params: IdParams; Body: UpdateJobBody }>('/jobs/:id', async (request, reply) => {
-    const existing = repos.jobs.findById(request.params.id);
-    if (!existing) {
-      return reply.status(404).send({ error: 'Job not found' });
-    }
-
-    const removed = removedLocationType(request.body);
-    if (removed !== undefined) return rejectNonLocalLocation(reply, removed);
-
-    // #0: a changed root is compared with the kept one (overlap check), so
-    // both drives are asked — only when a root changes at all.
-    const changed = rawJobLocalPaths(request.body);
-    if (changed.length > 0) {
-      const kept = rawJobLocalPaths(existing).filter(
-        (l) => !changed.some((c) => c.field === l.field),
-      );
-      const silentField = await silentDriveField(app, [...changed, ...kept]);
-      if (silentField !== undefined) {
-        return reply.status(409).send(rootUnreachableBody('job', silentField));
+  // Field feedback 2026-12 (WP5): `?ifIdle=1` refuses (409 already-running)
+  // while the job runs — `syncvault import --replace` rewrites the whole job
+  // and must not do that under a running run. Without it a running job stays
+  // editable (the app disables / renames it).
+  app.put<{ Params: IdParams; Body: UpdateJobBody; Querystring: { ifIdle?: string } }>(
+    '/jobs/:id',
+    async (request, reply) => {
+      const existing = repos.jobs.findById(request.params.id);
+      if (!existing) {
+        return reply.status(404).send({ error: 'Job not found' });
       }
-    }
 
-    const parsed = UpdateJobBodySchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({
-        error: 'Validation failed',
-        details: parsed.error.issues,
-      });
-    }
+      const removed = removedLocationType(request.body);
+      if (removed !== undefined) return rejectNonLocalLocation(reply, removed);
 
-    // ENG-1: checked against the MERGED job, but only when a root changes —
-    // a legacy job that already overlaps must stay editable (disable,
-    // rename); the engine refuses to run it.
-    if (parsed.data.source || parsed.data.destination) {
-      const overlapping = rejectOverlappingRoots(
-        reply,
-        parsed.data.source ?? existing.source,
-        parsed.data.destination ?? existing.destination,
-      );
-      if (overlapping) return overlapping;
-    }
+      // #0: a changed root is compared with the kept one (overlap check), so
+      // both drives are asked — only when a root changes at all.
+      const changed = rawJobLocalPaths(request.body);
+      if (changed.length > 0) {
+        const kept = rawJobLocalPaths(existing).filter(
+          (l) => !changed.some((c) => c.field === l.field),
+        );
+        const silentField = await silentDriveField(app, [...changed, ...kept]);
+        if (silentField !== undefined) {
+          return reply.status(409).send(rootUnreachableBody('job', silentField));
+        }
+      }
 
-    const updated = repos.jobs.update(request.params.id, parsed.data);
+      const parsed = UpdateJobBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          details: parsed.error.issues,
+        });
+      }
 
-    // Re-register with scheduler
-    // #158: an edit that leaves the job enabled keeps a planned follow-up.
-    syncEngine.removeJobFromScheduler(updated.id, { keepFollowUp: updated.enabled });
-    if (updated.enabled) {
-      syncEngine.addJobToScheduler(updated);
-    }
-    syncEngine.notifyOwnerUpdated(updated.id, 'job', updated.enabled);
+      // ENG-1: checked against the MERGED job, but only when a root changes —
+      // a legacy job that already overlaps must stay editable (disable,
+      // rename); the engine refuses to run it.
+      if (parsed.data.source || parsed.data.destination) {
+        const overlapping = rejectOverlappingRoots(
+          reply,
+          parsed.data.source ?? existing.source,
+          parsed.data.destination ?? existing.destination,
+        );
+        if (overlapping) return overlapping;
+      }
 
-    return reply.send({ data: redactJobSecrets(updated) });
-  });
+      // Checked last, after every await: nothing can start the job between this
+      // check and the write.
+      if (request.query.ifIdle === '1' && syncEngine.getRunningJobs().includes(existing.id)) {
+        return reply.status(409).send({
+          error: 'The job is running — try again when it has finished',
+          code: JobStateErrorCode.AlreadyRunning,
+        });
+      }
+
+      const updated = repos.jobs.update(request.params.id, parsed.data);
+
+      // Re-register with scheduler
+      // #158: an edit that leaves the job enabled keeps a planned follow-up.
+      syncEngine.removeJobFromScheduler(updated.id, { keepFollowUp: updated.enabled });
+      if (updated.enabled) {
+        syncEngine.addJobToScheduler(updated);
+      }
+      syncEngine.notifyOwnerUpdated(updated.id, 'job', updated.enabled);
+
+      return reply.send({ data: redactJobSecrets(updated) });
+    },
+  );
 
   // ── DELETE /jobs/:id ──────────────────────────────────────────────────
   app.delete<{ Params: IdParams; Querystring: { keepUndo?: string } }>(

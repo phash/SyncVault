@@ -9,6 +9,10 @@ import {
   ConflictStrategy,
   WorkflowStepSchema,
   JobSchema,
+  NEW_JOB_DEFAULTS,
+  newJobDeleteOrphans,
+  newJobFilters,
+  triggersForWatchEvents,
 } from '@syncvault/core';
 import type { Job, Workflow, WorkflowStep } from '@syncvault/core';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
@@ -77,6 +81,32 @@ describe('buildJobPayload — mode', () => {
     expect(r.payload.steps.some((s) => s.type === 'backup')).toBe(true);
     expect(r.payload.steps.some((s) => s.type === 'retention')).toBe(true);
   });
+});
+
+// Field feedback 2026-12 (WP5): `syncvault job add` reads the same defaults
+// from core. The builder must hand out exactly those, mode by mode.
+describe('a new job uses the shared NEW_JOB defaults', () => {
+  const jobModes = ['copy', 'mirror', 'two-way'] as const;
+
+  it('the default form is a copy job with the shared conflict strategy, events and cron', () => {
+    const f = defaultSimpleForm();
+    expect(f.conflict).toBe(NEW_JOB_DEFAULTS.conflictStrategy);
+    expect(f.events).toEqual(NEW_JOB_DEFAULTS.watchEvents);
+    expect(f.cron).toBe(NEW_JOB_DEFAULTS.cron);
+    const r = buildJobPayload(form({ when: 'auto' }));
+    if (r.kind !== 'job') throw new Error('expected job');
+    expect(r.payload.type).toBe(NEW_JOB_DEFAULTS.type);
+    expect(r.payload.triggers).toEqual(triggersForWatchEvents(NEW_JOB_DEFAULTS.watchEvents));
+  });
+
+  for (const mode of jobModes) {
+    it(`mode=${mode}: orphans and dot files as core says for its job type`, () => {
+      const r = buildJobPayload(form({ mode, includeHidden: dotFilesDefaultForMode(mode) }));
+      if (r.kind !== 'job') throw new Error('expected job');
+      expect(r.payload.options.deleteOrphans).toBe(newJobDeleteOrphans(r.payload.type));
+      expect(r.payload.filters).toEqual(newJobFilters(r.payload.type));
+    });
+  }
 });
 
 describe('buildJobPayload — when / events', () => {

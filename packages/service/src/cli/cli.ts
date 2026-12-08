@@ -21,7 +21,20 @@ import {
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
+import {
+  ConflictStrategy,
+  ConflictStrategySchema,
+  JobType,
+  JobTypeSchema,
+  NEW_JOB_DEFAULTS,
+  TriggerSchema,
+  TriggerType,
+  findSevenZipInDir,
+  newJobDeleteOrphans,
+  newJobFilters,
+  resolveSafePath,
+  triggersForWatchEvents,
+} from '@syncvault/core';
 import type { ConfigRestoreRefusal } from '@syncvault/core';
 import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
 import { SERVICE_VERSION } from '../version.js';
@@ -108,6 +121,8 @@ interface ApiResponse<T = unknown> {
   error?: string;
   /** The service's machine-readable error code, when it sent one. */
   code?: string;
+  /** Zod's issues of a refused body (`Validation failed`). */
+  details?: unknown[];
   pagination?: { limit: number; offset: number };
 }
 
@@ -343,6 +358,7 @@ async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promi
       return {
         error: json.error ?? `HTTP ${res.status}`,
         ...(typeof json.code === 'string' ? { code: json.code } : {}),
+        ...(Array.isArray(json.details) ? { details: json.details } : {}),
       };
     }
 
@@ -3714,6 +3730,8 @@ deleteOrphans). Optional: description, triggers (default none = manual only),
 filters (default {}), enabled (default true). id, createdAt and updatedAt are
 ignored: the service assigns them. A bare JSON array of jobs is read too.
 Entries whose name already exists are skipped unless --allow-duplicates.
+--replace replaces such a job in place instead (same id, run history kept;
+refused while that job runs); workflows are still skipped.
 The CLI talks to the Windows service only, never to the desktop app.
 More: docs/cli.md
 `;
@@ -3752,8 +3770,22 @@ async function exportJobs(opts: { output?: string }): Promise<void> {
   }
 }
 
-async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}): Promise<void> {
+/** The fields a replaced job must carry — it becomes exactly what the file says. */
+const REPLACE_REQUIRED_FIELDS = ['type', 'source', 'destination', 'options'] as const;
+
+/** What `POST /api/jobs` fills in for an absent optional field — and so does a replace. */
+const JOB_CREATE_DEFAULTS = { description: '', triggers: [], filters: {}, enabled: true } as const;
+
+async function importJobs(
+  file: string,
+  opts: { allowDuplicates?: boolean; replace?: boolean } = {},
+): Promise<void> {
   const { readFileSync } = await import('node:fs');
+
+  if (opts.replace === true && opts.allowDuplicates === true) {
+    console.error(chalk.red('Error: --replace and --allow-duplicates cannot be combined.'));
+    process.exit(EXIT_ERROR);
+  }
 
   let rawData: string;
   try {
@@ -3794,8 +3826,9 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
   }
 
   // What exists already, by name — a second import must not schedule every
-  // job twice into the same destination.
+  // job twice into the same destination. `--replace` needs the job ids.
   const existing = { jobs: new Set<string>(), workflows: new Set<string>() };
+  const jobIdsByName = new Map<string, string[]>();
   if (opts.allowDuplicates !== true) {
     for (const [kind, url] of [
       ['jobs', '/api/jobs'],
@@ -3808,7 +3841,11 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
       }
       for (const entry of res.data ?? []) {
         const name = nameOf(entry);
-        if (name !== null) existing[kind].add(name);
+        if (name === null) continue;
+        existing[kind].add(name);
+        if (kind === 'jobs' && isRecord(entry) && typeof entry['id'] === 'string') {
+          jobIdsByName.set(name, [...(jobIdsByName.get(name) ?? []), entry['id']]);
+        }
       }
     }
   }
@@ -3816,6 +3853,40 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
   const counts = {
     jobs: { imported: 0, skipped: 0, failed: 0 },
     workflows: { imported: 0, skipped: 0, failed: 0 },
+  };
+  let replaced = 0;
+  /**
+   * Field feedback 2026-12 (WP5): `--replace` updates the job in place, so its
+   * id — and its run history — stays. The whole job is sent (absent optional
+   * fields as the create defaults), with `?ifIdle=1`: the service refuses
+   * while the job runs instead of rewriting it under the running run.
+   */
+  const replaceJob = async (name: string, entry: unknown): Promise<void> => {
+    const ids = jobIdsByName.get(name) ?? [];
+    const missing = isRecord(entry) ? REPLACE_REQUIRED_FIELDS.filter((k) => !(k in entry)) : [];
+    let error: string | undefined;
+    if (ids.length !== 1) {
+      error = `the name exists ${ids.length} times (${ids.join(', ')}) — not guessing which to replace`;
+    } else if (!isRecord(entry) || missing.length > 0) {
+      error = `a replacing entry needs ${isRecord(entry) ? missing.join(', ') : 'to be an object'}`;
+    } else {
+      // id and timestamps are the service's (the stored job keeps its id).
+      const fields = Object.fromEntries(
+        Object.entries(entry).filter(([k]) => !['id', 'createdAt', 'updatedAt'].includes(k)),
+      );
+      const res = await apiFetch(`/api/jobs/${encodeURIComponent(ids[0] ?? '')}?ifIdle=1`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...JOB_CREATE_DEFAULTS, ...fields }),
+      });
+      error = res.error;
+    }
+    if (error !== undefined) {
+      counts.jobs.failed++;
+      console.error(chalk.red(`  Failed to replace ${name}: ${error}`));
+    } else {
+      replaced++;
+      console.log(chalk.gray(`  replaced: ${name}`));
+    }
   };
   const importAll = async (
     kind: 'jobs' | 'workflows',
@@ -3825,8 +3896,16 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
     for (const entry of entries) {
       const name = nameOf(entry);
       if (name !== null && existing[kind].has(name)) {
+        if (opts.replace === true && kind === 'jobs') {
+          await replaceJob(name, entry);
+          continue;
+        }
         counts[kind].skipped++;
-        console.log(chalk.gray(`  skipped (exists): ${name}`));
+        console.log(
+          chalk.gray(
+            `  skipped (exists${opts.replace === true ? '; --replace replaces jobs only' : ''}): ${name}`,
+          ),
+        );
         continue;
       }
       const res = await apiFetch(`/api/${kind}`, {
@@ -3838,7 +3917,13 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
         console.error(chalk.red(`  Failed to import ${name ?? 'an entry'}: ${res.error}`));
       } else {
         counts[kind].imported++;
-        if (name !== null) existing[kind].add(name);
+        if (name !== null) {
+          existing[kind].add(name);
+          const id = isRecord(res.data) ? res.data['id'] : undefined;
+          if (kind === 'jobs' && typeof id === 'string') {
+            jobIdsByName.set(name, [...(jobIdsByName.get(name) ?? []), id]);
+          }
+        }
       }
     }
   };
@@ -3859,6 +3944,7 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
     chalk.green(
       `Imported ${counts.jobs.imported} job(s) and ${counts.workflows.imported} workflow(s).`,
     ) +
+      (replaced > 0 ? chalk.green(` ${replaced} replaced.`) : '') +
       (skipped > 0 ? chalk.gray(` ${skipped} skipped (already there).`) : '') +
       (failed > 0 ? chalk.red(` ${failed} failed.`) : ''),
   );
@@ -3866,6 +3952,276 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
   if (failed > 0) {
     process.exit(EXIT_ERROR);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Job management: job add | remove | set | show, workflow remove
+// ---------------------------------------------------------------------------
+// Field feedback 2026-12 (WP5): an admin on a server without a logged-in user
+// could list, run, export and import — but not create, delete or switch off a
+// single job without the GUI or a hand-built import file. Everything goes
+// through `apiFetch` (token + identity check); the service has the last word
+// on every value.
+
+/** How the CLI asks "are you sure?". Mutable only so specs can stand in a console. */
+export const cliPrompt = {
+  interactive: (): boolean => process.stdin.isTTY === true && process.stdout.isTTY === true,
+  ask: async (question: string): Promise<string> => {
+    const { createInterface } = await import('node:readline/promises');
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await rl.question(question);
+    } finally {
+      rl.close();
+    }
+  },
+};
+
+type EntryKind = 'job' | 'workflow';
+
+interface NamedEntry {
+  id: string;
+  name: string;
+}
+
+/** Print a refused request: the service's message, its code and Zod's details. */
+function printApiError(res: ApiResponse): void {
+  console.error(
+    chalk.red(`Error: ${res.error ?? 'unknown error'}`) + (res.code ? ` [${res.code}]` : ''),
+  );
+  for (const issue of res.details ?? []) {
+    if (!isRecord(issue)) continue;
+    const at = Array.isArray(issue['path']) ? issue['path'].join('.') : '';
+    const message = typeof issue['message'] === 'string' ? issue['message'] : '';
+    console.error(chalk.red(`  ${at ? `${at}: ` : ''}${message}`));
+  }
+}
+
+/**
+ * A job or workflow named on the command line: its full id, the 8-character id
+ * `list` shows (any unique prefix of 4+), or its exact name. Two matches are
+ * refused with their ids — a delete must never pick one of two by chance.
+ */
+async function resolveEntry(kind: EntryKind, ref: string): Promise<NamedEntry> {
+  const res = await apiFetch<NamedEntry[]>(`/api/${kind}s`);
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  const all = res.data ?? [];
+  const exact = all.find((e) => e.id === ref);
+  if (exact !== undefined) return exact;
+  const matches = all.filter((e) => e.name === ref || (ref.length >= 4 && e.id.startsWith(ref)));
+  const [only, ...more] = matches;
+  if (only === undefined) {
+    console.error(
+      chalk.red(
+        `Error: no ${kind} with the name or id "${ref}". ` +
+          (kind === 'job' ? '"syncvault list" shows the jobs.' : '"syncvault export" shows them.'),
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  if (more.length > 0) {
+    console.error(
+      chalk.red(`Error: "${ref}" matches ${matches.length} ${kind}s — give the id of one:`),
+    );
+    for (const e of matches) console.error(`  ${e.id}  ${e.name}`);
+    process.exit(EXIT_ERROR);
+  }
+  return only;
+}
+
+/** Folders the service may not use yet, with what to do about it. */
+async function warnAboutFolderAccess(folders: readonly string[]): Promise<void> {
+  for (const folder of folders) {
+    const res = await apiFetch<{ status: string; access?: string }>(
+      '/api/settings/allowed-roots/check',
+      { method: 'POST', body: JSON.stringify({ path: folder }) },
+    );
+    const status = res.data?.status;
+    if (status === 'not-allowed') {
+      console.error(
+        chalk.yellow(
+          `  ! ${folder} is not in the service's folder list — the job will not run until it is.\n` +
+            '    Allow it in the paired app under Einstellungen → Ordner & Zugriff, and give the ' +
+            `service account NTFS access: syncvault service grant "${folder}"`,
+        ),
+      );
+    } else if (status === 'denied') {
+      console.error(
+        chalk.yellow(`  ! ${folder} is a system or network path the service never uses.`),
+      );
+    } else if (status === 'unreachable') {
+      console.error(chalk.yellow(`  ! The drive of ${folder} does not answer.`));
+    } else if (res.data?.access === 'missing') {
+      console.error(chalk.yellow(`  ! ${folder} does not exist yet.`));
+    }
+  }
+}
+
+/** The scheduler's own check (node-cron, via the shared trigger schema). */
+function assertRunnableCron(cron: string): void {
+  if (!TriggerSchema.safeParse({ type: TriggerType.Schedule, cron }).success) {
+    console.error(
+      chalk.red(
+        `Error: "${cron}" is not a cron expression the scheduler can run ` +
+          '(five fields, e.g. "0 1 * * *" = every night at 01:00).',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+}
+
+interface JobAddOptions {
+  name: string;
+  source: string;
+  dest: string;
+  type?: string;
+  cron?: string;
+  disabled?: boolean;
+  conflict?: string;
+  deleteOrphans?: boolean;
+}
+
+/**
+ * `syncvault job add` — what the user leaves out comes from
+ * `NEW_JOB_DEFAULTS` in core, the same defaults the app's job builder uses.
+ */
+async function addJob(opts: JobAddOptions): Promise<void> {
+  const type = JobTypeSchema.safeParse(opts.type ?? NEW_JOB_DEFAULTS.type);
+  if (!type.success) {
+    console.error(chalk.red(`Error: --type must be one of ${Object.values(JobType).join(', ')}.`));
+    process.exit(EXIT_ERROR);
+  }
+  const conflict = ConflictStrategySchema.safeParse(
+    opts.conflict ?? NEW_JOB_DEFAULTS.conflictStrategy,
+  );
+  if (!conflict.success) {
+    console.error(
+      chalk.red(`Error: --conflict must be one of ${Object.values(ConflictStrategy).join(', ')}.`),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  if (opts.cron !== undefined) assertRunnableCron(opts.cron);
+
+  const body = {
+    name: opts.name,
+    type: type.data,
+    source: { type: 'local', path: opts.source },
+    destination: { type: 'local', path: opts.dest },
+    triggers:
+      opts.cron !== undefined
+        ? [{ type: TriggerType.Schedule, cron: opts.cron }]
+        : triggersForWatchEvents(NEW_JOB_DEFAULTS.watchEvents),
+    filters: newJobFilters(type.data),
+    options: {
+      conflictStrategy: conflict.data,
+      deleteOrphans: opts.deleteOrphans ?? newJobDeleteOrphans(type.data),
+    },
+    enabled: opts.disabled !== true,
+  };
+  const res = await apiFetch<{ id: string; name: string }>('/api/jobs', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green(`Job created: ${res.data?.name ?? opts.name} (${res.data?.id ?? '?'})`));
+  await warnAboutFolderAccess([opts.source, opts.dest]);
+}
+
+/** `syncvault job remove` / `workflow remove`: asks unless --yes; never guesses. */
+async function removeEntry(kind: EntryKind, ref: string, opts: { yes?: boolean }): Promise<void> {
+  const target = await resolveEntry(kind, ref);
+  const label = `${kind} "${target.name}" (${target.id})`;
+  if (opts.yes !== true) {
+    if (!cliPrompt.interactive()) {
+      console.error(chalk.red(`Error: not removing ${label} without confirmation — add --yes.`));
+      process.exit(EXIT_ERROR);
+    }
+    const answer = await cliPrompt.ask(
+      `Remove ${label}? A running run is stopped; its run history goes with it. [y/N] `,
+    );
+    if (!/^y(es)?$/i.test(answer.trim())) {
+      console.error('Not removed.');
+      process.exit(EXIT_ERROR);
+    }
+  }
+  const res = await apiFetch(`/api/${kind}s/${encodeURIComponent(target.id)}`, {
+    method: 'DELETE',
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green(`Removed ${label}.`));
+}
+
+interface JobSetOptions {
+  enabled?: string;
+  cron?: string;
+  name?: string;
+}
+
+/**
+ * `syncvault job set` — PUT /api/jobs/:id updates only the fields it is sent,
+ * so the body carries only what changes. `--cron` replaces the schedule and
+ * keeps every other trigger (a "manual only" marker goes: the job now has one).
+ */
+async function setJob(ref: string, opts: JobSetOptions): Promise<void> {
+  const update: Record<string, unknown> = {};
+  if (opts.enabled !== undefined) {
+    if (opts.enabled !== 'true' && opts.enabled !== 'false') {
+      console.error(chalk.red('Error: --enabled takes true or false.'));
+      process.exit(EXIT_ERROR);
+    }
+    update['enabled'] = opts.enabled === 'true';
+  }
+  if (opts.name !== undefined) update['name'] = opts.name;
+  if (opts.cron !== undefined) assertRunnableCron(opts.cron);
+  if (Object.keys(update).length === 0 && opts.cron === undefined) {
+    console.error(chalk.red('Error: nothing to change — give --enabled, --cron or --name.'));
+    process.exit(EXIT_ERROR);
+  }
+
+  const target = await resolveEntry('job', ref);
+  if (opts.cron !== undefined) {
+    const current = await apiFetch<{ triggers?: unknown[] }>(
+      `/api/jobs/${encodeURIComponent(target.id)}`,
+    );
+    if (current.error !== undefined) {
+      printApiError(current);
+      process.exit(EXIT_ERROR);
+    }
+    const kept = (current.data?.triggers ?? []).filter(
+      (t) =>
+        !isRecord(t) || (t['type'] !== TriggerType.Schedule && t['type'] !== TriggerType.Manual),
+    );
+    update['triggers'] = [{ type: TriggerType.Schedule, cron: opts.cron }, ...kept];
+  }
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(target.id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(update),
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green(`Job updated: ${target.name} (${target.id})`));
+}
+
+/** `syncvault job show` — the job as the API returns it (credentials redacted there). */
+async function showJob(ref: string): Promise<void> {
+  const target = await resolveEntry('job', ref);
+  const res = await apiFetch<unknown>(`/api/jobs/${encodeURIComponent(target.id)}`);
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(JSON.stringify(res.data, null, 2));
 }
 
 async function createBackup(opts: { out?: string }): Promise<void> {
@@ -3983,6 +4339,8 @@ async function restoreBackup(source: string, opts: { service?: boolean }): Promi
 const SHELL_COMMANDS = [
   'list',
   'run',
+  'job',
+  'workflow',
   'status',
   'logs',
   'service',
@@ -4011,7 +4369,9 @@ function generateCompletion(shell: string): void {
           '  }',
           `  local commands="${commands}"`,
           '  case "$prev" in',
-          '    service) COMPREPLY=($(compgen -W "install uninstall start stop status" -- "$cur")) ; return ;;',
+          '    service) COMPREPLY=($(compgen -W "install uninstall start stop status pair clients unpair reconfigure grant" -- "$cur")) ; return ;;',
+          '    job) COMPREPLY=($(compgen -W "add remove set show" -- "$cur")) ; return ;;',
+          '    workflow) COMPREPLY=($(compgen -W "remove" -- "$cur")) ; return ;;',
           '    completion) COMPREPLY=($(compgen -W "bash zsh powershell" -- "$cur")) ; return ;;',
           '  esac',
           '  COMPREPLY=($(compgen -W "$commands" -- "$cur"))',
@@ -4027,21 +4387,31 @@ function generateCompletion(shell: string): void {
           '# SyncVault zsh completion',
           '_syncvault() {',
           '  local state',
-          "  _arguments '1:command:->command'",
+          "  _arguments '1:command:->command' '2:subcommand:->subcommand'",
           '  case $state in',
           '    command)',
           '      local commands',
           '      commands=(',
           "        'list:List all configured jobs'",
           "        'run:Trigger a job run'",
+          "        'job:Add, remove, change or show a job'",
+          "        'workflow:Remove a workflow'",
           "        'status:Show service status'",
           "        'logs:Show recent logs'",
           "        'service:Manage Windows service'",
           "        'export:Export jobs as JSON'",
           "        'import:Import jobs from a JSON file'",
+          "        'backup:Create a config backup'",
+          "        'restore:Restore the config database'",
           "        'completion:Output shell completion script'",
           '      )',
           "      _describe 'commands' commands",
+          '    ;;',
+          '    subcommand)',
+          '      case $words[2] in',
+          "        job) _values 'job command' add remove set show ;;",
+          "        workflow) _values 'workflow command' remove ;;",
+          '      esac',
           '    ;;',
           '  esac',
           '}',
@@ -4057,6 +4427,10 @@ function generateCompletion(shell: string): void {
           "Register-ArgumentCompleter -Native -CommandName @('syncvault') -ScriptBlock {",
           '  param($wordToComplete, $commandAst, $cursorPosition)',
           `  $commands = @('${SHELL_COMMANDS.join("', '")}')`,
+          '  $words = @($commandAst.CommandElements | ForEach-Object { $_.ToString() })',
+          "  $sub = $words.Count -gt 2 -or ($words.Count -eq 2 -and $wordToComplete -eq '')",
+          "  if ($sub -and $words[1] -eq 'job') { $commands = @('add', 'remove', 'set', 'show') }",
+          "  elseif ($sub -and $words[1] -eq 'workflow') { $commands = @('remove') }",
           '  $commands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {',
           "    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)",
           '  }',
@@ -4098,6 +4472,65 @@ export function createProgram(): Command {
     .argument('<jobId>', 'The job ID to run')
     .action(async (jobId: string) => {
       await runJob(jobId);
+    });
+
+  const job = program.command('job').description('Add, remove, change or show a job');
+  job
+    .command('add')
+    .description('Create a job (defaults as in the app: copy, newer wins, runs on file changes)')
+    .requiredOption('--name <name>', 'Job name')
+    .requiredOption('--source <folder>', 'Source folder')
+    .requiredOption('--dest <folder>', 'Destination folder')
+    .option(
+      '--type <type>',
+      `${Object.values(JobType).join(' | ')} (default ${NEW_JOB_DEFAULTS.type}: copy, never deletes)`,
+    )
+    .option('--cron <expr>', 'Run on a schedule, e.g. "0 1 * * *" (default: on file changes)')
+    .option('--disabled', 'Create the job switched off')
+    .option(
+      '--conflict <strategy>',
+      `${Object.values(ConflictStrategy).join(' | ')} (default ${NEW_JOB_DEFAULTS.conflictStrategy})`,
+    )
+    .option('--delete-orphans', 'Delete what is gone from the source (default: sync-one only)')
+    .option('--no-delete-orphans', 'Never delete in the destination')
+    .action(async (opts: JobAddOptions) => {
+      await addJob(opts);
+    });
+  job
+    .command('remove')
+    .description('Delete a job (asks first; --yes on a non-interactive console)')
+    .argument('<job>', 'Job id (or the 8 characters "list" shows) or exact name')
+    .option('--yes', 'Do not ask')
+    .action(async (ref: string, opts: { yes?: boolean }) => {
+      await removeEntry('job', ref, opts);
+    });
+  job
+    .command('set')
+    .description('Change a job: switch it on/off, its schedule or its name')
+    .argument('<job>', 'Job id (or the 8 characters "list" shows) or exact name')
+    .option('--enabled <true|false>', 'Switch the job on or off')
+    .option('--cron <expr>', 'Replace the schedule (other triggers stay)')
+    .option('--name <name>', 'Rename the job')
+    .action(async (ref: string, opts: JobSetOptions) => {
+      await setJob(ref, opts);
+    });
+  job
+    .command('show')
+    .description('Print a job as JSON')
+    .argument('<job>', 'Job id (or the 8 characters "list" shows) or exact name')
+    .action(async (ref: string) => {
+      await showJob(ref);
+    });
+
+  program
+    .command('workflow')
+    .description('Manage workflows (Sicherungen)')
+    .command('remove')
+    .description('Delete a workflow (asks first; --yes on a non-interactive console)')
+    .argument('<workflow>', 'Workflow id or exact name')
+    .option('--yes', 'Do not ask')
+    .action(async (ref: string, opts: { yes?: boolean }) => {
+      await removeEntry('workflow', ref, opts);
     });
 
   program
@@ -4153,8 +4586,12 @@ export function createProgram(): Command {
     .description('Import jobs and workflows from a "syncvault export" file')
     .argument('<file>', 'Path to the JSON file')
     .option('--allow-duplicates', 'Also import entries whose name already exists')
+    .option(
+      '--replace',
+      'Replace a job whose name already exists, in place (same id and run history)',
+    )
     .addHelpText('after', IMPORT_HELP_TEXT)
-    .action(async (file: string, opts: { allowDuplicates?: boolean }) => {
+    .action(async (file: string, opts: { allowDuplicates?: boolean; replace?: boolean }) => {
       await importJobs(file, opts);
     });
 
