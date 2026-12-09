@@ -427,8 +427,24 @@ function uniqueFolders(folders: readonly string[]): string[] {
 const PATH_KEYS = new Set(['path', 'localPath', 'destPath', 'destDir', 'destination']);
 
 /**
+ * Round 3, T2: whether a job / workflow row (API JSON) is switched on. A row
+ * stored with `enabled: false` — e.g. an unconfirmed entry of a foreign
+ * database, imported switched off — gets no grant and blocks no readiness;
+ * CLI reconfigure, `collectConfiguredFolders` and the app count switched-on
+ * entries only.
+ */
+export function isSwitchedOn(entry: unknown): boolean {
+  return !(
+    entry !== null &&
+    typeof entry === 'object' &&
+    'enabled' in entry &&
+    entry.enabled === false
+  );
+}
+
+/**
  * Every local folder named anywhere in stored job/workflow JSON or the
- * allowlist setting. Over-collecting is harmless (a grant on a folder no job
+ * allowlist setting (switched-off entries skipped, T2). Over-collecting is harmless (a grant on a folder no job
  * uses any more); missing one turns a scheduled backup into a failure.
  */
 export function collectConfiguredFolders(sources: {
@@ -457,7 +473,8 @@ export function collectConfiguredFolders(sources: {
   };
   for (const raw of [...sources.jobs, ...sources.workflows]) {
     try {
-      visit(JSON.parse(raw) as unknown);
+      const entry = JSON.parse(raw) as unknown;
+      if (isSwitchedOn(entry)) visit(entry);
     } catch {
       // A row that is not JSON names no folder.
     }

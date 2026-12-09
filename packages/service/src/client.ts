@@ -25,7 +25,7 @@ export {
   psSingleQuoted,
   serviceSid,
 } from './windows-acl.js';
-export { collectConfiguredFolders, uncShareKey } from './service-account.js';
+export { collectConfiguredFolders, isSwitchedOn, uncShareKey } from './service-account.js';
 export {
   folderRights,
   folderRightKey,

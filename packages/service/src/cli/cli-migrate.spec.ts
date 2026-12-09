@@ -8,7 +8,15 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -28,9 +36,13 @@ import {
   chooseDesktopMigration,
   cliPrompt,
   foreignMigrationStep,
+  foreignDbOnNetworkPath,
   migrateDesktopConfig,
+  readDesktopDbCopy,
+  type MigrationResult,
 } from './cli.js';
 import { DesktopDbError, readDesktopConfig, leftBehindLines } from './desktop-migration.js';
+import { hasUnsafeChars } from './safe-text.js';
 import { createTestServer } from '../test-helpers.js';
 import { challengeMac } from '../auth.js';
 
@@ -611,12 +623,172 @@ describe('a foreign desktop database (review round 2, R1)', () => {
     expect(result.jobs.imported).toBe(1);
     expect(result.allowlistAdded).toEqual([]);
     expect(result.foldersAdded).toEqual([]);
-    expect(result.pending).toEqual({ roots: [extra], folders: [outside] });
+    expect(result.pending).toMatchObject({ roots: [extra], folders: [outside] });
     expect(requests.filter((r) => r.method === 'PUT')).toEqual([]);
     const after = (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
       data: string[];
     }>().data;
     expect(after).toEqual(before);
+  });
+
+  // Round 3, T1: a foreign entry ran WITHOUT the "y" — e.g. a foreign
+  // `delete` Sicherung on a folder the service already allows. Every entry
+  // of a foreign database is imported switched off; the step switches on
+  // only what an interactive "y" confirmed.
+  it('imports every entry of a foreign database switched off and lists them to switch on (T1)', async () => {
+    const src = dir('docs');
+    const dst = dir('backup');
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Fremd', src, dst));
+      new JobRepository(db).create({ ...localJob('Aus', src, dst), enabled: false });
+      new WorkflowRepository(db).create({
+        name: 'Löschen',
+        description: '',
+        steps: [
+          { id: 's1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+          { id: 'd1', type: 'destination', config: { path: dst }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [{ id: 'e1', from: 's1', to: 'd1', condition: 'always' }],
+        triggers: [{ type: TriggerType.Schedule, cron: '0 3 * * *' }],
+        enabled: true,
+      });
+    });
+    const config = { ...readDesktopConfig(file), foreign: true, effectiveRoots: [] };
+
+    const result = await migrateDesktopConfig(config);
+
+    expect(result.jobs.imported).toBe(2);
+    expect(result.workflows.imported).toBe(1);
+    expect((await serviceJobs()).map((j) => j['enabled'])).toEqual([false, false]);
+    expect((await serviceWorkflows()).map((w) => w['enabled'])).toEqual([false]);
+    // Only what was switched on in the foreign database is offered.
+    const enable = result.pending?.enable ?? [];
+    expect(enable.map((e) => `${e.kind}:${e.name}`).sort()).toEqual([
+      'job:Fremd',
+      'workflow:Löschen',
+    ]);
+    for (const e of enable) expect(e.folders).toEqual(expect.arrayContaining([src, dst]));
+  });
+
+  describe('foreignMigrationStep — switching foreign entries on (T1)', () => {
+    async function imported(): Promise<NonNullable<MigrationResult['pending']>> {
+      const src = dir('docs');
+      const file = appDb((db) => {
+        new JobRepository(db).create(localJob('Fremd', src, dir('backup')));
+      });
+      const result = await migrateDesktopConfig({
+        ...readDesktopConfig(file),
+        foreign: true,
+        effectiveRoots: [],
+      });
+      if (result.pending === undefined) throw new Error('no pending');
+      return result.pending;
+    }
+    const noGrants = () => ({
+      previewGrants: vi.fn(async (_folders: readonly string[]) => []),
+      applyGrants: vi.fn(async () => ({ lines: [], incomplete: false })),
+    });
+
+    it('without a console the entries stay off, and the summary says how to switch them on', async () => {
+      const pending = await imported();
+      const out = await foreignMigrationStep('/x/foreign.db', pending, noGrants());
+      expect(out.incomplete).toBe(true);
+      expect((await serviceJobs())[0]?.['enabled']).toBe(false);
+      expect(out.lines.join('\n')).toMatch(/not done: switch on job "Fremd"/);
+    });
+
+    it('asks even when nothing is to be allowed or granted, and "y" switches them on', async () => {
+      const pending = await imported();
+      const asked: string[] = [];
+      cliPrompt.interactive = () => true;
+      cliPrompt.ask = async (q: string) => {
+        asked.push(q);
+        return 'y';
+      };
+      const out = await foreignMigrationStep('/x/foreign.db', pending, noGrants());
+      expect(asked).toHaveLength(1);
+      expect(logs.join('\n')).toContain('switch on job "Fremd"');
+      expect(out.incomplete).toBe(false);
+      expect((await serviceJobs())[0]?.['enabled']).toBe(true);
+    });
+
+    it('"n" leaves them off', async () => {
+      const pending = await imported();
+      cliPrompt.interactive = () => true;
+      cliPrompt.ask = async () => 'n';
+      await foreignMigrationStep('/x/foreign.db', pending, noGrants());
+      expect((await serviceJobs())[0]?.['enabled']).toBe(false);
+    });
+
+    it('previews the grants for the folders of the entries to switch on, and grants after switching on', async () => {
+      const pending = await imported();
+      cliPrompt.interactive = () => true;
+      cliPrompt.ask = async () => 'y';
+      const order: string[] = [];
+      const d = {
+        previewGrants: vi.fn(async (_folders: readonly string[]) => [
+          { folder: 'D:\\Praxis', right: 'Modify' },
+        ]),
+        applyGrants: vi.fn(async (folders: readonly string[]) => {
+          order.push(`grant while enabled=${String((await serviceJobs())[0]?.['enabled'])}`);
+          return { lines: folders.map((f) => `granted ${f}`), incomplete: false };
+        }),
+      };
+      await foreignMigrationStep('/x/foreign.db', pending, d);
+      expect(d.previewGrants).toHaveBeenCalledWith(
+        expect.arrayContaining(pending.enable?.[0]?.folders ?? ['?']),
+      );
+      expect(order).toEqual(['grant while enabled=true']);
+    });
+  });
+
+  // Security review S3: folder and entry names from a foreign database were
+  // printed raw before the "y" — an ESC / CR / bidi sequence could hide an
+  // entry. Such entries are refused (never applied) and shown escaped.
+  describe('foreignMigrationStep — control characters (S3)', () => {
+    it('refuses roots, folders, grants and entries holding control characters, even after "y"', async () => {
+      const asked: string[] = [];
+      cliPrompt.interactive = () => true;
+      cliPrompt.ask = async (q: string) => {
+        asked.push(q);
+        return 'y';
+      };
+      const evilRoot = '/sv-s3-root\u001b[2K\r/sv-s3-fake';
+      const applyGrants = vi.fn(async (folders: readonly string[]) => ({
+        lines: folders.map((f) => `granted ${f}`),
+        incomplete: false,
+      }));
+      const out = await foreignMigrationStep(
+        '/x/foreign.db',
+        {
+          roots: [evilRoot, '/sv-s3-good'],
+          folders: ['/sv-s3-folder\u202e'],
+          enable: [{ kind: 'job', id: 'nope', name: 'Fremd\u2066', folders: ['/sv-s3-good'] }],
+        },
+        {
+          previewGrants: vi.fn(async () => [
+            { folder: 'D:\\Böse\u0085', right: 'Modify' },
+            { folder: 'D:\\Gut', right: 'Modify' },
+          ]),
+          applyGrants,
+        },
+      );
+      // Nothing unsafe reached the console.
+      for (const line of [...logs, ...errors, ...asked, ...out.lines])
+        expect(hasUnsafeChars(line), line).toBe(false);
+      // Refused and named (escaped), never applied.
+      const text = out.lines.join('\n');
+      expect(text).toContain('\\u001b[2K');
+      expect(text).toMatch(/refused/i);
+      expect(applyGrants).toHaveBeenCalledWith(['D:\\Gut']);
+      const list = (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+        data: string[];
+      }>().data;
+      expect(list).toContain('/sv-s3-good');
+      expect(list).not.toContain(evilRoot);
+      expect(list.some((r) => r.startsWith('/sv-s3-folder'))).toBe(false);
+      expect(out.incomplete).toBe(true);
+    });
   });
 
   describe('foreignMigrationStep', () => {
@@ -640,7 +812,7 @@ describe('a foreign desktop database (review round 2, R1)', () => {
       const text = out.lines.join('\n');
       for (const item of ['/sv-r1-root', '/sv-r1-folder', 'D:\\Praxis'])
         expect(text).toContain(item);
-      expect(text).toMatch(/nothing was allowed or granted/);
+      expect(text).toMatch(/nothing was allowed, switched on or granted/);
       expect(d.applyGrants).not.toHaveBeenCalled();
       expect(requests.filter((r) => r.method === 'PUT')).toEqual([]);
     });
@@ -684,5 +856,83 @@ describe('a foreign desktop database (review round 2, R1)', () => {
       const out = await foreignMigrationStep('/x/foreign.db', { roots: [], folders: [] }, d);
       expect(out.incomplete).toBe(false);
     });
+  });
+});
+
+// Round 3, T3: a database behind a mapped drive (`M:\x.db`) passed the
+// network check (the link walk skips mapped drives), and a junction swapped
+// in after the check was followed by every later open by path. The drive
+// root is resolved first; the database is read from a private copy made
+// through ONE handle that is re-checked after it was opened.
+describe('foreign database location (T3)', () => {
+  const probe = (over: {
+    root?: (r: string) => Promise<string>;
+    leads?: (p: string) => Promise<boolean>;
+  }) => ({
+    platform: 'win32' as const,
+    driveRoot: over.root ?? (async (r: string) => r),
+    linkLeadsOntoShare: over.leads ?? (async () => false),
+  });
+
+  it('refuses a database on a mapped network drive', async () => {
+    const p = probe({ root: async (r) => (r === 'M:\\' ? '\\\\nas\\daten\\' : r) });
+    expect(await foreignDbOnNetworkPath('M:\\fremd\\syncvault.db', p)).toBe(true);
+    expect(await foreignDbOnNetworkPath('D:\\lokal\\syncvault.db', p)).toBe(false);
+  });
+
+  it('fails closed when the drive root or the link walk cannot be answered', async () => {
+    const noRoot = probe({ root: async () => Promise.reject(new Error('EIO')) });
+    expect(await foreignDbOnNetworkPath('D:\\x.db', noRoot)).toBe(true);
+    const noWalk = probe({ leads: async () => Promise.reject(new Error('EIO')) });
+    expect(await foreignDbOnNetworkPath('D:\\x.db', noWalk)).toBe(true);
+  });
+
+  it('refuses a local path whose links lead onto a share, and every UNC spelling', async () => {
+    const p = probe({ leads: async (x) => x.toLowerCase().startsWith('c:\\junction') });
+    expect(await foreignDbOnNetworkPath('C:\\junction\\x.db', p)).toBe(true);
+    for (const unc of ['\\\\nas\\s\\x.db', '//nas/s/x.db'])
+      expect(await foreignDbOnNetworkPath(unc, p)).toBe(true);
+  });
+});
+
+describe('readDesktopDbCopy (T3)', () => {
+  function foreignDb(): string {
+    return appDb((db) => {
+      new JobRepository(db).create(localJob('Fremd', dir('docs'), dir('backup')));
+    });
+  }
+  const tempLeft = (): string[] =>
+    readdirSync(tmpdir()).filter((n) => n.startsWith('syncvault-migrate-'));
+
+  it('reads the database from a private copy and removes the copy', async () => {
+    const file = foreignDb();
+    const before = new Set(tempLeft());
+    const config = await readDesktopDbCopy(file, async () => false);
+    expect(config.jobs.map((j) => j.name)).toEqual(['Fremd']);
+    expect(config.dbPath).toBe(file);
+    expect(tempLeft().filter((n) => !before.has(n))).toEqual([]);
+  });
+
+  it('refuses when the path leads onto a share once it is open', async () => {
+    const file = foreignDb();
+    let calls = 0;
+    // Local at the check before the open, on a share once it is open.
+    await expect(readDesktopDbCopy(file, async () => calls++ > 0)).rejects.toThrow(/network/i);
+  });
+
+  it('refuses when the path names another file after it was opened (swap)', async () => {
+    const file = foreignDb();
+    const other = join(dir('other'), 'syncvault.db');
+    createDatabase(other).close();
+    let calls = 0;
+    await expect(
+      readDesktopDbCopy(file, async () => {
+        if (calls++ === 1) {
+          renameSync(file, `${file}.old`);
+          copyFileSync(other, file);
+        }
+        return false;
+      }),
+    ).rejects.toThrow(/changed/i);
   });
 });

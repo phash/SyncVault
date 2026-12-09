@@ -48,6 +48,7 @@ describe('@syncvault/service/client', () => {
       'grantsModify',
       'serviceSid',
       'collectConfiguredFolders',
+      'isSwitchedOn',
       'folderRights',
       'grantsFolderRight',
       'rightFor',

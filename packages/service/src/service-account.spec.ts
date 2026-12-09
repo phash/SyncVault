@@ -146,6 +146,36 @@ describe('collectConfiguredFolders', () => {
   });
 });
 
+// Round 3, T2: a switched-off entry (e.g. an unconfirmed one from a foreign
+// database) gets no grant and blocks no readiness.
+describe('collectConfiguredFolders — switched-off entries (T2)', () => {
+  it('skips a job or workflow stored with enabled: false', () => {
+    const folders = collectConfiguredFolders({
+      jobs: [
+        JSON.stringify({
+          enabled: false,
+          source: { path: 'C:\\Off' },
+          destination: { path: 'D:\\Off' },
+        }),
+        JSON.stringify({
+          enabled: true,
+          source: { path: 'C:\\On' },
+          destination: { path: 'D:\\On' },
+        }),
+      ],
+      workflows: [
+        JSON.stringify({
+          enabled: false,
+          steps: [{ type: 'source', config: { path: 'E:\\Off' } }],
+        }),
+        JSON.stringify({ steps: [{ type: 'source', config: { path: 'E:\\On' } }] }),
+      ],
+      allowedRoots: null,
+    });
+    expect(folders).toEqual(['C:\\On', 'D:\\On', 'E:\\On']);
+  });
+});
+
 // Security review of the virtual-account commit: every grant runs as an
 // administrator; a junction anywhere in the path would grant the account the
 // junction's TARGET.

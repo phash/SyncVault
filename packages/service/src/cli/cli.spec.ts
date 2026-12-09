@@ -3769,8 +3769,8 @@ describe('CLI', () => {
 
       expect(posts).toHaveLength(0);
       expect(mockExit).not.toHaveBeenCalled();
-      expect(consoleLogs.join('\n')).toContain('skipped (exists): My Job');
-      expect(consoleLogs.join('\n')).toContain('skipped (exists): Nightly Sicherung');
+      expect(consoleLogs.join('\n')).toContain('skipped (exists): "My Job"');
+      expect(consoleLogs.join('\n')).toContain('skipped (exists): "Nightly Sicherung"');
     });
 
     it('--allow-duplicates imports them anyway', async () => {
@@ -3840,7 +3840,7 @@ describe('CLI', () => {
       await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
 
       expect(mockExit).toHaveBeenCalledWith(1);
-      expect(consoleErrors.join('\n')).toContain(`Failed to import Old FTP: ${refusal}`);
+      expect(consoleErrors.join('\n')).toContain(`Failed to import "Old FTP": ${refusal}`);
       expect(posts.filter((p) => p.url.endsWith('/api/jobs'))).toHaveLength(2);
       expect(posts.some((p) => p.url.endsWith('/api/workflows'))).toBe(true);
       const out = consoleLogs.join('\n');

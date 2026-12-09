@@ -822,11 +822,20 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   never fails the install, a failed migration entry exits 1 after the summary.
   An explicit `--migrate-desktop-jobs=<db>` that is not the installing user's
   own app DB (`getAppDbPath()`, canonical) is FOREIGN (round 2, R1): jobs and
-  workflows only, its roots never effective; its allowlist entries, its job
-  folders and the NTFS grants are listed and applied only after an
-  interactive "y" (`foreignMigrationStep`), else named as not done, exit 10.
-  A DB on a network path (UNC, a link onto a share) is refused unread. The
-  summary names every allowlist entry added and every grant made.
+  workflows only, imported SWITCHED OFF (T1), its roots never effective; its
+  allowlist entries, job folders, entries to switch on and NTFS grants are
+  listed and applied only after an interactive "y" (`foreignMigrationStep`;
+  switched on before the grants), else named as not done, exit 10. Names and
+  paths from a DB/API are printed via `cli/safe-text.ts` `shown` (S3); a
+  listed item with a control/bidi character is refused, never applied. A DB
+  on a network path (UNC, a link onto a share, a mapped drive: drive root
+  resolved first, T3) is refused unread; an explicit DB is read from a
+  private copy made through one handle re-checked once open
+  (`readDesktopDbCopy`). The summary names every allowlist entry added and
+  every grant made. Grants and readiness count SWITCHED-ON entries only (T2:
+  `readConfiguredFolders`, `collectConfiguredFolders`, the app's hardening /
+  unreachable lists — the uninstall revoke reads all); switching one on says
+  what it needs (`job set --enabled true` hint, app `service:recheckFolders`).
   Guards: `cli-migrate.spec.ts`, `cli.spec.ts` "desktop app hand-over (WP7)".
 - **service-main ends itself when its wrapper dies** (`'disconnect'` on the
   IPC channel → `parent-lost`, quick shutdown without SystemShutdown jobs),

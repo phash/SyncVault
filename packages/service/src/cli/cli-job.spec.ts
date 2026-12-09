@@ -22,6 +22,7 @@ import {
   triggersForWatchEvents,
 } from '@syncvault/core';
 import { createProgram, cliPrompt } from './cli.js';
+import { hasUnsafeChars } from './safe-text.js';
 import { createTestServer } from '../test-helpers.js';
 import { challengeMac } from '../auth.js';
 
@@ -363,6 +364,24 @@ describe('syncvault job remove', () => {
 // Review B6 (pre-0.12.0): DELETE without keepUndo deletes the entry's undo
 // trash — the prompt said nothing about it. It says so (with the count the
 // service reports) and `--keep-undo` keeps the trash.
+// Security review S3: a name from the database is printed escaped — an ESC /
+// CR / bidi sequence in a job name cannot rewrite the question.
+describe('job remove — the name in the question (S3)', () => {
+  it('shows control characters in the name escaped, never raw', async () => {
+    const job = await createJob('Plain');
+    app.repos.jobs.update(job.id, { name: 'Harmlos\u001b[2K\rAlles löschen\u202e' });
+    const questions: string[] = [];
+    cliPrompt.interactive = () => true;
+    cliPrompt.ask = (q) => {
+      questions.push(q);
+      return Promise.resolve('n');
+    };
+    await runFails(['job', 'remove', job.id]);
+    expect(questions[0]).toContain('"Harmlos\\u001b[2K\\u000dAlles löschen\\u202e"');
+    expect(hasUnsafeChars(questions[0] ?? '')).toBe(false);
+  });
+});
+
 describe('job remove — the undo trash (review B6)', () => {
   function trash(jobId: string, files: number): void {
     const run = app.repos.runs.create({ jobId });
@@ -504,6 +523,36 @@ describe('syncvault job set', () => {
     await createJob('Old');
     await run(['job', 'set', 'Old', '--name', 'New']);
     expect((await jobs())[0]?.name).toBe('New');
+  });
+
+  // Round 3, T2: grants and readiness count switched-on entries only, so a
+  // job switched on later must say what its folders still need.
+  it('--enabled true names what the folders still need (allow + service grant)', async () => {
+    await run([
+      'job',
+      'add',
+      '--name',
+      'Later',
+      '--source',
+      '/opt/sv-t2-later-src',
+      '--dest',
+      '/opt/sv-t2-later-dst',
+      '--disabled',
+    ]);
+    logs.length = 0;
+    errors.length = 0;
+    await run(['job', 'set', 'Later', '--enabled', 'true']);
+    expect((await jobs())[0]?.enabled).toBe(true);
+    const out = [...logs, ...errors].join('\n');
+    expect(out).toContain('syncvault allow "/opt/sv-t2-later-src"');
+    expect(out).toContain('syncvault service grant "/opt/sv-t2-later-dst"');
+  });
+
+  it('--enabled false checks no folders', async () => {
+    await createJob('Off');
+    requests.length = 0;
+    await run(['job', 'set', 'Off', '--enabled', 'false']);
+    expect(requests.some((r) => r.path.includes('allowed-roots/check'))).toBe(false);
   });
 
   it('refuses a bad --enabled value and a set without any change', async () => {
