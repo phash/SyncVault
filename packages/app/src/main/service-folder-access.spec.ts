@@ -64,6 +64,46 @@ describe('findUnreachableJobFolders', () => {
   });
 });
 
+// Round 3, T2: switched-off entries are not offered for a grant. One switched
+// on later is listed by the check the Jobs page asks for after switching on.
+describe('findUnreachableJobFolders — switched-off entries (T2)', () => {
+  it('lists the folders of switched-on entries only', async () => {
+    const left = await findUnreachableJobFolders({
+      getJson: async (p) =>
+        p === '/api/jobs'
+          ? {
+              data: [
+                { enabled: false, source: { path: 'C:\\Off' }, destination: { path: 'E:\\Off' } },
+                { source: { path: 'C:\\On' }, destination: { path: 'E:\\On' } },
+              ],
+            }
+          : p === '/api/workflows'
+            ? {
+                data: [
+                  { enabled: false, steps: [{ type: 'source', config: { path: 'F:\\Off' } }] },
+                ],
+              }
+            : { data: [] },
+      checkAccess: async () => ({ access: 'no-access', readable: false }),
+      rightOf,
+      collectFolders: ({ jobs, workflows }) =>
+        [...jobs, ...workflows].flatMap((j) => {
+          const e = JSON.parse(j) as {
+            source?: { path: string };
+            destination?: { path: string };
+            steps?: Array<{ config: { path: string } }>;
+          };
+          return [
+            ...(e.source ? [e.source.path] : []),
+            ...(e.destination ? [e.destination.path] : []),
+            ...(e.steps ?? []).map((st) => st.config.path),
+          ];
+        }),
+    });
+    expect(left).toEqual(['C:\\On', 'E:\\On']);
+  });
+});
+
 // F11: two jobs on the same folder (any letter case) listed it twice —
 // duplicate React keys, and two checkboxes for one grant.
 describe('findUnreachableJobFolders — one entry per folder (F11)', () => {
@@ -235,6 +275,27 @@ describe('grantRights', () => {
     expect(right('E:\\T2medBackup')).toBe('read');
     expect(right('M:\\NAS')).toBe('modify');
     expect(right('F:\\Neu')).toBe('modify');
+  });
+
+  it('a switched-off writer does not raise a read-only folder to Modify (T2)', async () => {
+    const right = await grantRights({
+      getJson: async (p) =>
+        p === '/api/jobs'
+          ? {
+              data: [
+                ...jobs.data,
+                {
+                  enabled: false,
+                  type: 'sync-two',
+                  source: { path: 'E:\\T2medBackup' },
+                  destination: { path: 'X:\\y' },
+                },
+              ],
+            }
+          : { data: [] },
+      rightOf,
+    });
+    expect(right('E:\\T2medBackup')).toBe('read');
   });
 
   it('modify for every folder when the service does not answer', async () => {

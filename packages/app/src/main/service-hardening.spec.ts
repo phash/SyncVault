@@ -51,6 +51,40 @@ describe('hardeningStatus', () => {
   });
 });
 
+// Round 3, T2: only switched-on entries count — an unconfirmed foreign entry
+// (imported switched off) must not be listed for a grant, nor its role
+// change another folder's right.
+describe('hardeningStatus — switched-off entries (T2)', () => {
+  it('lists the folders of switched-on jobs and workflows only', async () => {
+    const seen: string[] = [];
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return {
+            data: [
+              { enabled: false, source: { path: 'C:\\Off' }, destination: { path: 'E:\\Off' } },
+              { enabled: true, source: { path: 'C:\\On' }, destination: { path: 'E:\\On' } },
+            ],
+          };
+        }
+        return { data: [] };
+      },
+      collectFolders: (sources) => {
+        seen.push(...sources.jobs);
+        return collect(sources);
+      },
+      rightOf: ({ jobs }) => {
+        seen.push(...jobs.map((j) => JSON.stringify(j)));
+        return () => 'modify';
+      },
+      hasServiceAce: async () => false,
+    });
+    expect(status.folders.map((f) => f.path)).toEqual(['C:\\On', 'E:\\On']);
+    expect(seen.join('\n')).not.toContain('Off');
+  });
+});
+
 // WP10 10d: a folder on a share registered WITH user and password is
 // reached as that user — no grant, and it does not block the switch. A share
 // without password, or none at all, still blocks.

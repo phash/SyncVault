@@ -69,7 +69,11 @@ export async function grantRights(deps: {
   const jobs = await deps.getJson('/api/jobs');
   const workflows = await deps.getJson('/api/workflows');
   if (jobs === null || workflows === null) return () => 'modify';
-  return deps.rightOf({ jobs: dataArray(jobs), workflows: dataArray(workflows) });
+  // Round 3, T2: switched-on entries only, like the CLI's `readFolderRights`.
+  return deps.rightOf({
+    jobs: switchedOnRows(dataArray(jobs)),
+    workflows: switchedOnRows(dataArray(workflows)),
+  });
 }
 
 /** One folder the app asks the service account access to (review B1). */
@@ -152,6 +156,20 @@ export function dedupeFolders(folders: readonly string[]): string[] {
   return out;
 }
 
+/**
+ * Round 3, T2: the switched-on rows only (`isSwitchedOn` of the service — the
+ * same rule; this module loads nothing from it). A switched-off entry, e.g. an
+ * unconfirmed one from a foreign database, is neither offered for a grant nor
+ * counted for another folder's right. One switched on later is listed by the
+ * check the Jobs page asks for after switching it on (`service:recheck-folders`).
+ */
+export function switchedOnRows(rows: readonly unknown[]): unknown[] {
+  return rows.filter(
+    (row) =>
+      !(row !== null && typeof row === 'object' && 'enabled' in row && row.enabled === false),
+  );
+}
+
 function dataArray(body: unknown): unknown[] {
   if (Array.isArray(body)) return body;
   if (
@@ -174,8 +192,8 @@ function dataArray(body: unknown): unknown[] {
  * confirms.
  */
 export async function findUnreachableJobFolders(deps: RegrantDeps): Promise<string[]> {
-  const jobRows = dataArray(await deps.getJson('/api/jobs'));
-  const workflowRows = dataArray(await deps.getJson('/api/workflows'));
+  const jobRows = switchedOnRows(dataArray(await deps.getJson('/api/jobs')));
+  const workflowRows = switchedOnRows(dataArray(await deps.getJson('/api/workflows')));
   const jobs = jobRows.map((j) => JSON.stringify(j));
   const workflows = workflowRows.map((w) => JSON.stringify(w));
   const all = deps.collectFolders({ jobs, workflows, allowedRoots: null });

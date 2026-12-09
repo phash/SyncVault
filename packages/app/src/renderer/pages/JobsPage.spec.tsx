@@ -1541,6 +1541,33 @@ describe('JobsPage — switch a job off and on (#39)', () => {
   });
 });
 
+// Round 3, T2: the service-folder check counts switched-on entries only, so
+// switching one ON asks main for a fresh unreachable-folder list (switching
+// off does not).
+describe('JobsPage — switching on re-checks the folders the service reaches (T2)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['job-1', 0],
+    ['job-2', 1],
+  ])('%s: recheck called %i time(s)', async (id, times) => {
+    stubFetchJobsAndRuns();
+    const recheckUnreachableFolders = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('syncvault', { service: { recheckUnreachableFolders } });
+    render(<JobsPage />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId(`job-toggle-enabled-${id}`));
+    await waitFor(() => expect(recheckUnreachableFolders).toHaveBeenCalledTimes(times));
+    if (times === 0) {
+      await new Promise((r) => setTimeout(r, 20));
+      expect(recheckUnreachableFolders).not.toHaveBeenCalled();
+    }
+  });
+});
+
 // Review 2026-11-12 #10: the preview had been hidden while its endpoint was
 // missing. GET /api/jobs/:id/compare exists now — the card offers it again.
 describe('JobsPage — the preview is back on sync job cards (#10)', () => {

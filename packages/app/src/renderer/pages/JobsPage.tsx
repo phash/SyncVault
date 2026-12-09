@@ -735,6 +735,9 @@ export function JobsPage(): React.JSX.Element {
         } else {
           await api.updateJob(id, { enabled });
         }
+        // Round 3, T2: the folders the service cannot reach are listed for
+        // switched-on entries only — one switched on now is checked now.
+        if (enabled) void window.syncvault?.service?.recheckUnreachableFolders?.();
       } catch (err: unknown) {
         setErrorDialog(t(apiErrorKey(err)));
       }

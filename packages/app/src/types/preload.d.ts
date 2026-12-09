@@ -65,6 +65,8 @@ export interface SyncVaultAPI {
     }>;
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: () => Promise<string[]>;
+    /** Round 3, T2: scan the folders again (after switching an entry on). */
+    recheckUnreachableFolders: () => Promise<void>;
     /** "Dienst härten": status of every job folder for the virtual account. */
     getHardening: () => Promise<{
       offer: boolean;

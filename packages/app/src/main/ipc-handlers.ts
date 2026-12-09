@@ -100,6 +100,7 @@ const CHANNELS = [
   'service:pair',
   'service:grant',
   'service:unreachableFolders',
+  'service:recheckFolders',
   'service:hardening',
   'service:hardeningOffer',
   'service:installOffer',
@@ -357,6 +358,18 @@ export function registerIpcHandlers(
   ipcMainHandle('service:unreachableFolders', async () => {
     await waitForService();
     return getUnreachableJobFolders();
+  });
+
+  // Round 3, T2: the list counts switched-on entries only — the Jobs page
+  // asks for a fresh one after switching an entry on. Paired app only; the
+  // answer arrives as `service:unreachable-folders-changed`.
+  ipcMainHandle('service:recheckFolders', async () => {
+    if (getServiceLinkState() !== 'paired') return;
+    try {
+      setUnreachableJobFolders(await findUnreachableAfterConnect(SERVICE_BASE_URL));
+    } catch {
+      // A withheld token or a lost link: the list stays as it is.
+    }
   });
 
   // "Dienst härten" (owner decision 2026-10-03): status, then the elevated

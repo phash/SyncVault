@@ -9,7 +9,12 @@
 // refuses to switch while a folder is still not ready.
 // ---------------------------------------------------------------------------
 
-import { dedupeFolders, type FolderRight, type RightOf } from './service-folder-access.js';
+import {
+  dedupeFolders,
+  switchedOnRows,
+  type FolderRight,
+  type RightOf,
+} from './service-folder-access.js';
 
 /**
  * `mapped-drive` (review 2026-11-12 #80): a drive letter mapped in the user's
@@ -131,8 +136,9 @@ export async function hardeningOffer(getJson: HardeningDeps['getJson']): Promise
 export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningStatus> {
   if (!(await hardeningOffer(deps.getJson))) return { offer: false, folders: [] };
 
-  const jobRows = dataArray(await deps.getJson('/api/jobs'));
-  const workflowRows = dataArray(await deps.getJson('/api/workflows'));
+  // Round 3, T2: switched-on entries only, like `service reconfigure`.
+  const jobRows = switchedOnRows(dataArray(await deps.getJson('/api/jobs')));
+  const workflowRows = switchedOnRows(dataArray(await deps.getJson('/api/workflows')));
   const jobs = jobRows.map((j) => JSON.stringify(j));
   const workflows = workflowRows.map((w) => JSON.stringify(w));
   const rightOf =

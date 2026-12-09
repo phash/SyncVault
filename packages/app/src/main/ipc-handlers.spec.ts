@@ -309,7 +309,7 @@ describe('registerIpcHandlers', () => {
     // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15),
     // app:setUiLanguage (#54). 0.11.2: report:collect, report:send, report:save.
     // WP8: service:installOffer.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(39);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(40);
   });
 
   // WP8: the "backups only run while this app is open" notice and the
@@ -401,6 +401,29 @@ describe('registerIpcHandlers', () => {
     vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
     ready({ success: true });
     expect(await answer).toBe('paired');
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+  });
+
+  // Round 3, T2: the unreachable-folder list counts switched-on entries only,
+  // so switching a job on asks for a fresh list (paired app only).
+  it('service:recheckFolders scans again when paired, and does nothing otherwise', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const auth = await import('./auth-state.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    vi.mocked(deps.findUnreachableAfterConnect).mockClear();
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('embedded');
+    await (
+      await getHandler('service:recheckFolders')
+    )();
+    expect(deps.findUnreachableAfterConnect).not.toHaveBeenCalled();
+    vi.mocked(deps.findUnreachableAfterConnect).mockResolvedValueOnce(['D:\\Neu']);
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
+    await (
+      await getHandler('service:recheckFolders')
+    )();
+    expect(deps.findUnreachableAfterConnect).toHaveBeenCalledTimes(1);
+    expect(auth.setUnreachableJobFolders).toHaveBeenCalledWith(['D:\\Neu']);
     vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
   });
 
@@ -1574,7 +1597,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(39);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(40);
   });
 
   it('removes each expected channel', async () => {

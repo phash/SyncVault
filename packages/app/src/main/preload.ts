@@ -89,6 +89,8 @@ contextBridge.exposeInMainWorld('syncvault', {
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: (): Promise<string[]> =>
       ipcRenderer.invoke('service:unreachableFolders'),
+    /** Round 3, T2: scan the folders again (after switching an entry on). */
+    recheckUnreachableFolders: (): Promise<void> => ipcRenderer.invoke('service:recheckFolders'),
     /** "Dienst härten": status of every job folder for the virtual account. */
     getHardening: (): Promise<{
       offer: boolean;
