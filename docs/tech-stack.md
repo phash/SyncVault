@@ -4,7 +4,7 @@
 | ------------ | --------------------------------------------------------------------------- |
 | Runtime      | Node.js >=24.14.0 (engines floor; dev host on Node 26)                      |
 | Language     | TypeScript 6.x (strict)                                                     |
-| Desktop      | Electron 42.11.18 (`electronVersion` in electron-builder.yml)               |
+| Desktop      | Electron 44.12.2 (`electronVersion` in electron-builder.yml)                |
 | UI           | React 19 + CSS custom properties                                            |
 | HTTP Server  | Fastify 5 + @fastify/rate-limit                                             |
 | WebSocket    | ws                                                                          |

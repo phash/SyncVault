@@ -19,7 +19,7 @@ productName: SyncVault
 # rejects the leftover "@" with "executableName contains characters that cannot
 # be safely used in file paths". Keep this a plain ASCII identifier.
 executableName: SyncVault
-electronVersion: '42.11.18'
+electronVersion: '44.12.2'
 copyright: 'Copyright (c) 2026 SyncVault Contributors'
 asar: true
 # ONLY native binaries and files a NON-Electron process has to open by path.

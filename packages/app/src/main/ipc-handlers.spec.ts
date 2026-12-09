@@ -1027,15 +1027,11 @@ describe('registerIpcHandlers', () => {
 
   it('app:getAutostart reads the marked login item', async () => {
     const { app: electronApp } = await import('electron');
-    /* eslint-disable @typescript-eslint/no-deprecated -- Electron's LoginItemSettings
-       type still requires its deprecated macOS-only fields */
+    // Electron 44 removed the macOS-12-only openAsHidden / wasOpenedAsHidden /
+    // restoreState fields from LoginItemSettings.
     vi.mocked(electronApp.getLoginItemSettings).mockReturnValue({
       openAtLogin: true,
-      openAsHidden: false,
       wasOpenedAtLogin: false,
-      wasOpenedAsHidden: false,
-      restoreState: false,
-      /* eslint-enable @typescript-eslint/no-deprecated */
       status: 'enabled',
       executableWillLaunchAtLogin: true,
       launchItems: [],
