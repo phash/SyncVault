@@ -1154,6 +1154,25 @@ export function isPathWithinRoot(child: string, root: string): boolean {
 }
 
 /**
+ * Round 4, U8: containment of two paths that are ALREADY canonical (results
+ * of `resolveSafePath`), compared lexically with the host's case rule — no
+ * I/O. Not a security check: two drive letters naming one share are not
+ * related here (use {@link isPathWithinRoot} where that matters).
+ */
+export function isCanonicalPathWithin(
+  child: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const fold =
+    platform === 'win32' || platform === 'darwin'
+      ? (s: string): string => s.toLowerCase()
+      : (s: string): string => s;
+  return isWithinOrEqual(p, fold(p.resolve(child)), fold(p.resolve(root)));
+}
+
+/**
  * Review P1: true when touching `input` would follow a LOCAL link onto a
  * network share (or through a link the policy refuses: an NT-namespace or an
  * unreadable target) — answered by the policy's own link walk, one lstat /

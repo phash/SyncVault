@@ -25,7 +25,7 @@ import {
   TriggerType,
   resolveAllowedRootsForSync,
   resolveSafePath,
-  isPathWithinRoot,
+  isCanonicalPathWithin,
   createWorkflowWatchIgnore,
   watchSourceRoots,
   resolveWatchRoots,
@@ -1901,7 +1901,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       const sorted = [...safe.keys()].sort((a, b) => a.length - b.length);
       roots = [];
       for (const root of sorted) {
-        const parent = roots.find((kept) => isPathWithinRoot(root, kept));
+        // Round 4, U8: both are canonical already — lexical, no realpath.
+        const parent = roots.find((kept) => isCanonicalPathWithin(root, kept));
         const owners = safe.get(root) ?? new Set<string>();
         if (parent === undefined) {
           roots.push(root);

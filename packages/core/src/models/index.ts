@@ -114,6 +114,7 @@ export {
   parseAllowedRootsFromSettings,
   resolveAllowedRootsForSync,
   isPathWithinRoot,
+  isCanonicalPathWithin,
   isNetworkSharePath,
   linkLeadsOntoShare,
   linkLeadsOntoShareAsync,

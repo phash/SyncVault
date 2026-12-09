@@ -14,6 +14,7 @@ import {
   PathTraversalError,
   PathNotAllowedError,
   isPathWithinRoot,
+  isCanonicalPathWithin,
   isNetworkSharePath,
   resolveSafeReadPath,
 } from './file-path-policy.js';
@@ -564,5 +565,17 @@ describe('plain UNC paths on Windows (WP10)', () => {
     expect(() =>
       resolveSafePath('\\\\sv-unc-test-nowhere\\other\\x', { allowedRoots: [UNC] }),
     ).toThrow(PathNotAllowedError);
+  });
+});
+
+// Round 4, U8: canonical results compared without I/O.
+describe('isCanonicalPathWithin (U8)', () => {
+  it('compares lexically, with the host case rule, and touches no file', () => {
+    expect(isCanonicalPathWithin('C:\\Data\\x', 'c:\\data', 'win32')).toBe(true);
+    expect(isCanonicalPathWithin('C:\\data', 'C:\\data\\', 'win32')).toBe(true);
+    expect(isCanonicalPathWithin('C:\\database', 'C:\\data', 'win32')).toBe(false);
+    expect(isCanonicalPathWithin('\\\\nas\\s\\a', '\\\\NAS\\s\\', 'win32')).toBe(true);
+    expect(isCanonicalPathWithin('/a/B', '/a/b', 'linux')).toBe(false);
+    expect(isCanonicalPathWithin('/no/such/x', '/no/such', 'linux')).toBe(true);
   });
 });
