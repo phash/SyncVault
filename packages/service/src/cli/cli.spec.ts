@@ -29,6 +29,7 @@ import {
   EXIT_INSTALL_INCOMPLETE,
   EXIT_INSTALL_NOT_RUNNING,
   resourcesDirVetDeps,
+  foreignDbFolder,
   pairingDirCleanup,
   revokeGrantsFs,
   serviceMainOverride,
@@ -3426,8 +3427,14 @@ describe('CLI', () => {
           desktopAppWithJob();
           const other = join(tmp, 'elsewhere.db');
           renameSync(appDbFile, other);
-
-          await runCommand(['service', 'install', `--migrate-desktop-jobs=${other}`]);
+          // An administrators-only folder (security review on T3).
+          const trusted = foreignDbFolder.trusted;
+          foreignDbFolder.trusted = () => true;
+          try {
+            await runCommand(['service', 'install', `--migrate-desktop-jobs=${other}`]);
+          } finally {
+            foreignDbFolder.trusted = trusted;
+          }
 
           expect(migrated[0]?.dbPath).toBe(other);
         });

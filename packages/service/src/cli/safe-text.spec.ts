@@ -23,6 +23,15 @@ describe('hasUnsafeChars', () => {
     ['PDF', 'a\u202c'],
     ['LRI', 'a\u2066'],
     ['PDI', 'a\u2069'],
+    ['RLM', 'a\u200fb'],
+    ['LRM', 'a\u200eb'],
+    ['ALM', 'a\u061cb'],
+    ['ZWSP', 'a\u200bb'],
+    ['ZWJ', 'a\u200db'],
+    ['BOM', '\ufeffa'],
+    ['LS', 'a\u2028b'],
+    ['PS', 'a\u2029b'],
+    ['tag (astral Cf)', 'a\u{e0041}b'],
   ])('finds %s', (_label, text) => {
     expect(hasUnsafeChars(text)).toBe(true);
   });
@@ -42,6 +51,12 @@ describe('shown', () => {
     const out = shown('C:\\ok\u001b[2K\rC:\\hidden\u202e\u0085\u007f');
     expect(hasUnsafeChars(out)).toBe(false);
     expect(out).toBe('"C:\\ok\\u001b[2K\\u000dC:\\hidden\\u202e\\u0085\\u007f"');
+  });
+
+  it('escapes bidi marks, zero-width characters and line separators too', () => {
+    const out = shown('a\u200f\u200b\u2028\u{e0041}b');
+    expect(hasUnsafeChars(out)).toBe(false);
+    expect(out).toBe('"a\\u200f\\u200b\\u2028\\u{e0041}b"');
   });
 
   it('escapes a quote, so a name cannot fake the end of the quoted text', () => {

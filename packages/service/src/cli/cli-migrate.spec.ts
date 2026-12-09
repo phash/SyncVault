@@ -19,6 +19,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promises as fsPromises } from 'node:fs';
 import Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
 import {
@@ -37,6 +38,7 @@ import {
   cliPrompt,
   foreignMigrationStep,
   foreignDbOnNetworkPath,
+  foreignDbFolder,
   migrateDesktopConfig,
   readDesktopDbCopy,
   type MigrationResult,
@@ -934,5 +936,65 @@ describe('readDesktopDbCopy (T3)', () => {
         return false;
       }),
     ).rejects.toThrow(/changed/i);
+  });
+});
+
+// Security review on T3: a check after the open cannot stop the NTLM leak —
+// the open itself follows a junction planted in a user-writable parent. An
+// explicit FOREIGN database is opened only from a folder whose whole chain
+// passes the grant vetting (`vetFolderForGrant`: owned by SYSTEM /
+// Administrators / TrustedInstaller, nobody else may change it). Otherwise it
+// is refused BEFORE any open, naming an administrators-only import folder.
+describe('foreign database folder vetting (T3, security review)', () => {
+  const savedTrusted = foreignDbFolder.trusted;
+  let savedXdg: string | undefined;
+  beforeEach(() => {
+    savedXdg = process.env['XDG_CONFIG_HOME'];
+    process.env['XDG_CONFIG_HOME'] = dir('xdg');
+  });
+  afterEach(() => {
+    foreignDbFolder.trusted = savedTrusted;
+    if (savedXdg === undefined) delete process.env['XDG_CONFIG_HOME'];
+    else process.env['XDG_CONFIG_HOME'] = savedXdg;
+    vi.restoreAllMocks();
+    vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('process.exit called');
+    });
+  });
+
+  it('refuses a database in a user-writable folder before anything opens it', async () => {
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Fremd', dir('docs'), dir('backup')));
+    });
+    const asked: string[] = [];
+    foreignDbFolder.trusted = (folder) => {
+      asked.push(folder);
+      return false;
+    };
+    const open = vi.spyOn(fsPromises, 'open');
+    await expect(chooseDesktopMigration(file)).rejects.toThrow('process.exit called');
+    expect(asked).toEqual([join(file, '..')]);
+    expect(open).not.toHaveBeenCalled();
+    expect(errors.join('\n')).toMatch(/administrators-only folder/i);
+    expect(errors.join('\n')).toContain('SyncVault-import');
+  });
+
+  it('accepts a database in an administrators-only folder', async () => {
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Fremd', dir('docs'), dir('backup')));
+    });
+    foreignDbFolder.trusted = () => true;
+    const config = await chooseDesktopMigration(file);
+    expect(config?.foreign).toBe(true);
+    expect(config?.jobs.map((j) => j.name)).toEqual(['Fremd']);
+  });
+
+  it("does not vet the installing user's own default app database", async () => {
+    const own = join(dir('xdg/@syncvault/app'), 'syncvault.db');
+    createDatabase(own).close();
+    foreignDbFolder.trusted = () => {
+      throw new Error('not asked for the own database');
+    };
+    expect((await chooseDesktopMigration(own))?.foreign).toBe(false);
   });
 });

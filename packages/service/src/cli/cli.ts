@@ -49,6 +49,7 @@ import {
   pairingDir,
   pairingFileAclArgs,
   pairingFilePath,
+  prepareAdminOnlyDir,
   preparePairingDir,
   verifyServiceIdentity,
 } from '../pairing.js';
@@ -1813,6 +1814,12 @@ export async function chooseDesktopMigration(
       process.exit(EXIT_ERROR);
     }
     const dbPath = typeof flag === 'string' ? path.resolve(flag) : getAppDbPath();
+    // Security review on T3: opening a file follows a junction a user planted
+    // in a folder they can write — a check after the open is too late for
+    // the NTLM logon. Any other explicit path than this user's own default
+    // database is opened only from a folder chain no standard user can change.
+    const ownDefault = sameSpelling(dbPath, getAppDbPath());
+    if (typeof flag === 'string' && !ownDefault) refuseUntrustedDbFolder(dbPath);
     try {
       // Round 3, T3: an explicit path is read from a private copy made
       // through one handle, re-checked once open — never opened by path again.
@@ -1822,7 +1829,7 @@ export async function chooseDesktopMigration(
           : readDesktopConfig(dbPath);
       // R1: any other database than this user's own app database is FOREIGN —
       // it vouches for nothing (see `foreignMigrationStep`).
-      const foreign = typeof flag === 'string' && !sameFile(dbPath, getAppDbPath());
+      const foreign = typeof flag === 'string' && !ownDefault && !sameFile(dbPath, getAppDbPath());
       return foreign ? { ...config, foreign: true, effectiveRoots: [] } : { ...config, foreign };
     } catch (err) {
       console.error(
@@ -1956,6 +1963,67 @@ export async function readDesktopDbCopy(
   } finally {
     await fsp.rm(dir, { recursive: true, force: true });
   }
+}
+
+/** `a` and `b` spelt alike (resolved; case-insensitive on Windows) — no I/O. */
+function sameSpelling(a: string, b: string): boolean {
+  const norm = (p: string): string =>
+    process.platform === 'win32' ? path.win32.resolve(p).toLowerCase() : path.resolve(p);
+  return norm(a) === norm(b);
+}
+
+/**
+ * Security review on T3: whether an explicit foreign database may be opened
+ * from `folder` — the grant vetting's chain rule (`vetFolderForGrant`: the
+ * folder and every ancestor owned by SYSTEM / Administrators /
+ * TrustedInstaller, no one else may delete, re-own or re-permission them; no
+ * link on the way), with the resources folder's deps (who can CHANGE it, not
+ * whether a job may sync it). Off Windows there is no service install to
+ * protect: accepted. Mutable only so specs can stand in a verdict.
+ */
+export const foreignDbFolder = {
+  trusted: (folder: string): boolean =>
+    process.platform !== 'win32' || vetFolderForGrant(folder, resourcesDirVetDeps()) === null,
+};
+
+/** The administrators-only folder a foreign database is copied into first. */
+function foreignDbImportDir(): string {
+  return path.win32.join(process.env['ProgramData'] ?? 'C:\\ProgramData', 'SyncVault-import');
+}
+
+/**
+ * Refuses (exit 1, nothing opened) an explicit database whose folder chain a
+ * standard user could change, or that is itself a link — and prepares the
+ * administrators-only import folder to copy it into (Windows, best effort).
+ */
+function refuseUntrustedDbFolder(dbPath: string): void {
+  let isLink = false;
+  try {
+    isLink = lstatSyncImmediate(dbPath).isSymbolicLink();
+  } catch {
+    // Missing: the read below reports it.
+  }
+  if (!isLink && foreignDbFolder.trusted(path.dirname(dbPath))) return;
+  const importDir = foreignDbImportDir();
+  let prepared = false;
+  if (process.platform === 'win32') {
+    try {
+      prepareAdminOnlyDir(importDir, adminOnlyDirDeps());
+      prepared = true;
+    } catch {
+      // Named anyway; the administrator can create it.
+    }
+  }
+  console.error(
+    chalk.red(
+      `Refusing to open ${shown(dbPath)}: it is not your own desktop app database, and ` +
+        (isLink ? 'it is a link' : 'a standard user can change its folder') +
+        ' — opening it could follow a link to another computer and log this administrator ' +
+        'on there. Copy the database into an administrators-only folder ' +
+        `(${prepared ? 'prepared: ' : 'e.g. '}${importDir}\\) and run again. Nothing was changed.`,
+    ),
+  );
+  process.exit(EXIT_ERROR);
 }
 
 /** R1: `a` and `b` name the same file (canonical, case-insensitive on Windows). */

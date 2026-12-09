@@ -241,9 +241,26 @@ window onto the service.
    Without the option, an interactive console asks
    (`Take them over into the service? [y/N]`) when the app has jobs or
    workflows; a script (no console) is never asked and only gets a hint.
-   `--migrate-desktop-jobs=<path>` reads another `syncvault.db` (another
-   user's: `C:\Users\<name>\AppData\Roaming\@syncvault\app\syncvault.db`).
-   The default is `$env:APPDATA` of the account running the elevated prompt.
+   `--migrate-desktop-jobs=<path>` reads another `syncvault.db`. The default
+   is `$env:APPDATA` of the account running the elevated prompt.
+   Another user's database (or any other file) is **foreign**: copy it first
+   into an administrators-only folder, e.g. `C:\ProgramData\SyncVault-import\`
+   (a refused run prepares that folder), and name it there:
+
+   ```powershell
+   Copy-Item "C:\Users\<name>\AppData\Roaming\@syncvault\app\syncvault.db" C:\ProgramData\SyncVault-import\
+   & "C:\Program Files\SyncVault\syncvault.cmd" service install --migrate-desktop-jobs=C:\ProgramData\SyncVault-import\syncvault.db
+   ```
+
+   A foreign database in a folder a standard user can change (a user profile,
+   `C:\Temp`), on a network path or mapped drive, or that is a link, is
+   refused before it is opened — opening it could follow a planted link to
+   another computer and log the administrator on there. Its jobs and
+   workflows are imported **switched off**; its folders, the entries to switch
+   on and the NTFS grants are listed (names shown escaped; an entry with
+   control or direction characters is refused) and applied only after `y` at
+   an interactive console. Without that, nothing is switched on, allowed or
+   granted, and the install ends with exit 10.
    `--migrate-desktop-jobs-if-present` (what the setup's "Als Windows-Dienst
    einrichten" option runs) takes them over the same way, but a missing app
    database is no error — a fresh install has none.

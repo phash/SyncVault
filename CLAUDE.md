@@ -829,9 +829,11 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   paths from a DB/API are printed via `cli/safe-text.ts` `shown` (S3); a
   listed item with a control/bidi character is refused, never applied. A DB
   on a network path (UNC, a link onto a share, a mapped drive: drive root
-  resolved first, T3) is refused unread; an explicit DB is read from a
-  private copy made through one handle re-checked once open
-  (`readDesktopDbCopy`). The summary names every allowlist entry added and
+  resolved first, T3) is refused unread; a foreign DB opens only from a
+  folder chain passing `vetFolderForGrant` (`foreignDbFolder`; else refused
+  BEFORE any open — the open itself follows a planted junction — naming the
+  admin-only `%ProgramData%\SyncVault-import`), then is read from a private
+  copy made through one handle re-checked once open (`readDesktopDbCopy`). The summary names every allowlist entry added and
   every grant made. Grants and readiness count SWITCHED-ON entries only (T2:
   `readConfiguredFolders`, `collectConfiguredFolders`, the app's hardening /
   unreachable lists — the uninstall revoke reads all); switching one on says
