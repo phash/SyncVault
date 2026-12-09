@@ -42,6 +42,18 @@ export const STEP_PATH_FIELDS: Record<WorkflowStepType, readonly string[]> = {
   wait: [],
 };
 
+/**
+ * The folder a `source` step reads: `path`, else the legacy `localPath`
+ * (`path ?? localPath`, as the executor has always read it). Round 3, T8:
+ * the ONE place that answers this — the executor and the service's alias
+ * check both call it, so a second key cannot be honoured by one and missed by
+ * the other (a move onto its own source under another server name ran).
+ */
+export function sourceStepPath(config: Readonly<Record<string, unknown>>): string {
+  const value = config['path'] ?? config['localPath'];
+  return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
+}
+
 /** Keeps first-seen order, drops empty strings and non-strings. */
 function distinctPaths(values: unknown[]): string[] {
   const out: string[] = [];

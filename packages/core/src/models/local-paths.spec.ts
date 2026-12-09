@@ -23,10 +23,13 @@ import {
   WorkflowStepSchema,
 } from './workflow-schemas.js';
 import { z } from 'zod';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   collectWorkflowLocalPaths,
   collectJobLocalPaths,
   STEP_PATH_FIELDS,
+  sourceStepPath,
 } from './local-paths.js';
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
@@ -178,5 +181,34 @@ describe('collectJobLocalPaths', () => {
   it('returns each distinct path once when both ends are the same folder', () => {
     const j = job({ type: 'local', path: 'C:\\Docs' }, { type: 'local', path: 'C:\\Docs' });
     expect(collectJobLocalPaths(j)).toEqual(['C:\\Docs']);
+  });
+});
+
+// Round 3, T8: the alias check (service) and the executor must read a source
+// step's folder from the same keys. One helper; the executor reads no source
+// key by hand.
+describe('sourceStepPath (T8)', () => {
+  it('reads path, then the legacy localPath, like the executor always did', () => {
+    expect(sourceStepPath({ path: 'C:\\a' })).toBe('C:\\a');
+    expect(sourceStepPath({ localPath: 'C:\\b' })).toBe('C:\\b');
+    expect(sourceStepPath({ path: 'C:\\a', localPath: 'C:\\b' })).toBe('C:\\a');
+    expect(sourceStepPath({})).toBe('');
+    expect(sourceStepPath({ path: null, localPath: 'C:\\b' })).toBe('C:\\b');
+    expect(sourceStepPath({ path: { x: 1 } })).toBe('');
+  });
+
+  it('honours every key STEP_PATH_FIELDS lists for a source', () => {
+    for (const key of STEP_PATH_FIELDS.source) {
+      expect(sourceStepPath({ [key]: 'C:\\x' }), key).toBe('C:\\x');
+    }
+  });
+
+  it('the workflow executor reads a source folder only through it (drift)', () => {
+    const src = readFileSync(
+      fileURLToPath(new URL('../workflow/workflow-executor.ts', import.meta.url)),
+      'utf8',
+    );
+    expect(src).not.toMatch(/config\['localPath'\]|cfg\['localPath'\]/);
+    expect(src).toMatch(/sourceStepPath\(/);
   });
 });

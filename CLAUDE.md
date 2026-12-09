@@ -986,6 +986,10 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `loopback-share` (`network-share-self.ts`): its UNC form would bypass the
   OS denylist. A NAME is resolved too (`checkShareServer`, injected
   `networkShareServerCheck`): any address loopback/unspecified/own →
+  A source step's folder is read ONLY via core `sourceStepPath`
+  (`path ?? localPath`): the alias check missed a legacy `localPath` source
+  and a move onto it ran (T8; drift guards in `local-paths.spec.ts`,
+  `sync-engine-service.unc-alias.spec.ts`).
   `loopback-share`, no answer → 400 `share-unresolvable`; re-checked before
   every `New-SmbMapping` (`NETWORK_SHARE_UNREACHABLE`). Guards:
   `network-share-self.spec.ts`, route spec.

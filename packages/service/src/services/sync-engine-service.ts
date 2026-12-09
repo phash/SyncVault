@@ -50,6 +50,7 @@ import {
   parseUndoRetention,
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
+  sourceStepPath,
   isNetworkPath,
   uncAccessPermitted,
   linkLeadsOntoShareAsync,
@@ -285,8 +286,12 @@ export async function uncAliasRefusal(
   };
 }
 
-/** Where each step type writes (the folder a Sicherung's step creates files in). */
-const WORKFLOW_TARGET_KEY: Readonly<Record<string, string>> = {
+/**
+ * Where each step type writes (the folder a Sicherung's step creates files in).
+ * Every key is a path field of its step type (`STEP_PATH_FIELDS`; drift guard
+ * in `sync-engine-service.unc-alias.spec.ts`).
+ */
+export const WORKFLOW_TARGET_KEY: Readonly<Record<string, string>> = {
   backup: 'destDir',
   pack: 'destDir',
   destination: 'path',
@@ -312,7 +317,9 @@ export function workflowUncPairs(
   const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
   const sources = steps
     .filter((s) => s.type === 'source')
-    .map((s) => str(s.config['path']))
+    // Round 3, T8: the executor's own reading (`path ?? localPath`) — a
+    // legacy `localPath` source was invisible here and a move onto it ran.
+    .map((s) => sourceStepPath(s.config).trim())
     .filter((p) => isNetworkPath(p));
   const targets = steps
     .map((s) => {
@@ -2995,8 +3002,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const sourcePaths = [
       ...new Set(
         workflow.steps
-          .filter((s) => s.type === 'source' && typeof s.config['path'] === 'string')
-          .map((s) => String(s.config['path']).trim())
+          .filter((s) => s.type === 'source')
+          .map((s) => sourceStepPath(s.config).trim())
           .filter((p) => p !== ''),
       ),
     ];

@@ -8,11 +8,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { JobType, RunStatus, TriggerType } from '@syncvault/core';
+import { JobType, RunStatus, STEP_PATH_FIELDS, TriggerType } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import {
   uncAliasRefusal,
   workflowUncAliasRefusal,
+  workflowUncPairs,
+  WORKFLOW_TARGET_KEY,
   UNC_IDENTITY_UNRESOLVED_CODE,
 } from './sync-engine-service.js';
 
@@ -178,6 +180,90 @@ describe('workflowUncAliasRefusal (review round 2, A5-rest)', () => {
           },
         ],
         edges: [{ id: 'e', from: 's', to: 'b', condition: 'always' }],
+        triggers: [{ type: TriggerType.Manual }],
+        enabled: true,
+      });
+      const finished = new Promise<{ status: string }>((resolve) => {
+        app.syncEngine.once('workflow:finished', (e: { status: string }) => resolve(e));
+      });
+      const runId = await app.syncEngine.runWorkflow(wf.id);
+      expect((await finished).status).toBe(RunStatus.Error);
+      expect(app.repos.runs.findById(runId)?.errorCode).toBe('nested-sync-roots');
+    } finally {
+      await app.close();
+    }
+  });
+
+  // Round 3, T8: a source step stored with the legacy `localPath` key (pre
+  // v0.2, still parsed and still READ by the executor) was invisible to the
+  // alias check — a move onto its own source under another server name ran:
+  // every file moved onto itself, i.e. deleted.
+  it('sees a source stored under the legacy localPath key (T8)', async () => {
+    await expect(
+      workflowUncAliasRefusal(
+        {
+          steps: [
+            step('s', 'source', { localPath: '\\\\nas\\s\\docs' }),
+            step('m', 'move', { destPath: '\\\\192.168.1.5\\s\\docs' }),
+          ],
+        },
+        resolver(NAS),
+      ),
+    ).resolves.toMatchObject({ code: 'nested-sync-roots' });
+  });
+
+  it('reads every source key the executor reads, and only target keys of the schema (drift)', () => {
+    // Every key the shared collector lists for a source step is honoured.
+    for (const key of STEP_PATH_FIELDS.source) {
+      expect(
+        workflowUncPairs([
+          step('s', 'source', { [key]: '\\\\nas\\s' }),
+          step('d', 'destination', { path: '\\\\nas2\\s' }),
+        ]),
+        key,
+      ).toEqual([['\\\\nas\\s', '\\\\nas2\\s']]);
+    }
+    // `path` wins over `localPath`, as in the executor (`path ?? localPath`).
+    expect(
+      workflowUncPairs([
+        step('s', 'source', { path: '\\\\a\\s', localPath: '\\\\b\\s' }),
+        step('d', 'destination', { path: '\\\\c\\s' }),
+      ]),
+    ).toEqual([['\\\\a\\s', '\\\\c\\s']]);
+    // Every target key is a path field of its step type.
+    for (const [type, key] of Object.entries(WORKFLOW_TARGET_KEY)) {
+      expect(STEP_PATH_FIELDS[type as keyof typeof STEP_PATH_FIELDS], type).toContain(key);
+    }
+  });
+
+  it('a move onto its legacy localPath source under another name is refused (T8)', async () => {
+    const app = await createTestServer();
+    try {
+      app.networkShareServerAddresses = async (u: string) => {
+        const found = await resolver(NAS)(u);
+        return found === undefined ? undefined : [...found];
+      };
+      app.syncEngine.useRootProber(async () => ({ unreachable: [], isReachable: () => true }));
+      const wf = app.repos.workflows.create({
+        name: 'Alt-Verschieben',
+        description: '',
+        steps: [
+          {
+            id: 's',
+            type: 'source',
+            config: { localPath: '\\\\nas\\s\\docs' },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'm',
+            type: 'move',
+            config: { destPath: '\\\\192.168.1.5\\s\\docs' },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e', from: 's', to: 'm', condition: 'always' }],
         triggers: [{ type: TriggerType.Manual }],
         enabled: true,
       });

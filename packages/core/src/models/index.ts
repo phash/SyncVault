@@ -183,6 +183,7 @@ export {
   collectWorkflowLocalPaths,
   collectJobLocalPaths,
   STEP_PATH_FIELDS,
+  sourceStepPath,
 } from './local-paths.js';
 
 // Transfer speed maths (browser-safe — no node:* imports)

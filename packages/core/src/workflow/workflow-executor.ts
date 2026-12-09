@@ -58,6 +58,7 @@ import {
   DeleteStepOutputError,
 } from '../models/errors.js';
 import { deleteFedByStepOutput } from '../models/workflow-schemas.js';
+import { sourceStepPath } from '../models/local-paths.js';
 import { isAccessProbeName, isExecutorTempName } from '../sync-engine/temp-files.js';
 import {
   copyFileNoFollow,
@@ -1742,7 +1743,7 @@ export class WorkflowExecutor extends EventEmitter {
     const roots: string[] = [];
     for (const predecessor of this.collectUpstreamSteps(step.id, workflow)) {
       if (predecessor.type !== 'source') continue;
-      const p = cfgStr(predecessor.config['path'] ?? predecessor.config['localPath']);
+      const p = sourceStepPath(predecessor.config);
       if (p) roots.push(p);
     }
     return roots;
@@ -2173,7 +2174,7 @@ export class WorkflowExecutor extends EventEmitter {
     for (const predecessor of this.collectUpstreamSteps(step.id, workflow)) {
       let p = '';
       if (predecessor.type === 'source') {
-        p = cfgStr(predecessor.config['path'] ?? predecessor.config['localPath']);
+        p = sourceStepPath(predecessor.config);
       } else if (predecessor.type === 'destination') {
         p = cfgStr(predecessor.config['path']);
       } else if (predecessor.type === 'copy' || predecessor.type === 'move') {
@@ -2260,7 +2261,7 @@ export class WorkflowExecutor extends EventEmitter {
 
     switch (step.type) {
       case 'source': {
-        const sourcePath = cfgStr(cfg['path'] ?? cfg['localPath']);
+        const sourcePath = sourceStepPath(cfg);
         if (!sourcePath) return [];
         // SEC-C2: validate source path before any I/O
         const safeSourcePath = this.safe(sourcePath);

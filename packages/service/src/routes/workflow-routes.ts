@@ -17,6 +17,7 @@ import {
   resolveAllowedRootsForSync,
   uncAccessPermitted,
   isNetworkPath,
+  sourceStepPath,
 } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import {
@@ -208,8 +209,11 @@ function workflowGraphProblem(
         seen.add(e.from);
         stack.push(e.from);
         const st = byId.get(e.from);
-        const p = st?.config['path'];
-        if (st?.type === 'source' && typeof p === 'string') paths.push(p);
+        // Round 3, T8: `path ?? localPath`, exactly as the executor reads it.
+        if (st?.type === 'source') {
+          const p = sourceStepPath(st.config);
+          if (p !== '') paths.push(p);
+        }
       }
     }
     return paths;

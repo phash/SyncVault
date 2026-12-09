@@ -765,6 +765,33 @@ describe('Workflow Routes', () => {
       },
     );
 
+    // Round 3, T8: the legacy `localPath` source key is read by the executor
+    // (`path ?? localPath`), so the save-time guard must read it too.
+    it('refuses a move into a source stored under the legacy localPath key (T8)', async () => {
+      const payload = makeWorkflowPayload({
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { localPath: '/tmp/wf-data' },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'step-1',
+            type: 'move',
+            config: { destPath: '/tmp/wf-data/copy' },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'step-1', condition: 'always' }],
+      });
+      const res = await app.inject({ method: 'POST', url: '/api/workflows', payload });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('COPY_DEST_INSIDE_SOURCE');
+    });
+
     it('refuses the same layout on PATCH', async () => {
       const created = await app.inject({
         method: 'POST',
