@@ -14,7 +14,7 @@
 // entry once per start as a failed run (`WATCH_ON_NETWORK_SHARE`).
 // ---------------------------------------------------------------------------
 
-import { hasFileEventTrigger, networkWatchRoot } from '@syncvault/core';
+import { hasFileEventTrigger, networkWatchRoot, sourceStepPath } from '@syncvault/core';
 
 /** API code of the refusal (the run row's code is `WATCH_ON_NETWORK_SHARE`). */
 export const WATCH_ON_NETWORK_SHARE_API_CODE = 'watch-on-network-share';
@@ -65,13 +65,14 @@ export async function jobWatchOnShareRefusal(
   return (await networkWatchRoot([source])) === undefined ? undefined : REFUSAL;
 }
 
+/** Round 4, U3: every source key the executor reads (`sourceStepPath`). */
 function sourcePathsOf(steps: unknown): string[] {
   if (!Array.isArray(steps)) return [];
   return steps
     .filter(isRecord)
     .filter((s) => s['type'] === 'source' && isRecord(s['config']))
-    .map((s) => (s['config'] as Record<string, unknown>)['path'])
-    .filter((p): p is string => typeof p === 'string' && p.trim() !== '');
+    .map((s) => sourceStepPath(s['config'] as Record<string, unknown>))
+    .filter((p) => p.trim() !== '');
 }
 
 /**

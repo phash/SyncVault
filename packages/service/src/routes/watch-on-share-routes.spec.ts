@@ -11,6 +11,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
+import { STEP_PATH_FIELDS } from '@syncvault/core';
+import { workflowWatchOnShareRefusal } from './watch-on-share.js';
 
 const UNC = '\\\\nas\\daten\\praxis';
 const WATCH = [{ type: 'file-watcher', debounceMs: 30000 }];
@@ -143,5 +145,32 @@ describe('watch trigger on a network share is refused at save (review C1)', () =
     });
     expect(res.statusCode).toBe(400);
     expect(res.json<{ code: string }>().code).toBe('watch-on-network-share');
+  });
+});
+
+// Round 4, U3: a source step stored under the legacy `localPath` key is a
+// watched root too — the check reads every source key the executor reads
+// (core `sourceStepPath`), never only `path`.
+describe('workflowWatchOnShareRefusal reads every source key (U3)', () => {
+  const steps = (config: Record<string, unknown>): unknown[] => [
+    { id: 's', type: 'source', config },
+  ];
+
+  it('refuses a watcher over a legacy localPath source on a share', async () => {
+    await expect(
+      workflowWatchOnShareRefusal(
+        { triggers: WATCH },
+        { steps: steps({ localPath: UNC }), triggers: [] },
+      ),
+    ).resolves.toMatchObject({ code: 'watch-on-network-share' });
+  });
+
+  it('honours every key STEP_PATH_FIELDS lists for a source (drift)', async () => {
+    for (const key of STEP_PATH_FIELDS.source) {
+      await expect(
+        workflowWatchOnShareRefusal({ steps: steps({ [key]: UNC }), triggers: WATCH }),
+        key,
+      ).resolves.toMatchObject({ code: 'watch-on-network-share' });
+    }
   });
 });
