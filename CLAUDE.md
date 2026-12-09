@@ -907,10 +907,24 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   the answer (10d). Fail closed (review A1): only a relative target, a plain
   `X:\…` (after `\\?\` / `\??\` stripping) or a volume GUID is followed;
   `\Device\Mup`, `\GLOBAL??\`, `\??\GLOBALROOT`, a rooted target without
-  drive and an unreadable target are refused, never realpathed. Every
-  component is lstat'ed on every call, run policies too (A6). Watch roots and
-  `ownWriteRootsInside` go through the policy (`watchableRoot`) and skip
-  UNC / refused results (A2). Guards: `unc-connections.spec.ts`,
+  drive and an unreadable target are refused, never realpathed. A
+  one-shot policy lstat's every component on every call (A6); a run policy
+  (round 2, N2) walks the components of its ROOTS (allowed roots, write / read
+  root) once per run and those BELOW a root fresh on every call — a link
+  swapped in below a root mid-run is still seen at once, and the root
+  components are walked again before every delete batch (`refreshRootWalks`:
+  the sync executor's delete phase, the workflow delete steps). Guard:
+  `file-path-policy-run-walk.spec.ts`; numbers: `scripts/bench-path-policy.mjs`.
+  Watch roots, `ownWriteRootsInside`, the save-time watch check and the temp
+  sweep go through the policy (`watchableRoot`) and skip UNC / refused results
+  (A2) — ASYNCHRONOUSLY (round 2, N1: `resolveSafePathAsync` /
+  `linkLeadsOntoShareAsync` run the same policy code with every fs call
+  through promises). A synchronous realpath on a sleeping NAS behind a mapped
+  drive (the field's `M:`) froze the main process (embedded) / service loop:
+  never call the sync policy there. A watcher is armed after its lookup, per
+  generation (a job / workflow removed meanwhile gets none; specs await
+  `watchersSettled()`). Guards: `file-path-policy-async.spec.ts`,
+  `job-scheduler.spec.ts` "review N1", `sync-engine-service.triggers.spec.ts`. Guards: `unc-connections.spec.ts`,
   `sync-engine-service.unc-gate.spec.ts`, `share-lease-routes.spec.ts`,
   `sync-engine-service.network-shares.spec.ts` "leftover staging files",
   `file-path-policy-platform.spec.ts` "share not connected" and "a local link

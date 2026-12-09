@@ -6,7 +6,8 @@
 // the computer account in service mode (WP10 10c). Saving such a trigger
 // used to succeed and the job then simply never ran. The routes refuse it
 // instead, from the raw body (a UNC spelling needs no I/O; a local link is
-// checked with the policy's link walk, after the drive probe).
+// checked with the policy's link walk, after the drive probe — asynchronous,
+// review N1).
 //
 // Only when the request touches the triggers or the folders: a stored legacy
 // entry must stay editable (rename, disable). The scheduler records such an
@@ -51,17 +52,17 @@ function localPathOf(location: unknown): string | undefined {
  * A job body (POST: `existing` undefined; PUT: merged with the stored job).
  * Undefined when the request is fine or touches neither triggers nor source.
  */
-export function jobWatchOnShareRefusal(
+export async function jobWatchOnShareRefusal(
   body: unknown,
   existing?: { source: unknown; triggers: unknown },
-): WatchOnShareRefusal | undefined {
+): Promise<WatchOnShareRefusal | undefined> {
   const raw = isRecord(body) ? body : {};
   if (existing !== undefined && !('triggers' in raw) && !('source' in raw)) return undefined;
   const triggers = triggersOf('triggers' in raw ? raw['triggers'] : existing?.triggers);
   if (!hasFileEventTrigger(triggers)) return undefined;
   const source = localPathOf('source' in raw ? raw['source'] : existing?.source);
   if (source === undefined) return undefined;
-  return networkWatchRoot([source]) === undefined ? undefined : REFUSAL;
+  return (await networkWatchRoot([source])) === undefined ? undefined : REFUSAL;
 }
 
 function sourcePathsOf(steps: unknown): string[] {
@@ -77,14 +78,14 @@ function sourcePathsOf(steps: unknown): string[] {
  * A workflow body (POST: `existing` undefined; PATCH: merged with the stored
  * workflow). Every source step's folder is a watched root.
  */
-export function workflowWatchOnShareRefusal(
+export async function workflowWatchOnShareRefusal(
   body: unknown,
   existing?: { steps: unknown; triggers: unknown },
-): WatchOnShareRefusal | undefined {
+): Promise<WatchOnShareRefusal | undefined> {
   const raw = isRecord(body) ? body : {};
   if (existing !== undefined && !('triggers' in raw) && !('steps' in raw)) return undefined;
   const triggers = triggersOf('triggers' in raw ? raw['triggers'] : existing?.triggers);
   if (!hasFileEventTrigger(triggers)) return undefined;
   const roots = sourcePathsOf('steps' in raw ? raw['steps'] : existing?.steps);
-  return networkWatchRoot(roots) === undefined ? undefined : REFUSAL;
+  return (await networkWatchRoot(roots)) === undefined ? undefined : REFUSAL;
 }

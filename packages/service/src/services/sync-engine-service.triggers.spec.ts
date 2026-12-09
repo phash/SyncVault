@@ -226,19 +226,21 @@ describe('SyncEngineService — triggers', () => {
 
   // ── #24 and #20 ──────────────────────────────────────────────────────────
   describe('file-event triggers of a Sicherung (#24, #20)', () => {
-    it('watches every source folder, not only the first', () => {
+    it('watches every source folder, not only the first', async () => {
       const workflow = workflowWith([{ type: TriggerType.FileWatcher, debounceMs: 10 }], {
         sources: [src, src2],
       });
 
       syncEngine.addWorkflowToScheduler(workflow);
 
+      await syncEngine.watchersSettled();
+
       expect(watchers.list).toHaveLength(1);
       expect(watchers.list[0]?.paths).toEqual([src, src2]);
       syncEngine.removeWorkflowFromScheduler(workflow.id);
     });
 
-    it('opens one watcher for several file-event triggers', () => {
+    it('opens one watcher for several file-event triggers', async () => {
       const workflow = workflowWith(
         [
           { type: TriggerType.FileWatcher },
@@ -250,11 +252,13 @@ describe('SyncEngineService — triggers', () => {
 
       syncEngine.addWorkflowToScheduler(workflow);
 
+      await syncEngine.watchersSettled();
+
       expect(watchers.list).toHaveLength(1);
       syncEngine.removeWorkflowFromScheduler(workflow.id);
     });
 
-    it('arms one run for a change, with the shortest waiting time', () => {
+    it('arms one run for a change, with the shortest waiting time', async () => {
       vi.useFakeTimers();
       const workflow = workflowWith([
         { type: TriggerType.FileWatcher, debounceMs: 60_000 },
@@ -262,6 +266,7 @@ describe('SyncEngineService — triggers', () => {
       ]);
       const runWorkflow = vi.spyOn(syncEngine, 'runWorkflow').mockResolvedValue('run');
       syncEngine.addWorkflowToScheduler(workflow);
+      await syncEngine.watchersSettled();
 
       watchers.list[0]?.emit('add', join(src, 'new.txt'));
       expect(syncEngine.pendingWorkflowTriggers(workflow.id)).toBe(1);
@@ -273,10 +278,11 @@ describe('SyncEngineService — triggers', () => {
       syncEngine.removeWorkflowFromScheduler(workflow.id);
     });
 
-    it('listens only for the events the triggers ask for', () => {
+    it('listens only for the events the triggers ask for', async () => {
       vi.useFakeTimers();
       const workflow = workflowWith([{ type: TriggerType.FileAdded, debounceMs: 10 }]);
       syncEngine.addWorkflowToScheduler(workflow);
+      await syncEngine.watchersSettled();
       const watcher = watchers.list[0];
 
       watcher?.emit('change', join(src, 'a.txt'));
@@ -288,13 +294,34 @@ describe('SyncEngineService — triggers', () => {
       syncEngine.removeWorkflowFromScheduler(workflow.id);
     });
 
-    it('closes the watcher when the Sicherung is unscheduled', () => {
+    it('closes the watcher when the Sicherung is unscheduled', async () => {
       const workflow = workflowWith([{ type: TriggerType.FileWatcher }], { sources: [src, src2] });
       syncEngine.addWorkflowToScheduler(workflow);
+      await syncEngine.watchersSettled();
 
       syncEngine.removeWorkflowFromScheduler(workflow.id);
 
       expect(watchers.list[0]?.close).toHaveBeenCalledOnce();
+    });
+
+    // Review N1: the folders are resolved asynchronously (a sleeping NAS
+    // behind a mapped drive froze the main process); scheduling returns at
+    // once and the watcher follows — unless the Sicherung is gone by then.
+    it('arms the watcher after the folders are resolved, not during scheduling', async () => {
+      const workflow = workflowWith([{ type: TriggerType.FileWatcher }]);
+      syncEngine.addWorkflowToScheduler(workflow);
+      expect(watchers.list).toHaveLength(0);
+      await syncEngine.watchersSettled();
+      expect(watchers.list).toHaveLength(1);
+      syncEngine.removeWorkflowFromScheduler(workflow.id);
+    });
+
+    it('puts no watcher on a Sicherung unscheduled before its folders resolved', async () => {
+      const workflow = workflowWith([{ type: TriggerType.FileWatcher }]);
+      syncEngine.addWorkflowToScheduler(workflow);
+      syncEngine.removeWorkflowFromScheduler(workflow.id);
+      await syncEngine.watchersSettled();
+      expect(watchers.list).toHaveLength(0);
     });
   });
 
@@ -311,6 +338,7 @@ describe('SyncEngineService — triggers', () => {
         syncEngine.once('job:finished', () => resolve());
       });
       syncEngine.addJobToScheduler(job);
+      await syncEngine.watchersSettled();
       expect(watchers.list).toHaveLength(1);
 
       watchers.list[0]?.emit('add', join(src, 'new.txt'));

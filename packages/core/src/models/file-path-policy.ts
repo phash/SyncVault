@@ -130,6 +130,20 @@ export interface PathPolicyHost {
   linkTarget?: (p: string) => LinkProbe;
 }
 
+/**
+ * Review N1: thrown by the synchronous host shim of the async policy when an
+ * answer it needs has not been fetched yet. Never escapes this module; every
+ * `catch` in the policy that guards a host call rethrows it.
+ */
+class PolicyIoPending extends Error {
+  constructor(
+    readonly op: 'realpath' | 'linkTarget',
+    readonly target: string,
+  ) {
+    super(`path policy lookup pending: ${op} ${target}`);
+  }
+}
+
 /** One path component as {@link PathPolicyHost.linkTarget} sees it. */
 export type LinkProbe =
   { kind: 'missing' } | { kind: 'plain' } | { kind: 'link'; target: string | null };
@@ -139,6 +153,12 @@ export interface PathPolicy {
   resolveSafeWritePath(input: string, options?: WritePathPolicyOptions): string;
   resolveSafeReadPath(input: string, options?: WritePathPolicyOptions): string;
   isPathWithinRoot(child: string, root: string): boolean;
+  /**
+   * Review N2: a run policy walks the components of its roots once; this
+   * makes the next call walk them again (the executors call it before every
+   * delete batch). A no-op for a one-shot policy, which walks every call.
+   */
+  refreshRootWalks(): void;
 }
 
 /** The real process host. Read live on every call — env can change in tests. */
@@ -509,62 +529,98 @@ function isFollowableTarget(t: string): boolean {
   return !t.startsWith('\\') && !t.includes(':');
 }
 
+/** Where a link walk stands: the resolved local folder reached so far. */
+interface WalkState {
+  current: string;
+  hops: number;
+}
+
+/** The end of a link walk over some components. */
+type WalkResult =
+  { kind: 'hop'; hop: string } | { kind: 'stopped' } | { kind: 'done'; state: WalkState };
+
+/** `abs` as its root and the components below it. */
+function splitWin(abs: string): { root: string; rest: string[] } {
+  const root = path.win32.parse(abs).root;
+  return {
+    root,
+    rest: abs
+      .slice(root.length)
+      .split('\\')
+      .filter((s) => s !== ''),
+  };
+}
+
 /**
- * WP10 10d: walk `lexical` (a local Windows path) from its root one component
- * at a time, never following anything — each `linkTarget` call lstat's a
- * component whose parents are all known to be plain folders. A link is
- * replaced by its target and the walk goes on there; the first hop onto a
- * network path (or a device) ends it. Returns that network path with the
- * rest of the input appended, or null when no such hop exists (a missing
- * component ends the walk: nothing below it can be opened either).
+ * WP10 10d: walk the components `rest` from `state.current` one at a time,
+ * never following anything — each `linkTarget` call lstat's a component whose
+ * parents are all known to be plain folders. A link is replaced by its target
+ * and the walk goes on there; the first hop onto a network path (or a device)
+ * ends it (`hop`: that network path with the rest of the input appended). A
+ * missing component ends it as `stopped` (nothing below can be opened
+ * either), and so does a chain longer than {@link MAX_LINK_HOPS}.
  *
  * Review A1: a target that is not followable ({@link isFollowableTarget})
  * or cannot be read is answered as `REFUSED_LINK_PREFIX` + target — never
  * left to realpath, which would follow it through the redirector.
- * Review A6: every component is lstat'ed on every call, also in a run
- * policy — a folder seen plain once can be swapped for a link mid-run.
  */
-function networkHopOf(host: PathPolicyHost, lexical: string): string | null {
+function walkLinks(
+  host: PathPolicyHost,
+  state: WalkState,
+  components: string[],
+  onBoundary?: (consumed: number, state: WalkState) => void,
+): WalkResult {
   const linkTarget = host.linkTarget;
-  if (linkTarget === undefined) return null;
+  if (linkTarget === undefined) return { kind: 'stopped' };
   const p = path.win32;
-  const split = (abs: string): { root: string; rest: string[] } => {
-    const root = p.parse(abs).root;
-    return {
-      root,
-      rest: abs
-        .slice(root.length)
-        .split('\\')
-        .filter((s) => s !== ''),
-    };
-  };
-  const start = split(lexical);
-  let current = start.root;
-  let rest = start.rest;
-  let hops = 0;
+  let current = state.current;
+  let rest = [...components];
+  let hops = state.hops;
+  // How many of `components` are still ahead: the walk stands at the end of
+  // an input prefix whenever exactly that many entries are left in `rest`.
+  let ahead = components.length;
   while (rest.length > 0) {
+    if (rest.length === ahead) ahead -= 1;
     const segment = rest.shift() ?? '';
     const next = p.join(current, segment);
     const probe = linkTarget(next);
-    if (probe.kind === 'missing') return null;
+    if (probe.kind === 'missing') return { kind: 'stopped' };
     if (probe.kind === 'plain') {
       current = next;
+      if (rest.length === ahead) onBoundary?.(components.length - ahead, { current, hops });
       continue;
     }
-    if (probe.target === null) return `${REFUSED_LINK_PREFIX}unreadable target of ${next}`;
+    if (probe.target === null) {
+      return { kind: 'hop', hop: `${REFUSED_LINK_PREFIX}unreadable target of ${next}` };
+    }
     hops += 1;
-    if (hops > MAX_LINK_HOPS) return null;
+    if (hops > MAX_LINK_HOPS) return { kind: 'stopped' };
     const target = plainLinkTarget(probe.target);
     if (target.startsWith('\\\\') && !isVolumeGuidPath(target) && parseUncPath(target).ok) {
-      return rest.length === 0 ? target : p.join(target, ...rest);
+      return { kind: 'hop', hop: rest.length === 0 ? target : p.join(target, ...rest) };
     }
-    if (!isFollowableTarget(target)) return `${REFUSED_LINK_PREFIX}${probe.target}`;
+    if (!isFollowableTarget(target)) {
+      return { kind: 'hop', hop: `${REFUSED_LINK_PREFIX}${probe.target}` };
+    }
     const resolved = p.isAbsolute(target) ? p.resolve(target) : p.resolve(current, target);
-    const there = split(resolved);
+    const there = splitWin(resolved);
     current = there.root;
     rest = [...there.rest, ...rest];
+    if (rest.length === ahead) onBoundary?.(components.length - ahead, { current, hops });
   }
-  return null;
+  return { kind: 'done', state: { current, hops } };
+}
+
+/**
+ * The whole walk of `lexical` from its drive root: the network hop, or null
+ * when there is none. Review A6: in a one-shot policy every component is
+ * lstat'ed on every call; a run policy (review N2) starts below a root it
+ * walked before — see `createPathPolicy`.
+ */
+function networkHopOf(host: PathPolicyHost, lexical: string): string | null {
+  const start = splitWin(lexical);
+  const result = walkLinks(host, { current: start.root, hops: 0 }, start.rest);
+  return result.kind === 'hop' ? result.hop : null;
 }
 
 /**
@@ -602,7 +658,8 @@ function dereferenceSymlinks(host: PathPolicyHost, absolutePath: string): string
     try {
       const real = host.realpath(existingAncestor);
       return trailingSegments.length === 0 ? real : p.join(real, ...trailingSegments.reverse());
-    } catch {
+    } catch (err) {
+      if (err instanceof PolicyIoPending) throw err;
       // Any error — pop the last segment and try the parent. See the
       // comment block above for why we treat EACCES like ENOENT here.
       const parent = p.dirname(existingAncestor);
@@ -650,7 +707,7 @@ export function createPathPolicy(
     const key = fold(
       host.platform === 'win32' && isUncForm(lexicalRoot)
         ? uncLexicalKey(lexicalRoot)
-        : canonicalOf(lexicalRoot),
+        : canonicalOf(lexicalRoot, [root]),
     );
     if (cache) rootKeys.set(root, key);
     return key;
@@ -661,7 +718,8 @@ export function createPathPolicy(
     let share: string | null;
     try {
       share = host.realpath(drive);
-    } catch {
+    } catch (err) {
+      if (err instanceof PolicyIoPending) throw err;
       share = null;
     }
     // Only a successful lookup is remembered: one failure (a NAS still
@@ -712,21 +770,73 @@ export function createPathPolicy(
    * remote / remote-to-local evaluation is off by default), and every lstat
    * there would be a round trip.
    */
-  function dereference(lexical: string): string {
+  function dereference(lexical: string, roots: readonly string[] = []): string {
     if (host.platform === 'win32' && host.linkTarget !== undefined && !isUncForm(lexical)) {
-      const drive = /^[A-Za-z]:\\/.test(lexical) ? `${lexical.charAt(0).toUpperCase()}:\\` : null;
-      const mapped = drive !== null && (shareOf(drive)?.startsWith('\\\\') ?? false);
-      if (!mapped) {
-        const hop = networkHopOf(host, lexical);
-        if (hop !== null) return hop;
+      if (!onMappedDrive(lexical)) {
+        if (cache) for (const root of roots) primeRootWalk(root);
+        const result = walkBelowKnownRoot(lexical, false);
+        if (result.kind === 'hop') return result.hop;
       }
     }
     return dereferenceSymlinks(host, lexical);
   }
 
+  function onMappedDrive(lexical: string): boolean {
+    const drive = /^[A-Za-z]:\\/.test(lexical) ? `${lexical.charAt(0).toUpperCase()}:\\` : null;
+    return drive !== null && (shareOf(drive)?.startsWith('\\\\') ?? false);
+  }
+
+  // Review N2: in a run policy the walk state at the end of every prefix of a
+  // ROOT's components (allowed roots, the write / read root) is remembered,
+  // keyed by the folded lexical prefix; a checked path starts its walk at the
+  // longest remembered prefix and lstat's only the components below it —
+  // fresh on every call. Only root walks write here, so a component below a
+  // root is never taken from memory. `refreshRootWalks` forgets it all.
+  const prefixWalks = new Map<string, WalkState>();
+  const primedRoots = new Set<string>();
+
+  /** The link walk of `lexical`, from the longest remembered root prefix. */
+  function walkBelowKnownRoot(lexical: string, record: boolean): WalkResult {
+    const { root, rest } = splitWin(lexical);
+    let start = 0;
+    let state: WalkState = { current: root, hops: 0 };
+    if (cache) {
+      for (let i = rest.length; i > 0; i--) {
+        const hit = prefixWalks.get(fold(path.win32.join(root, ...rest.slice(0, i))));
+        if (hit !== undefined) {
+          start = i;
+          state = hit;
+          break;
+        }
+      }
+    }
+    const onBoundary =
+      cache && record
+        ? (consumed: number, reached: WalkState): void => {
+            prefixWalks.set(
+              fold(path.win32.join(root, ...rest.slice(0, start + consumed))),
+              reached,
+            );
+          }
+        : undefined;
+    return walkLinks(host, state, rest.slice(start), onBoundary);
+  }
+
+  /** Walks a root's components once per run (until `refreshRootWalks`). */
+  function primeRootWalk(root: string): void {
+    const lexicalRoot = path.win32.resolve(root);
+    const key = fold(lexicalRoot);
+    if (primedRoots.has(key)) return;
+    if (isUncForm(lexicalRoot) || !/^[A-Za-z]:\\/.test(lexicalRoot)) return;
+    if (onMappedDrive(lexicalRoot)) return;
+    // A root that is missing (not created yet) or leads onto a share is not
+    // marked: it is walked again on the next call.
+    if (walkBelowKnownRoot(lexicalRoot, true).kind === 'done') primedRoots.add(key);
+  }
+
   /** Symlink dereference (SEC-M4) in the form every comparison here uses. */
-  function canonicalOf(lexical: string): string {
-    return keepDriveForm(lexical, dereference(lexical));
+  function canonicalOf(lexical: string, roots: readonly string[] = []): string {
+    return keepDriveForm(lexical, dereference(lexical, roots));
   }
 
   /** Steps 1–2: structural checks only; returns the lexical absolute path. */
@@ -816,6 +926,7 @@ export function createPathPolicy(
 
   /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
   function canonicalise(input: string, options: PathPolicyOptions): string {
+    const roots = options.allowedRoots ?? [];
     const lexical = structural(input, options);
     if (!uncMayDereference(lexical, options)) return lexical;
 
@@ -825,7 +936,7 @@ export function createPathPolicy(
     // pointing at `C:\Windows` passed the lexical resolve AND the allowlist
     // check, then the scanner read the contents of the target. Realpath on
     // the longest existing ancestor also expands 8.3 short names.
-    const resolved = canonicalOf(lexical);
+    const resolved = canonicalOf(lexical, roots);
     refuseUncResult(input, lexical, resolved);
     return resolved;
   }
@@ -892,7 +1003,11 @@ export function createPathPolicy(
     const lexical = structural(input, options);
     const leaf = p.basename(lexical);
     const mayTouch = uncMayDereference(lexical, options);
-    const parent = mayTouch ? canonicalOf(p.dirname(lexical)) : p.dirname(lexical);
+    const roots = [
+      ...(options.root === undefined ? [] : [options.root]),
+      ...(options.allowedRoots ?? []),
+    ];
+    const parent = mayTouch ? canonicalOf(p.dirname(lexical), roots) : p.dirname(lexical);
     refuseUncResult(input, lexical, parent);
     const target = p.join(parent, leaf);
     assertAllowed(target, options);
@@ -944,6 +1059,11 @@ export function createPathPolicy(
       };
       return isWithinOrEqual(p, keyOf(child), keyOf(root));
     },
+
+    refreshRootWalks(): void {
+      prefixWalks.clear();
+      primedRoots.clear();
+    },
   };
 }
 
@@ -957,9 +1077,134 @@ export function createPathPolicy(
  * drive re-pointed mid-run makes the fresh parent fall outside the cached
  * key and the path is refused. Create one per run, never share it across
  * runs (an allowlist change between runs must take effect).
+ * Review N2: the link walk of each root's components is remembered too
+ * (walked at the first call of the run, again after `refreshRootWalks`);
+ * the components below a root are walked fresh on every call.
  */
 export function createRunPathPolicy(host: PathPolicyHost = nodePathPolicyHost()): PathPolicy {
   return createPathPolicy(host, { cacheRoots: true });
+}
+
+// ── Async policy (review N1) ───────────────────────────────────────────────
+
+/**
+ * {@link PathPolicyHost} with every filesystem call answered by a promise —
+ * for code on the main / service event loop, where a synchronous realpath on
+ * a sleeping NAS (a mapped drive) freezes the app until the server wakes up.
+ */
+export interface AsyncPathPolicyHost extends Omit<
+  PathPolicyHost,
+  'realpath' | 'isSymbolicLink' | 'linkTarget'
+> {
+  /** `fs.promises.realpath` semantics (native): rejects when the path is missing. */
+  realpath: (p: string) => Promise<string>;
+  /** As {@link PathPolicyHost.linkTarget}; never rejects. Absent: no walk. */
+  linkTarget?: (p: string) => Promise<LinkProbe>;
+}
+
+/** The real process host, async (libuv thread pool — the event loop stays free). */
+export function nodeAsyncPathPolicyHost(): AsyncPathPolicyHost {
+  return {
+    platform: process.platform,
+    env: process.env,
+    homedir: () => os.homedir(),
+    realpath: (p) => fs.promises.realpath(p),
+    uncShareConnected: (p) => uncConnections.isConnected(p),
+    linkTarget: async (p): Promise<LinkProbe> => {
+      let isLink: boolean;
+      try {
+        isLink = (await fs.promises.lstat(p)).isSymbolicLink();
+      } catch {
+        return { kind: 'missing' };
+      }
+      if (!isLink) return { kind: 'plain' };
+      try {
+        return { kind: 'link', target: await fs.promises.readlink(p) };
+      } catch {
+        return { kind: 'link', target: null };
+      }
+    },
+  };
+}
+
+/** More lookups than any real path needs (depth × link hops). */
+const MAX_ASYNC_LOOKUPS = 4096;
+
+/**
+ * Review N1: runs the SYNCHRONOUS policy code `run` against a host whose
+ * answers are fetched asynchronously. Each pass runs `run` until it asks for
+ * an answer not fetched yet (`PolicyIoPending`); that one is awaited and the
+ * pass starts over. The policy therefore makes exactly the calls it makes
+ * synchronously, in the same order — the link walk before any realpath (A2)
+ * — and the event loop is never blocked by the filesystem. Every answer is
+ * fetched once per call, so all passes see the same filesystem.
+ */
+async function withAsyncHost<T>(
+  host: AsyncPathPolicyHost,
+  run: (h: PathPolicyHost) => T,
+): Promise<T> {
+  type Answer = { ok: true; value: string } | { ok: false; error: unknown };
+  const reals = new Map<string, Answer>();
+  const probes = new Map<string, LinkProbe>();
+  const asyncLink = host.linkTarget;
+  const probeOf = (p: string): LinkProbe => {
+    const hit = probes.get(p);
+    if (hit === undefined) throw new PolicyIoPending('linkTarget', p);
+    return hit;
+  };
+  const shim: PathPolicyHost = {
+    platform: host.platform,
+    env: host.env,
+    homedir: host.homedir,
+    ...(host.uncShareConnected === undefined ? {} : { uncShareConnected: host.uncShareConnected }),
+    realpath: (p) => {
+      const hit = reals.get(p);
+      if (hit === undefined) throw new PolicyIoPending('realpath', p);
+      if (hit.ok) return hit.value;
+      throw hit.error;
+    },
+    isSymbolicLink: (p) => asyncLink !== undefined && probeOf(p).kind === 'link',
+    ...(asyncLink === undefined ? {} : { linkTarget: probeOf }),
+  };
+  for (let i = 0; i < MAX_ASYNC_LOOKUPS; i++) {
+    try {
+      return run(shim);
+    } catch (err) {
+      if (!(err instanceof PolicyIoPending)) throw err;
+      if (err.op === 'realpath') {
+        try {
+          reals.set(err.target, { ok: true, value: await host.realpath(err.target) });
+        } catch (error) {
+          reals.set(err.target, { ok: false, error });
+        }
+      } else if (asyncLink !== undefined) {
+        probes.set(err.target, await asyncLink(err.target));
+      }
+    }
+  }
+  throw new PathTraversalError('Path needs too many filesystem lookups');
+}
+
+/**
+ * Review N1: `resolveSafePath` without blocking the event loop — the same
+ * checks, the same answer, every filesystem call made through promises. For
+ * the main process / service loop (watch roots, the folders a Sicherung
+ * writes to); the executors keep the synchronous run policy.
+ */
+export function resolveSafePathAsync(
+  input: string,
+  options: PathPolicyOptions = {},
+  host: AsyncPathPolicyHost = nodeAsyncPathPolicyHost(),
+): Promise<string> {
+  return withAsyncHost(host, (h) => createPathPolicy(h).resolveSafePath(input, options));
+}
+
+/** Review N1: {@link linkLeadsOntoShare} without blocking the event loop. */
+export function linkLeadsOntoShareAsync(
+  input: string,
+  host: AsyncPathPolicyHost = nodeAsyncPathPolicyHost(),
+): Promise<boolean> {
+  return withAsyncHost(host, (h) => linkLeadsOntoShare(input, h));
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────
@@ -1004,7 +1249,8 @@ export function linkLeadsOntoShare(
   if (/^[A-Za-z]:\\/.test(lexical)) {
     try {
       if (host.realpath(`${lexical.charAt(0).toUpperCase()}:\\`).startsWith('\\\\')) return false;
-    } catch {
+    } catch (err) {
+      if (err instanceof PolicyIoPending) throw err;
       // An unreadable drive root: walk anyway — the walk only lstats.
     }
   }

@@ -8,8 +8,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { JobType } from '@syncvault/core';
-import { uncAliasRefusal, UNC_IDENTITY_UNRESOLVED_CODE } from './sync-engine-service.js';
+import { JobType, RunStatus, TriggerType } from '@syncvault/core';
+import { createTestServer } from '../test-helpers.js';
+import {
+  uncAliasRefusal,
+  workflowUncAliasRefusal,
+  UNC_IDENTITY_UNRESOLVED_CODE,
+} from './sync-engine-service.js';
 
 const resolver =
   (table: Record<string, readonly string[] | undefined>) =>
@@ -71,5 +76,119 @@ describe('uncAliasRefusal (review A5)', () => {
         resolver(NAS),
       ),
     ).resolves.toBeUndefined();
+  });
+});
+
+// Review round 2, A5-rest: a Sicherung got no alias check at all — a backup
+// or copy from `\\nas\s\docs` into `\\192.168.1.5\s\docs\bak` wrote into its
+// own source, and a move between the two names could lose track of files.
+describe('workflowUncAliasRefusal (review round 2, A5-rest)', () => {
+  const step = (id: string, type: string, config: Record<string, unknown>) => ({
+    id,
+    type,
+    config,
+  });
+
+  it('refuses a target that is a source under another server name', async () => {
+    await expect(
+      workflowUncAliasRefusal(
+        {
+          steps: [
+            step('s', 'source', { path: '\\\\nas\\s\\docs' }),
+            step('b', 'backup', { destDir: '\\\\192.168.1.5\\s\\docs\\bak' }),
+          ],
+        },
+        resolver(NAS),
+      ),
+    ).resolves.toMatchObject({ code: 'nested-sync-roots' });
+    await expect(
+      workflowUncAliasRefusal(
+        {
+          steps: [
+            step('s', 'source', { path: '\\\\nas\\s' }),
+            step('d', 'destination', { path: '\\\\192.168.1.5\\s' }),
+          ],
+        },
+        resolver(NAS),
+      ),
+    ).resolves.toMatchObject({ code: 'nested-sync-roots' });
+  });
+
+  it('fails closed on an unresolved name only when the Sicherung can delete', async () => {
+    const steps = [
+      step('s', 'source', { path: '\\\\nas\\s' }),
+      step('c', 'copy', { destPath: '\\\\gone\\s\\x' }),
+    ];
+    await expect(workflowUncAliasRefusal({ steps }, resolver(NAS))).resolves.toBeUndefined();
+    await expect(
+      workflowUncAliasRefusal(
+        { steps: [...steps, step('m', 'move', { destPath: '\\\\gone\\s\\y' })] },
+        resolver(NAS),
+      ),
+    ).resolves.toMatchObject({ code: UNC_IDENTITY_UNRESOLVED_CODE });
+  });
+
+  it('resolves nothing for local folders or different share names', async () => {
+    const asked: string[] = [];
+    const counting = async (u: string): Promise<readonly string[] | undefined> => {
+      asked.push(u);
+      return ['1.2.3.4'];
+    };
+    await expect(
+      workflowUncAliasRefusal(
+        {
+          steps: [
+            step('s', 'source', { path: '/home/a/docs' }),
+            step('s2', 'source', { path: '\\\\nas\\a' }),
+            step('b', 'backup', { destDir: '\\\\192.168.1.5\\b' }),
+          ],
+        },
+        counting,
+      ),
+    ).resolves.toBeUndefined();
+    expect(asked).toEqual([]);
+  });
+
+  it('a workflow run is refused before any step runs', async () => {
+    const app = await createTestServer();
+    try {
+      app.networkShareServerAddresses = async (u: string) => {
+        const found = await resolver(NAS)(u);
+        return found === undefined ? undefined : [...found];
+      };
+      app.syncEngine.useRootProber(async () => ({ unreachable: [], isReachable: () => true }));
+      // Stored directly: the schema refuses UNC on Linux.
+      const wf = app.repos.workflows.create({
+        name: 'NAS-Sicherung',
+        description: '',
+        steps: [
+          {
+            id: 's',
+            type: 'source',
+            config: { path: '\\\\nas\\s\\docs' },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'b',
+            type: 'backup',
+            config: { destDir: '\\\\192.168.1.5\\s\\docs\\bak', nameTemplate: 'x', packed: false },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e', from: 's', to: 'b', condition: 'always' }],
+        triggers: [{ type: TriggerType.Manual }],
+        enabled: true,
+      });
+      const finished = new Promise<{ status: string }>((resolve) => {
+        app.syncEngine.once('workflow:finished', (e: { status: string }) => resolve(e));
+      });
+      const runId = await app.syncEngine.runWorkflow(wf.id);
+      expect((await finished).status).toBe(RunStatus.Error);
+      expect(app.repos.runs.findById(runId)?.errorCode).toBe('nested-sync-roots');
+    } finally {
+      await app.close();
+    }
   });
 });

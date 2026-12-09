@@ -62,7 +62,7 @@ describe('a stored watch trigger on a network share (review C1)', () => {
     expect(errors).toEqual([expect.objectContaining({ jobId: job.id, runId: runs[0]?.id })]);
   });
 
-  it('a Sicherung: one failed run with WATCH_ON_NETWORK_SHARE per start, and workflow:finished (error)', () => {
+  it('a Sicherung: one failed run with WATCH_ON_NETWORK_SHARE per start, and workflow:finished (error)', async () => {
     const wf = app.repos.workflows.create({
       name: 'NAS-Sicherung',
       description: '',
@@ -98,6 +98,7 @@ describe('a stored watch trigger on a network share (review C1)', () => {
     app.syncEngine.start();
     app.syncEngine.removeWorkflowFromScheduler(wf.id);
     app.syncEngine.addWorkflowToScheduler(stored);
+    await app.syncEngine.watchersSettled();
 
     const runs = app.repos.runs.findByWorkflowId(wf.id);
     expect(runs).toHaveLength(1);

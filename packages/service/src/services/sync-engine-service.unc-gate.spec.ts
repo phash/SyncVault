@@ -121,13 +121,14 @@ describe('SyncEngineService — no share access outside a connected run (WP10 10
     expect(onShare()).toEqual([]);
   });
 
-  it('a watched Sicherung never watches a share folder, and says so', () => {
+  it('a watched Sicherung never watches a share folder, and says so', async () => {
     app.syncEngine.addWorkflowToScheduler({
       id: 'wf-unc',
       enabled: true,
       triggers: [{ type: TriggerType.FileWatcher }],
       steps: [{ type: 'source', config: { path: SHARE_DIR } }],
     });
+    await app.syncEngine.watchersSettled();
     expect(onShare()).toEqual([]);
     expect(logged.error.some((m) => /network share/.test(m))).toBe(true);
   });

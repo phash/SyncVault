@@ -28,7 +28,7 @@ import {
   isPathWithinRoot,
   createWorkflowWatchIgnore,
   watchSourceRoots,
-  watchableRoot,
+  resolveWatchRoots,
   sweepExecutorTempFiles,
   findSyncRootOverlap,
   findUncAliasOverlap,
@@ -52,7 +52,8 @@ import {
   collectWorkflowLocalPaths,
   isNetworkPath,
   uncAccessPermitted,
-  linkLeadsOntoShare,
+  linkLeadsOntoShareAsync,
+  resolveSafePathAsync,
   WATCH_ON_NETWORK_SHARE_CODE,
   buildComparePreview,
 } from '@syncvault/core';
@@ -196,23 +197,13 @@ function workflowWriteFolders(workflow: Workflow): string[] {
  * equal to a source or containing it is never returned: ignoring it would
  * switch the watcher off.
  */
-export function ownWriteRootsInside(
+export async function ownWriteRootsInside(
   watched: readonly string[],
   steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
-  resolve: (p: string) => string = (p) => resolveSafePath(p),
+  // Review N1: asynchronous — a sleeping NAS behind a mapped drive must not
+  // block the event loop (the Electron main process in embedded mode).
+  resolve: (p: string) => string | Promise<string> = (p) => resolveSafePathAsync(p),
 ): Promise<string[]> {
-  try {
-    return Promise.resolve(ownWriteRootsInsideSync(watched, steps, resolve));
-  } catch (err) {
-    return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-  }
-}
-
-function ownWriteRootsInsideSync(
-  watched: readonly string[],
-  steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
-  resolve: (p: string) => string,
-): string[] {
   // `pack` (legacy) writes its archive into its own `destDir` too.
   const keyOf = (type: string): string | null =>
     type === 'backup' || type === 'pack'
@@ -234,17 +225,17 @@ function ownWriteRootsInsideSync(
   if (targets.length === 0) return [];
   // The policy resolves a missing tail through its nearest existing ancestor
   // — a subst drive or junction above it still says where it will land.
-  const real = (p: string): string | null => {
+  const real = async (p: string): Promise<string | null> => {
     if (isNetworkPath(p)) return null;
     try {
-      const resolved = resolve(p);
+      const resolved = await resolve(p);
       return isNetworkPath(resolved) ? null : resolved;
     } catch {
       return null;
     }
   };
-  const roots = watched.map((w) => ({ watched: w, real: real(w) }));
-  const outs = targets.map(real);
+  const roots = await Promise.all(watched.map(async (w) => ({ watched: w, real: await real(w) })));
+  const outs = await Promise.all(targets.map(real));
   const found: string[] = [];
   for (const out of outs) {
     if (out === null) continue;
@@ -292,6 +283,85 @@ export async function uncAliasRefusal(
     message: `${describeOverlap(overlap)} (${SYNC_ROOTS_OVERLAP_CODE})`,
     code: SYNC_ROOTS_OVERLAP_CODE,
   };
+}
+
+/** Where each step type writes (the folder a Sicherung's step creates files in). */
+const WORKFLOW_TARGET_KEY: Readonly<Record<string, string>> = {
+  backup: 'destDir',
+  pack: 'destDir',
+  destination: 'path',
+  copy: 'destPath',
+  move: 'destPath',
+};
+
+/** Step types that remove files from where they read them. */
+const WORKFLOW_DELETING_STEPS: ReadonlySet<string> = new Set([
+  'move',
+  'delete',
+  'delete-condition',
+]);
+
+/**
+ * Review round 2 (A5-rest): every (source folder, target folder) pair of a
+ * workflow where both are UNC paths — the only pairs that can be one share
+ * under two server names. Synchronous, no I/O.
+ */
+export function workflowUncPairs(
+  steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
+): Array<[string, string]> {
+  const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+  const sources = steps
+    .filter((s) => s.type === 'source')
+    .map((s) => str(s.config['path']))
+    .filter((p) => isNetworkPath(p));
+  const targets = steps
+    .map((s) => {
+      const key = WORKFLOW_TARGET_KEY[s.type];
+      return key === undefined ? '' : str(s.config[key]);
+    })
+    .filter((p) => isNetworkPath(p));
+  return sources.flatMap((source) => targets.map((target): [string, string] => [source, target]));
+}
+
+/** A workflow run refused before its first step (review round 2, A5-rest). */
+export class WorkflowRootsRefusedError extends SyncVaultError {
+  constructor(message: string, code: string) {
+    super(message, code);
+    this.name = 'WorkflowRootsRefusedError';
+  }
+}
+
+/**
+ * Review round 2 (A5-rest): the job runs' alias check for a Sicherung. A
+ * target folder that is (or lies in / contains) a source folder under
+ * another server name refuses the run like a job's overlap. A server name
+ * that does not resolve refuses a Sicherung that can delete (a move, delete
+ * or conditional delete step) — fail closed; one that only copies goes on.
+ */
+export async function workflowUncAliasRefusal(
+  workflow: { steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }> },
+  resolve: ShareAddressResolver,
+): Promise<{ message: string; code: string } | undefined> {
+  const canDelete = workflow.steps.some((s) => WORKFLOW_DELETING_STEPS.has(s.type));
+  for (const [source, target] of workflowUncPairs(workflow.steps)) {
+    const overlap = await findUncAliasOverlap(source, target, resolve);
+    if (overlap === undefined) continue;
+    if (overlap === 'unresolved') {
+      if (!canDelete) continue;
+      return {
+        message:
+          'A source and a target folder are network shares whose server names could not be ' +
+          'resolved, so SyncVault cannot tell whether they are the same share — a Sicherung ' +
+          `that can delete files is refused (${UNC_IDENTITY_UNRESOLVED_CODE})`,
+        code: UNC_IDENTITY_UNRESOLVED_CODE,
+      };
+    }
+    return {
+      message: `${describeOverlap(overlap)} (${SYNC_ROOTS_OVERLAP_CODE})`,
+      code: SYNC_ROOTS_OVERLAP_CODE,
+    };
+  }
+  return undefined;
 }
 
 // REL-07: persisted paused-run state. A paused run may only be resumed
@@ -409,7 +479,8 @@ function watchEventsOf(trigger: FileEventTrigger): WatchEvent[] {
  * answers first and such a folder counts as absent.
  */
 async function pathExists(p: string): Promise<boolean> {
-  if (linkLeadsOntoShare(p)) return false;
+  // Review N1: the walk itself is asynchronous too (a sleeping mapped drive).
+  if (await linkLeadsOntoShareAsync(p).catch(() => true)) return false;
   try {
     await stat(p);
     return true;
@@ -740,6 +811,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   /** Review 2026-11-12 #71: the spring-forward guards beside those tasks. */
   private workflowDstGuards = new Map<string, DstGapGuard[]>();
   private workflowWatchers: Map<string, FSWatcher[]>;
+  /** Review N1: see `addWorkflowToScheduler` — the watcher follows its async lookups. */
+  private workflowWatchGeneration = new Map<string, number>();
+  private workflowWatchCounter = 0;
+  private pendingWorkflowWatchSetups = new Set<Promise<void>>();
   private repos: Repositories;
   private stopped: boolean = false;
   /** The runs `stop()` aborted, until `drain()` has seen them let go (#18). */
@@ -2455,21 +2530,36 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     let shareLease: ShareLease | undefined;
     const connector = this.app.networkShareConnector;
     const workflowPaths = collectWorkflowLocalPaths(workflow);
-    const executed = connector.needsConnect(workflowPaths)
-      ? connector.acquireForPaths(workflowPaths).then(async (lease) => {
-          shareLease = lease;
-          // 10d: leftovers of an interrupted run on the share, now reachable.
-          await this.sweepQueuedTempAfterConnect(workflowSweepEntry(workflowId));
-          return executor.execute(workflow, runId, abortController.signal);
-        })
-      : executor.execute(workflow, runId, abortController.signal);
+    const start = (): ReturnType<typeof executor.execute> =>
+      connector.needsConnect(workflowPaths)
+        ? connector.acquireForPaths(workflowPaths).then(async (lease) => {
+            shareLease = lease;
+            // 10d: leftovers of an interrupted run on the share, now reachable.
+            await this.sweepQueuedTempAfterConnect(workflowSweepEntry(workflowId));
+            return executor.execute(workflow, runId, abortController.signal);
+          })
+        : executor.execute(workflow, runId, abortController.signal);
+    // Review round 2 (A5-rest): one share under two server names, as for a
+    // job run — checked before any share is connected. Only workflows with
+    // a UNC source AND a UNC target resolve anything (the rest start as before).
+    const executed =
+      workflowUncPairs(workflow.steps).length > 0
+        ? workflowUncAliasRefusal(workflow, (uncRoot) =>
+            this.app.networkShareServerAddresses(uncRoot),
+          ).then((refusal) => {
+            if (refusal !== undefined) {
+              throw new WorkflowRootsRefusedError(refusal.message, refusal.code);
+            }
+            return start();
+          })
+        : start();
     entry.settled = executed
       .then((result) => {
         partial = result.partial === true;
       })
       .catch((err: unknown) => {
         executionError = err instanceof Error ? err.message : String(err);
-        if (err instanceof NetworkShareConnectError) {
+        if (err instanceof NetworkShareConnectError || err instanceof WorkflowRootsRefusedError) {
           // The run's reason, with its code, in the run's own log.
           runLog.error(err.message, err.code);
           getFileLogger().error(`Workflow "${workflow.name}" could not start: ${err.message}`, {
@@ -2752,6 +2842,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       for (const w of watchers) void w.close();
     }
     this.workflowWatchers.clear();
+    this.workflowWatchGeneration.clear();
     for (const id of Array.from(this.workflowDebounceTimers.keys())) {
       this.clearWorkflowTriggers(id);
     }
@@ -2832,7 +2923,6 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     if (!workflow.enabled) return;
     const tasks: ScheduledTask[] = [];
     const guards: DstGapGuard[] = [];
-    const watchers: FSWatcher[] = [];
     const fileTriggers: FileEventTrigger[] = [];
 
     for (const trigger of workflow.triggers) {
@@ -2910,11 +3000,64 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           .filter((p) => p !== ''),
       ),
     ];
+    // Review N1: the folders are resolved asynchronously (a sleeping NAS
+    // behind a mapped drive must not block the event loop); the watcher is
+    // put on once they are known, if the workflow is still scheduled then.
+    if (fileTriggers.length > 0) {
+      const generation = ++this.workflowWatchCounter;
+      this.workflowWatchGeneration.set(workflow.id, generation);
+      const setup = resolveWatchRoots(sourcePaths)
+        .then((realOf) => {
+          if (this.stopped || this.workflowWatchGeneration.get(workflow.id) !== generation) return;
+          this.armWorkflowWatcher(workflow, fileTriggers, sourcePaths, realOf);
+        })
+        .catch((err: unknown) => {
+          logRouteError(this.app.log, 'Could not set up the file watcher of a workflow', {
+            workflowId: workflow.id,
+            err,
+          });
+        })
+        .finally(() => {
+          this.pendingWorkflowWatchSetups.delete(setup);
+        });
+      this.pendingWorkflowWatchSetups.add(setup);
+    }
+
+    if (tasks.length > 0) {
+      this.workflowCronTasks.set(workflow.id, tasks);
+    }
+    if (guards.length > 0) {
+      this.workflowDstGuards.set(workflow.id, guards);
+    }
+  }
+
+  /**
+   * Resolves once every watch root asked for so far (jobs and workflows) is
+   * resolved and its watcher set up — review N1 made that asynchronous.
+   */
+  async watchersSettled(): Promise<void> {
+    await this.scheduler.watchersSettled();
+    while (this.pendingWorkflowWatchSetups.size > 0) {
+      await Promise.all([...this.pendingWorkflowWatchSetups]);
+    }
+  }
+
+  /**
+   * The watcher of a workflow once its source folders are resolved: `realOf`
+   * holds the watchable ones (review N1).
+   */
+  private armWorkflowWatcher(
+    workflow: { id: string; steps: Array<{ type: string; config: Record<string, unknown> }> },
+    fileTriggers: FileEventTrigger[],
+    sourcePaths: string[],
+    realOf: ReadonlyMap<string, string>,
+  ): void {
+    const watchers: FSWatcher[] = [];
     // WP10 10c: a watcher would hold an SMB session open for good, logged on
     // as this computer (no credentialed connection exists outside a run).
     // Review A2: and a local folder that leads onto a share through a link
     // (or that the path policy refuses) is not watched either.
-    const watchPaths = sourcePaths.filter((p) => watchableRoot(p) !== null);
+    const watchPaths = sourcePaths.filter((p) => realOf.has(p));
     if (fileTriggers.length > 0 && watchPaths.length < sourcePaths.length) {
       const message =
         'File watcher triggers are not supported on a network share — its share folders ' +
@@ -2959,6 +3102,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           followSymlinks: false,
         },
         () => createWorkflowWatchIgnore(() => ownWriteRoots),
+        realOf,
       );
       void ownWriteRootsInside(watchPaths, workflow.steps).then(
         (roots) => {
@@ -2987,12 +3131,6 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       watchers.push(watcher);
     }
 
-    if (tasks.length > 0) {
-      this.workflowCronTasks.set(workflow.id, tasks);
-    }
-    if (guards.length > 0) {
-      this.workflowDstGuards.set(workflow.id, guards);
-    }
     if (watchers.length > 0) {
       this.workflowWatchers.set(workflow.id, watchers);
     }
@@ -3151,6 +3289,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
     for (const guard of this.workflowDstGuards.get(workflowId) ?? []) guard.stop();
     this.workflowDstGuards.delete(workflowId);
+    this.workflowWatchGeneration.delete(workflowId); // N1: drop a pending setup
     const watchers = this.workflowWatchers.get(workflowId);
     if (watchers) {
       for (const w of watchers) void w.close();

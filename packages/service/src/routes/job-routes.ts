@@ -189,7 +189,7 @@ export default function jobRoutes(app: FastifyInstance): void {
       }
 
       // Review C1/D1: a watcher is never put on a share — say so at save.
-      const watchOnShare = jobWatchOnShareRefusal(request.body);
+      const watchOnShare = await jobWatchOnShareRefusal(request.body);
       if (watchOnShare !== undefined) return reply.status(400).send(watchOnShare);
 
       const parsed = CreateJobBodySchema.safeParse(request.body);
@@ -251,7 +251,7 @@ export default function jobRoutes(app: FastifyInstance): void {
         }
       }
 
-      const watchOnShare = jobWatchOnShareRefusal(request.body, existing);
+      const watchOnShare = await jobWatchOnShareRefusal(request.body, existing);
       if (watchOnShare !== undefined) return reply.status(400).send(watchOnShare);
 
       const parsed = UpdateJobBodySchema.safeParse(request.body);

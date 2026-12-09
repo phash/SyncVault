@@ -116,6 +116,9 @@ export {
   isPathWithinRoot,
   isNetworkSharePath,
   linkLeadsOntoShare,
+  linkLeadsOntoShareAsync,
+  resolveSafePathAsync,
+  nodeAsyncPathPolicyHost,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';
@@ -123,6 +126,7 @@ export type {
   PathPolicyOptions,
   WritePathPolicyOptions,
   PathPolicyHost,
+  AsyncPathPolicyHost,
   PathPolicy,
 } from './file-path-policy.js';
 

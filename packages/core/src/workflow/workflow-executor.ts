@@ -1594,6 +1594,9 @@ export class WorkflowExecutor extends EventEmitter {
    * planted after this check removes only the link.
    */
   private async safeDeleteTargetsYielding(paths: string[]): Promise<string[]> {
+    // Review N2: the roots' components are walked again before every delete
+    // batch (the run policy walks them once otherwise).
+    this.policy.refreshRootWalks();
     return validatePathsYielding(paths, (p) =>
       this.policy.resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
     );

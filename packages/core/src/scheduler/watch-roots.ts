@@ -13,18 +13,22 @@
 // refuses a local link onto `\\server\share` before any realpath). A root the
 // policy refuses, or one that resolves onto a share, is never watched — a
 // watcher there would hold an SMB session open as the process identity.
+//
+// Review N1: and every lookup is asynchronous (`resolveSafePathAsync`): the
+// scheduler runs on the Electron main process in embedded mode, where a
+// synchronous realpath on a sleeping NAS behind a mapped drive froze the app.
 // ---------------------------------------------------------------------------
 
 import { lstat } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { watch, type ChokidarOptions, type FSWatcher } from 'chokidar';
 import type { WatchIgnore } from './watch-ignore.js';
-import { linkLeadsOntoShare, resolveSafePath } from '../models/file-path-policy.js';
+import { linkLeadsOntoShareAsync, resolveSafePathAsync } from '../models/file-path-policy.js';
 
-/** Resolves a watch root through the path policy; throws when it is refused. */
-export type WatchRootResolver = (root: string) => string;
+/** Resolves a watch root through the path policy; rejects when it is refused. */
+export type WatchRootResolver = (root: string) => Promise<string>;
 
-const policyResolve: WatchRootResolver = (root) => resolveSafePath(root);
+const policyResolve: WatchRootResolver = (root) => resolveSafePathAsync(root);
 
 /**
  * WP10 10c: `\\server\share\…` (or `//…`). Never watched: a watcher's SMB
@@ -41,18 +45,32 @@ export function isNetworkPath(p: string): boolean {
  * an unreadable link, a protected location) and a root that resolves onto a
  * share are never watched.
  */
-export function watchableRoot(
+export async function watchableRoot(
   root: string,
   resolve: WatchRootResolver = policyResolve,
-): string | null {
+): Promise<string | null> {
   if (isNetworkPath(root)) return null;
   let real: string;
   try {
-    real = resolve(root);
+    real = await resolve(root);
   } catch {
     return null;
   }
   return isNetworkPath(real) ? null : real;
+}
+
+/** {@link watchableRoot} of every path: the watchable ones, mapped to their real form. */
+export async function resolveWatchRoots(
+  paths: readonly string[],
+  resolve: WatchRootResolver = policyResolve,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const reals = await Promise.all(paths.map((p) => watchableRoot(p, resolve)));
+  paths.forEach((p, i) => {
+    const real = reals[i];
+    if (real !== null && real !== undefined) out.set(p, real);
+  });
+  return out;
 }
 
 /**
@@ -79,19 +97,20 @@ export function hasFileEventTrigger(triggers: readonly { type: string }[] | unde
  * link walk; no realpath). A walk that fails counts as a share (fails
  * closed). Undefined when every root is local.
  */
-export function networkWatchRoot(
+export async function networkWatchRoot(
   roots: readonly string[],
-  leadsOntoShare: (p: string) => boolean = linkLeadsOntoShare,
-): string | undefined {
-  return roots.find((raw) => {
+  leadsOntoShare: (p: string) => Promise<boolean> = linkLeadsOntoShareAsync,
+): Promise<string | undefined> {
+  for (const raw of roots) {
     const p = raw.trim();
-    if (isNetworkPath(p)) return true;
+    if (isNetworkPath(p)) return raw;
     try {
-      return leadsOntoShare(p);
+      if (await leadsOntoShare(p)) return raw;
     } catch {
-      return true;
+      return raw;
     }
-  });
+  }
+  return undefined;
 }
 
 function isWithin(root: string, p: string): boolean {
@@ -104,21 +123,17 @@ function isWithin(root: string, p: string): boolean {
  * that is a link is additionally watched under its real path once that is
  * known; `ignoreFor` must ignore the link root itself (a symbolic-link stat at
  * the root), or chokidar reports it as a new entry right after start.
- * A root {@link watchableRoot} refuses is left out (callers report it).
+ * `realOf` holds the real form of every root {@link resolveWatchRoots} let
+ * through; a root missing there is left out (callers report it).
  */
 export function watchSourceRoots(
   paths: string | string[],
   options: Omit<ChokidarOptions, 'ignored'>,
   ignoreFor: (root: string) => WatchIgnore,
-  resolve: WatchRootResolver = policyResolve,
+  realOf: ReadonlyMap<string, string>,
 ): FSWatcher {
   // Callers refuse network paths with a message; this is the backstop.
-  const realOf = new Map<string, string>();
-  for (const p of Array.isArray(paths) ? paths : [paths]) {
-    const real = watchableRoot(p, resolve);
-    if (real !== null) realOf.set(p, real);
-  }
-  const list = [...realOf.keys()];
+  const list = (Array.isArray(paths) ? paths : [paths]).filter((p) => realOf.has(p));
   const roots = new Map<string, WatchIgnore>(list.map((p) => [p, ignoreFor(p)]));
   const ignored = (p: string, stats?: Parameters<WatchIgnore>[1]): boolean => {
     let best: [string, WatchIgnore] | undefined;

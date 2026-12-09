@@ -290,7 +290,7 @@ export default function workflowRoutes(app: FastifyInstance): void {
       return reply.status(409).send(rootUnreachableBody('workflow'));
     }
     // Review C1/D1: a watcher is never put on a share — say so at save.
-    const watchOnShare = workflowWatchOnShareRefusal(request.body);
+    const watchOnShare = await workflowWatchOnShareRefusal(request.body);
     if (watchOnShare !== undefined) return reply.status(400).send(watchOnShare);
     const parsed = CreateWorkflowBodySchema.safeParse(request.body);
     if (!parsed.success) {
@@ -493,7 +493,7 @@ export default function workflowRoutes(app: FastifyInstance): void {
     if (await onSilentWorkflowDrive(request.body)) {
       return reply.status(409).send(rootUnreachableBody('workflow'));
     }
-    const watchOnShare = workflowWatchOnShareRefusal(request.body, existing);
+    const watchOnShare = await workflowWatchOnShareRefusal(request.body, existing);
     if (watchOnShare !== undefined) return reply.status(400).send(watchOnShare);
     const parsed = UpdateWorkflowBodySchema.safeParse(request.body);
     if (!parsed.success) {

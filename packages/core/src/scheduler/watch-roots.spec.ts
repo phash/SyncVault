@@ -16,6 +16,7 @@ import path from 'node:path';
 import {
   hasFileEventTrigger,
   networkWatchRoot,
+  resolveWatchRoots,
   watchableRoot,
   watchSourceRoots,
   WATCH_ON_NETWORK_SHARE_CODE,
@@ -25,31 +26,31 @@ import { createPathPolicy, type PathPolicyHost } from '../models/file-path-polic
 const noIgnore = (): (() => boolean) => () => false;
 
 describe('watchableRoot (review A2)', () => {
-  it('refuses a UNC spelling without asking the resolver', () => {
+  it('refuses a UNC spelling without asking the resolver', async () => {
     const asked: string[] = [];
     expect(
-      watchableRoot('\\\\nas\\share\\x', (p) => {
+      await watchableRoot('\\\\nas\\share\\x', (p) => {
         asked.push(p);
-        return p;
+        return Promise.resolve(p);
       }),
     ).toBeNull();
     expect(asked).toEqual([]);
   });
 
-  it('refuses a root the policy refuses and one that resolves onto a share', () => {
+  it('refuses a root the policy refuses and one that resolves onto a share', async () => {
     expect(
-      watchableRoot('C:\\Users\\alice\\Documents\\nas', () => {
-        throw new Error('Path resolves to a network share (UNC)');
-      }),
+      await watchableRoot('C:\\Users\\alice\\Documents\\nas', () =>
+        Promise.reject(new Error('Path resolves to a network share (UNC)')),
+      ),
     ).toBeNull();
-    expect(watchableRoot('C:\\x', () => '\\\\nas\\share')).toBeNull();
+    expect(await watchableRoot('C:\\x', () => Promise.resolve('\\\\nas\\share'))).toBeNull();
   });
 
-  it('answers the resolved form of a local root', () => {
-    expect(watchableRoot('C:\\j', () => 'D:\\Data')).toBe('D:\\Data');
+  it('answers the resolved form of a local root', async () => {
+    expect(await watchableRoot('C:\\j', () => Promise.resolve('D:\\Data'))).toBe('D:\\Data');
   });
 
-  it('with the real policy: a local link onto a share is refused without a realpath through it', () => {
+  it('with the real policy: a local link onto a share is refused without a realpath through it', async () => {
     const realpaths: string[] = [];
     const host: PathPolicyHost = {
       platform: 'win32',
@@ -66,9 +67,11 @@ describe('watchableRoot (review A2)', () => {
           : { kind: 'plain' },
     };
     const policy = createPathPolicy(host);
-    expect(watchableRoot('C:\\Users\\alice\\nas\\sub', (p) => policy.resolveSafePath(p))).toBe(
-      null,
-    );
+    expect(
+      await watchableRoot('C:\\Users\\alice\\nas\\sub', (p) =>
+        Promise.resolve().then(() => policy.resolveSafePath(p)),
+      ),
+    ).toBe(null);
     expect(realpaths.filter((p) => p.toLowerCase().includes('\\nas'))).toEqual([]);
   });
 });
@@ -86,10 +89,12 @@ describe('watchSourceRoots (review A2)', () => {
     const fine = path.join(tmp, 'fine');
     fs.mkdirSync(refused);
     fs.mkdirSync(fine);
-    const watcher = watchSourceRoots([refused, fine], { persistent: false }, noIgnore, (p) => {
-      if (p === refused) throw new Error('Path resolves to a network share (UNC)');
-      return p;
-    });
+    const realOf = await resolveWatchRoots([refused, fine], (p) =>
+      p === refused
+        ? Promise.reject(new Error('Path resolves to a network share (UNC)'))
+        : Promise.resolve(p),
+    );
+    const watcher = watchSourceRoots([refused, fine], { persistent: false }, noIgnore, realOf);
     try {
       await new Promise<void>((resolve) => watcher.once('ready', () => resolve()));
       const watched = Object.keys(watcher.getWatched());
@@ -104,20 +109,16 @@ describe('watchSourceRoots (review A2)', () => {
 // Review C1/D1: a file-change trigger on a share folder was saved silently and
 // never ran. The routes refuse it at save time with these helpers.
 describe('networkWatchRoot / hasFileEventTrigger (review C1)', () => {
-  it('names the first root on a share: UNC spelling or a local link onto one', () => {
-    const leads = (p: string): boolean => p === 'C:\\link';
-    expect(networkWatchRoot(['C:\\a', '\\\\nas\\x'], leads)).toBe('\\\\nas\\x');
-    expect(networkWatchRoot(['C:\\a', 'C:\\link'], leads)).toBe('C:\\link');
-    expect(networkWatchRoot(['  //nas/x  '], leads)).toBe('  //nas/x  ');
-    expect(networkWatchRoot(['C:\\a', 'D:\\b'], leads)).toBeUndefined();
+  it('names the first root on a share: UNC spelling or a local link onto one', async () => {
+    const leads = (p: string): Promise<boolean> => Promise.resolve(p === 'C:\\link');
+    expect(await networkWatchRoot(['C:\\a', '\\\\nas\\x'], leads)).toBe('\\\\nas\\x');
+    expect(await networkWatchRoot(['C:\\a', 'C:\\link'], leads)).toBe('C:\\link');
+    expect(await networkWatchRoot(['  //nas/x  '], leads)).toBe('  //nas/x  ');
+    expect(await networkWatchRoot(['C:\\a', 'D:\\b'], leads)).toBeUndefined();
   });
 
-  it('a link check that throws counts as "on a share" (fail closed)', () => {
-    expect(
-      networkWatchRoot(['C:\\a'], () => {
-        throw new Error('EIO');
-      }),
-    ).toBe('C:\\a');
+  it('a link check that fails counts as "on a share" (fail closed)', async () => {
+    expect(await networkWatchRoot(['C:\\a'], () => Promise.reject(new Error('EIO')))).toBe('C:\\a');
   });
 
   it('knows the three file-event trigger types', () => {

@@ -103,6 +103,7 @@ export {
   watchSourceRoots,
   isNetworkPath,
   watchableRoot,
+  resolveWatchRoots,
   networkWatchRoot,
   hasFileEventTrigger,
   WATCH_ON_NETWORK_SHARE_CODE,
