@@ -31,6 +31,8 @@ import {
   TriggerType,
   findSevenZipInDir,
   isNetworkPath,
+  isPathWithinRoot,
+  linkLeadsOntoShare,
   newJobDeleteOrphans,
   newJobFilters,
   resolveSafePath,
@@ -1796,9 +1798,25 @@ export async function chooseDesktopMigration(
     flag = true;
   }
   if (flag !== undefined && flag !== false) {
+    // Review round 2 (R1): a database on a network path is not even opened —
+    // reading it would log this administrator on to that server (NTLM).
+    if (typeof flag === 'string' && onNetworkPath(flag)) {
+      console.error(
+        chalk.red(
+          `Refusing to read the desktop app database ${flag}: it is on a network path, and ` +
+            'opening it would log this administrator on to that server. Copy it into a local ' +
+            'folder first. Nothing was changed.',
+        ),
+      );
+      process.exit(EXIT_ERROR);
+    }
     const dbPath = typeof flag === 'string' ? path.resolve(flag) : getAppDbPath();
+    // R1: any other database than this user's own app database is FOREIGN —
+    // it vouches for nothing (see `foreignMigrationStep`).
+    const foreign = typeof flag === 'string' && !sameFile(dbPath, getAppDbPath());
     try {
-      return readDesktopConfig(dbPath);
+      const config = readDesktopConfig(dbPath);
+      return foreign ? { ...config, foreign: true, effectiveRoots: [] } : { ...config, foreign };
     } catch (err) {
       console.error(
         chalk.red(
@@ -1835,6 +1853,34 @@ export async function chooseDesktopMigration(
     `The desktop app of this user has ${what} (${dbPath}). Take them over into the service? [y/N] `,
   );
   return /^(y|yes|j|ja)$/i.test(answer.trim()) ? config : null;
+}
+
+/** R1: a UNC / device spelling, or a local path whose links lead onto a share. */
+function onNetworkPath(raw: string): boolean {
+  const p = raw.trim();
+  if (p.startsWith('\\\\') || p.startsWith('//') || isNetworkPath(p)) return true;
+  if (process.platform !== 'win32') return false;
+  const resolved = path.win32.resolve(p);
+  if (resolved.startsWith('\\\\')) return true;
+  try {
+    return linkLeadsOntoShare(resolved);
+  } catch {
+    return true;
+  }
+}
+
+/** R1: `a` and `b` name the same file (canonical, case-insensitive on Windows). */
+function sameFile(a: string, b: string): boolean {
+  const canonical = (p: string): string => {
+    let out: string;
+    try {
+      out = realpathSyncImmediate.native(p);
+    } catch {
+      out = path.resolve(p);
+    }
+    return process.platform === 'win32' ? out.toLowerCase() : out;
+  };
+  return canonical(a) === canonical(b);
 }
 
 /** `whoami /user` of this (elevated) prompt: the account that installs. */
@@ -1995,16 +2041,44 @@ async function migrationSummary(
   if (r.foldersAdded.length > 0) {
     lines.push(`Allowed:  job folders the app allowed: ${r.foldersAdded.join(', ')}`);
   }
+  // Review round 2 (R1): a foreign database allows and grants nothing
+  // unless an interactive console confirmed the full list.
+  let notAllowed = r.notAllowed;
+  let foreignIncomplete = false;
+  let rightsDone: { lines: string[]; incomplete: boolean } | null = null;
+  if (desktop.foreign === true) {
+    const step = await foreignMigrationStep(
+      desktop.dbPath,
+      r.pending ?? { roots: [], folders: [] },
+      {
+        previewGrants: async () =>
+          account === 'virtual'
+            ? (await assessAndGrantFolders(await grantVetDeps(), { dryRun: true })).wouldGrant
+            : [],
+        applyGrants: async (folders) => {
+          rightsDone = await grantMigratedFolders(account, new Set(folders));
+          return rightsDone;
+        },
+      },
+    );
+    lines.push(...step.lines.filter((l) => !(rightsDone?.lines.includes(l) ?? false)));
+    foreignIncomplete = step.incomplete;
+    notAllowed = notAllowed.filter(
+      (f) => !step.allowed.some((root) => sameEntry(root, f) || isPathWithinRoot(f, root)),
+    );
+    // Nothing granted without the confirmation: the readiness is still said.
+    rightsDone ??= await grantMigratedFolders(account, new Set());
+  }
   if (r.allowlistRefused.length > 0) {
     lines.push(
       `          not taken over from the app's folder list (the service refuses them): ` +
         r.allowlistRefused.join(', '),
     );
   }
-  if (r.notAllowed.length > 0) {
+  if (notAllowed.length > 0) {
     lines.push(
       'Folders:  not allowed for the service yet — the jobs fail until you run:',
-      `          syncvault allow ${r.notAllowed.map((f) => `"${f}"`).join(' ')}`,
+      `          syncvault allow ${notAllowed.map((f) => `"${f}"`).join(' ')}`,
     );
   }
   for (const error of r.errors) {
@@ -2013,11 +2087,98 @@ async function migrationSummary(
         '(names already there are skipped).',
     );
   }
-  const rights = await grantMigratedFolders(account);
+  const rights = rightsDone ?? (await grantMigratedFolders(account));
   lines.push(...rights.lines);
   const incomplete =
-    failed > 0 || r.notAllowed.length > 0 || r.errors.length > 0 || rights.incomplete;
+    failed > 0 ||
+    notAllowed.length > 0 ||
+    r.errors.length > 0 ||
+    rights.incomplete ||
+    foreignIncomplete;
   return { lines, incomplete };
+}
+
+/** What a foreign database asks for: allowlist entries and NTFS grants. */
+export interface ForeignMigrationDeps {
+  /** The grants the service's folders would get (a dry run). */
+  previewGrants(): Promise<ReadonlyArray<{ folder: string; right: string }>>;
+  /** Grants exactly these folders; returns the summary lines. */
+  applyGrants(folders: readonly string[]): Promise<{ lines: string[]; incomplete: boolean }>;
+}
+
+/**
+ * Review round 2 (R1): a database that is not the installing user's own app
+ * database vouches for nothing — anybody can hand an administrator one. Its
+ * jobs are imported (they do nothing until their folders are allowed), but
+ * its allowlist entries, the folders of its jobs and the NTFS grants they
+ * would get are LISTED, every one, and applied only after an interactive
+ * "y". Without a console, or with any other answer, nothing is applied and
+ * the install is incomplete (exit {@link EXIT_INSTALL_INCOMPLETE}); the
+ * summary names what was not done. `allowed`: the entries actually added.
+ */
+export async function foreignMigrationStep(
+  dbPath: string,
+  pending: { roots: readonly string[]; folders: readonly string[] },
+  deps: ForeignMigrationDeps,
+): Promise<{ lines: string[]; incomplete: boolean; allowed: string[] }> {
+  const grants = await deps.previewGrants();
+  const items = [
+    ...pending.roots.map((r) => `allow (from its folder list): ${r}`),
+    ...pending.folders.map((f) => `allow (a folder of its jobs): ${f}`),
+    ...grants.map((g) => `grant ${g.right} to ${SERVICE_ACCOUNT} on ${g.folder}`),
+  ];
+  if (items.length === 0) return { lines: [], incomplete: false, allowed: [] };
+  const interactive = cliPrompt.interactive();
+  let confirmed = false;
+  if (interactive) {
+    console.log(
+      chalk.yellow(
+        `${dbPath} is not your own desktop app database. Its jobs were taken over; ` +
+          'before they can run it asks for:',
+      ),
+    );
+    for (const item of items) console.log(`    ${item}`);
+    const answer = await cliPrompt.ask('Allow and grant ALL of the above? [y/N] ');
+    confirmed = /^(y|yes|j|ja)$/i.test(answer.trim());
+  }
+  if (!confirmed) {
+    return {
+      lines: [
+        `Not done: ${dbPath} is not this user's own app database, so nothing was allowed or ` +
+          `granted (${interactive ? 'not confirmed' : 'no console to confirm it'}):`,
+        ...items.map((item) => `          not done: ${item}`),
+        '          Once you trust them: syncvault allow "<folder>", then ' +
+          '"syncvault service reconfigure" grants the folders.',
+      ],
+      incomplete: true,
+      allowed: [],
+    };
+  }
+  const lines: string[] = [];
+  let incomplete = false;
+  const allowed: string[] = [];
+  const toAllow = [...pending.roots, ...pending.folders];
+  if (toAllow.length > 0) {
+    const mode: ApiFetchMode = { exitOnUnreachable: false };
+    try {
+      const now = await requestAllowedRoots(mode);
+      const add = toAllow.filter((root) => !now.roots.some((r) => sameEntry(r, root)));
+      if (add.length > 0) await requestPutAllowedRoots([...now.roots, ...add], mode);
+      allowed.push(...toAllow);
+      lines.push(`Allowed:  (confirmed) ${toAllow.join(', ')}`);
+    } catch (err) {
+      incomplete = true;
+      lines.push(
+        `Failed:   allowing ${toAllow.join(', ')}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  if (grants.length > 0) {
+    const done = await deps.applyGrants(grants.map((g) => g.folder));
+    lines.push(...done.lines);
+    if (done.incomplete) incomplete = true;
+  }
+  return { lines, incomplete, allowed };
 }
 
 /**
@@ -2027,6 +2188,7 @@ async function migrationSummary(
  */
 async function grantMigratedFolders(
   account: 'virtual' | 'localsystem',
+  only?: ReadonlySet<string>,
 ): Promise<{ lines: string[]; incomplete: boolean }> {
   if (account !== 'virtual') {
     return {
@@ -2037,9 +2199,12 @@ async function grantMigratedFolders(
       incomplete: false,
     };
   }
-  let readiness: FolderReadiness;
+  let readiness: FolderReadiness & { grantsMade: FolderGrant[] };
   try {
-    readiness = await assessAndGrantFolders(await grantVetDeps());
+    readiness = await assessAndGrantFolders(
+      await grantVetDeps(),
+      only === undefined ? {} : { only },
+    );
   } catch (err) {
     return {
       lines: [
@@ -2053,6 +2218,10 @@ async function grantMigratedFolders(
   const list = (label: string, folders: readonly string[]): void => {
     if (folders.length > 0) lines.push(`Rights:   ${label}: ${folders.join(', ')}`);
   };
+  // Review round 2 (R1): every grant made is named.
+  for (const g of readiness.grantsMade) {
+    lines.push(`Rights:   granted ${g.right} to ${SERVICE_ACCOUNT} on ${g.folder}`);
+  }
   list('need a grant by their owner (SyncVault app, "Dienst härten")', readiness.needsUserGrant);
   list(NETWORK_SHARE_UNREGISTERED_TEXT, readiness.network);
   list(`${NETWORK_SHARE_READY_TEXT} (${NETWORK_SHARE_TEST_HINT})`, readiness.networkShares);
@@ -2844,7 +3013,18 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
  * and names the rest. Throws {@link JobConfigReadError} when the job
  * configuration cannot be read.
  */
-async function assessAndGrantFolders(vet: GrantVetDeps): Promise<FolderReadiness> {
+/** One NTFS grant for the service account: made, or (dry run) planned. */
+interface FolderGrant {
+  folder: string;
+  right: string;
+}
+
+async function assessAndGrantFolders(
+  vet: GrantVetDeps,
+  // Review round 2 (R1): `only` grants just these folders (what an operator
+  // confirmed); `dryRun` grants nothing and names what it would grant.
+  opts: { only?: ReadonlySet<string>; dryRun?: boolean } = {},
+): Promise<FolderReadiness & { grantsMade: FolderGrant[]; wouldGrant: FolderGrant[] }> {
   let configured: string[];
   try {
     configured = await readConfiguredFolders();
@@ -2866,7 +3046,18 @@ async function assessAndGrantFolders(vet: GrantVetDeps): Promise<FolderReadiness
     shares = [];
   }
   const result = classifyFolders(configured, vet, serviceSid(), rights, shares);
+  const grantsMade: FolderGrant[] = [];
+  const wouldGrant: FolderGrant[] = result.grantable.map((folder) => ({
+    folder,
+    right: RIGHT_LABEL[rightFor(folder, rights)],
+  }));
+  if (opts.dryRun === true) return { ...result, grantsMade, wouldGrant };
+  const skipped: string[] = [];
   for (const folder of result.grantable) {
+    if (opts.only !== undefined && !opts.only.has(folder)) {
+      skipped.push(folder);
+      continue;
+    }
     const right = rightFor(folder, rights);
     try {
       await runPlanned({
@@ -2874,11 +3065,14 @@ async function assessAndGrantFolders(vet: GrantVetDeps): Promise<FolderReadiness
         file: system32Binary('icacls.exe'),
         args: grantServiceAccessArgs(folder, serviceSid(), right),
       });
+      grantsMade.push({ folder, right: RIGHT_LABEL[right] });
     } catch (err) {
       result.needsUserGrant.push(folder);
       console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
     }
   }
+  // Not granted (not confirmed): neither reachable nor assessed below.
+  result.grantable = result.grantable.filter((f) => !skipped.includes(f));
   // Review 2026-11-12 #93: the grant above reaches every subfolder that
   // inherits — not one with inheritance turned off. Walk each reachable
   // folder (read-only, links never entered, bounded) and name what the
@@ -2903,7 +3097,11 @@ async function assessAndGrantFolders(vet: GrantVetDeps): Promise<FolderReadiness
     const blocking = await regrantStagingLockFolder(staging);
     if (blocking !== null) result.needsUserGrant.push(blocking);
   }
-  return result;
+  return {
+    ...result,
+    grantsMade,
+    wouldGrant: wouldGrant.filter((g) => !skipped.includes(g.folder)),
+  };
 }
 
 interface ReconfigureOptions {
@@ -4626,6 +4824,12 @@ export interface MigrationResult {
   notAllowed: string[];
   /** Review B5: steps that failed — reported, never an exit. */
   errors: string[];
+  /**
+   * Review round 2 (R1): a FOREIGN database's allowlist entries and the
+   * folders of its entries the service does not cover — never applied by
+   * the migration itself (`foreignMigrationStep` asks first).
+   */
+  pending?: { roots: string[]; folders: string[] };
 }
 
 /** Whether the APP allowed `folder`: its own policy check against its effective list. */
@@ -4669,6 +4873,38 @@ export async function migrateDesktopConfig(config: DesktopConfig): Promise<Migra
   const allowlistRefused: string[] = [];
   const foldersAdded: string[] = [];
   const notAllowed: string[] = [];
+  if (config.foreign === true) {
+    // Review round 2 (R1): a foreign database changes no allowlist — what it
+    // would add is returned as `pending`, nothing is sent.
+    const pending = { roots: [] as string[], folders: [] as string[] };
+    try {
+      const current = await requestAllowedRoots(mode);
+      for (const root of config.allowedRoots) {
+        if ([...current.roots, ...pending.roots].some((r) => sameEntry(r, root))) continue;
+        const check = await requestFolderCheck(root, mode);
+        if (check.status === 'not-allowed') pending.roots.push(root);
+        else if (check.status !== 'allowed') allowlistRefused.push(root);
+      }
+      for (const folder of desktopConfigFolders(config)) {
+        const check = await requestFolderCheck(folder, mode);
+        if (check.status === 'allowed') continue;
+        notAllowed.push(folder);
+        const coveredByPending = pending.roots.some((r) => isPathWithinRoot(folder, r));
+        if (check.status === 'not-allowed' && !coveredByPending) pending.folders.push(folder);
+      }
+    } catch (err) {
+      failed("checking the foreign database's folders", err);
+    }
+    return {
+      ...counts,
+      allowlistAdded,
+      allowlistRefused,
+      foldersAdded,
+      notAllowed,
+      errors,
+      pending,
+    };
+  }
   try {
     const current = await requestAllowedRoots(mode);
     for (const root of config.allowedRoots) {
@@ -5596,7 +5832,9 @@ export function createProgram(): Command {
     .option(
       '--migrate-desktop-jobs [path]',
       "install: take the desktop app's jobs and workflows over into the service (default: " +
-        "this user's app database; without the option a console asks when it has any)",
+        "this user's app database; without the option a console asks when it has any). Another " +
+        "user's database: jobs only — its folders are allowed and granted only after a console " +
+        'confirms the full list; never from a network path',
     )
     .option(
       '--migrate-desktop-jobs-if-present',

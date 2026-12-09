@@ -54,6 +54,14 @@ export interface DesktopConfig {
    */
   effectiveRoots: string[];
   leftBehind: LeftBehind;
+  /**
+   * Review round 2 (R1): true when the database is not the installing
+   * user's own app database (an explicit `--migrate-desktop-jobs=<path>`).
+   * Such a database vouches for nothing: its jobs are imported, but its
+   * allowlist is never applied and its folders are never granted without an
+   * interactive confirmation; its `effectiveRoots` are empty.
+   */
+  foreign?: boolean;
 }
 
 export type DesktopDbRefusal = 'missing' | 'not-a-syncvault-db' | 'schema-too-new';
@@ -153,8 +161,9 @@ export function readDesktopConfig(dbPath: string): DesktopConfig {
 
 /**
  * The home of the profile `dbPath` belongs to: the folder above
- * `AppData\Roaming` (`--migrate-desktop-jobs=<another user's db>` reads that
- * user's defaults); else this process's home (the default path, Linux).
+ * `AppData\Roaming`; else this process's home (the default path, Linux).
+ * Review round 2 (R1): only used for the installing user's OWN database — a
+ * foreign one gets no effective roots at all (`chooseDesktopMigration`).
  */
 export function appUserHome(dbPath: string): string {
   const parts = path.resolve(dbPath).split(/[\\/]/);

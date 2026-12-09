@@ -757,7 +757,9 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `/health` is never sent a credential, and the app re-verifies after every
   lost connection (and at least every 15 s). REST and WebSocket share
   `authenticateToken`; revoking a client closes its open sockets. Pairing
-  delegates control of the WHOLE service — the UI and CLI say so. With the
+  delegates control of the WHOLE service — the UI and CLI say so. So the
+  unsaved share test lets a paired user probe SMB reachability and credentials
+  from the service host — accepted (round 2, R3): credentials mandatory, 10/min. With the
   service registered, the app never starts its own embedded server.
   **No pairing while the service runs as LocalSystem** (review 2026-11-12
   #1): a paired client would hold SYSTEM rights (an allowlisted
@@ -816,6 +818,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `assessAndGrantFolders` (reconfigure's phase 2). Then the installing user
   (`whoami`) is paired via `pairUser` — never as LocalSystem; a failed pairing
   never fails the install, a failed migration entry exits 1 after the summary.
+  An explicit `--migrate-desktop-jobs=<db>` that is not the installing user's
+  own app DB (`getAppDbPath()`, canonical) is FOREIGN (round 2, R1): jobs and
+  workflows only, its roots never effective; its allowlist entries, its job
+  folders and the NTFS grants are listed and applied only after an
+  interactive "y" (`foreignMigrationStep`), else named as not done, exit 10.
+  A DB on a network path (UNC, a link onto a share) is refused unread. The
+  summary names every allowlist entry added and every grant made.
   Guards: `cli-migrate.spec.ts`, `cli.spec.ts` "desktop app hand-over (WP7)".
 - **service-main ends itself when its wrapper dies** (`'disconnect'` on the
   IPC channel → `parent-lost`, quick shutdown without SystemShutdown jobs),

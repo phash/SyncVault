@@ -24,7 +24,12 @@ import {
   WorkflowRepository,
   RunRepository,
 } from '@syncvault/core';
-import { chooseDesktopMigration, cliPrompt, migrateDesktopConfig } from './cli.js';
+import {
+  chooseDesktopMigration,
+  cliPrompt,
+  foreignMigrationStep,
+  migrateDesktopConfig,
+} from './cli.js';
 import { DesktopDbError, readDesktopConfig, leftBehindLines } from './desktop-migration.js';
 import { createTestServer } from '../test-helpers.js';
 import { challengeMac } from '../auth.js';
@@ -532,5 +537,152 @@ describe('chooseDesktopMigration — if-present (the setup option, WP8)', () => 
       'process.exit called',
     );
     expect(errors.join('\n')).toContain('Nothing was changed');
+  });
+});
+
+// Review round 2, R1: `--migrate-desktop-jobs=<path>` read any database and let
+// it vouch for itself — its allowlist went into the service's list and its
+// job folders got NTFS grants, without a word. A database that is not the
+// installing user's own app database is FOREIGN now: its jobs are imported,
+// but nothing is allowed or granted unless an interactive console confirms
+// after seeing every root, folder and grant. A UNC path is refused unread.
+describe('a foreign desktop database (review round 2, R1)', () => {
+  const platform = process.platform;
+  let savedXdg: string | undefined;
+  beforeEach(() => {
+    savedXdg = process.env['XDG_CONFIG_HOME'];
+    process.env['XDG_CONFIG_HOME'] = dir('xdg');
+  });
+  afterEach(() => {
+    if (savedXdg === undefined) delete process.env['XDG_CONFIG_HOME'];
+    else process.env['XDG_CONFIG_HOME'] = savedXdg;
+  });
+
+  /** The installing user's own app database (Linux: under XDG_CONFIG_HOME). */
+  function ownDb(fill: (db: Database.Database) => void = () => undefined): string {
+    const file = join(dir('xdg/@syncvault/app'), 'syncvault.db');
+    const db = createDatabase(file);
+    try {
+      fill(db);
+    } finally {
+      db.close();
+    }
+    return file;
+  }
+
+  it.skipIf(platform !== 'linux')(
+    'an explicit path that is not the own app database is foreign; its roots are never effective',
+    async () => {
+      const file = appDb((db) => {
+        new SettingsRepository(db).set('file_path_allowed_roots', JSON.stringify(['/opt/x']));
+      });
+      const config = await chooseDesktopMigration(file);
+      expect(config?.foreign).toBe(true);
+      expect(config?.effectiveRoots).toEqual([]);
+      // The own database, spelt explicitly: not foreign.
+      const own = ownDb();
+      expect((await chooseDesktopMigration(join(own, '..', 'syncvault.db')))?.foreign).toBe(false);
+      expect((await chooseDesktopMigration(true))?.foreign).toBe(false);
+    },
+  );
+
+  it('a UNC database path is refused before anything is read', async () => {
+    for (const p of ['\\\\attacker\\share\\syncvault.db', '//attacker/share/syncvault.db']) {
+      errors.length = 0;
+      await expect(chooseDesktopMigration(p)).rejects.toThrow('process.exit called');
+      expect(errors.join('\n')).toMatch(/network/i);
+    }
+  });
+
+  it('imports the jobs of a foreign database but adds nothing to the allowlist', async () => {
+    const before = (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+      data: string[];
+    }>().data;
+    const outside = join('/', 'sv-r1-foreign-src');
+    const extra = join('/', 'sv-r1-foreign-root');
+    const file = appDb((db) => {
+      new JobRepository(db).create(localJob('Fremd', outside, dir('backup')));
+      new SettingsRepository(db).set('file_path_allowed_roots', JSON.stringify([extra]));
+    });
+    const config = { ...readDesktopConfig(file), foreign: true, effectiveRoots: [extra] };
+
+    const result = await migrateDesktopConfig(config);
+
+    expect(result.jobs.imported).toBe(1);
+    expect(result.allowlistAdded).toEqual([]);
+    expect(result.foldersAdded).toEqual([]);
+    expect(result.pending).toEqual({ roots: [extra], folders: [outside] });
+    expect(requests.filter((r) => r.method === 'PUT')).toEqual([]);
+    const after = (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+      data: string[];
+    }>().data;
+    expect(after).toEqual(before);
+  });
+
+  describe('foreignMigrationStep', () => {
+    const pending = { roots: ['/sv-r1-root'], folders: ['/sv-r1-folder'] };
+    const grants = [{ folder: 'D:\\Praxis', right: 'Modify' }];
+
+    function deps() {
+      return {
+        previewGrants: vi.fn(async () => grants),
+        applyGrants: vi.fn(async (folders: readonly string[]) => ({
+          lines: folders.map((f) => `Rights:   granted Modify to ${f}`),
+          incomplete: false,
+        })),
+      };
+    }
+
+    it('without a console: nothing allowed or granted; every item named; incomplete', async () => {
+      const d = deps();
+      const out = await foreignMigrationStep('/x/foreign.db', pending, d);
+      expect(out.incomplete).toBe(true);
+      const text = out.lines.join('\n');
+      for (const item of ['/sv-r1-root', '/sv-r1-folder', 'D:\\Praxis'])
+        expect(text).toContain(item);
+      expect(text).toMatch(/nothing was allowed or granted/);
+      expect(d.applyGrants).not.toHaveBeenCalled();
+      expect(requests.filter((r) => r.method === 'PUT')).toEqual([]);
+    });
+
+    it('an interactive "y" after the full list: allowed and granted, and the summary says so', async () => {
+      const asked: string[] = [];
+      cliPrompt.interactive = () => true;
+      cliPrompt.ask = async (q: string) => {
+        asked.push(q);
+        return 'y';
+      };
+      const d = deps();
+      const out = await foreignMigrationStep('/x/foreign.db', pending, d);
+      const shown = [...logs, ...asked].join('\n');
+      for (const item of ['/sv-r1-root', '/sv-r1-folder', 'D:\\Praxis'])
+        expect(shown).toContain(item);
+      expect(out.incomplete).toBe(false);
+      expect(d.applyGrants).toHaveBeenCalledWith(['D:\\Praxis']);
+      const list = (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+        data: string[];
+      }>().data;
+      expect(list).toEqual(expect.arrayContaining(['/sv-r1-root', '/sv-r1-folder']));
+      const text = out.lines.join('\n');
+      expect(text).toContain('Allowed:');
+      expect(text).toContain('/sv-r1-root');
+      expect(text).toContain('granted Modify to D:\\Praxis');
+    });
+
+    it('an interactive "n": like no console', async () => {
+      cliPrompt.interactive = () => true;
+      cliPrompt.ask = async () => 'n';
+      const d = deps();
+      const out = await foreignMigrationStep('/x/foreign.db', pending, d);
+      expect(out.incomplete).toBe(true);
+      expect(d.applyGrants).not.toHaveBeenCalled();
+    });
+
+    it('nothing to allow or grant: no question, complete', async () => {
+      cliPrompt.interactive = () => true;
+      const d = { ...deps(), previewGrants: vi.fn(async () => []) };
+      const out = await foreignMigrationStep('/x/foreign.db', { roots: [], folders: [] }, d);
+      expect(out.incomplete).toBe(false);
+    });
   });
 });
