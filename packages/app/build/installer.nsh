@@ -1358,10 +1358,13 @@ Var SvSavedProgramData
 ; Optional PATH entry (field feedback 2026-12, WP9)
 ; ---------------------------------------------------------------------------
 ; SyncVault.exe is a GUI binary: run from a console its output is lost, so the
-; command is syncvault.cmd. A fresh install can put $INSTDIR on the MACHINE
-; PATH (checkbox on the service page, OFF by default — the user's choice, not
-; the installer's; `/PATH=1` when silent); a real uninstall takes it off again,
-; an update leaves it alone.
+; command is syncvault.cmd. A fresh install can put $INSTDIR\bin on the
+; MACHINE PATH — a folder holding only bin\syncvault.cmd (it forwards to the
+; root shim): with $INSTDIR itself on PATH, PATHEXT found SyncVault.exe before
+; syncvault.cmd and a bare `syncvault` opened the GUI (0.12.0 VM smoke).
+; Checkbox on the service page, OFF by default — the user's choice, not the
+; installer's; `/PATH=1` when silent. A real uninstall takes the entry off
+; again, an update leaves it alone.
 ; PATH is never read into an NSIS string: those are capped at NSIS_MAX_STRLEN,
 ; and a ReadRegStr / WriteRegExpandStr round trip truncates a long PATH for
 ; good. SV_PATH_PS does it in PowerShell: the folder and the mode come in as
@@ -1403,7 +1406,7 @@ Var SvSavedProgramData
 !define SV_PATH_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAUAByAG8AZwByAGUAcwBzAFAAcgBlAGYAZQByAGUAbgBjAGUAIAA9ACAAJwBTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACcACgAkAGQAaQByACAAPQAgACQAZQBuAHYAOgBTAFYAXwBQAEEAVABIAF8ARABJAFIACgAkAG0AbwBkAGUAIAA9ACAAJABlAG4AdgA6AFMAVgBfAFAAQQBUAEgAXwBNAE8ARABFAAoAaQBmACAAKABbAHMAdAByAGkAbgBnAF0AOgA6AEkAcwBOAHUAbABsAE8AcgBFAG0AcAB0AHkAKAAkAGQAaQByACkAIAAtAG8AcgAgACgAJABtAG8AZABlACAALQBuAGUAIAAnAGEAZABkACcAIAAtAGEAbgBkACAAJABtAG8AZABlACAALQBuAGUAIAAnAHIAZQBtAG8AdgBlACcAKQApACAAewAgAGUAeABpAHQAIAAzACAAfQAKACQAZABpAHIAIAA9ACAAJABkAGkAcgAuAFQAcgBpAG0ARQBuAGQAKAAnAFwAJwApAAoAJABiAGEAcwBlACAAPQAgAFsATQBpAGMAcgBvAHMAbwBmAHQALgBXAGkAbgAzADIALgBSAGUAZwBpAHMAdAByAHkASwBlAHkAXQA6ADoATwBwAGUAbgBCAGEAcwBlAEsAZQB5ACgAWwBNAGkAYwByAG8AcwBvAGYAdAAuAFcAaQBuADMAMgAuAFIAZQBnAGkAcwB0AHIAeQBIAGkAdgBlAF0AOgA6AEwAbwBjAGEAbABNAGEAYwBoAGkAbgBlACwAIABbAE0AaQBjAHIAbwBzAG8AZgB0AC4AVwBpAG4AMwAyAC4AUgBlAGcAaQBzAHQAcgB5AFYAaQBlAHcAXQA6ADoAUgBlAGcAaQBzAHQAcgB5ADYANAApAAoAJABrACAAPQAgACQAYgBhAHMAZQAuAE8AcABlAG4AUwB1AGIASwBlAHkAKAAnAFMAWQBTAFQARQBNAFwAQwB1AHIAcgBlAG4AdABDAG8AbgB0AHIAbwBsAFMAZQB0AFwAQwBvAG4AdAByAG8AbABcAFMAZQBzAHMAaQBvAG4AIABNAGEAbgBhAGcAZQByAFwARQBuAHYAaQByAG8AbgBtAGUAbgB0ACcALAAgACQAdAByAHUAZQApAAoAaQBmACAAKAAkAG4AdQBsAGwAIAAtAGUAcQAgACQAawApACAAewAgAGUAeABpAHQAIAA0ACAAfQAKAHQAcgB5ACAAewAKACAAIAAkAGsAaQBuAGQAIAA9ACAAWwBNAGkAYwByAG8AcwBvAGYAdAAuAFcAaQBuADMAMgAuAFIAZQBnAGkAcwB0AHIAeQBWAGEAbAB1AGUASwBpAG4AZABdADoAOgBFAHgAcABhAG4AZABTAHQAcgBpAG4AZwAKACAAIAAkAG8AbABkACAAPQAgACcAJwAKACAAIABpAGYAIAAoACQAawAuAEcAZQB0AFYAYQBsAHUAZQBOAGEAbQBlAHMAKAApACAALQBjAG8AbgB0AGEAaQBuAHMAIAAnAFAAYQB0AGgAJwApACAAewAKACAAIAAgACAAJABrAGkAbgBkACAAPQAgACQAawAuAEcAZQB0AFYAYQBsAHUAZQBLAGkAbgBkACgAJwBQAGEAdABoACcAKQAKACAAIAAgACAAJABvAGwAZAAgAD0AIABbAHMAdAByAGkAbgBnAF0AJABrAC4ARwBlAHQAVgBhAGwAdQBlACgAJwBQAGEAdABoACcALAAgACcAJwAsACAAWwBNAGkAYwByAG8AcwBvAGYAdAAuAFcAaQBuADMAMgAuAFIAZQBnAGkAcwB0AHIAeQBWAGEAbAB1AGUATwBwAHQAaQBvAG4AcwBdADoAOgBEAG8ATgBvAHQARQB4AHAAYQBuAGQARQBuAHYAaQByAG8AbgBtAGUAbgB0AE4AYQBtAGUAcwApAAoAIAAgAH0ACgAgACAAJABwAGEAcgB0AHMAIAA9ACAAQAAoACQAbwBsAGQAIAAtAHMAcABsAGkAdAAgACcAOwAnACkACgAgACAAJAByAGUAcwB0ACAAPQAgAEAAKAAkAHAAYQByAHQAcwAgAHwAIABXAGgAZQByAGUALQBPAGIAagBlAGMAdAAgAHsAIAAkAF8ALgBUAHIAaQBtACgAKQAuAFQAcgBpAG0ARQBuAGQAKAAnAFwAJwApACAALQBpAG4AZQAgACQAZABpAHIAIAB9ACkACgAgACAAaQBmACAAKAAkAG0AbwBkAGUAIAAtAGUAcQAgACcAYQBkAGQAJwApACAAewAKACAAIAAgACAAaQBmACAAKAAkAHIAZQBzAHQALgBDAG8AdQBuAHQAIAAtAG4AZQAgACQAcABhAHIAdABzAC4AQwBvAHUAbgB0ACkAIAB7ACAAZQB4AGkAdAAgADAAIAB9AAoAIAAgACAAIABpAGYAIAAoACQAbwBsAGQAIAAtAGUAcQAgACcAJwApACAAewAgACQAbgBlAHcAIAA9ACAAJABkAGkAcgAgAH0AIABlAGwAcwBlAGkAZgAgACgAJABvAGwAZAAuAEUAbgBkAHMAVwBpAHQAaAAoACcAOwAnACkAKQAgAHsAIAAkAG4AZQB3ACAAPQAgACQAbwBsAGQAIAArACAAJABkAGkAcgAgAH0AIABlAGwAcwBlACAAewAgACQAbgBlAHcAIAA9ACAAJABvAGwAZAAgACsAIAAnADsAJwAgACsAIAAkAGQAaQByACAAfQAKACAAIAB9ACAAZQBsAHMAZQAgAHsACgAgACAAIAAgAGkAZgAgACgAJAByAGUAcwB0AC4AQwBvAHUAbgB0ACAALQBlAHEAIAAkAHAAYQByAHQAcwAuAEMAbwB1AG4AdAApACAAewAgAGUAeABpAHQAIAAwACAAfQAKACAAIAAgACAAJABuAGUAdwAgAD0AIAAkAHIAZQBzAHQAIAAtAGoAbwBpAG4AIAAnADsAJwAKACAAIAB9AAoAIAAgACQAawAuAFMAZQB0AFYAYQBsAHUAZQAoACcAUABhAHQAaAAnACwAIAAkAG4AZQB3ACwAIAAkAGsAaQBuAGQAKQAKAH0AIABmAGkAbgBhAGwAbAB5ACAAewAgACQAawAuAEMAbABvAHMAZQAoACkAIAB9AAoAZQB4AGkAdAAgADAA"
 
 !macro svEditMachinePath MODE
-  System::Call 'kernel32::SetEnvironmentVariable(t "SV_PATH_DIR", t "$INSTDIR")i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_PATH_DIR", t "$INSTDIR\bin")i'
   System::Call 'kernel32::SetEnvironmentVariable(t "SV_PATH_MODE", t "${MODE}")i'
   nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_PATH_PS}`
   Pop $0
@@ -1414,7 +1417,7 @@ Var SvSavedProgramData
     ; Running Explorer and new consoles pick the change up without a sign-out.
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
   ${Else}
-    DetailPrint "Could not change PATH (${MODE} $INSTDIR, code $0)"
+    DetailPrint "Could not change PATH (${MODE} $INSTDIR\bin, code $0)"
   ${EndIf}
 !macroend
 
@@ -1433,7 +1436,7 @@ Var SvSavedProgramData
     !insertmacro svLog "path option: refused - $INSTDIR is not below Program Files (a user-writable folder on PATH)"
   ${ElseIf} $SvExistingInstall == "no"
   ${AndIf} $SvPathChoice == "1"
-    DetailPrint "Adding $INSTDIR to PATH"
+    DetailPrint "Adding $INSTDIR\bin to PATH"
     !insertmacro svEditMachinePath "add"
     ${If} $0 != 0
       MessageBox MB_OK|MB_ICONEXCLAMATION "SyncVault wurde installiert, der Ordner ließ sich aber nicht zur PATH-Variable hinzufügen (Code $0). Der Befehl funktioniert trotzdem mit vollem Pfad: $\"$INSTDIR\syncvault.cmd$\"$\r$\n$\r$\nSyncVault was installed, but its folder could not be added to PATH (code $0). The command still works with its full path: $\"$INSTDIR\syncvault.cmd$\"" /SD IDOK
@@ -1647,7 +1650,7 @@ Var SvSavedProgramData
     DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\SyncVault"
   ${EndIf}
   ; WP9: the PATH entry a fresh install may have added — only entries naming
-  ; $INSTDIR, and never on an update (the new version keeps the folder).
+  ; $INSTDIR\bin, and never on an update (the new version keeps the folder).
   ${IfNot} ${isUpdated}
     !insertmacro svEditMachinePath "remove"
   ${EndIf}

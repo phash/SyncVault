@@ -234,6 +234,29 @@ export function verifyPackedContents({ appOutDir, asarEntries }) {
   return problems;
 }
 
+/**
+ * 0.12.0 VM smoke: the setup's PATH option adds `<install>\\bin`. A Windows
+ * package needs the root shim and `bin/syncvault.cmd`, and nothing else in
+ * bin/ — an .exe there (or any other PATHEXT file) would shadow the command
+ * again, as SyncVault.exe did when the install root was on PATH.
+ */
+export function verifyCommandFolder({ appOutDir, platform }) {
+  if (platform !== 'win32') return [];
+  const problems = [];
+  if (!existsSync(join(appOutDir, 'syncvault.cmd'))) {
+    problems.push('syncvault.cmd is missing from the install root');
+  }
+  const binDir = join(appOutDir, 'bin');
+  const inBin = walkFiles(binDir).map((p) => relative(binDir, p).split(sep).join('/'));
+  if (!inBin.includes('syncvault.cmd')) {
+    problems.push('bin/syncvault.cmd (the folder the PATH option adds) is missing');
+  }
+  for (const rel of inBin.filter((r) => r !== 'syncvault.cmd')) {
+    problems.push(`unexpected file in bin/ (it is on PATH, beside syncvault.cmd): bin/${rel}`);
+  }
+  return problems;
+}
+
 /** Workspace packages whose declared dependencies afterPack checks. */
 export const PACKED_WORKSPACES = ['@syncvault/core', '@syncvault/service'];
 
@@ -359,6 +382,12 @@ export async function afterPack(
     problems.push('resources/app.asar is missing from the package');
   } else {
     problems.push(...verifyPackedContents({ appOutDir: context.appOutDir, asarEntries: entries }));
+    problems.push(
+      ...verifyCommandFolder({
+        appOutDir: context.appOutDir,
+        platform: context.electronPlatformName,
+      }),
+    );
     const readJson = readPackedJson ?? (await asarJsonReader(context.appOutDir));
     problems.push(...verifyPackedDependencies({ readJson }));
   }

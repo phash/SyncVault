@@ -864,7 +864,10 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   definition; `runServiceAction` mutes exactly that object (`muteWinswDebugLog`).
   Guards: `windows-service-options.spec.ts` (real `daemon.js` XML).
 - **PATH entry (WP9):** optional on a fresh install (off by default, `/PATH=1`),
-  removed by a real uninstall only. PATH is edited by `SV_PATH_PS` from env
+  removed by a real uninstall only. The entry is `$INSTDIR\bin` (only
+  `bin\syncvault.cmd`, forwarding to the root shim; afterPack
+  `verifyCommandFolder` refuses anything else there): with `$INSTDIR` on PATH,
+  PATHEXT found `SyncVault.exe` first and `syncvault` opened the GUI. PATH is edited by `SV_PATH_PS` from env
   vars, never read into an NSIS string (NSIS_MAX_STRLEN truncates it), kind
   (REG_EXPAND_SZ) kept. Guard: `repo-tooling.spec.ts` "PATH option (WP9)".
 

@@ -805,6 +805,30 @@ describe('Windows Service mode packaging (defects 2 + 3)', () => {
     expect(extraFilesAt).toBeLessThan(nsisBlockStart);
   });
 
+  // 0.12.0 VM smoke: with $INSTDIR on PATH a bare `syncvault` found
+  // SyncVault.exe before syncvault.cmd (PATHEXT tries .EXE first, names are
+  // case-insensitive) and opened the GUI. The PATH entry is a `bin` folder that
+  // holds the command and nothing else.
+  it('ships bin\\syncvault.cmd, only on Windows, forwarding to the root shim', () => {
+    expect(builderYml).toMatch(
+      /extraFiles:\s*\n(?:\s*- from: [^\n]+\n\s*to: [^\n]+\n)*?\s*- from: build\/syncvault-bin\.cmd\s*\n\s*to: bin\/syncvault\.cmd/,
+    );
+    const binAt = builderYml.indexOf('build/syncvault-bin.cmd');
+    expect(binAt).toBeGreaterThan(builderYml.indexOf('\nwin:\n'));
+    expect(binAt).toBeLessThan(builderYml.indexOf('\nnsis:\n'));
+    const file = path.join(APP_DIR, 'build', 'syncvault-bin.cmd');
+    const bin = readFileSync(file, 'utf8');
+    // No `call`: it would double carets and expand % a second time in the
+    // arguments. Without it the root shim takes over the batch and its
+    // `exit /b %ERRORLEVEL%` is the exit code the caller sees.
+    expect(bin).toMatch(/^"%~dp0\.\.\\syncvault\.cmd" %\*\r?$/m);
+    expect(bin).not.toMatch(/^\s*call\b/im);
+    // A clear message instead of "not recognized" when %~dp0 is wrong (cmd's
+    // quoted-name-via-PATH quirk) or the install is damaged.
+    expect(bin).toMatch(/if not exist "%~dp0\.\.\\syncvault\.cmd"/);
+    expect(readFileSync(file).includes('\r\n')).toBe(true);
+  });
+
   it('gives the shim a CLI path that matches where the CLI is actually built', () => {
     const shim = readFileSync(path.join(APP_DIR, 'build', 'syncvault.cmd'), 'utf8');
     // `@syncvault/service`'s package.json "main" is dist/index.js; the CLI is
@@ -2709,7 +2733,10 @@ describe('build/installer.nsh PATH option (WP9)', () => {
     expect(body).toMatch(/\$SvPathChoice != "1"/);
     expect(body).toContain('!insertmacro svEditMachinePath "add"');
     const edit = macroBody('svEditMachinePath');
-    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_DIR", t "\$INSTDIR"\)/);
+    // The bin folder (only syncvault.cmd), never $INSTDIR: there SyncVault.exe
+    // wins the PATHEXT race and a bare `syncvault` opens the GUI.
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_DIR", t "\$INSTDIR\\bin"\)/);
+    expect(code).not.toMatch(/SV_PATH_DIR", t "\$INSTDIR"/);
     expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_MODE", t "\$\{MODE\}"\)/);
     expect(edit).toMatch(
       /nsExec::Exec `"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -NonInteractive -EncodedCommand \$\{SV_PATH_PS\}`/,
@@ -2769,6 +2796,9 @@ describe('build/installer.nsh PATH option (WP9)', () => {
     const guard = un.lastIndexOf('${IfNot} ${isUpdated}', remove);
     expect(guard).toBeGreaterThan(-1);
     expect(un.slice(guard, remove)).not.toContain('${EndIf}');
+    // Add and remove share svEditMachinePath, so the entry removed is exactly
+    // the one added ($INSTDIR\bin).
+    expect(code.match(/SetEnvironmentVariable\(t "SV_PATH_DIR", t "[^"]*"\)/g)).toHaveLength(1);
   });
 });
 
@@ -3682,6 +3712,56 @@ describe('afterPack: packed content', () => {
   it('runs from afterPack', () => {
     const src = readFileSync(path.join(APP_DIR, 'scripts', 'native-modules.mjs'), 'utf8');
     expect(src).toMatch(/\.\.\.verifyPackedContents\(/);
+  });
+
+  // 0.12.0 VM smoke: the PATH entry is $INSTDIR\bin. An .exe (or any other
+  // file) there could shadow syncvault.cmd again.
+  function files(appOutDir: string, rels: string[]): void {
+    for (const rel of rels) {
+      const p = path.join(appOutDir, rel);
+      mkdirSync(path.dirname(p), { recursive: true });
+      writeFileSync(p, 'x');
+    }
+  }
+
+  it('accepts a Windows package whose bin folder holds only syncvault.cmd', async () => {
+    const { verifyCommandFolder } = await load();
+    withOut((out) => {
+      files(out, ['SyncVault.exe', 'syncvault.cmd', 'bin/syncvault.cmd']);
+      expect(verifyCommandFolder({ appOutDir: out, platform: 'win32' })).toEqual([]);
+    });
+  });
+
+  it('names a Windows package without bin/syncvault.cmd or the root shim', async () => {
+    const { verifyCommandFolder } = await load();
+    withOut((out) => {
+      files(out, ['SyncVault.exe']);
+      const problems = verifyCommandFolder({ appOutDir: out, platform: 'win32' }).join('\n');
+      expect(problems).toMatch(/bin\/syncvault\.cmd/);
+      expect(problems).toMatch(/syncvault\.cmd.*install root/);
+    });
+  });
+
+  it('names an .exe or any other file in bin', async () => {
+    const { verifyCommandFolder } = await load();
+    withOut((out) => {
+      files(out, ['syncvault.cmd', 'bin/syncvault.cmd', 'bin/SyncVault.exe', 'bin/readme.txt']);
+      const problems = verifyCommandFolder({ appOutDir: out, platform: 'win32' }).join('\n');
+      expect(problems).toMatch(/bin\/SyncVault\.exe/);
+      expect(problems).toMatch(/bin\/readme\.txt/);
+    });
+  });
+
+  it('checks nothing on Linux', async () => {
+    const { verifyCommandFolder } = await load();
+    withOut((out) => {
+      expect(verifyCommandFolder({ appOutDir: out, platform: 'linux' })).toEqual([]);
+    });
+  });
+
+  it('runs the command folder check from afterPack', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'native-modules.mjs'), 'utf8');
+    expect(src).toMatch(/\.\.\.verifyCommandFolder\(\{/);
   });
 });
 

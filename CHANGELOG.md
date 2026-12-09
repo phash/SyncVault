@@ -41,7 +41,9 @@ fixed before release.
   geöffnet ist" and leads to the command that sets it up.
 - **Setup option "SyncVault-Befehl zur PATH-Variable hinzufügen"** (fresh
   install into Program Files only, off by default; silent: `/PATH=1`). A new
-  console then takes plain `syncvault …`; uninstalling removes the entry.
+  console then takes plain `syncvault …`; uninstalling removes the entry. The
+  entry is `<install folder>\bin`, which holds only the command — with the
+  install folder itself on PATH, `SyncVault.exe` won over `syncvault.cmd`.
 - **`service install --migrate-desktop-jobs`** takes the desktop app's jobs,
   Sicherungen and allowed folders into a new service, grants the folders the
   service needs and pairs the installing user. It refuses while the app is

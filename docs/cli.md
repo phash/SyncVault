@@ -20,13 +20,16 @@ and its output never reaches the console (only `cmd /c` happened to show it).
 `syncvault.cmd` sets the Node mode, clears `NODE_OPTIONS` and runs the CLI
 inside the console.
 
-To type plain `syncvault …`, put the install folder on `PATH`: tick
+To type plain `syncvault …`, put the `bin` folder of the install on `PATH`
+(`C:\Program Files\SyncVault\bin`; it holds only a `syncvault.cmd` that hands
+over to the one in the install folder — the install folder itself would not
+do: `SyncVault.exe` there wins over `syncvault.cmd` and opens the app). Tick
 **"SyncVault-Befehl zur PATH-Variable hinzufügen"** on the setup page after the
 folder choice (fresh install only, off by default), or pass `/PATH=1` to a
 silent setup (`"SyncVault Setup <ver>.exe" /S /PATH=1`). The entry goes into
 the machine `PATH` (all users, new consoles); uninstalling removes it, an
 update keeps it. By hand: System Properties → Environment Variables → system
-variable `Path` → New. (Not `setx` — it cuts `PATH` at 1024 characters — and
+variable `Path` → New → `C:\Program Files\SyncVault\bin`. (Not `setx` — it cuts `PATH` at 1024 characters — and
 not `[Environment]::SetEnvironmentVariable`, which stores `PATH` as REG_SZ
 with every `%SystemRoot%` already expanded.)
 

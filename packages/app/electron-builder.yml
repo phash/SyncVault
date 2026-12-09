@@ -142,9 +142,15 @@ win:
   # the documented, working invocation. Scoped to `win:` for the same reason
   # `extraResources` above is: a top-level entry is additive across every
   # platform target and would land a .cmd file in the AppImage and the .deb.
+  # `bin/syncvault.cmd` is the folder the setup's PATH option adds (WP9): in
+  # the install root SyncVault.exe would win the PATHEXT race and a bare
+  # `syncvault` opened the GUI (0.12.0 VM smoke). It forwards to the root shim;
+  # afterPack (verifyCommandFolder) refuses any other file in bin/.
   extraFiles:
     - from: build/syncvault.cmd
       to: syncvault.cmd
+    - from: build/syncvault-bin.cmd
+      to: bin/syncvault.cmd
   # Require signature verification on every update install — a core
   # defense against a compromised update server.
   verifyUpdateCodeSignature: true
