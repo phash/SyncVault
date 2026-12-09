@@ -199,7 +199,13 @@ half-deleted install is the state the rename exists to avoid.
 Since 0.11.2 the setup runs the old uninstaller itself first (`svPreRunOldUninstaller`,
 end of `customCheckAppRunning`; ≤3 tries, 1223 never retried, copy in the admin-only
 `$INSTDIR.old-uninstaller.exe`, never `$PLUGINSDIR`) and moves aside on failure, so
-electron-builder's "cannot be closed" box only stays when the move aside fails.
+electron-builder's "cannot be closed" box then comes only from its uninstall loop
+(move aside failed) or from `extractUsing7za` (`extractAppPackage.nsh:116`:
+`CopyFiles` 7z-out → `$INSTDIR` failed 5×, #116). Log ending right after
+`old uninstaller (HKCU) exit 0` = the extraction. Cancel there is `Quit`: no
+`.onInstFailed`, the old version stays in `SyncVault.old-version`.
+The field DC runs the setup at MEDIUM integrity with Administrators enabled
+(`high integrity=False` in the diagnosis) — likely why its uninstaller exits 1223.
 `installer.nsh` traps: a `Function` there is compiled before electron-builder
 adds its plugin folder — no `${isUpdated}`/StdUtils in it ("Plugin not found",
 only the Windows build sees it). nsExec runs the 32-bit PowerShell: `HKLM:\SOFTWARE`
@@ -997,16 +1003,16 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `uncAliasRefusal` (jobs) and `workflowUncAliasRefusal` (Sicherungen: any
   target folder that is a source under another name) compare the resolved
   identity and refuse a deleting run when a name does not resolve (A5).
+  A source step's folder is read ONLY via core `sourceStepPath`
+  (`path ?? localPath`): the alias check missed a legacy `localPath` source
+  and a move onto it ran (T8; drift guards in `local-paths.spec.ts`,
+  `sync-engine-service.unc-alias.spec.ts`; the save-time watch check too, U3).
   Off Windows registration answers 400 `platform-unsupported`.
   A share on THIS machine (localhost, 127/8, 0.0.0.0, ::1 in every spelling,
   own names/addresses, `\\.\`, `\\?\`) is refused at POST/PUT/test with
   `loopback-share` (`network-share-self.ts`): its UNC form would bypass the
   OS denylist. A NAME is resolved too (`checkShareServer`, injected
   `networkShareServerCheck`): any address loopback/unspecified/own →
-  A source step's folder is read ONLY via core `sourceStepPath`
-  (`path ?? localPath`): the alias check missed a legacy `localPath` source
-  and a move onto it ran (T8; drift guards in `local-paths.spec.ts`,
-  `sync-engine-service.unc-alias.spec.ts`; the save-time watch check too, U3).
   `loopback-share`, no answer → 400 `share-unresolvable`; re-checked before
   every `New-SmbMapping` (`NETWORK_SHARE_UNREACHABLE`). Guards:
   `network-share-self.spec.ts`, route spec.
