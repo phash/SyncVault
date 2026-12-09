@@ -259,7 +259,9 @@ window onto the service.
    follow a planted link to another computer and log the administrator on
    there. So is a file in the import folder that is a link (reparse point),
    is not owned by SYSTEM or Administrators, or has a `-wal` / `-shm` file
-   beside it (copy a closed database). Its jobs and
+   beside it (copy a closed database), and every run while the import folder
+   holds a link or an entry not owned by SYSTEM or Administrators (remove it;
+   nothing is deleted for you). Its jobs and
    workflows are imported **switched off**; its folders, the entries to switch
    on and the NTFS grants are listed (names shown escaped; an entry with
    control or direction characters is refused) and applied only after `y` at

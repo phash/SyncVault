@@ -1994,7 +1994,21 @@ export const foreignDbImport: ForeignImportDeps = {
   programData: machineProgramData,
   prepare: (dir) => {
     if (process.platform === 'win32') {
-      prepareAdminOnlyDir(dir, adminOnlyDirDeps());
+      const deps = adminOnlyDirDeps();
+      prepareAdminOnlyDir(dir, deps);
+      // Like preparePairingDir, but refused instead of deleted: an entry an
+      // unprivileged account made, or a link, was not placed by an administrator.
+      const strangers = importFolderStrangers(dir, {
+        list: (d) => readdirSyncImmediate(d).map((name) => path.win32.join(d, name)),
+        isLink: deps.isLink,
+        ownerOf: (p) => deps.securityOf(p)?.owner ?? null,
+      });
+      if (strangers.length > 0) {
+        throw new Error(
+          `it holds entries not placed by an administrator (links or other owners): ` +
+            `${strangers.map((x) => shown(x)).join(', ')} — remove them`,
+        );
+      }
       return;
     }
     mkdirSyncImmediate(dir, { recursive: true, mode: 0o700 });
@@ -2002,6 +2016,25 @@ export const foreignDbImport: ForeignImportDeps = {
   facts: importFileFacts,
   win32: process.platform === 'win32',
 };
+
+/**
+ * Entries of the import folder that are links or not owned by SYSTEM /
+ * Administrators (owner unreadable counts as foreign). Lists only.
+ */
+export function importFolderStrangers(
+  dir: string,
+  deps: {
+    list: (dir: string) => string[];
+    isLink: (p: string) => boolean;
+    ownerOf: (p: string) => string | null;
+  },
+): string[] {
+  return deps.list(dir).filter((entry) => {
+    if (deps.isLink(entry)) return true;
+    const owner = deps.ownerOf(entry);
+    return owner === null || !['S-1-5-18', 'S-1-5-32-544'].includes(owner);
+  });
+}
 
 /** The import folder below {@link ForeignImportDeps.programData}. */
 export function foreignDbImportDir(deps: ForeignImportDeps = foreignDbImport): string {
@@ -2141,6 +2174,14 @@ async function importFileFacts(
     }
   }
   try {
+    // A link is refused before anything that follows one runs.
+    const st = await (await import('node:fs')).promises.lstat(file);
+    if (st.isSymbolicLink()) return { adminOwned: false, reparsePoint: true };
+    if (!st.isFile()) return null;
+  } catch {
+    return null;
+  }
+  try {
     const out = execFileSync(
       windowsPowerShell(),
       ['-NoProfile', '-NonInteractive', '-Command', importFileFactsScript()],
@@ -2152,10 +2193,12 @@ async function importFileFacts(
       },
     );
     const attr = /^ATTR (\d+)$/m.exec(out)?.[1];
-    const owner = /^OWNER (S-[\d-]+)$/m.exec(out)?.[1];
-    if (attr === undefined || owner === undefined) return null;
+    if (attr === undefined) return null;
     // FILE_ATTRIBUTE_DIRECTORY 0x10, FILE_ATTRIBUTE_REPARSE_POINT 0x400.
+    if ((Number(attr) & 0x400) !== 0) return { adminOwned: false, reparsePoint: true };
     if ((Number(attr) & 0x10) !== 0) return null;
+    const owner = /^OWNER (S-[\d-]+)$/m.exec(out)?.[1];
+    if (owner === undefined) return null;
     return {
       adminOwned: ['S-1-5-18', 'S-1-5-32-544'].includes(owner),
       reparsePoint: (Number(attr) & 0x400) !== 0,
@@ -2165,12 +2208,19 @@ async function importFileFacts(
   }
 }
 
-/** In: `SV_ACL_TARGET`. Out: `ATTR <int>` and `OWNER <sid>`. Changes nothing. */
-function importFileFactsScript(): string {
+/**
+ * In: `SV_ACL_TARGET`. Out: `ATTR <int>`, then `OWNER <sid>` unless the entry
+ * is a reparse point. The attributes are read first and without following a
+ * link (`File.GetAttributes`); `Get-Item` / `GetAccessControl`, which follow
+ * one, run only for a non-reparse entry. Changes nothing.
+ */
+export function importFileFactsScript(): string {
   return [
     "$ErrorActionPreference = 'Stop'",
+    `$a = [int][System.IO.File]::GetAttributes($env:${ACL_TARGET_ENV})`,
+    "'ATTR ' + $a",
+    'if ($a -band 0x400) { exit 0 }',
     `$i = Get-Item -LiteralPath $env:${ACL_TARGET_ENV} -Force`,
-    "'ATTR ' + [int]$i.Attributes",
     "'OWNER ' + $i.GetAccessControl().GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
   ].join('; ');
 }

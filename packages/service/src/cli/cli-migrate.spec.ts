@@ -40,6 +40,8 @@ import {
   foreignMigrationStep,
   foreignDbOnNetworkPath,
   foreignDbImport,
+  importFileFactsScript,
+  importFolderStrangers,
   isForeignImportPath,
   migrateDesktopConfig,
   readDesktopDbCopy,
@@ -1107,5 +1109,38 @@ describe('foreign database only from the import folder (T3, security review)', (
       },
     });
     expect((await chooseDesktopMigration(own))?.foreign).toBe(false);
+  });
+});
+
+// Security review on T3 (third pass): the probe reads the attributes WITHOUT
+// following a link and stops at a reparse point before anything that follows
+// one; a stranger's entry in the import folder refuses the run (never deleted).
+describe('import folder probe and strangers (T3, security review)', () => {
+  it('reads the attributes without following links and stops at a reparse point first', () => {
+    const script = importFileFactsScript();
+    const attrs = script.indexOf('[System.IO.File]::GetAttributes(');
+    const stop = script.indexOf('-band 0x400');
+    const follow = script.indexOf('GetAccessControl');
+    expect(attrs).toBeGreaterThan(-1);
+    expect(stop).toBeGreaterThan(attrs);
+    expect(follow).toBeGreaterThan(stop);
+    expect(script.indexOf('Get-Item')).toBeGreaterThan(stop);
+  });
+
+  it('names entries that are links or not owned by SYSTEM / Administrators', () => {
+    const owners: Record<string, string | null> = {
+      'D\\ok.db': 'S-1-5-32-544',
+      'D\\sys.db': 'S-1-5-18',
+      'D\\user.db': 'S-1-5-21-1-2-3-1001',
+      'D\\unknown.db': null,
+      'D\\link.db': 'S-1-5-32-544',
+    };
+    expect(
+      importFolderStrangers('D', {
+        list: () => Object.keys(owners),
+        isLink: (p) => p.endsWith('link.db'),
+        ownerOf: (p) => owners[p] ?? null,
+      }),
+    ).toEqual(['D\\user.db', 'D\\unknown.db', 'D\\link.db']);
   });
 });
