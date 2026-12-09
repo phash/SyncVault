@@ -5,6 +5,129 @@ All notable changes to SyncVault are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] — 2026-12-09
+
+Feedback from a real installation — a Windows Server acting as domain
+controller, backing up every night to a NAS, with SyncVault as a Windows
+service — turned into this release: network shares with their own user and
+password, a setup that installs the service, more of the service reachable
+from the command line, and protection against a backup filling its
+destination. Two security reviews of the new share and installer code were
+fixed before release.
+
+### Added
+
+- **Network shares with credentials.** A NAS or server folder
+  (`\\server\share`) is set up once under Einstellungen › Ordner & Zugriff ›
+  Netzwerkfreigaben, with the NAS user and password (both required).
+  "Verbindung testen" checks before saving that SyncVault — in service mode:
+  the service — reaches the share with these credentials and may write there.
+  Folders below it can then be used in jobs and Sicherungen like any other
+  folder; SyncVault connects at the start of each run and disconnects
+  afterwards, without a drive letter. Typing or picking a folder on a share
+  that is not set up yet offers "Freigabe einrichten" right under the field.
+  The password is stored encrypted for the account that runs the backups and
+  is never shown again. Windows only; on Linux mount the share and pick the
+  mounted folder.
+- **A hardened service writes to a registered share.** `service reconfigure`
+  and "Dienst härten" count a folder on a share with credentials as ready and
+  point to "Verbindung testen"; a share whose password was stored under
+  another account is named ("enter the password again after hardening").
+- **Setup option "Als Windows-Dienst einrichten (empfohlen für Server)".** On
+  a fresh install the setup can install the service right away (pre-selected
+  on Windows Server; silent: `/S /SERVICE=1`), take over the app's jobs and
+  pair the installing administrator. An update never changes the service.
+  Without a service the app says "Sicherungen laufen nur, solange SyncVault
+  geöffnet ist" and leads to the command that sets it up.
+- **Setup option "SyncVault-Befehl zur PATH-Variable hinzufügen"** (fresh
+  install into Program Files only, off by default; silent: `/PATH=1`). A new
+  console then takes plain `syncvault …`; uninstalling removes the entry.
+- **`service install --migrate-desktop-jobs`** takes the desktop app's jobs,
+  Sicherungen and allowed folders into a new service, grants the folders the
+  service needs and pairs the installing user. It refuses while the app is
+  running instead of killing it. A database from another user or machine is
+  imported switched off and allows or grants nothing until confirmed.
+- **More command line for the service:** `job add`, `job set` (on/off,
+  schedule, name), `job show`, `job remove`, `workflow set --enabled`,
+  `workflow remove`, `allow` / `allow --list` / `disallow` for the service's
+  folder list, `run` by name, `import --replace`, and a `status` that says
+  whether the service, the app or nothing answers. `docs/cli.md` documents
+  the export/import format and the move from desktop app to service.
+- **Failed runs in the Windows event log** (Windows-Protokolle › Anwendung,
+  source `SyncVault`, ID 1001 for jobs, 1002 for workflows and Sicherungen) —
+  also without mail notifications.
+- **Warning for Sicherungen that never delete old copies.** A Sicherung
+  without retention fills its destination over time; the job card, the job
+  builder and the pipeline editor say so, and "Nur die neuesten 3 behalten"
+  adds the retention after a confirmation. Nothing is changed without your
+  click.
+- **Free-space check on the destination.** An unpacked Sicherung checks
+  before writing that the destination has room for the whole run; if not, it
+  stops with a clear error and writes nothing.
+
+### Changed
+
+- **Folder rights follow the folder's role.** `service grant`,
+  `service reconfigure` and the app give the service account read-only access
+  to folders its jobs only read from and change access only where it writes.
+  Rights granted earlier are kept (never reduced); `--read-only` and
+  `--modify` override.
+- **Jobs that still name an FTP or SFTP folder** (removed in 0.11.0) are
+  listed as "not supported" instead of being hidden; they stay editable and
+  a run ends with a clear error. Their stored credentials are never shown.
+- **A file-change trigger on a network share is refused** when saving; the
+  builder offers a schedule instead ("Automatisch" is not available for a
+  share source). Such a job stored earlier ends with a clear error instead of
+  silently never running.
+- **The folder picker** starts in Documents and then in the last folder
+  picked.
+- **Electron 44.12.2** (Electron 42 is no longer supported) and dependency
+  updates that clear the open security advisories.
+
+### Fixed
+
+- **A service installed by an earlier setup ran in the administrator's
+  profile folder** and printed its whole configuration to the console.
+  `service install` writes the right working folder; run it again on a
+  service from 0.11.x to correct an existing one.
+- **The command line said "run as administrator"** when the desktop app, not
+  the service, was answering; it now says who answers.
+- **"Nur die neuesten 3 behalten" on a Sicherung with several destination
+  folders** adds one retention per folder instead of one that could delete
+  more than promised; an existing retention with its own count is
+  recognised.
+- **A Sicherung row stayed "running"** up to 20 s after it ended on a share.
+- **A sleeping NAS behind a drive letter** no longer freezes the app or the
+  service while file-change triggers are set up; a drive that does not answer
+  is skipped for a minute.
+- **A config restore on the same machine** keeps the share passwords instead
+  of making every NAS job fail.
+- **The setup reports what `service install` really did:** "installed but not
+  running" and "running, but not everything could be set up" each get their
+  own message.
+- **The share dialog** keeps the keyboard focus in the user field.
+
+### Security
+
+- **No network access to a share before SyncVault has connected to it with
+  its own credentials,** so the service never logs on to a NAS — or any other
+  server — as the computer account. Folder links that lead onto a network
+  path are refused before they are followed, and are re-checked on every
+  access during a run.
+- **Shares on this computer, and one share registered under two names,** are
+  refused; a mirror can no longer delete its own source through an alias.
+- **SyncVault never takes over or removes a share connection it did not
+  make**, including a drive letter the user mapped.
+- **Share passwords are bound to their share and their account:** a crafted
+  config snapshot cannot redirect a stored password to another server; a
+  password protected by another account is reported, not used.
+- **The setup's privileged steps ignore the user's SyncVault environment
+  variables**, and the PATH entry is offered only for an install folder
+  administrators alone can write to.
+- **Taking over another user's desktop database** reads it only from an
+  administrators-only folder, never from a network path, and shows its
+  folder names safely before asking for confirmation.
+
 ## [0.11.2] — 2026-11-15
 
 ### Added
