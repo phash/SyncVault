@@ -38,8 +38,8 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1409 keys per locale;
-it/fr/es add a `_many` plural form next to each of the 21 `_other` keys).
+i18n: German (default), English, Italian, French, Spanish (1486 keys per locale;
+it/fr/es add a `_many` plural form next to each of the 24 `_other` keys).
 
 ## Monorepo Structure
 
@@ -63,7 +63,7 @@ website/
 npm install              # Install all deps (no peer-deps flag needed — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 7399 tests
+npm test                 # Run all tests (vitest) — 8169 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -80,11 +80,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit (MODERATE+ in shipped deps) + (optional) semgrep
-npm run ci:local:e2e       # Playwright e2e (129 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (133 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 129 Electron e2e tests
+npm run e2e              # Run all 133 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -116,7 +116,7 @@ the full gate never exposes this.
 ## Native modules & Node ABI
 
 Node 24.14.0+ required (engines floor; dev host currently runs Node 26 /
-ABI 147). Electron 42.11.18 bundles its own Node at a different ABI (146).
+ABI 147). Electron 44.12.2 bundles its own Node at a different ABI (149).
 Native modules compiled for one won't load in the other — `npm run
 rebuild:electron` switches to Electron ABI, `npm rebuild better-sqlite3
 keytar` switches back to host. The rebuild scripts derive the Electron
@@ -199,7 +199,13 @@ half-deleted install is the state the rename exists to avoid.
 Since 0.11.2 the setup runs the old uninstaller itself first (`svPreRunOldUninstaller`,
 end of `customCheckAppRunning`; ≤3 tries, 1223 never retried, copy in the admin-only
 `$INSTDIR.old-uninstaller.exe`, never `$PLUGINSDIR`) and moves aside on failure, so
-electron-builder's "cannot be closed" box only stays when the move aside fails.
+electron-builder's "cannot be closed" box then comes only from its uninstall loop
+(move aside failed) or from `extractUsing7za` (`extractAppPackage.nsh:116`:
+`CopyFiles` 7z-out → `$INSTDIR` failed 5×, #116). Log ending right after
+`old uninstaller (HKCU) exit 0` = the extraction. Cancel there is `Quit`: no
+`.onInstFailed`, the old version stays in `SyncVault.old-version`.
+The field DC runs the setup at MEDIUM integrity with Administrators enabled
+(`high integrity=False` in the diagnosis) — likely why its uninstaller exits 1223.
 `installer.nsh` traps: a `Function` there is compiled before electron-builder
 adds its plugin folder — no `${isUpdated}`/StdUtils in it ("Plugin not found",
 only the Windows build sees it). nsExec runs the 32-bit PowerShell: `HKLM:\SOFTWARE`
@@ -434,6 +440,15 @@ the user first. The re-enable commands are documented in
   `if (signal?.aborted)` checks re-introduces the
   "10-minute-cancel-on-a-10k-file-plan" bug. Regression guards:
   `sync-executor.spec.ts` `AbortSignal (STABILITY-H1)` describe block.
+- **No file-change trigger on a network share (review C1/D1).** The
+  scheduler never watches a UNC folder or a local link onto one
+  (`networkWatchRoot`, link walk `linkLeadsOntoShare`, no realpath). Job
+  POST/PUT and workflow POST/PATCH refuse such a trigger with 400
+  `watch-on-network-share` (only when triggers or folders change — a legacy
+  entry stays renamable); `job add` with a UNC `--source` needs `--cron`; the
+  builder disables "Automatisch" for a share source. A stored one becomes ONE
+  failed run `WATCH_ON_NETWORK_SHARE` per entry and process. Guards:
+  `watch-on-share-routes.spec.ts`, `sync-engine-service.watch-on-share.spec.ts`.
 - **Real-sync e2e tests are non-negotiable.** Unit-tested primitives
   are not enough for sync code paths. Every new sync-engine branch
   (new mode, new filter, new conflict strategy, new adapter) gets a
@@ -493,8 +508,12 @@ the user first. The re-enable commands are documented in
   throws `DatabaseCorruptError` (DB_CORRUPT) or, for a schema above
   `LATEST_SCHEMA_VERSION`, `DatabaseTooNewError` — never writing, moving or
   deleting the file; the app then offers the newest snapshot through the
-  ordinary restore. A config restore takes `backup_artifacts` and
-  `undo_items` from the LIVE database, never the snapshot. The history prune
+  ordinary restore. A config restore takes `backup_artifacts`,
+  `undo_items` and the passwords of `network_shares` (`secret_blob` +
+  `secret_scope` + user, per `unc_key` the live DB knows — review D4) from the
+  LIVE database, never the snapshot — and only onto a restored row whose
+  `unc_root` equals the live one case-insensitively; a row whose `unc_key` is
+  not `parseUncPath(unc_root).key` is dropped (review S1). The history prune
   (`pruneHistoryChunk`, setting `historyRetentionDays`) names the finished
   statuses explicitly: a new `RunStatus` is decided there too, like the
   orphan sweep. A pause lifts itself 24 h after `runs.paused_at`.
@@ -535,6 +554,15 @@ the user first. The re-enable commands are documented in
   deletion would report a _successful backup_ as a failed run. Guard
   violations and delete errors go out as `step:log` warnings/errors and
   the step still returns success.
+- **Unbounded Sicherungen are shown, never fixed silently (field feedback
+  2026-12).** A `backup` step that no retention with keepCount ≥ 1 limits
+  (same folder, or a retention without folder) warns on the job card, in the
+  builder (keepCount 0) and in the pipeline editor
+  (`renderer/utils/backup-retention.ts`). The fix (keep `DEFAULT_KEEP_COUNT`,
+  the builder default) runs only on the user's click, on the card after a
+  confirmation — setting a keepCount on its own would delete user backups.
+  Guards: `backup-retention.spec.ts`, `JobCard.retention.spec.tsx`,
+  `PipelineEditorPage.retention.spec.tsx`.
 - **Reduced motion stops animations; it never shortens endless loops.**
   Under `prefers-reduced-motion: reduce`, `tokens.css` sets
   `animation: none !important`. Shortening to `animation-duration: 0.01ms`
@@ -567,6 +595,21 @@ the user first. The re-enable commands are documented in
   Regression guards: `backup-staging.spec.ts`, `backup-staging-dir.spec.ts`,
   `backup-private-staging.spec.ts`, `workflow-executor.staging.spec.ts`,
   `backup-staging-routes.spec.ts`, `22-backup-staging.spec.ts`.
+- **An unpacked Sicherung reserves its bytes on the DESTINATION first (field
+  feedback 2026-12: a daily 130 GB run folder filled a NAS).** Before the run
+  folder exists, `reserveDestinationSpace` compares the pre-flight source
+  bytes with `statfs` of the destination (shared per-folder reservation map
+  with the work folder) and throws `BACKUP_DEST_NO_SPACE` (not retried): nothing
+  written, nothing recorded, retention not run. Space retention would free is
+  never counted. A volume whose `statfs` fails is not refused (ENOSPC then
+  fails the copy loudly). Guard: `workflow-executor.dest-space.spec.ts`.
+- **Failed runs go to the Windows Application event log** (source `SyncVault`,
+  id 1001 job / 1002 workflow; `service/src/services/event-log.ts`, attached in
+  `createServer`, so app and service mode). Status error only — no warnings, no
+  cancels; one entry per run, burst-capped, fire-and-forget with a timeout,
+  never throwing. Constant script, message and id via env vars. The source is
+  registered by the setup (`customInstall`; removed on a real uninstall only)
+  and by `service install`; unregistered = skipped, said once at debug.
 - **Every workflow step `config` schema is `.strict()`.** An extra key
   is not stripped — it is a 400 for the whole workflow. Any code that
   BUILDS a step config (today: `simple-job-mapping.ts`) needs a test
@@ -578,9 +621,10 @@ the user first. The re-enable commands are documented in
 
 - **The allowlist is reachable from the UI, and `PUT` replaces the whole
   list.** `Settings › Ordner & Zugriff` (`AllowedRootsSettings.tsx`) and the
-  `FolderAccessNotice` under every folder field in the job builder are the
-  only way a user can grant a folder outside `~/Documents` & co. Two rules
-  hold them together: (a) any caller of `saveAllowedRoots` MUST send the
+  `FolderAccessNotice` under every folder field in the job builder, and the
+  CLI's `syncvault allow|disallow` (WP5b), are the only way a user can grant a
+  folder outside `~/Documents` & co. Two rules hold them together: (a) any
+  caller of `saveAllowedRoots` (and the CLI) MUST send the
   full effective list — `GET` answers with the computed defaults while
   nothing is stored and the first `PUT` freezes whatever it receives, so a
   delta silently revokes Documents and Desktop; (b) the renderer must never
@@ -592,10 +636,14 @@ the user first. The re-enable commands are documented in
   not offer a "grant" button for a path the OS denylist refuses regardless —
   the `PUT` rejects such a root with 400 for the same reason. Regression
   guards: `path-policy-routes.spec.ts`, `AllowedRootsSettings.spec.tsx`,
-  `FolderAccessNotice.spec.tsx` and `18-allowed-roots.spec.ts` (grants from
-  the UI, then asserts the file really lands in the destination). A folder
-  picked in the folder dialog is granted on the spot (`autoGrant` — the pick
-  is the consent); a typed path never is, and keeps the grant button.
+  `FolderAccessNotice.spec.tsx`, `cli-allow.spec.ts` and
+  `18-allowed-roots.spec.ts` (grants from the UI, then asserts the file really
+  lands in the destination). A folder picked in the folder dialog is granted
+  on the spot (`autoGrant` — the pick is the consent); a typed path never is,
+  and keeps the grant button. A folder on an unregistered share (`hint:
+'register-share'`) gets "Freigabe einrichten" (the `NetworkShareForm`,
+  prefilled with `\\server\share`), never drive-letter advice — the service
+  does not see the user's mapped drives (WP10 10c).
 
 ### Windows Service mode — hard rules (review 2026-10-03)
 
@@ -624,14 +672,37 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   application files: 2" (0.10.2 in the field, probe run C). No `Add-Type` /
   Restart Manager in the installer: it would compile and load code in the
   elevating user's `%TEMP%` (SEC-9).
+- **The setup's service option is for FRESH installs only (WP8).** A page after
+  the folder choice ("Als Windows-Dienst einrichten (empfohlen für Server)",
+  checked on Windows Server: `ProductOptions\ProductType` ≠ `WinNT`) runs
+  `service install --migrate-desktop-jobs-if-present` last in `customInstall`
+  (stdin `nul`, output `$INSTDIR.setup-log\service-install.log`; exit ≠ 0 →
+  a box, the install stays; the call runs without the user's `NODE_OPTIONS`,
+  `NODE_PATH` and `SYNCVAULT_DATA_DIR` / `_TOKEN` / `_CLIENT_ID` /
+  `_TRUST_DATA_DIR`, round 2 R4). Silent: only `/SERVICE=1`, no OS default. Over an
+  existing installation (`isUpdated`, the exe in `$INSTDIR`, InstallLocation)
+  or a registered service it is neither offered nor run — decided in
+  `customInit` (.onInit) before files land. Without a service the app shows
+  "Sicherungen laufen nur, solange SyncVault geöffnet ist" (Windows only,
+  hidden per session). Guards: `repo-tooling.spec.ts` "service option on a
+  fresh install (WP8)", `EmbeddedModeNotice.spec.tsx`, `34-embedded-mode-notice.spec.ts`.
 - **Service account: `NT SERVICE\syncvault.exe` for new installs, opt-in for
   existing ones.** `service install` switches a fresh service; an update
   leaves an existing one on LocalSystem (owner decision 2026-10-03), and the
   app offers "Dienst härten". `service reconfigure` prepares first (data dir
   created/locked atomically, repaired BEFORE the DB is read, admin-grantable
   folders granted) and switches LAST — and refuses (exit 3) while any job
-  folder needs its owner's grant, is a network share or does not exist
-  (`--force` overrides). A failed switch returns to the previous state; a
+  folder needs its owner's grant, lies on a network share NOT registered with
+  user and password, or does not exist (`--force` overrides). A folder below
+  a registered share with credentials is ready (10d, `networkShares`): reached
+  as that user, never granted (`vetFolderForGrant` → `network-share`) and
+  never probed — the elevated CLI cannot read the service's DPAPI password;
+  the admin is pointed to "Verbindung testen". The app's "Dienst härten"
+  list shows it as `network-share` (not blocking). A share whose password was
+  protected under another account (`secret_scope` ≠ the service SID, or
+  unknown) is `sharePasswordAgain` / `network-share-password`: named ("enter
+  the password again after hardening"), NOT blocking, never re-protected
+  across accounts (review A4). A failed switch returns to the previous state; a
   fresh install never falls back to LocalSystem automatically (that would be
   a downgrade anyone squatting port 7432 could force). The virtual account
   can change nothing about its own permissions: at runtime it only VERIFIES
@@ -643,7 +714,15 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   chain rule, from the parent up) runs in `reconfigure` before the dir is
   created or locked, in `service install` for an explicit
   `SYNCVAULT_DATA_DIR`, and in service-main (LocalSystem, explicit dir only;
-  `SYNCVAULT_TRUST_DATA_DIR=1` skips it). A MISSING ancestor is refused
+  `SYNCVAULT_TRUST_DATA_DIR=1` skips it). An ancestor whose ACL cannot be read
+  (Get-Acl timeout under load) is refused as `security-unreadable` ("could not
+  read the permissions … try again"), never reported as `user-owned`. Every
+  security read (CLI and service-main) allows 90 s and retries a timeout once
+  (`readAclReportRetrying`); every caller turns a still-null read into
+  `security-unreadable` / `SecurityUnreadableError` with folder and cause, never
+  "not owned" (`vetFolderForGrant` → readiness `unchecked`, winsw log/daemon
+  checks, admin-only and pairing folders, import strangers — an unreadable
+  pairing entry is neither trusted nor deleted). A MISSING ancestor is refused
   (`missing`) unless the nearest existing one lets no unprivileged SID create
   entries (0x2/0x4, container-inheriting ACEs included); every existing
   ancestor must be its own realpath. `reconfigure` re-vets the chain
@@ -661,6 +740,21 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   from API-written jobs, so the app lists them and grants what the user
   ticks. The access probe (`probeAccess`) lists the folder and creates a
   probe file — `fs.access` ignores ACLs on Windows.
+- **A job folder's right follows its role** (field feedback 2026-12 #8):
+  `folderRights` + `rightFor` (`service/src/folder-rights.ts`, the ONE table —
+  CLI `grant`/`reconfigure` and the app all use it) give `(OI)(CI)RX` to a
+  folder every job only reads (backup / `sync-one` source, workflow `source`
+  without move/delete), Modify to anything written, to a folder with a written
+  folder BELOW it (children inherit, review B2) and to one no job uses —
+  unsure means Modify. BOTH rights are an additive `/grant`, never `/grant:r`
+  (review B1: it stripped a Modify a photo / config-backup destination needed),
+  so least privilege holds for new grants only: a folder granted Modify before
+  keeps it. The app's `service:grant` carries `{ path, needsWrite }` from the
+  folder notice and grants max(role, need) (elevated: `service grant
+--modify`). `--read-only` is refused on a written folder. `/remove:g` revokes
+  both. Data dir and staging lock keep Modify. Regression guards:
+  `folder-rights.spec.ts`, `windows-acl.spec.ts`, cli.spec `right by role`,
+  `service-folder-access.spec.ts` `grantRightOf`.
 - **The uninstall backup never touches the Desktop (#115).** A real uninstall
   runs `syncvault service uninstall-backup` (`uninstall-backup.ts`): every DB
   is copied, scrubbed like a config snapshot, into the admin-only
@@ -679,7 +773,9 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `/health` is never sent a credential, and the app re-verifies after every
   lost connection (and at least every 15 s). REST and WebSocket share
   `authenticateToken`; revoking a client closes its open sockets. Pairing
-  delegates control of the WHOLE service — the UI and CLI say so. With the
+  delegates control of the WHOLE service — the UI and CLI say so. So the
+  unsaved share test lets a paired user probe SMB reachability and credentials
+  from the service host — accepted (round 2, R3): credentials mandatory, 10/min. With the
   service registered, the app never starts its own embedded server.
   **No pairing while the service runs as LocalSystem** (review 2026-11-12
   #1): a paired client would hold SYSTEM rights (an allowlisted
@@ -712,14 +808,54 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   window. Rollback returns to the account read BEFORE the change and
   restores the winsw XML; every rollback failure is printed. winsw does not
   create its `<logpath>` — the folder is created (one level at a time,
-  link + owner checked) before every start.
+  link + owner checked) before every start. `service install` exits 10 =
+  running but incomplete (migration, folder list, owner grants), 11 =
+  registered but not running (review B3); the setup shows one message per
+  code and for any other asks `Get-Service` — "runs" never from `sc query`.
+  Its migration reports failures, never exits (B5), and takes over the app's
+  EFFECTIVE allowlist for the migrated folders (computed defaults of the app
+  user's home, B4). The setup offers / applies the PATH entry only for an
+  `$INSTDIR` below Program Files (`svInstDirTrusted`, D6).
 - **NSIS `nsExec::ExecToStack` mixes stderr into the output**, where Windows
   PowerShell writes `#< CLIXML` progress records — never parse a value from
   it. Pass inputs via env vars, judge by exit code (`nsExec::Exec`).
 - **In service mode the default allowlist is empty** (it resolves against the
   service profile): every job folder must be granted
-  (`PUT /api/settings/allowed-roots`) before a sync runs — a VM job "doing
-  nothing" is this.
+  (`syncvault allow`, i.e. `PUT /api/settings/allowed-roots`; NTFS rights
+  separately via `service grant`) before a sync runs — a VM job "doing
+  nothing" is this. `GET` says `stored: true|false` beside `data`.
+- **`service install` and the desktop app (WP7).** It refuses while the app
+  answers on 7432 (never kills it; `--force` does not override). With
+  `--migrate-desktop-jobs[=<db>]` (or "y" at the TTY prompt) the app DB is read
+  BEFORE any change, as an in-memory image (no `-wal`/`-shm` beside it — never
+  written), and its jobs/workflows go through the service API after the
+  identity check (`importEntries`, the one mapping `import` uses); its stored
+  allowlist is merged (full-list PUT), folders are checked and granted via
+  `assessAndGrantFolders` (reconfigure's phase 2). Then the installing user
+  (`whoami`) is paired via `pairUser` — never as LocalSystem; a failed pairing
+  never fails the install, a failed migration entry exits 1 after the summary.
+  An explicit `--migrate-desktop-jobs=<db>` that is not the installing user's
+  own app DB (`getAppDbPath()`, canonical) is FOREIGN (round 2, R1): jobs and
+  workflows only, imported SWITCHED OFF (T1), its roots never effective; its
+  allowlist entries, job folders, entries to switch on and NTFS grants are
+  listed and applied only after an interactive "y" (`foreignMigrationStep`;
+  switched on before the grants), else named as not done, exit 10. Names and
+  paths from a DB/API are printed via `cli/safe-text.ts` `shown` (S3); a
+  listed item with a control/bidi character is refused, never applied. A DB
+  on a network path (UNC, a link onto a share, a mapped drive: drive root
+  resolved first, T3) is refused unread; a foreign DB is read ONLY as
+  `<ProgramData>\SyncVault-import\<name>.db` (ProgramData = the known folder,
+  never an env var, refused on a network drive — U6; `foreignDbImport`: lexical
+  check with no I/O first — anything else is refused untouched, the open
+  itself follows a planted junction; then `prepareAdminOnlyDir`, then a
+  regular admin-owned file, no reparse point, no `-wal`/`-shm`; never a
+  generic folder-chain vetting), then from a private copy made through one
+  handle re-checked once open (`readDesktopDbCopy`). The summary names every allowlist entry added and
+  every grant made. Grants and readiness count SWITCHED-ON entries only (T2:
+  `readConfiguredFolders`, `collectConfiguredFolders`, the app's hardening /
+  unreachable lists — the uninstall revoke reads all); switching one on says
+  what it needs (`job set --enabled true` hint, app `service:recheckFolders`).
+  Guards: `cli-migrate.spec.ts`, `cli.spec.ts` "desktop app hand-over (WP7)".
 - **service-main ends itself when its wrapper dies** (`'disconnect'` on the
   IPC channel → `parent-lost`, quick shutdown without SystemShutdown jobs),
   and retries a taken port for 20 s (`listenWithRetry`). winsw's own stop is
@@ -728,6 +864,20 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   the orphan held the port, every new start failed, and `/health` still
   answered. For the same reason install/reconfigure accept only a `/health`
   whose `uptime` is younger than their start command (`isFreshServiceHealth`).
+
+- **node-windows traps (WP9).** It reads `workingDirectory` (camelCase); a
+  lowercase key is ignored and winsw runs in the installer's cwd (field 0.11.2:
+  `C:\Users\Administrator`). `windowsServiceOptions` always sets it: daemon
+  root, else the data dir. Its `winsw.js` `console.log`s the whole service
+  definition; `runServiceAction` mutes exactly that object (`muteWinswDebugLog`).
+  Guards: `windows-service-options.spec.ts` (real `daemon.js` XML).
+- **PATH entry (WP9):** optional on a fresh install (off by default, `/PATH=1`),
+  removed by a real uninstall only. The entry is `$INSTDIR\bin` (only
+  `bin\syncvault.cmd`, forwarding to the root shim; afterPack
+  `verifyCommandFolder` refuses anything else there): with `$INSTDIR` on PATH,
+  PATHEXT found `SyncVault.exe` first and `syncvault` opened the GUI. PATH is edited by `SV_PATH_PS` from env
+  vars, never read into an NSIS string (NSIS_MAX_STRLEN truncates it), kind
+  (REG_EXPAND_SZ) kept. Guard: `repo-tooling.spec.ts` "PATH option (WP9)".
 
 ### Security — hard rules from the v0.1.9 audit
 
@@ -748,8 +898,8 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   refuse fails every run. `realpathSync.native` answers a mapped network
   drive (`net use M: \\nas\backup`) in UNC form; `keepDriveForm` gives such
   a result back as `M:\…`. Before that, every backup to a network drive
-  failed with "UNC/device paths are not allowed" (verified in the VM). A UNC
-  input stays refused, and so does a local link whose target is a share.
+  failed with "UNC/device paths are not allowed" (verified in the VM). A local
+  link whose target is a share stays refused.
   Two forms, two jobs: the drive form is what the policy RETURNS (and what
   every fs op and every comparison against a returned path uses — the
   empty-folder cleanup takes its root from `resolveSafePath`, never from
@@ -760,13 +910,165 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `file-path-policy-platform.spec.ts` "mapped network drives",
   `sync-executor-root-form.spec.ts`.
 
+  **UNC = registered network shares only (WP10).** `unc-path.ts` is the one
+  parser: exactly `\\server\share\…` (backslashes), sane server name; device
+  namespaces, `//` and mixed spellings, `C$`/`ADMIN$`/`IPC$`/`PRINT$` refused.
+  WITHOUT an allowlist `resolveSafePath` refuses UNC unless the caller passes
+  `allowUnc: true` — only the structural Zod refines, the allowlist `PUT` /
+  `/check` and the executor's own validated root do; never a caller that does
+  I/O on the result (security finding on 10a: the staging probe contacted any
+  server a client named). Opted in, nothing is dereferenced. The staging work
+  folder (route and `resolveStagingRoot`) refuses UNC before any fs call or
+  drive probe. With an allowlist: only below an allowlisted UNC root, checked
+  LEXICALLY before the first realpath — an unlisted server is never contacted
+  (SEC-7: a realpath authenticates the machine account there). UNC roots and
+  UNC containment (`isPathWithinRoot`, overlap guards) are compared lexically,
+  case-insensitive. POSIX refuses every UNC path (mount the share).
+  **No filesystem call on a UNC path before a credentialed `New-SmbMapping`
+  for its share succeeded in this process (10c)** — before that Windows logs
+  on as the process identity, in service mode the COMPUTER account (NTLM
+  coercion on a DC). The connector marks held shares in `uncConnections`
+  (`unc-connections.ts`); the policy refuses an unconnected share
+  (`uncLexical`: lexical answer, only for callers that never touch it — the
+  folder check, which never probes a share folder: `onShare: true`), the root
+  prober skips it, the start-up temp sweep / own-write roots / staging probe
+  skip share folders, and shares are never watched (file-watcher triggers
+  refused). Routes that do fs on a share path outside a run (undo restore,
+  config backup `destDir`, backup history / archive check, photo plan +
+  execute) take the run's lease first (`routes/share-lease.ts`
+  `withShareLease`, released in `finally`); a failed connect is 409 (503
+  unreachable) with the connector's code, e.g.
+  `NETWORK_SHARE_CREDENTIALS_MISSING`; a history row on an unconnected share
+  is `exists: null`, never stat-ed (10d). A queued temp sweep for a folder on
+  a share stays queued at start-up and runs after the connect of the next
+  run of that job/workflow (`sweepQueuedTempAfterConnect`). A LOCAL link
+  whose target is a network path is refused before any realpath: the policy
+  walks the path one component at a time (`linkTarget`: lstat + readlink,
+  never following; skipped on mapped drives) — a realpath through such a
+  symlink opened SMB as the process identity before `refuseUncResult` saw
+  the answer (10d). Fail closed (review A1): only a relative target, a plain
+  `X:\…` (after `\\?\` / `\??\` stripping) or a volume GUID is followed;
+  `\Device\Mup`, `\GLOBAL??\`, `\??\GLOBALROOT`, a rooted target without
+  drive and an unreadable target are refused, never realpathed. Every
+  policy, the run policy too, lstat's every component on every call, the
+  root's own included (A6; S2 undid N2's once-per-run root walk, which let a
+  root swapped for a share link mid-run reach every later copy's realpath):
+  a mid-run link swap anywhere on the path is caught by the next call. Never
+  cache the walk. Guard: `file-path-policy-run-walk.spec.ts`; numbers:
+  `scripts/bench-path-policy.mjs`.
+  Watch roots, `ownWriteRootsInside`, the save-time watch check and the temp
+  sweep go through the policy (`watchableRoot`) and skip UNC / refused results
+  (A2) — ASYNCHRONOUSLY (round 2, N1: `resolveSafePathAsync` /
+  `linkLeadsOntoShareAsync` run the same policy code with every fs call
+  through promises). A synchronous realpath on a sleeping NAS behind a mapped
+  drive (the field's `M:`) froze the main process (embedded) / service loop:
+  never call the sync policy there (the temp sweeps included, T4: drive probe
+  first). Watch-root lookups go through ONE limiter (`resolveWatchRootLimited`:
+  2 at a time, 1 per drive — hanging lookups took the 4-thread libuv pool,
+  T5; each answers within 20 s, a drive that timed out is skipped 60 s, U1). A watcher is armed after its lookup, per
+  generation (a job / workflow removed meanwhile gets none; specs await
+  `watchersSettled()`). Guards: `file-path-policy-async.spec.ts`,
+  `job-scheduler.spec.ts` "review N1", `sync-engine-service.triggers.spec.ts`. Guards: `unc-connections.spec.ts`,
+  `sync-engine-service.unc-gate.spec.ts`, `share-lease-routes.spec.ts`,
+  `sync-engine-service.network-shares.spec.ts` "leftover staging files",
+  `file-path-policy-platform.spec.ts` "share not connected" and "a local link
+  onto a share". The allowlist `PUT` and
+  `/check` refuse a UNC folder outside a registered share (`network-path`,
+  `hint: 'register-share'`); `POST /api/network-shares` adds the share root to
+  the stored list itself (full list), `DELETE` removes every root on it and
+  answers 409 `share-in-use` while a job/workflow path lies there. Guards:
+  `unc-path.spec.ts`, `file-path-policy-platform.spec.ts` "registered network
+  shares", `network-share-routes.spec.ts`.
+
 - **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
   (2026-10-03)** — no sync path used them. The FTP adapter, `basic-ftp` and
   `POST /settings/test-ftp` followed (review 2026-11-12 #145); a declared
   core/service dependency nothing imports fails `dependency-hygiene.spec.ts`.
+  The `ftp`/`sftp` location schemas followed (field feedback 2026-12):
+  `LocationSchema` is local-only and the job routes refuse any other type from
+  the raw body (400 `adapter-not-wired`, a sentence naming the type).
+  `JobRepository` reads a STORED non-local location as
+  `{ type: 'unsupported', adapter }` — listed, editable, never dropped, the row
+  never rewritten, no credential leaves it — and a run ends as error
+  `LOCATION_TYPE_UNSUPPORTED`. The redact paths and the snapshot scrub of
+  FTP/SFTP credentials stay for those rows. Guards:
+  `legacy-location-jobs.spec.ts`, `job-repository.spec.ts`.
   `KnownHostsRepository` and its
   routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
   remote adapter means a real-sync e2e test first, per the stability rules.
+- **Network share passwords (WP10)** live only in `network_shares.secret_blob`:
+  Windows DPAPI (CurrentUser of the engine's account, constant entropy) via
+  PowerShell `ProtectedData`, password and blob passed ONLY as env vars
+  (`network-share-secrets.ts`, scripts are constants). No API answer carries
+  the blob (`hasPassword`); config snapshots and the uninstall backup null it
+  (`scrubbed-backup-worker.ts`), a config restore nulls it for every share
+  the live DB does not know (the live one keeps its own, D4), exports and the
+  desktop→service migration never contain shares (the summary says so, D7).
+  `secret_scope` (schema 19) is the SID that protected the blob (answered by
+  the protect script); a run under another account is
+  `NETWORK_SHARE_SECRET_UNREADABLE` before any unprotect (A4).
+  One share under two server names (`\\nas\s`, `\\192.168.1.5\s`): POST
+  refuses 409 `share-duplicate` (same share name, a resolved address in
+  common) and 409 `share-identity-unresolved` while an existing same-name
+  share's server name does not resolve (fails closed, round 2); at run time
+  `uncAliasRefusal` (jobs) and `workflowUncAliasRefusal` (Sicherungen: any
+  target folder that is a source under another name) compare the resolved
+  identity and refuse a deleting run when a name does not resolve (A5).
+  A source step's folder is read ONLY via core `sourceStepPath`
+  (`path ?? localPath`): the alias check missed a legacy `localPath` source
+  and a move onto it ran (T8; drift guards in `local-paths.spec.ts`,
+  `sync-engine-service.unc-alias.spec.ts`; the save-time watch check too, U3).
+  Off Windows registration answers 400 `platform-unsupported`.
+  A share on THIS machine (localhost, 127/8, 0.0.0.0, ::1 in every spelling,
+  own names/addresses, `\\.\`, `\\?\`) is refused at POST/PUT/test with
+  `loopback-share` (`network-share-self.ts`): its UNC form would bypass the
+  OS denylist. A NAME is resolved too (`checkShareServer`, injected
+  `networkShareServerCheck`): any address loopback/unspecified/own →
+  `loopback-share`, no answer → 400 `share-unresolvable`; re-checked before
+  every `New-SmbMapping` (`NETWORK_SHARE_UNREACHABLE`). Guards:
+  `network-share-self.spec.ts`, route spec.
+- **Runs connect their shares (WP10 10b, `network-share-connect.ts`).** A job
+  run (`executeRun`, resume included), its preview and a workflow run
+  (`startWorkflowRun`, over `collectWorkflowLocalPaths`) call
+  `networkShareConnector.acquireForPaths` before the first file and release in
+  `finally` / `.finally` (success, error, pause, cancel, shutdown). Shares
+  connect only WITH user + password (10c: mandatory at POST / unsaved
+  test, `PUT` cannot clear them, 400 `credentials-required`; a row without
+  one fails the run `NETWORK_SHARE_CREDENTIALS_MISSING` before any connect):
+  `New-SmbMapping` without `-LocalPath`,
+  `-Persistent $false`, values ONLY as env vars; a stored user name without
+  `\` / `@` goes in as `<server>\name` (`qualifiedShareUser`; the stored value
+  stays) — in the service / SYSTEM session a bare name fails Win32 1312 and
+  masks 1326 (VM, Samba, 0.12.0; 1312 = AUTH_FAILED with a hint); a mapping
+  of ANY status that exists is never ours, never removed, and reused only under the registered
+  user (UPN and `DOMAIN\user` compared as one account; else 1219-like
+  `NETWORK_SHARE_AUTH_FAILED`) — except a drive-less mapping THIS process made
+  and failed to remove: the registry remembers it, removes it before the next
+  connect or adopts it (`reused`, removed at the end) (round 2, N3) — only
+  while it still runs as the registered account (`SMB_MAPPING_USER_SCRIPT`;
+  another account = a stranger's now, T7; an idle one naming no account
+  keeps the mark and is adopted — dropping it failed every run with 1219, U2), also after a failed removal
+  following the A8 refusal (T6); removal takes only the
+  mapping without `LocalPath` (never the user's `M:`, A3). The name is
+  resolved again right after the mapping (A8; mapped IPv4 unmapped). A module-level registry counts holders per share:
+  one connect, removal after the last holder, a new connect waits for a
+  removal in flight. Connect failure = run error before any file,
+  `NETWORK_SHARE_AUTH_FAILED` (Win32 5/86/1219/1326…; 1219 explained as a
+  competing connection under another user), `NETWORK_SHARE_UNREACHABLE`,
+  `NETWORK_SHARE_SECRET_UNREADABLE` (DPAPI blob from another account/machine).
+  Every text from the runner is scrubbed of the password. `STEP_PATH_FIELDS`
+  is pinned against `WorkflowStepSchema` (`STEP_PATH_SCHEMA`) — a new path
+  field the collector misses is a share never connected. The workflow staging
+  probe skips every share path (asked by the executor after connect).
+  `POST /api/network-shares/:id/test` and `/test` (unsaved) run connect, list,
+  `wx` probe file, release in the engine process (10/min). The unsaved test
+  refuses a registered root with 409 `share-exists` (round 2, R2: it took over
+  that share's registry entry under a concurrent run). An existing
+  connection is no proof (A7): saved → `ok` + `already-connected-not-verified`,
+  unsaved → `already-connected`. A workflow run closes its row and emits
+  `workflow:finished` BEFORE it lets the share go (C5). Guards:
+  `network-share-connect.spec.ts`, `sync-engine-service.network-shares.spec.ts`,
+  `network-share-test.spec.ts`, `local-paths.spec.ts`.
 - **AI API keys live in the OS keyring** via `keytar`, NOT in the settings DB.
   Storage: `service='SyncVault'`, account=`'ai-key-' + provider`. One-shot
   migration runs on server start (skipped for `:memory:` DBs in tests).
@@ -906,7 +1208,7 @@ reaching for `--no-verify`, which also skips prettier and eslint.
 
 ## Tech stack
 
-Runtime Node 24+ · TS 6 strict · Electron 42.11.18 · React 19 · Fastify 5 ·
+Runtime Node 24+ · TS 6 strict · Electron 44.12.2 · React 19 · Fastify 5 ·
 SQLite (better-sqlite3) · Zod 4 · Vitest 4 + Playwright + jest-axe ·
 ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
@@ -915,8 +1217,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.11.2** on `master`. **7399 vitest tests** +
-**129 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.12.0** on `master`. **8169 vitest tests** +
+**133 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the

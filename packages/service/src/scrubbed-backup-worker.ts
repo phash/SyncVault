@@ -40,9 +40,16 @@ export function scrubSnapshotSync(job: Omit<ScrubJob, 'kind'>): void {
     const hasJobs =
       db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'`).get() !==
       undefined;
+    // WP10: registered shares stay (root, user name); their DPAPI password
+    // blobs never leave the live database.
+    const hasShares =
+      db
+        .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'network_shares'`)
+        .get() !== undefined;
     db.transaction(() => {
       for (const key of job.keys) del.run(key);
       if (hasJobs) for (const sql of job.jobSql) db.exec(sql);
+      if (hasShares) db.exec('UPDATE network_shares SET secret_blob = NULL');
     })();
     db.exec('VACUUM');
   } finally {

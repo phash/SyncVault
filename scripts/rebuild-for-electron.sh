@@ -4,13 +4,13 @@
 # ---------------------------------------------------------------------------
 #
 # Electron bundles its own Node, whose ABI differs from the host Node's (as of
-# 2026-06: Electron 42.x = ABI 146 vs host Node 26.x = ABI 147). A plain `npm install`
+# 2026-12: Electron 44.x = ABI 149 vs host Node 26.x = ABI 147). A plain `npm install`
 # compiles `better-sqlite3`, `keytar`, `ssh2`, and other native modules
 # against the host ABI. Electron then refuses to load them at startup with:
 #
 #   The module '...better-sqlite3...' was compiled against a different
 #   Node.js version using NODE_MODULE_VERSION 147. This version of
-#   Node.js requires NODE_MODULE_VERSION 146.
+#   Node.js requires NODE_MODULE_VERSION 149.
 #
 # This script rebuilds every native module against Electron's ABI.
 #

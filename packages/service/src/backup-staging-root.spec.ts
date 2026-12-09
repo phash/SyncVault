@@ -46,6 +46,29 @@ describe('resolveStagingRoot', () => {
     expect(onIgnored).not.toHaveBeenCalled();
   });
 
+  // Security finding on 10a: a stored UNC work folder (written before the
+  // route refused it, or by hand) must never be asked about — neither by the
+  // drive probe nor by the policy — or the service authenticates against
+  // whatever server it names (SEC-7). The default is used instead.
+  it.each(['\\\\attacker\\x\\staging', '//attacker/x/staging'])(
+    'ignores a stored network path %s without probing it',
+    (stored) => {
+      const onIgnored = vi.fn();
+      const isReachable = vi.fn(() => true);
+      expect(
+        resolveStagingRoot({
+          stored,
+          serviceMode: false,
+          platform: 'win32',
+          onIgnored,
+          isReachable,
+        }),
+      ).toBe('C:\\temp');
+      expect(isReachable).not.toHaveBeenCalled();
+      expect(onIgnored).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('returns the canonical form of a stored folder', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-staging-root-'));
     try {

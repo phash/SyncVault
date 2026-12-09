@@ -6,15 +6,24 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
-import { readFile, writeFile, unlink, rm, stat, realpath } from 'node:fs/promises';
+import { readFile, writeFile, appendFile, unlink, rm, stat, realpath } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
 import { parseWhoamiSid, readAdminOwnedHandover } from './service-pairing.js';
-import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
+import {
+  findUnreachableJobFolders,
+  grantAsOwner,
+  grantRights,
+  grantRightOf,
+  elevatedGrantCalls,
+  type GrantRequest,
+  type RightOf,
+} from './service-folder-access.js';
 import { verifiedServiceToken } from './service-identity.js';
 import { hardeningOffer, hardeningStatus, type HardeningStatus } from './service-hardening.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
+import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
 function system32(name: string): string {
@@ -59,6 +68,30 @@ function storePath(): string {
 }
 
 /**
+ * A stored token the app cannot read is logged to service-error.log — once
+ * per file and reason per process (the link supervisor asks on every retry).
+ * Never the token, never decrypted text: only the stage and the error kind.
+ */
+const loggedStoreProblems = new Set<string>();
+async function logStoreProblem(reason: string): Promise<void> {
+  const key = `${storePath()}|${reason}`;
+  if (loggedStoreProblems.has(key)) return;
+  loggedStoreProblems.add(key);
+  const line = `[${new Date().toISOString()}] Stored service client token (service-client.bin) not usable, pairing needed again: ${reason}\n`;
+  await appendFile(path.join(app.getPath('userData'), 'service-error.log'), line).catch(
+    () => undefined,
+  );
+}
+
+function errorKind(err: unknown): string {
+  if (err instanceof Error) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return typeof code === 'string' ? `${err.name} ${code}` : err.name;
+  }
+  return typeof err;
+}
+
+/**
  * Review 2026-11-12 #21: the user's SID does not change while the process
  * lives. Cached across connects (createPairingDeps runs on every one); only
  * a real answer is kept, so a whoami that failed once is asked again.
@@ -83,19 +116,46 @@ export async function createPairingDeps(): Promise<PairingDeps> {
     verify: (baseUrl, clientId, token) => service.verifyServiceIdentity(baseUrl, clientId, token),
     parseRecord: (raw) => service.parsePairingRecord(raw),
 
+    // The synchronous safeStorage API on purpose: the 0.12.0 VM gate showed
+    // the async decrypt (Electron 44) cannot read the blobs 0.11.2 wrote with
+    // the sync one, and every paired user had to pair again. The switch waits
+    // for WP13 (Electron 45) and needs a fallback to the sync decrypt.
     readStoredClient: async (): Promise<StoredClient | null> => {
       if (!safeStorage.isEncryptionAvailable()) return null;
+      let blob: Buffer;
       try {
-        const decrypted = safeStorage.decryptString(await readFile(storePath()));
-        const parsed: unknown = JSON.parse(decrypted);
-        if (parsed === null || typeof parsed !== 'object') return null;
-        const v = parsed as Record<string, unknown>;
-        return typeof v['clientId'] === 'string' && typeof v['token'] === 'string'
-          ? { clientId: v['clientId'], token: v['token'] }
-          : null;
-      } catch {
+        blob = await readFile(storePath());
+      } catch (err) {
+        // Never paired: no file, nothing to report.
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          await logStoreProblem(`read failed (${errorKind(err)})`);
+        }
         return null;
       }
+      let decrypted: string;
+      try {
+        decrypted = safeStorage.decryptString(blob);
+      } catch (err) {
+        // Electron's message names the failure, never the ciphertext.
+        const message = err instanceof Error ? err.message : String(err);
+        await logStoreProblem(`decrypt failed (${message})`);
+        return null;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(decrypted);
+      } catch {
+        // JSON.parse quotes its input: the message is not logged.
+        await logStoreProblem('decrypted content is not JSON');
+        return null;
+      }
+      const v =
+        parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+      if (typeof v['clientId'] !== 'string' || typeof v['token'] !== 'string') {
+        await logStoreProblem('decrypted content has no clientId/token');
+        return null;
+      }
+      return { clientId: v['clientId'], token: v['token'] };
     },
     // Never written in plaintext: without encryption the token lives in
     // memory for this session only, and the next start pairs again.
@@ -274,19 +334,63 @@ async function runCode(file: string, args: string[]): Promise<number> {
   return (await run(file, args)).code;
 }
 
+/** The shared role table from @syncvault/service (field feedback 2026-12 #8). */
+function serviceRightOf(service: typeof import('@syncvault/service/client')): RightOf {
+  return (sources) => {
+    const rights = service.folderRights(sources);
+    return (folder) => service.rightFor(folder, rights);
+  };
+}
+
+/** GET a service API path with the current token; null on any failure. */
+async function serviceGetJson(baseUrl: string, p: string): Promise<unknown> {
+  const token = await currentServiceToken(baseUrl);
+  if (token === null) return null;
+  try {
+    const res = await fetch(`${baseUrl}${p}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
+    });
+    return res.ok ? ((await res.json()) as unknown) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * SEC-6: grant the service account access — first as the folder's owner
  * (no UAC), then elevated for what this user does not own. The elevated CLI
  * refuses user-owned trees itself, so nothing falls through unsafely.
+ * Field feedback 2026-12 #8: the right follows the folder's role in the
+ * service's jobs (RX for a folder they only read); the elevated CLI derives
+ * the same from the service database.
  */
-export async function grantServiceAccess(folders: readonly string[]): Promise<number> {
+export async function grantServiceAccess(
+  requests: readonly GrantRequest[],
+  baseUrl: string = SERVICE_BASE_URL,
+): Promise<number> {
   const service = await import('@syncvault/service/client');
-  const remaining = await grantAsOwner(folders, {
-    icacls: system32('icacls.exe'),
-    run: runCode,
-    grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid()),
+  const roleOf = await grantRights({
+    getJson: (p) => serviceGetJson(baseUrl, p),
+    rightOf: serviceRightOf(service),
   });
-  return remaining.length === 0 ? 0 : runElevatedCli(['service', 'grant', ...remaining]);
+  // Review B1: max(role, need) — a destination the jobs do not name still
+  // needs Modify. RX is additive, so it never strips a Modify already there.
+  const rightOf = grantRightOf(requests, roleOf);
+  const remaining = await grantAsOwner(
+    requests.map((r) => r.path),
+    {
+      icacls: system32('icacls.exe'),
+      run: runCode,
+      grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid(), rightOf(f)),
+    },
+  );
+  for (const args of elevatedGrantCalls(remaining, requests)) {
+    const code = await runElevatedCli(args);
+    if (code !== 0) return code;
+  }
+  return 0;
 }
 
 /**
@@ -325,6 +429,7 @@ export async function findUnreachableAfterConnect(baseUrl: string): Promise<stri
   };
   const found = await findUnreachableJobFolders({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
+    rightOf: serviceRightOf(service),
     shouldContinue: () => !withheld,
     getJson: async (p) => {
       const headers = await authHeaders();
@@ -437,6 +542,7 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
   const token = await currentServiceToken(baseUrl);
   return hardeningStatus({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
+    rightOf: serviceRightOf(service),
     getJson: async (p) => {
       try {
         const res = await fetch(`${baseUrl}${p}`, {
@@ -453,8 +559,9 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
       }
     },
     isMappedDrive: (folder) => isMappedNetworkDrive(folder),
+    shareKeyOf: (p) => service.uncShareKey(p),
     // Read with the user's own rights — no elevation needed to look.
-    hasServiceAce: async (folder) => {
+    hasServiceAce: async (folder, right) => {
       const { existsSync } = await import('node:fs');
       if (!existsSync(folder)) return null;
       // The folder comes from job configurations OTHER paired users may have
@@ -466,10 +573,14 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
         POWERSHELL_READ_TIMEOUT_MS,
       );
       const report = code === 0 ? service.parseAclReport(stdout) : null;
-      // Modify inherited by files and subfolders, like the service's own
-      // classifyFolders — a read-only grant would let the switch go ahead
-      // and every backup into that folder fail.
-      return report?.aces.some((ace) => ace.sid === sid && service.grantsModify(ace)) ?? false;
+      // The folder's right inherited by files and subfolders, like the
+      // service's own classifyFolders — Modify unless every job only reads
+      // it: a read-only grant on a destination would let the switch go
+      // ahead and every backup into that folder fail.
+      return (
+        report?.aces.some((ace) => ace.sid === sid && service.grantsFolderRight(ace, right)) ??
+        false
+      );
     },
   });
 }

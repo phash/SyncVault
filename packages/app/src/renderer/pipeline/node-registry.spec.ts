@@ -119,10 +119,15 @@ describe('node-registry — conflict setting (review 2026-11-12 #69)', () => {
 // Review 2026-11-12 #34: the editor offered nodes and fields the strict step
 // schemas refuse, so the whole workflow could not be saved.
 describe('node-registry — only what can be saved (#34)', () => {
-  it('offers no FTP / SFTP node (no sync path carries them), but still resolves stored ones', () => {
-    expect(NODE_REGISTRY.some((n) => /^s?ftp-/.test(n.type))).toBe(false);
-    expect(getNodeDefinition('ftp-source')?.type).toBe('ftp-source');
-    expect(getNodeDefinition('sftp-dest')?.type).toBe('sftp-dest');
+  // Field feedback 2026-12: the FTP / SFTP nodes and their connection forms
+  // are gone. A job stored with one comes as `{ type: 'unsupported' }` and is
+  // shown by the one "no longer supported" node per side, with no fields.
+  it('offers no FTP / SFTP or unsupported node, but resolves the unsupported ones', () => {
+    expect(NODE_REGISTRY.some((n) => /^s?ftp-|^unsupported-/.test(n.type))).toBe(false);
+    expect(getNodeDefinition('ftp-source')).toBeUndefined();
+    expect(getNodeDefinition('sftp-dest')).toBeUndefined();
+    expect(getNodeDefinition('unsupported-source')?.configFields).toEqual([]);
+    expect(getNodeDefinition('unsupported-dest')?.category).toBe('destination');
   });
 
   it('the wait node asks only for minutes, always visible', () => {

@@ -49,6 +49,7 @@
     "modeBackupHint": "Create a backup and automatically clean up old ones",
     "backupDestIntro": "The backup is placed in this folder:",
     "whenAuto": "Automatically on changes",
+    "whenAutoShareHint": "Folders on a network share cannot be watched for changes, so this job runs on a schedule.",
     "backupAutoHint": "For a backup, every change creates a complete new backup and the oldest ones are removed – the ones kept then often go back only minutes. Usually better: “On a schedule”, daily.",
     "eventChanged": "any change (new, changed or deleted)",
     "eventAdded": "new files",
@@ -133,13 +134,16 @@
       "verifyMismatch": "The backup did not arrive at the destination unchanged: the checksum of the file on the destination does not match the archive that was built. Nothing was recorded and older backups are untouched. Please check the destination drive or network share, then start the run again.",
       "transferFailed": "The archive was built locally but could not be copied to the destination, even after several attempts. Nothing was recorded and older backups are untouched. Please check the connection to the destination drive or network share.",
       "stagingNoSpace": "There is not enough free space in the work folder for archives. Nothing was written. Please free up space or choose another work folder under Settings › Folders & access.",
+      "destNoSpace": "There is not enough free space on the backup destination. Nothing was written. Please free up space there (old backups too) or keep fewer backups.",
       "stagingNotPrivate": "The work folder for this archive could not be restricted to you and administrators. Nothing was written. Please choose another work folder under Settings › Folders & access.",
       "tooManyEntries": "Too many files for the ZIP format (at most 65,535). Please choose 7z or back up less at a time.",
       "folderNotGranted": "SyncVault does not have access to this folder yet. Grant it with “Grant access”, then save again.",
       "driveUnreachable": "A drive of the chosen folders is not answering right now – nothing was saved. Please check that the network drive is connected and the device is switched on, then save again.",
       "folderDenied": "This is a system folder and cannot be used. Please choose another folder.",
-      "networkPath": "Please connect a network folder as a network drive (e.g. M:) and choose the folder there.",
-      "pathRejected": "A source or destination folder cannot be used. Give a network folder as a network drive (e.g. M:); system folders are locked."
+      "networkPath": "Please mount the network folder in the system and choose the mounted folder.",
+      "pathRejected": "A source or destination folder cannot be used. Give a network folder as a network drive (e.g. M:); system folders are locked.",
+      "networkShareNotRegistered": "This network share is not set up yet. Set it up under Settings › Folders & access › Network shares (or with “Set up share” below the field).",
+      "watchOnNetworkShare": "A folder on a network share cannot be watched for changes. Please choose a schedule, e.g. daily at 01:00."
     },
     "formatZipLimitHint": "ZIP (classic format) allows at most 4 GB per file and per archive, and 65,535 files. Choose 7z for larger backups — it has no such limits.",
     "format7zUnavailable": "7-Zip was not found on this computer. Choose ZIP, or install 7-Zip (on Linux the p7zip-full package).",
@@ -155,13 +159,16 @@
       "serviceGranting": "Setting up access …",
       "serviceGrantCancelled": "The approval was cancelled. The service still cannot access this folder.",
       "noPermission": "SyncVault has no permission for this folder. Check the folder's permissions.",
-      "networkPath": "SyncVault cannot use a network folder (\\\\server\\share) directly. Connect the share as a network drive (e.g. M:) and choose the folder there.",
+      "networkPath": "SyncVault can use network shares (\\\\server\\share) directly on Windows only. Mount the share in the system and choose the mounted folder.",
       "grantListFull": "The list of allowed folders is full (at most {{max}}). Remove a folder no job needs any more under Settings › Folders & access.",
       "sourceMissing": "This folder does not exist. Please check the spelling or choose the folder with “Browse”.",
       "driveUnreachable": "This folder’s drive is not answering right now. Please check that the network drive is connected and the device is switched on, then click “Check again”.",
       "recheck": "Check again",
       "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). The service cannot use the network drives of your sign-in, not even with access granted. Choose a folder on a local drive. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in.",
-      "serviceGrantRefused": "Grant refused: SyncVault does not grant this folder to the service automatically, for example because the path runs through a link, other users can replace the folder, or it is missing or protected. Trying again will not help. An administrator can see the reason by running “syncvault service grant <folder>” in a console, or give “NT SERVICE\\syncvault.exe” access in the folder's properties."
+      "serviceGrantRefused": "Grant refused: SyncVault does not grant this folder to the service automatically, for example because the path runs through a link, other users can replace the folder, or it is missing or protected. Trying again will not help. An administrator can see the reason by running “syncvault service grant <folder>” in a console, or give “NT SERVICE\\syncvault.exe” access in the folder's properties.",
+      "networkShareRegister": "This network share is not set up yet. Set it up once with the NAS user and password.",
+      "networkShareSetUp": "Set up share",
+      "networkShareInfo": "Folder on a network share – SyncVault connects with the stored credentials on every run."
     },
     "partialSaveOldJob": "The new backup was saved, but the old job could not be removed. “Remove old entry” tries again without creating anything twice.",
     "partialSaveOldWorkflow": "The new job was saved, but the old backup could not be removed. “Remove old entry” tries again without creating anything twice.",
@@ -582,7 +589,8 @@
       "errorLoad": "The allowed folders could not be loaded.",
       "errorFull": "The list is full (at most {{max}} folders). First remove a folder no job needs any more. Nothing was changed.",
       "accessMissing": "This folder does not exist (any more). Jobs that use it fail until it is back.",
-      "accessReadOnly": "SyncVault may only read here. That works as a source; as a destination, backups fail."
+      "accessReadOnly": "SyncVault may only read here. That works as a source; as a destination, backups fail.",
+      "networkShareBelow": "Set up network folders below under “Network shares” with user and password – the share is already filled in there."
     },
     "staging": {
       "title": "Work folder for archives",
@@ -642,7 +650,80 @@
     "restartAndInstallUpdate": "Install update and restart",
     "restartInstallsUpdateHint": "The downloaded update {{version}} is installed on the way. SyncVault then starts again.",
     "emailLanguage": "Language of the e-mails",
-    "emailLanguageHint": "Applies to every notification from this computer. Each user chooses the language of the interface under “General”."
+    "emailLanguageHint": "Applies to every notification from this computer. Each user chooses the language of the interface under “General”.",
+    "installService": {
+      "title": "Set up as a Windows service",
+      "explain": "Right now backups only run while SyncVault is open in a signed-in session. As a Windows service they also run with nobody signed in and the app closed – recommended for servers.",
+      "stepsIntro": "To set up the service:",
+      "stepClose": "Quit SyncVault (notification area icon › Quit, in other sessions too).",
+      "stepAdmin": "Open a Command Prompt or PowerShell as administrator.",
+      "stepRun": "Run this command:",
+      "after": "The jobs of this app are taken over into the service, and the administrator account that runs the command is connected to the service. Then open SyncVault again.",
+      "installerHint": "On a new installation the setup offers this as an option (\"Install as Windows service\")."
+    },
+    "shares": {
+      "title": "Network shares",
+      "intro": "Set up a folder on a NAS or server (\\\\server\\share) here once, with the NAS user. Then choose folders below it in jobs and backups like any other folder – the Windows service reaches them too, with nobody signed in.",
+      "platformNote": "Please mount network shares in the system and choose the mounted folder.",
+      "empty": "No network share set up yet.",
+      "listLabel": "Network shares set up",
+      "formTitle": "New network share",
+      "rootLabel": "Share",
+      "rootHint": "Server and share only, e.g. \\\\nas\\data",
+      "userLabel": "User",
+      "userHint": "The NAS user, e.g. backup or NAS\\backup – a name without a server is used as server\\name",
+      "passwordLabel": "Password",
+      "newPasswordLabel": "New password",
+      "userColumn": "User: {{user}}",
+      "add": "Set up share",
+      "adding": "Setting up …",
+      "test": "Test connection",
+      "testing": "Testing connection …",
+      "testAria": "Test the connection to {{root}}",
+      "edit": "Change credentials",
+      "editAria": "Change the credentials of {{root}}",
+      "save": "Save",
+      "saving": "Saving …",
+      "cancel": "Cancel",
+      "remove": "Remove",
+      "removeAria": "Remove network share {{root}}",
+      "removeTitle": "Remove network share?",
+      "removeMessage": "{{root}} is removed, with its user and password. SyncVault can no longer use folders below it.",
+      "inUse": "{{root}} is still used by: {{names}}. Change these jobs or backups first.",
+      "added": "Network share {{root}} is set up.",
+      "saved": "Credentials for {{root}} saved.",
+      "dialogTitle": "Set up network share",
+      "detail": "Details: {{detail}}",
+      "status": {
+        "untested": "Not tested yet",
+        "needsPassword": "Enter the password again"
+      },
+      "result": {
+        "ok": "Connection OK",
+        "authFailed": "Sign-in failed – user or password is wrong",
+        "unreachable": "Not reachable – check the server name and the network",
+        "readOnly": "Read-only – SyncVault cannot save anything there",
+        "passwordAgain": "Enter the password again",
+        "thisComputer": "This share is on this computer – please choose the folder directly",
+        "unresolvable": "Server name not found",
+        "okNotVerified": "Reachable through a connection that already existed – the password was not checked",
+        "alreadyConnected": "There is already a connection to this server – the password cannot be checked"
+      },
+      "error": {
+        "credentialsRequired": "Please enter user and password.",
+        "invalidRoot": "Please enter server and share only, e.g. \\\\nas\\data (no subfolder).",
+        "exists": "This share is set up already.",
+        "duplicate": "This share is set up already under another server name (for example as an IP address instead of the name).",
+        "identityUnresolved": "A share with this name is set up under another server name that cannot be resolved right now – SyncVault cannot tell whether it is the same share. Please try again when that server is reachable.",
+        "save": "The share could not be saved.",
+        "load": "The network shares could not be loaded.",
+        "remove": "The share could not be removed.",
+        "test": "The test could not be run.",
+        "rateLimited": "Too many attempts – please wait a minute.",
+        "passwordStore": "The password could not be stored securely.",
+        "full": "The folder list is full (at most {{max}}). Remove a folder no job needs any more first."
+      }
+    }
   },
   "compareView": {
     "title": "Preview",
@@ -896,19 +977,14 @@
     "nodes": {
       "localSource": "Local Folder",
       "localSourceDesc": "Read files from a local directory.",
-      "ftpSource": "FTP Server",
-      "ftpSourceDesc": "Read files from an FTP server.",
-      "sftpSource": "SFTP Server",
-      "sftpSourceDesc": "Read files from an SFTP server.",
+      "unsupportedSource": "No longer supported",
+      "unsupportedDest": "No longer supported",
+      "unsupportedDesc": "This job was set up with FTP or SFTP, which SyncVault no longer supports. Please choose a local folder or a network drive.",
       "filter": "Filter",
       "filterDesc": "Filter files by pattern, size, or attributes.",
       "encrypt": "Encrypt",
       "localDest": "Local Folder",
       "localDestDesc": "Write files to a local directory.",
-      "ftpDest": "FTP Server",
-      "ftpDestDesc": "Upload files to an FTP server.",
-      "sftpDest": "SFTP Server",
-      "sftpDestDesc": "Upload files to an SFTP server.",
       "copyAction": "Copy",
       "copyActionDesc": "Copy files to a destination folder.",
       "moveAction": "Move",
@@ -936,12 +1012,6 @@
     },
     "config": {
       "path": "Path",
-      "host": "Host",
-      "port": "Port",
-      "username": "Username",
-      "password": "Password",
-      "privateKey": "Private Key",
-      "secure": "Use TLS",
       "includePatterns": "Include patterns",
       "excludePatterns": "Exclude patterns",
       "minSize": "Minimum size (bytes)",
@@ -1462,7 +1532,9 @@
       "granted": "granted",
       "needsGrant": "needs access",
       "missing": "does not exist",
-      "network": "Network path – prevents the switch",
+      "network": "Network path without a share set up – prevents the switch. Set up the share with user and password under Settings › Folders & access › Network shares.",
+      "networkShare": "Network share with credentials – the service signs in as the stored user, no access grant needed. Check it with “Test connection” under Settings › Folders & access › Network shares.",
+      "networkSharePassword": "Network share whose password was saved under another Windows account – enter the password again after hardening (Settings › Folders & access › Network shares). This does not block the switch.",
       "mappedDrive": "Mapped network drive – the service cannot use the network drives of your sign-in. Choose a folder on a local drive in the job. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in."
     },
     "grant": "Grant selected ({{count}})",
@@ -1482,7 +1554,7 @@
       "grant-mapped-drive": "At least one folder is on a drive connected only in your sign-in. The service cannot see it, and a grant does not help."
     },
     "done": "Done: the service now runs with the restricted service account and only uses the folders you granted.",
-    "blocked": "Fix this first: create missing folders or correct the job. Network paths and drives connected only in your sign-in prevent the switch – change the job to a local folder. Only then can the service be hardened."
+    "blocked": "Fix this first: create missing folders or correct the job. Network paths without a share set up and drives connected only in your sign-in prevent the switch – set up the share or change the job. Only then can the service be hardened."
   },
   "errorBoundary": {
     "appTitle": "The interface ran into an error",
@@ -1507,7 +1579,11 @@
     "nestedRoots": "Source and destination lie inside each other. Please choose two separate folders for the job.",
     "pauseLifted": "The pause ended by itself after 24 hours; the job then ran automatically again.",
     "restoredSnapshot": "This run was still in progress when the restored settings backup was taken. Its outcome is not part of it.",
-    "timestampsNotKept": "The files were copied, but the destination does not keep modification times, so they are copied again on every run. Check the share's settings or how the drive is mounted."
+    "timestampsNotKept": "The files were copied, but the destination does not keep modification times, so they are copied again on every run. Check the share's settings or how the drive is mounted.",
+    "networkShareAuthFailed": "Signing in to the network share failed. Nothing was written. Check user and password under Settings › Folders & access › Network shares.",
+    "networkShareUnreachable": "The network share could not be reached (server off, wrong name or network down). Nothing was written.",
+    "networkSharePassword": "No valid password is stored for this network share (e.g. after a restore). Enter it again under Settings › Folders & access › Network shares.",
+    "watchOnNetworkShare": "Never runs automatically: folders on a network share cannot be watched for changes. Please switch the job to a schedule."
   },
   "fileError": {
     "accessDenied": "Access denied: SyncVault may not read or write this file or folder. Please check the permissions.",
@@ -1567,5 +1643,20 @@
       "unreadable": "not readable",
       "unreachable": "service not reachable"
     }
+  },
+  "retention": {
+    "unboundedWarning": "Old backups are never deleted – the destination grows with every backup until it is full.",
+    "fixButton_one": "Keep only the newest",
+    "fixButton_other": "Keep only the newest {{count}}",
+    "confirmTitle": "Delete old backups automatically?",
+    "confirmMessage_one": "From the next successful backup of “{{name}}” on, SyncVault keeps only the newest backup in each destination folder and deletes older ones SyncVault created itself. Other files in the destination are never touched.",
+    "confirmMessage_other": "From the next successful backup of “{{name}}” on, SyncVault keeps only the newest {{count}} backups in each destination folder and deletes older ones SyncVault created itself. Other files in the destination are never touched.",
+    "confirmButton_one": "Keep {{count}}",
+    "confirmButton_other": "Keep {{count}}"
+  },
+  "embeddedNotice": {
+    "text": "Backups only run while SyncVault is open.",
+    "action": "Set up as a service …",
+    "dismiss": "Hide"
   }
 }

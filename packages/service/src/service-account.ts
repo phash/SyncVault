@@ -14,12 +14,13 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
+import { grantsFolderRight, rightFor, type FolderRights } from './folder-rights.js';
 import {
-  grantsModify,
   grantsCreateChild,
   grantsReplace,
   grantServiceAccessArgs,
   protectedDirectoryAclScript,
+  SecurityUnreadableError,
   SERVICE_ACCOUNT,
   SERVICE_KEY,
   serviceSid,
@@ -112,6 +113,11 @@ export interface ReconfigurePlanInput {
    * re-own and reset walks are not repeated; the data dir's own ACL is.
    */
   treeHardened?: boolean;
+  /**
+   * Field feedback 2026-12 #8: the right each folder needs (`folderRights`);
+   * a folder missing from it gets Modify.
+   */
+  rights?: FolderRights;
   sc: string;
   icacls: string;
   powershell: string;
@@ -159,7 +165,7 @@ export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
     plan.push({
       label: `access to ${folder}`,
       file: input.icacls,
-      args: grantServiceAccessArgs(folder, sid),
+      args: grantServiceAccessArgs(folder, sid, rightFor(folder, input.rights ?? new Map())),
     });
   }
   return plan;
@@ -225,8 +231,30 @@ export interface FolderReadiness {
   grantable: string[];
   /** Owned by a standard user: that user must grant it from the app. */
   needsUserGrant: string[];
-  /** UNC paths: reached as the computer account after the switch. */
+  /**
+   * UNC paths on no registered share, or on one without user and password
+   * (WP10 10c: such a share is never used — its runs fail). They block.
+   */
   network: string[];
+  /**
+   * WP10 10d: UNC paths below a share registered WITH user and password.
+   * The run connects the share as that user, so no NTFS grant for the
+   * service account is involved and they do not block the switch. Not
+   * looked up here: the password is DPAPI-protected for the service's own
+   * account (the elevated CLI cannot read it), and a lookup without it would
+   * log on as this computer. The app's "Verbindung testen" checks them AS
+   * the service.
+   */
+  networkShares: string[];
+  /**
+   * Review A4 / D3+: UNC paths below a share registered with credentials
+   * whose password was protected for ANOTHER account (or an unknown one, a
+   * row from before schema 19) than the service account `sid` — DPAPI makes
+   * it unreadable there, so it must be entered again after the switch. Named,
+   * never blocking: re-entering a password is easy, and blocking would keep
+   * the service on LocalSystem. No cross-account re-protection.
+   */
+  sharePasswordAgain: string[];
   /**
    * Do not exist (yet). A destination the service must CREATE needs write
    * access to its parent — often a user's folder — so it blocks the switch
@@ -250,16 +278,29 @@ export interface FolderReadiness {
   notFullyChecked: string[];
 }
 
+/** A registered network share as the readiness check sees it (no secret). */
+export interface RegisteredShareInfo {
+  uncRoot: string;
+  /** User name AND password stored (WP10 10c: required for any use). */
+  hasCredentials: boolean;
+  /** The account (SID) whose DPAPI scope protected the password; null: unknown. */
+  secretScope: string | null;
+}
+
 export function classifyFolders(
   folders: readonly string[],
   deps: GrantVetDeps,
   sid: string = serviceSid(),
+  rights: FolderRights = new Map(),
+  shares: readonly RegisteredShareInfo[] = [],
 ): FolderReadiness {
   const out: FolderReadiness = {
     granted: [],
     grantable: [],
     needsUserGrant: [],
     network: [],
+    networkShares: [],
+    sharePasswordAgain: [],
     missing: [],
     protectedChildren: [],
     unchecked: [],
@@ -269,18 +310,29 @@ export function classifyFolders(
     const security = deps.securityOf(folder);
     // F10: only a grant that really lets the account write — Modify (or
     // more), inherited by files and subfolders — counts; a read-only ACE
-    // would let the switch break every backup INTO the folder.
-    if (security?.aces.some((ace) => ace.sid === sid && grantsModify(ace))) {
+    // would let the switch break every backup INTO the folder. Field
+    // feedback 2026-12 #8: a folder every job only reads needs no more than
+    // an inherited Read & execute.
+    const right = rightFor(folder, rights);
+    if (security?.aces.some((ace) => ace.sid === sid && grantsFolderRight(ace, right))) {
       out.granted.push(folder);
       continue;
     }
     const refusal = vetFolderForGrant(folder, deps);
     if (refusal === null) out.grantable.push(folder);
     else if (refusal === 'missing') out.missing.push(folder);
+    // Unreadable ACL (timeout): blocks like an unreadable subfolder — try again.
+    else if (refusal === 'security-unreadable') out.unchecked.push(folder);
     else out.needsUserGrant.push(folder);
   }
+  // WP10 10d: decided lexically — nothing on a share is ever looked up here.
   for (const folder of folders) {
-    if (/^(\\\\|\/\/)/.test(folder)) out.network.push(folder);
+    if (!isUncPath(folder)) continue;
+    const key = uncShareKey(folder);
+    const share = key === null ? undefined : shares.find((sh) => uncShareKey(sh.uncRoot) === key);
+    if (share?.hasCredentials !== true) out.network.push(folder);
+    else if (share.secretScope === sid) out.networkShares.push(folder);
+    else out.sharePasswordAgain.push(folder);
   }
   return out;
 }
@@ -378,8 +430,24 @@ function uniqueFolders(folders: readonly string[]): string[] {
 const PATH_KEYS = new Set(['path', 'localPath', 'destPath', 'destDir', 'destination']);
 
 /**
+ * Round 3, T2: whether a job / workflow row (API JSON) is switched on. A row
+ * stored with `enabled: false` — e.g. an unconfirmed entry of a foreign
+ * database, imported switched off — gets no grant and blocks no readiness;
+ * CLI reconfigure, `collectConfiguredFolders` and the app count switched-on
+ * entries only.
+ */
+export function isSwitchedOn(entry: unknown): boolean {
+  return !(
+    entry !== null &&
+    typeof entry === 'object' &&
+    'enabled' in entry &&
+    entry.enabled === false
+  );
+}
+
+/**
  * Every local folder named anywhere in stored job/workflow JSON or the
- * allowlist setting. Over-collecting is harmless (a grant on a folder no job
+ * allowlist setting (switched-off entries skipped, T2). Over-collecting is harmless (a grant on a folder no job
  * uses any more); missing one turns a scheduled backup into a failure.
  */
 export function collectConfiguredFolders(sources: {
@@ -408,7 +476,8 @@ export function collectConfiguredFolders(sources: {
   };
   for (const raw of [...sources.jobs, ...sources.workflows]) {
     try {
-      visit(JSON.parse(raw) as unknown);
+      const entry = JSON.parse(raw) as unknown;
+      if (isSwitchedOn(entry)) visit(entry);
     } catch {
       // A row that is not JSON names no folder.
     }
@@ -431,6 +500,24 @@ export function isUncPath(p: string): boolean {
   return /^(\\\\|\/\/)[^\\/]/.test(p);
 }
 
+/**
+ * WP10 10d: `\\server\share` of a plain UNC path, lower-cased (SMB names
+ * are case-insensitive) — or null for anything else: the forward-slash
+ * spelling, device paths (`\\?\`, `\\.\`), and any `.` / `..` segment,
+ * whose share is not what it reads like. Lexical only, no I/O, and without
+ * the core barrel (this module is part of the light client entry). Errs
+ * towards null: a folder it cannot place counts as unregistered and blocks.
+ */
+export function uncShareKey(p: string): string | null {
+  if (!p.startsWith('\\\\')) return null;
+  const parts = p.slice(2).split('\\');
+  const [server, share] = parts;
+  if (server === undefined || share === undefined) return null;
+  if (server === '' || server === '?' || server === '.' || share === '') return null;
+  if (parts.some((seg) => seg === '.' || seg === '..' || seg.includes('/'))) return null;
+  return `\\\\${server}\\${share}`.toLowerCase();
+}
+
 /** `C:\…` only — no UNC (the machine account reaches shares), no relative. */
 export function isAbsoluteWindowsPath(p: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(p);
@@ -448,7 +535,18 @@ export type GrantRefusal =
    * A standard user owns the folder or an ancestor: an elevated grant is
    * refused. The user's own app grants it, with the user's own rights.
    */
-  | 'user-owned';
+  | 'user-owned'
+  /**
+   * 0.12.0 VM smoke: the owner / ACEs of an ancestor could not be read (a
+   * PowerShell timeout under load). Refused all the same — but not reported
+   * as a folder a standard user controls.
+   */
+  | 'security-unreadable'
+  /**
+   * WP10 10d: a UNC path. An NTFS grant on a NAS from this machine is never
+   * made — a registered share is reached with its own user and password.
+   */
+  | 'network-share';
 
 export interface GrantVetDeps {
   /** Structural checks + OS denylist (`resolveSafePath` without allowlist). */
@@ -457,6 +555,8 @@ export interface GrantVetDeps {
   realpath: (p: string) => string | null;
   /** Owner and ACEs of `p`, or null when they cannot be read. */
   securityOf: (p: string) => AclReport | null;
+  /** Why the last `securityOf(p)` was null (`timeout`, …), when known. */
+  securityFailure?: (p: string) => string | null;
 }
 
 /**
@@ -481,6 +581,7 @@ const PRIVILEGED_OWNERS: ReadonlySet<string> = new Set([
  * user owns (or sits below) are refused with `user-owned` — see the loop.
  */
 export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefusal | null {
+  if (isUncPath(folder)) return 'network-share';
   if (!isAbsoluteWindowsPath(folder)) return 'not-absolute';
   if (!deps.policyAllows(folder)) return 'protected';
   const stat = deps.lstat(folder);
@@ -503,9 +604,11 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
   // the right to delete, re-own or re-permission it. The folder itself may
   // already carry the service account's own grant (a repeated grant).
   const target = path.win32.resolve(folder);
-  for (let current = target; ; ) {
+  for (let current = target; ;) {
     const security = deps.securityOf(current);
-    if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
+    // VM smoke before 0.12.0: unreadable (timeout) is not "user-owned".
+    if (security === null) return 'security-unreadable';
+    if (!PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
     const exposed = security.aces.some(
       (ace) =>
         grantsReplace(ace) &&
@@ -556,23 +659,51 @@ export function vetDataDirAncestors(
   deps: GrantVetDeps,
   options: DataDirVetOptions = {},
 ): GrantRefusal | null {
+  return findDataDirAncestorRefusal(dataDir, deps, options)?.refusal ?? null;
+}
+
+/** A refused data-dir chain: why, at which folder, and (unreadable ACL) the cause. */
+export interface DataDirAncestorRefusal {
+  refusal: GrantRefusal;
+  folder: string;
+  cause?: string;
+}
+
+/** {@link vetDataDirAncestors}, naming the folder (and cause) of the refusal. */
+export function findDataDirAncestorRefusal(
+  dataDir: string,
+  deps: GrantVetDeps,
+  options: DataDirVetOptions = {},
+): DataDirAncestorRefusal | null {
   const p = pathFlavor(dataDir);
   const fold = (s: string): string => (p === path.win32 ? s.toLowerCase() : s);
   const target = p.resolve(dataDir);
   let missingBelow = false;
-  for (let current = p.dirname(target); ; ) {
+  for (let current = p.dirname(target); ;) {
     const stat = deps.lstat(current);
     if (stat === null) {
-      if (options.requireExisting === true) return 'missing';
+      if (options.requireExisting === true) return { refusal: 'missing', folder: current };
       missingBelow = true;
     } else {
-      if (stat.isSymbolicLink()) return 'link';
+      if (stat.isSymbolicLink()) return { refusal: 'link', folder: current };
       const real = deps.realpath(current);
-      if (real === null || fold(p.resolve(real)) !== fold(current)) return 'link-in-path';
+      if (real === null || fold(p.resolve(real)) !== fold(current)) {
+        return { refusal: 'link-in-path', folder: current };
+      }
       const security = deps.securityOf(current);
-      if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
-      if (security.aces.some((ace) => grantsReplace(ace) && !PRIVILEGED_OWNERS.has(ace.sid))) {
-        return 'user-owned';
+      if (security === null) {
+        const cause = deps.securityFailure?.(current) ?? null;
+        return {
+          refusal: 'security-unreadable',
+          folder: current,
+          ...(cause !== null ? { cause } : {}),
+        };
+      }
+      if (
+        !PRIVILEGED_OWNERS.has(security.owner) ||
+        security.aces.some((ace) => grantsReplace(ace) && !PRIVILEGED_OWNERS.has(ace.sid))
+      ) {
+        return { refusal: 'user-owned', folder: current };
       }
       // The nearest existing ancestor of a missing one: nobody else may
       // create entries in it (or in the folder the caller creates there).
@@ -585,7 +716,7 @@ export function vetDataDirAncestors(
             ace.sid !== SID_CREATOR_OWNER,
         )
       ) {
-        return 'missing';
+        return { refusal: 'missing', folder: current };
       }
       missingBelow = false;
     }
@@ -594,7 +725,7 @@ export function vetDataDirAncestors(
     current = parent;
   }
   // No existing ancestor at all (a drive that is not there): nothing vetted.
-  return missingBelow ? 'missing' : null;
+  return missingBelow ? { refusal: 'missing', folder: p.dirname(target) } : null;
 }
 
 /**
@@ -634,6 +765,8 @@ export interface WinswLogDirFs {
   /** One level, NOT recursive: a recursive mkdir follows a planted junction. */
   mkdir: (p: string) => void;
   securityOf: (p: string) => AclReport | null;
+  /** Why the last `securityOf(p)` was null (`timeout`, …), when known. */
+  securityFailure?: (p: string) => string | null;
 }
 
 export interface WinswLogFs extends WinswLogDirFs {
@@ -659,7 +792,9 @@ export function ensureWinswLogDir(opts: { logDir: string; fs: WinswLogDirFs }): 
     if (!fs.exists(level)) fs.mkdir(level);
     if (fs.isLink(level)) throw new Error(`${level} is a symbolic link`);
     const security = fs.securityOf(level);
-    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+    if (security === null)
+      throw new SecurityUnreadableError(level, fs.securityFailure?.(level) ?? null);
+    if (!SYSTEM_OR_ADMINS.has(security.owner)) {
       throw new Error(`${level} is not owned by SYSTEM or Administrators`);
     }
   }
@@ -689,7 +824,9 @@ export function pointWinswLogs(opts: {
   const sid = serviceSid();
   for (const target of [daemonDir, xmlPath]) {
     const security = fs.securityOf(target);
-    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+    if (security === null)
+      throw new SecurityUnreadableError(target, fs.securityFailure?.(target) ?? null);
+    if (!SYSTEM_OR_ADMINS.has(security.owner)) {
       throw new Error(`${target} is not owned by SYSTEM or Administrators`);
     }
     if (security.aces.some((ace) => ace.sid === sid)) {

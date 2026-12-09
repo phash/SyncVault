@@ -469,8 +469,7 @@ describe('ConfigBackupService.restoreBackup', () => {
     const d = new Database(p, { readonly: true });
     try {
       const row = d.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-        | { value: string }
-        | undefined;
+        { value: string } | undefined;
       return row?.value;
     } finally {
       d.close();
@@ -890,6 +889,162 @@ describe('ConfigBackupService.restoreBackup', () => {
     };
     db.close();
     expect(row.value).toBe('GOOD');
+  });
+
+  // WP10: a share's password is a DPAPI blob for the account that stored it.
+  // Snapshots are scrubbed of it already; a restore drops whatever blob a
+  // file still carries (an unscrubbed copy, another machine's or the desktop
+  // app's database) — the share comes back without a password and the user
+  // enters it again. The user name and the root stay.
+  it('restores registered network shares without their password', async () => {
+    const backupDir = join(tempDir, 'backup-shares');
+    mkdirSync(backupDir, { recursive: true });
+    const snapshot = join(backupDir, 'syncvault.db');
+    seedDb(snapshot, 'GOOD');
+    const d = new Database(snapshot);
+    d.prepare(
+      `INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, created_at, updated_at)
+       VALUES ('s1', ?, ?, 'NAS\\backup', 'DPAPI-BLOB', 1, 1)`,
+    ).run('\\\\NAS\\backup', '\\\\nas\\backup');
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db.prepare('SELECT unc_root, username, secret_blob FROM network_shares').all();
+    db.close();
+    expect(rows).toEqual([
+      { unc_root: '\\\\NAS\\backup', username: 'NAS\\backup', secret_blob: null },
+    ]);
+  });
+
+  // Review D4: on the SAME machine every NAS job failed after a restore —
+  // the live database's blob (made by this engine account) was thrown away
+  // with the snapshot's. The live blob is kept for every share the live
+  // database knows (same unc_key); only shares it does not know lose theirs.
+  it('keeps the live password of a share the live database knows, nulls only unknown ones', async () => {
+    const backupDir = join(tempDir, 'backup-shares-live');
+    mkdirSync(backupDir, { recursive: true });
+    const snapshot = join(backupDir, 'syncvault.db');
+    seedDb(snapshot, 'GOOD');
+    const insert =
+      'INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, secret_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)';
+    const d = new Database(snapshot);
+    d.prepare(insert).run(
+      's1',
+      '\\\\NAS\\backup',
+      '\\\\nas\\backup',
+      'old',
+      'SNAP-BLOB',
+      'S-1-5-18',
+    );
+    d.prepare(insert).run('s2', '\\\\files\\x', '\\\\files\\x', 'u', 'SNAP-BLOB-2', 'S-1-5-18');
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+    const live = new Database(dbPath);
+    live
+      .prepare(insert)
+      .run('l1', '\\\\nas\\Backup', '\\\\nas\\backup', 'NAS\\backup', 'LIVE-BLOB', 'S-1-5-80-1');
+    live.close();
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db
+      .prepare(
+        'SELECT unc_key, username, secret_blob, secret_scope FROM network_shares ORDER BY unc_key',
+      )
+      .all();
+    db.close();
+    expect(rows).toEqual([
+      { unc_key: '\\\\files\\x', username: 'u', secret_blob: null, secret_scope: null },
+      {
+        unc_key: '\\\\nas\\backup',
+        username: 'NAS\\backup',
+        secret_blob: 'LIVE-BLOB',
+        secret_scope: 'S-1-5-80-1',
+      },
+    ]);
+  });
+
+  // Review S1: the carry-over matched on the snapshot's STORED unc_key. A
+  // crafted snapshot row `\\attacker\x` carrying the live NAS's key bound the
+  // live NAS password to the attacker's server. The key is re-derived from
+  // unc_root; a row whose stored key differs is dropped, and the live secret
+  // only follows a row whose root is the live root (case-insensitive).
+  it('never binds a live password to a snapshot row whose root is another server (S1)', async () => {
+    const backupDir = join(tempDir, 'backup-shares-s1');
+    mkdirSync(backupDir, { recursive: true });
+    const snapshot = join(backupDir, 'syncvault.db');
+    seedDb(snapshot, 'GOOD');
+    const insert =
+      'INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, secret_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)';
+    const d = new Database(snapshot);
+    d.prepare(insert).run('evil', '\\\\attacker\\x', '\\\\nas\\backup', 'x', null, null);
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+    const live = new Database(dbPath);
+    live
+      .prepare(insert)
+      .run('l1', '\\\\nas\\backup', '\\\\nas\\backup', 'NAS\\backup', 'LIVE-BLOB', 'S-1-5-80-1');
+    live.close();
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db
+      .prepare('SELECT unc_root, unc_key, username, secret_blob FROM network_shares')
+      .all() as { unc_root: string; secret_blob: string | null }[];
+    db.close();
+    expect(rows.filter((r) => r.secret_blob !== null)).toEqual([]);
+    expect(rows.map((r) => r.unc_root)).not.toContain('\\\\attacker\\x');
+  });
+
+  it('copies the live password only when the live root equals the restored root (S1)', async () => {
+    const backupDir = join(tempDir, 'backup-shares-s1b');
+    mkdirSync(backupDir, { recursive: true });
+    const snapshot = join(backupDir, 'syncvault.db');
+    seedDb(snapshot, 'GOOD');
+    const insert =
+      'INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, secret_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)';
+    const d = new Database(snapshot);
+    // Honest key for its root, but the live row with that key names another root.
+    d.prepare(insert).run('s1', '\\\\nas\\backup', '\\\\nas\\backup', 'old', null, null);
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+    const live = new Database(dbPath);
+    live
+      .prepare(insert)
+      .run('l1', '\\\\other\\y', '\\\\nas\\backup', 'NAS\\backup', 'LIVE-BLOB', 'S-1-5-80-1');
+    live.close();
+
+    await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db.prepare('SELECT unc_root, username, secret_blob FROM network_shares').all();
+    db.close();
+    expect(rows).toEqual([{ unc_root: '\\\\nas\\backup', username: 'old', secret_blob: null }]);
   });
 
   it('restores from a bare syncvault.db file path', async () => {

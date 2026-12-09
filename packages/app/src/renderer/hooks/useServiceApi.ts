@@ -72,6 +72,51 @@ export interface PathCheck {
    */
   readable?: boolean;
   writable?: boolean;
+  /**
+   * WP10 10c: the folder lies on a registered network share. The service
+   * judges it by its spelling only and never looks into it outside a run —
+   * so there is no access verdict; "Verbindung testen" on the share answers.
+   */
+  onShare?: boolean;
+  /** WP10: a network folder whose share is not registered yet. */
+  hint?: 'register-share';
+}
+
+/** WP10: a registered network share as the service lists it — never a secret. */
+export interface NetworkShareInfo {
+  id: string;
+  uncRoot: string;
+  username: string | null;
+  /** False for a row without a stored password (older build, restore). */
+  hasPassword: boolean;
+  /**
+   * Review A4: the password was protected for the hardened service account
+   * (false: it must be entered again once the service is hardened). Absent
+   * from an older service.
+   */
+  passwordForService?: boolean;
+}
+
+/** The answer of "Verbindung testen" (`POST /api/network-shares/…/test`). */
+export type NetworkShareTestResult =
+  | 'ok'
+  | 'auth-failed'
+  | 'unreachable'
+  | 'read-only'
+  | 'already-connected'
+  | 'secret-unreadable'
+  | 'credentials-missing';
+
+export interface NetworkShareTestAnswer {
+  result: NetworkShareTestResult;
+  /** The Windows text or an errno code — technical detail, never a password. */
+  detail?: string;
+}
+
+export interface NetworkShareCredentials {
+  uncRoot: string;
+  username: string;
+  password: string;
 }
 
 /** A job or workflow referencing a local path inside a given allowed root. */
@@ -482,6 +527,21 @@ export interface ServiceApi {
   checkPathAllowed: (path: string) => Promise<PathCheckStatus>;
   /** Per allowed root, the jobs and workflows that reference a path inside it. */
   fetchAllowedRootsUsage: () => Promise<AllowedRootUsage[]>;
+  /** WP10: the registered network shares, and whether this platform has them. */
+  fetchNetworkShares: () => Promise<{ shares: NetworkShareInfo[]; supported: boolean }>;
+  /** WP10: register a share (user + password mandatory). Throws ServiceApiError. */
+  createNetworkShare: (creds: NetworkShareCredentials) => Promise<NetworkShareInfo>;
+  /** WP10: change user and/or password of a share. Throws ServiceApiError. */
+  updateNetworkShare: (
+    id: string,
+    change: { username?: string; password?: string },
+  ) => Promise<NetworkShareInfo>;
+  /** WP10: unregister (409 `share-in-use` with `usedBy`). Throws ServiceApiError. */
+  deleteNetworkShare: (id: string) => Promise<void>;
+  /** WP10: connect, list, probe — as the engine's account. Throws ServiceApiError. */
+  testNetworkShare: (id: string) => Promise<NetworkShareTestAnswer>;
+  /** WP10: the same for values not saved yet. Throws ServiceApiError. */
+  testUnsavedNetworkShare: (creds: NetworkShareCredentials) => Promise<NetworkShareTestAnswer>;
   /** 0.10.4 §C.1: the work folder for archives (stored, effective, default). */
   fetchBackupStaging: () => Promise<BackupStagingInfo>;
   /**
@@ -819,6 +879,8 @@ export function useServiceApi(): ServiceApi {
         reason?: unknown;
         readable?: unknown;
         writable?: unknown;
+        onShare?: unknown;
+        hint?: unknown;
       }>('/api/settings/allowed-roots/check', {
         method: 'POST',
         body: JSON.stringify({ path: p }),
@@ -846,6 +908,8 @@ export function useServiceApi(): ServiceApi {
         ...(reason === undefined ? {} : { reason }),
         ...(typeof data?.readable === 'boolean' ? { readable: data.readable } : {}),
         ...(typeof data?.writable === 'boolean' ? { writable: data.writable } : {}),
+        ...(data?.onShare === true ? { onShare: true } : {}),
+        ...(data?.hint === 'register-share' ? { hint: 'register-share' as const } : {}),
       };
     } catch {
       // Deliberately swallowed. This drives an advisory hint next to a folder
@@ -863,6 +927,62 @@ export function useServiceApi(): ServiceApi {
   const fetchAllowedRootsUsage = useCallback((): Promise<AllowedRootUsage[]> => {
     return request<AllowedRootUsage[]>('/api/settings/allowed-roots/usage');
   }, []);
+
+  // -- Network shares (WP10) -------------------------------------------------
+
+  const fetchNetworkShares = useCallback(async (): Promise<{
+    shares: NetworkShareInfo[];
+    supported: boolean;
+  }> => {
+    // `supported` sits next to `data`, so the envelope is read whole.
+    const body = (await requestRaw('/api/network-shares')) as
+      { data?: unknown; supported?: unknown } | undefined;
+    const shares = Array.isArray(body?.data) ? (body.data as NetworkShareInfo[]) : [];
+    return { shares, supported: body?.supported === true };
+  }, []);
+
+  const createNetworkShare = useCallback(
+    (creds: NetworkShareCredentials): Promise<NetworkShareInfo> =>
+      request<NetworkShareInfo>('/api/network-shares', {
+        method: 'POST',
+        body: JSON.stringify(creds),
+      }),
+    [],
+  );
+
+  const updateNetworkShare = useCallback(
+    (id: string, change: { username?: string; password?: string }): Promise<NetworkShareInfo> =>
+      request<NetworkShareInfo>(`/api/network-shares/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(change),
+      }),
+    [],
+  );
+
+  const deleteNetworkShare = useCallback(async (id: string): Promise<void> => {
+    await request<unknown>(`/api/network-shares/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }, []);
+
+  // Connecting a share may take up to the service's 45 s connect timeout.
+  const testNetworkShare = useCallback(
+    (id: string): Promise<NetworkShareTestAnswer> =>
+      request<NetworkShareTestAnswer>(
+        `/api/network-shares/${encodeURIComponent(id)}/test`,
+        { method: 'POST' },
+        { timeoutMs: null },
+      ),
+    [],
+  );
+
+  const testUnsavedNetworkShare = useCallback(
+    (creds: NetworkShareCredentials): Promise<NetworkShareTestAnswer> =>
+      request<NetworkShareTestAnswer>(
+        '/api/network-shares/test',
+        { method: 'POST', body: JSON.stringify(creds) },
+        { timeoutMs: null },
+      ),
+    [],
+  );
 
   // -- Work folder for archives (0.10.4 §C.1) --------------------------------
 
@@ -1256,6 +1376,12 @@ export function useServiceApi(): ServiceApi {
       checkPath,
       checkPathAllowed,
       fetchAllowedRootsUsage,
+      fetchNetworkShares,
+      createNetworkShare,
+      updateNetworkShare,
+      deleteNetworkShare,
+      testNetworkShare,
+      testUnsavedNetworkShare,
       fetchBackupStaging,
       saveBackupStaging,
       fetchComparePreview,
@@ -1313,6 +1439,12 @@ export function useServiceApi(): ServiceApi {
       checkPath,
       checkPathAllowed,
       fetchAllowedRootsUsage,
+      fetchNetworkShares,
+      createNetworkShare,
+      updateNetworkShare,
+      deleteNetworkShare,
+      testNetworkShare,
+      testUnsavedNetworkShare,
       fetchBackupStaging,
       saveBackupStaging,
       fetchComparePreview,

@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/service",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "private": true,
   "description": "SyncVault service — Fastify REST/WS API, Windows Service",
   "type": "module",
@@ -49,6 +49,6 @@
     "@types/nodemailer": "^8.0.1",
     "@types/triple-beam": "^1.3.5",
     "@types/ws": "^8.18.1",
-    "ws": "^8.19.0"
+    "ws": "^8.23.1"
   }
 }

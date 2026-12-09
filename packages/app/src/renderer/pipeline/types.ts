@@ -11,7 +11,7 @@ import type { JobOptions, JobType } from '@syncvault/core';
 export type NodeCategory = 'source' | 'action' | 'destination';
 
 /** Available source types (maps to Location.type). */
-export type SourceType = 'local' | 'ftp' | 'sftp';
+export type SourceType = 'local';
 
 /** Available action types (intermediate pipeline steps).
  *
@@ -47,7 +47,7 @@ export const DEFAULT_SCHEDULE_CRON = '0 2 * * *';
 export type EdgeCondition = 'always' | 'on-success' | 'on-failure';
 
 /** Available destination types (maps to Location.type). */
-export type DestType = 'local' | 'ftp' | 'sftp';
+export type DestType = 'local';
 
 /** Live run status for pipeline nodes (set during workflow execution). */
 export type NodeRunStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled' | 'skipped';

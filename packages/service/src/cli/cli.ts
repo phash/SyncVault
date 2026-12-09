@@ -21,7 +21,23 @@ import {
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
+import {
+  ConflictStrategy,
+  ConflictStrategySchema,
+  JobType,
+  JobTypeSchema,
+  NEW_JOB_DEFAULTS,
+  TriggerSchema,
+  TriggerType,
+  findSevenZipInDir,
+  isNetworkPath,
+  isPathWithinRoot,
+  linkLeadsOntoShareAsync,
+  newJobDeleteOrphans,
+  newJobFilters,
+  resolveSafePath,
+  triggersForWatchEvents,
+} from '@syncvault/core';
 import type { ConfigRestoreRefusal } from '@syncvault/core';
 import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
 import { SERVICE_VERSION } from '../version.js';
@@ -33,6 +49,7 @@ import {
   pairingDir,
   pairingFileAclArgs,
   pairingFilePath,
+  prepareAdminOnlyDir,
   preparePairingDir,
   verifyServiceIdentity,
 } from '../pairing.js';
@@ -42,11 +59,12 @@ import {
   createProtectedDirectoryScript,
   grantServiceAccessArgs,
   grantsModify,
-  parseAclReport,
   parseSubfolderReport,
   protectedDirectoryAclScript,
   protectedSubfolderScript,
+  readAclReportRetrying,
   revokeServiceAccessArgs,
+  SecurityUnreadableError,
   SERVICE_ACCOUNT,
   serviceSid,
   type AclReport,
@@ -64,15 +82,25 @@ import {
   winswLogDir,
   pointWinswLogs,
   vetFolderForGrant,
-  vetDataDirAncestors,
+  findDataDirAncestorRefusal,
+  type DataDirAncestorRefusal,
   type DataDirVetOptions,
   VIRTUAL_TREE_RESET_MARKER,
   type FolderReadiness,
   type GrantRefusal,
+  type RegisteredShareInfo,
   type GrantVetDeps,
   type PlannedCommand,
   type ServiceAccountKind,
 } from '../service-account.js';
+import {
+  writtenByJobs,
+  folderRights,
+  rightFor,
+  rightReason,
+  type FolderRight,
+  type FolderRights,
+} from '../folder-rights.js';
 import {
   UNINSTALL_BACKUP_ENV,
   runUninstallBackup,
@@ -80,6 +108,15 @@ import {
   serviceDataDirFromWinswXml,
   uninstallBackupSources,
 } from '../uninstall-backup.js';
+import { registerEventSource } from '../services/event-log.js';
+import { hasUnsafeChars, shown } from './safe-text.js';
+import {
+  DesktopDbError,
+  desktopConfigFolders,
+  leftBehindLines,
+  readDesktopConfig,
+  type DesktopConfig,
+} from './desktop-migration.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -90,6 +127,19 @@ const API_BASE = 'http://127.0.0.1:7432'; // H-1: the bind address, never localh
 const EXIT_SUCCESS = 0;
 const EXIT_ERROR = 1;
 const EXIT_UNREACHABLE = 2;
+/**
+ * Review B3: `service install` — the service is installed and RUNNING, but
+ * not everything was set up (desktop jobs not or not fully taken over, a
+ * migrated folder the service may not use yet, a folder only its owner can
+ * grant). The setup says so; it must not read as complete.
+ */
+export const EXIT_INSTALL_INCOMPLETE = 10;
+/**
+ * Review B3: `service install` — the service is registered but did NOT start
+ * (or its start could not be confirmed). The setup must never call this
+ * "runs as a service".
+ */
+export const EXIT_INSTALL_NOT_RUNNING = 11;
 
 // ---------------------------------------------------------------------------
 // API helper
@@ -100,6 +150,8 @@ interface ApiResponse<T = unknown> {
   error?: string;
   /** The service's machine-readable error code, when it sent one. */
   code?: string;
+  /** Zod's issues of a refused body (`Validation failed`). */
+  details?: unknown[];
   pagination?: { limit: number; offset: number };
 }
 
@@ -131,8 +183,7 @@ async function resolveTokenFromDisk(): Promise<string | undefined> {
     const db = new Database(getDbPath(), { readonly: true, fileMustExist: true });
     try {
       const row = db.prepare("SELECT value FROM settings WHERE key = 'auth_token'").get() as
-        | { value: string }
-        | undefined;
+        { value: string } | undefined;
       return row?.value;
     } finally {
       db.close();
@@ -183,7 +234,17 @@ async function assertServiceIdentity(token: string): Promise<void> {
     console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
     process.exit(EXIT_UNREACHABLE);
   }
-  console.error(chalk.red(SERVICE_IDENTITY_FAILED));
+  // Field feedback 2026-12: the usual listener that cannot prove it holds the
+  // service token is the desktop app. Say so when its credential-free /health
+  // says so — the token stays here either way.
+  const who = await probeListener();
+  console.error(
+    chalk.red(
+      who.listener === 'app'
+        ? (await notTheServiceLines('app')).join('\n')
+        : SERVICE_IDENTITY_FAILED,
+    ),
+  );
   process.exit(EXIT_ERROR);
 }
 
@@ -193,8 +254,121 @@ export const SERVICE_IDENTITY_FAILED =
   'it is the SyncVault service (it may be the desktop app with its own database, or another ' +
   'program using the port). Check "syncvault service status".';
 
-async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promise<ApiResponse<T>> {
+// ---------------------------------------------------------------------------
+// Who answers on 7432? (field feedback 2026-12)
+// ---------------------------------------------------------------------------
+// The desktop app runs its own server on the same port, with its own database
+// and its own token. An elevated `syncvault list` against it used to say
+// "run from an elevated prompt". Only the public /health is asked here — it is
+// never sent a credential — and its answer only chooses a MESSAGE: no token is
+// released on its word (that is `assertServiceIdentity`'s job).
+
+/** What answers /health on 7432, or `nothing` when no one listens. */
+export type Listener = 'service' | 'app' | 'other';
+
+/** Classify a /health body. Anything that does not identify as SyncVault is `other`. */
+export function classifyListener(body: unknown): Listener {
+  if (!isRecord(body) || body['status'] !== 'ok') return 'other';
+  if (body['mode'] === 'service') return 'service';
+  if (body['mode'] === 'app') return 'app';
+  return 'other';
+}
+
+interface ListenerProbe {
+  listener: Listener | 'nothing';
+  /** The /health body when it identified as SyncVault. */
+  health: HealthData | null;
+}
+
+/** Ask the public /health who answers. Never sends a credential, never throws. */
+async function probeListener(): Promise<ListenerProbe> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(5_000) });
+  } catch (err: unknown) {
+    // A timeout is someone listening who does not answer like SyncVault.
+    return { listener: isConnectionError(err) ? 'nothing' : 'other', health: null };
+  }
+  const body: unknown = await res.json().catch(() => null);
+  const listener = res.ok ? classifyListener(body) : 'other';
+  return { listener, health: listener === 'other' ? null : healthOf(body) };
+}
+
+function healthOf(body: unknown): HealthData | null {
+  if (!isRecord(body)) return null;
+  const { status, version, uptime, mode, serviceAccount } = body;
+  if (typeof status !== 'string') return null;
+  return {
+    status,
+    version: typeof version === 'string' ? version : 'unknown',
+    uptime: typeof uptime === 'number' ? uptime : 0,
+    ...(typeof mode === 'string' ? { mode } : {}),
+    ...(typeof serviceAccount === 'string' ? { serviceAccount } : {}),
+  };
+}
+
+/** Printed when something other than SyncVault answers on 7432. */
+export const FOREIGN_LISTENER =
+  'The program answering on port 7432 did not identify itself as SyncVault, so the SyncVault ' +
+  'service is not what answers there. Check "syncvault service status".';
+
+/**
+ * What to tell an operator whose CLI reached the desktop app. The service
+ * hint comes from the same SCM read as `syncvault service status`.
+ */
+export function desktopAppAnswersLines(
+  platform: NodeJS.Platform,
+  scmState: ScmState | null,
+): string[] {
+  const lines = [
+    'The SyncVault desktop app is answering on port 7432, not the SyncVault Windows service. ' +
+      'The command line controls only the Windows service; the jobs of the desktop app are ' +
+      'managed in the app itself.',
+  ];
+  if (platform !== 'win32') return lines;
+  if (scmState === 'not-installed') {
+    lines.push(
+      'The SyncVault Windows service is not installed. To run backups without a logged-in ' +
+        'user, install it from an elevated prompt:',
+      '  syncvault service install',
+    );
+  } else if (scmState === 'stopped') {
+    lines.push(
+      'The SyncVault Windows service is installed but not running:',
+      '  syncvault service start',
+    );
+  }
+  return lines;
+}
+
+async function notTheServiceLines(listener: 'app' | 'other'): Promise<string[]> {
+  if (listener === 'other') return [FOREIGN_LISTENER];
+  const scmState = process.platform === 'win32' ? await readScmState(WINDOWS_SERVICE_KEY) : null;
+  return desktopAppAnswersLines(process.platform, scmState);
+}
+
+/**
+ * Review B5: `exitOnUnreachable: false` returns a lost service as an error
+ * instead of ending the process — `service install` must still pair and
+ * print its summary after a migration step failed.
+ */
+interface ApiFetchMode {
+  exitOnUnreachable?: boolean;
+}
+
+async function apiFetch<T = unknown>(
+  path: string,
+  options?: RequestInit,
+  mode: ApiFetchMode = {},
+): Promise<ApiResponse<T>> {
   const url = `${API_BASE}${path}`;
+  const unreachable = (): ApiResponse<T> => {
+    if (mode.exitOnUnreachable === false) {
+      return { error: 'SyncVault service is not reachable at ' + API_BASE };
+    }
+    console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
+    process.exit(EXIT_UNREACHABLE);
+  };
   // /health is public and is never sent a credential: it is also what we ask
   // BEFORE the listener has been verified.
   const token = path === '/health' ? undefined : await getAuthToken();
@@ -219,24 +393,41 @@ async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promi
     if (res.status === 401 && token === undefined) {
       // The service database — and with it the token — is readable only by
       // SYSTEM and Administrators (it controls a service running as SYSTEM).
-      return { error: CLI_NEEDS_ELEVATION };
+      // But first: is it the service that refused? (field feedback 2026-12)
+      const who = await probeListener();
+      if (who.listener === 'service') return { error: CLI_NEEDS_ELEVATION };
+      if (who.listener === 'nothing') return unreachable();
+      return { error: (await notTheServiceLines(who.listener)).join('\n') };
     }
     if (!res.ok) {
       return {
         error: json.error ?? `HTTP ${res.status}`,
         ...(typeof json.code === 'string' ? { code: json.code } : {}),
+        ...(Array.isArray(json.details) ? { details: json.details } : {}),
       };
     }
 
     return json;
   } catch (err: unknown) {
-    if (isConnectionError(err)) {
-      console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
-      process.exit(EXIT_UNREACHABLE);
-    }
+    if (isConnectionError(err)) return unreachable();
     const message = err instanceof Error ? err.message : String(err);
     return { error: message };
   }
+}
+
+/** A refused or failed API request, thrown where the caller decides (review B5). */
+class CliApiError extends Error {
+  constructor(readonly response: ApiResponse) {
+    super(response.error ?? 'unknown error');
+    this.name = 'CliApiError';
+  }
+}
+
+/** The exiting form of a {@link CliApiError}: print the service's message, exit 1. */
+function exitOnApiError(err: unknown): never {
+  if (err instanceof CliApiError) printApiError(err.response);
+  else console.error(chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`));
+  process.exit(EXIT_ERROR);
 }
 
 function isConnectionError(err: unknown): boolean {
@@ -271,14 +462,30 @@ interface JobData {
   name: string;
   type: string;
   enabled: boolean;
-  source: { type: string; path?: string; host?: string };
-  destination: { type: string; path?: string; host?: string };
+  source: JobLocationData;
+  destination: JobLocationData;
   createdAt: number;
+}
+
+/** A job's location as the API sends it: a local folder, or `unsupported`. */
+interface JobLocationData {
+  type: string;
+  path?: string;
+  /** `unsupported` only: the removed type the job was stored with (`ftp`, `sftp`). */
+  adapter?: string;
+}
+
+/** The list column of a location: the folder, else the type (and the old one). */
+function locationLabel(location: JobLocationData): string {
+  if (location.type === 'local') return location.path ?? '';
+  return location.adapter === undefined ? location.type : `${location.type} (${location.adapter})`;
 }
 
 interface RunData {
   id: string;
+  /** The owner's id: a job's, or — `kind: 'workflow'` — a workflow's. */
   jobId: string;
+  kind?: string;
   status: string;
   startedAt: number;
   finishedAt?: number;
@@ -302,6 +509,14 @@ interface HealthData {
   status: string;
   version: string;
   uptime: number;
+  /** 'service' for the Windows service, 'app' for the desktop app's own server. */
+  mode?: string;
+  serviceAccount?: string;
+}
+
+interface WorkflowData {
+  id: string;
+  name: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -328,12 +543,8 @@ async function listJobs(): Promise<void> {
   });
 
   for (const job of jobs) {
-    const srcLabel =
-      job.source.type === 'local' ? (job.source.path ?? '') : (job.source.host ?? job.source.type);
-    const dstLabel =
-      job.destination.type === 'local'
-        ? (job.destination.path ?? '')
-        : (job.destination.host ?? job.destination.type);
+    const srcLabel = locationLabel(job.source);
+    const dstLabel = locationLabel(job.destination);
 
     table.push([
       job.id.slice(0, 8),
@@ -348,8 +559,10 @@ async function listJobs(): Promise<void> {
   console.log(table.toString());
 }
 
-async function runJob(jobId: string): Promise<void> {
-  const res = await apiFetch<{ runId: string }>(`/api/jobs/${jobId}/run`, {
+/** `ref`: full id, unique id prefix (4+) or exact name — see {@link resolveEntry}. */
+async function runJob(ref: string): Promise<void> {
+  const { id } = await resolveEntry('job', ref);
+  const res = await apiFetch<{ runId: string }>(`/api/jobs/${encodeURIComponent(id)}/run`, {
     method: 'POST',
   });
 
@@ -362,18 +575,25 @@ async function runJob(jobId: string): Promise<void> {
 }
 
 async function showStatus(): Promise<void> {
-  const res = await apiFetch<HealthData>('/health');
-  if (res.error) {
-    console.error(chalk.red(`Error: ${res.error}`));
+  // /health answers its body directly (no `{ data }` envelope): through
+  // apiFetch every status ended in "No status data received.".
+  const who = await probeListener();
+  if (who.listener === 'nothing') {
+    console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
+    console.error(
+      chalk.red(
+        'Nothing is answering on port 7432: neither the SyncVault service nor the desktop app ' +
+          'is running.',
+      ),
+    );
+    process.exit(EXIT_UNREACHABLE);
+  }
+  if (who.listener === 'other' || who.health === null) {
+    console.error(chalk.red(FOREIGN_LISTENER));
     process.exit(EXIT_ERROR);
   }
 
-  const health = res.data;
-  if (!health) {
-    console.error(chalk.red('No status data received.'));
-    process.exit(EXIT_ERROR);
-  }
-
+  const health = who.health;
   const uptimeSeconds = Math.floor(health.uptime);
   const hours = Math.floor(uptimeSeconds / 3600);
   const minutes = Math.floor((uptimeSeconds % 3600) / 60);
@@ -381,12 +601,64 @@ async function showStatus(): Promise<void> {
 
   const table = new Table();
   table.push(
+    {
+      [chalk.cyan('Answering')]:
+        who.listener === 'service' ? 'SyncVault service' : 'SyncVault desktop app',
+    },
     { [chalk.cyan('Status')]: chalk.green(health.status) },
     { [chalk.cyan('Version')]: health.version },
     { [chalk.cyan('Uptime')]: `${hours}h ${minutes}m ${seconds}s` },
   );
+  if (health.serviceAccount !== undefined) {
+    table.push({ [chalk.cyan('Service account')]: health.serviceAccount });
+  }
 
+  if (who.listener === 'app') {
+    // The desktop app's token is not ours to send; its jobs live in the app.
+    console.log(table.toString());
+    console.error(chalk.yellow((await notTheServiceLines('app')).join('\n')));
+    process.exit(EXIT_ERROR);
+  }
+
+  const jobsRes = await apiFetch<JobData[]>('/api/jobs');
+  if (jobsRes.error) {
+    console.log(table.toString());
+    console.error(chalk.yellow(`Jobs and runs not shown: ${jobsRes.error}`));
+    return;
+  }
+  const jobs = jobsRes.data ?? [];
+  const workflowsRes = await apiFetch<WorkflowData[]>('/api/workflows');
+  const workflows = workflowsRes.data ?? [];
+  const runsRes = await apiFetch<RunData[]>('/api/runs?limit=1');
+
+  table.push(
+    {
+      [chalk.cyan('Jobs')]: `${jobs.length} (${jobs.filter((j) => j.enabled).length} enabled)`,
+    },
+    {
+      [chalk.cyan('Workflows')]: workflowsRes.error
+        ? `not shown: ${workflowsRes.error}`
+        : String(workflows.length),
+    },
+    {
+      [chalk.cyan('Last run')]: runsRes.error
+        ? `not shown: ${runsRes.error}`
+        : describeLastRun(runsRes.data?.[0], jobs, workflows),
+    },
+  );
   console.log(table.toString());
+}
+
+function describeLastRun(
+  run: RunData | undefined,
+  jobs: readonly JobData[],
+  workflows: readonly WorkflowData[],
+): string {
+  if (!run) return 'none yet';
+  const owners: ReadonlyArray<{ id: string; name: string }> =
+    run.kind === 'workflow' ? workflows : jobs;
+  const name = owners.find((o) => o.id === run.jobId)?.name ?? run.jobId.slice(0, 8);
+  return `${name}: ${run.status}, started ${new Date(run.startedAt).toLocaleString()}`;
 }
 
 async function showLogs(opts: { job?: string; limit?: string }): Promise<void> {
@@ -690,22 +962,41 @@ export function resourcesDirVetDeps(): GrantVetDeps {
  * and returns false when they are not.
  */
 function dataDirAncestorsSafe(dataDir: string, options: DataDirVetOptions = {}): boolean {
-  const verdict = vetDataDirAncestors(dataDir, resourcesDirVetDeps(), options);
+  const verdict = findDataDirAncestorRefusal(dataDir, resourcesDirVetDeps(), options);
   if (verdict === null) return true;
-  console.error(
-    chalk.red(
-      `Refusing: a folder above the data directory ${dataDir} ` +
-        (verdict === 'link' || verdict === 'link-in-path'
-          ? 'is, or passes through, a symbolic link or junction'
-          : verdict === 'missing'
-            ? 'does not exist yet, and a standard user may create it first (as a junction)'
-            : 'can be renamed or re-permissioned by a standard user') +
-        ', so the administrator permissions written to it could be redirected. Move the data ' +
-        'directory below an administrator-only folder (the default is %ProgramData%\\SyncVault), ' +
-        'or remove the Modify / Full control rights of Users and Authenticated Users on that folder.',
-    ),
-  );
+  console.error(chalk.red(dataDirAncestorRefusalText(dataDir, verdict)));
   return false;
+}
+
+/**
+ * The refusal {@link dataDirAncestorsSafe} prints (CLI output; the setup's
+ * service-install.log). 0.12.0 VM smoke: an ACL read that timed out under
+ * load is refused too, but said as such — not as a user-writable folder.
+ */
+export function dataDirAncestorRefusalText(
+  dataDir: string,
+  verdict: DataDirAncestorRefusal,
+): string {
+  if (verdict.refusal === 'security-unreadable') {
+    return (
+      `Refusing: could not read the permissions of ${verdict.folder}` +
+      (verdict.cause !== undefined ? ` (${verdict.cause})` : '') +
+      `, a folder above the data directory ${dataDir}, so it is not known whether the ` +
+      'administrator permissions written there could be redirected. Nothing was changed — ' +
+      'try again (once the machine is less busy).'
+    );
+  }
+  return (
+    `Refusing: a folder above the data directory ${dataDir} (${verdict.folder}) ` +
+    (verdict.refusal === 'link' || verdict.refusal === 'link-in-path'
+      ? 'is, or passes through, a symbolic link or junction'
+      : verdict.refusal === 'missing'
+        ? 'does not exist yet, and a standard user may create it first (as a junction)'
+        : 'can be renamed or re-permissioned by a standard user') +
+    ', so the administrator permissions written to it could be redirected. Move the data ' +
+    'directory below an administrator-only folder (the default is %ProgramData%\\SyncVault), ' +
+    'or remove the Modify / Full control rights of Users and Authenticated Users on that folder.'
+  );
 }
 
 /**
@@ -810,10 +1101,13 @@ export function windowsServiceOptions(
     script: scriptPath,
     nodeOptions: ['--max-old-space-size=4096'],
     stopparentfirst: true,
-    // winsw defaults `<workingdirectory>` to the cwd of whoever ran the
-    // install — a user's PowerShell prompt, which may not exist tomorrow.
-    // Pin it to the daemon root when we know one.
-    ...(daemonRoot === null ? {} : { workingdirectory: daemonRoot }),
+    // node-windows writes `<workingdirectory>` from `workingDirectory`
+    // (camelCase) and otherwise from the cwd of whoever ran the install — a
+    // user's PowerShell prompt (the field's 0.11.2 XML: C:\Users\Administrator),
+    // which the service account cannot read and which may not exist tomorrow.
+    // Until WP9 this key was lowercase and silently ignored. The daemon root
+    // when there is one, else the service's own data dir — never the cwd.
+    workingDirectory: daemonRoot ?? serviceDataDir(env),
     // winsw logs go into the data dir, never next to the wrapper: the service
     // account must not be able to modify files an administrator executes.
     logpath: winswLogDir(serviceDataDir(env)),
@@ -821,11 +1115,14 @@ export function windowsServiceOptions(
   };
 }
 
-/** The service data dir as `resolveDataDir` would compute it on Windows, from `env`. */
+/**
+ * The service data dir as `resolveDataDir` would compute it on Windows, from
+ * `env` — the known-folder root the setup hands over first (review B7).
+ */
 function serviceDataDir(env: NodeJS.ProcessEnv): string {
   const override = env['SYNCVAULT_DATA_DIR'];
   if (override) return override;
-  return path.win32.join(env['ProgramData'] ?? 'C:\\ProgramData', 'SyncVault');
+  return machineServiceDefaultDataDir(env);
 }
 
 /**
@@ -1129,18 +1426,23 @@ function readScmRawState(name: string): string | null {
   }
 }
 
+/**
+ * Per attempt (two attempts). 30 s was too short: in the VM the setup's
+ * `service install` on a loaded host gave up twice and refused as "unknown".
+ */
+export const SERVICE_ACCOUNT_READ_TIMEOUT_MS = 90_000;
+
 /** Which account the service runs as, read BEFORE anything changes it. */
 function readServiceAccount(name: string): { kind: ServiceAccountKind; startName: string } {
   // Review 2026-11-12 #187: a slow WMI on a loaded domain controller must not
-  // turn into "unknown" — the same 30 s as the other PowerShell reads, and one
-  // retry before giving up.
+  // turn into "unknown" — 90 s per attempt, and one retry before giving up.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const out = String(
         execFileSync(windowsPowerShell(), serviceAccountCommand(name), {
           encoding: 'utf8',
           windowsHide: true,
-          timeout: 30_000,
+          timeout: SERVICE_ACCOUNT_READ_TIMEOUT_MS,
         }) ?? '',
       ).trim();
       return { kind: classifyServiceAccount(out), startName: out };
@@ -1157,14 +1459,13 @@ function readServiceAccount(name: string): { kind: ServiceAccountKind; startName
  * custom-account service to LocalSystem — so nothing is changed at all.
  */
 function refuseUnknownAccount(): never {
-  console.error(
-    chalk.red(
-      'Could not read the current service account; nothing was changed. Try again, or check ' +
-        'Services (services.msc).',
-    ),
-  );
+  console.error(chalk.red(UNKNOWN_ACCOUNT_TEXT));
   process.exit(EXIT_ERROR);
 }
+
+const UNKNOWN_ACCOUNT_TEXT =
+  'Could not read the current service account; nothing was changed. Try again, or check ' +
+  'Services (services.msc).';
 
 async function verifyServiceRegistered(
   name: string,
@@ -1212,7 +1513,19 @@ function refuseCustomAccount(startName: string, command: 'install' | 'reconfigur
   process.exit(EXIT_ERROR);
 }
 
-async function installWindowsService(force = false): Promise<void> {
+interface InstallOptions {
+  /** Re-register over a custom service account (#89). */
+  force?: boolean;
+  /** WP7: take the desktop app's jobs over — `true` = this user's app database. */
+  migrateDesktopJobs?: boolean | string;
+  /** WP8 (setup option): take them over only when this user's app database exists. */
+  migrateDesktopJobsIfPresent?: boolean;
+  /** WP7: pair the installing user (default); `--no-pair` sets false. */
+  pair?: boolean;
+}
+
+async function installWindowsService(opts: InstallOptions = {}): Promise<void> {
+  const force = opts.force === true;
   const nw = await loadNodeWindows();
   if (!nw) {
     if (process.platform !== 'win32') {
@@ -1230,6 +1543,17 @@ async function installWindowsService(force = false): Promise<void> {
     }
     process.exit(EXIT_ERROR);
   }
+
+  // WP7: the desktop app holds port 7432 — the service could not start next
+  // to it. Not killed: it may be syncing, and it may be another user's.
+  // `--force` does not override this.
+  await refuseWhileDesktopAppRuns();
+  // WP7: decided (and the app database read) before anything changes.
+  const desktop = await chooseDesktopMigration(opts.migrateDesktopJobs, {
+    ifPresent: opts.migrateDesktopJobsIfPresent === true,
+  });
+  const after = (account: 'virtual' | 'localsystem'): Promise<void> =>
+    afterInstall({ account, desktop, pair: opts.pair !== false });
 
   // #62: never register (and later harden, as LocalSystem) a data dir whose
   // parents a standard user can swap.
@@ -1341,6 +1665,17 @@ async function installWindowsService(force = false): Promise<void> {
     );
   }
   console.log(chalk.green('Service installed.'));
+  // Field feedback 2026-12: failed runs go to the Application event log
+  // (source SyncVault). The installer registers the source too; this covers a
+  // manual setup. A failure costs the event log entries, never the install.
+  if (!(await registerEventSource())) {
+    console.log(
+      chalk.yellow(
+        '  Could not register the "SyncVault" event source — failed runs will not appear in ' +
+          'the Windows event log.',
+      ),
+    );
+  }
   // SEC-6: never start it as LocalSystem — switch to the virtual account and
   // prepare what that account cannot prepare itself, first. An existing
   // virtual service stays virtual (F6).
@@ -1364,6 +1699,7 @@ async function installWindowsService(force = false): Promise<void> {
   if (account === 'switched-running') {
     // Started and confirmed (fresh /health, stability window) by reconfigure (#5).
     console.log(chalk.green('Service is running.'));
+    await after('virtual');
     return;
   }
   if (account === 'not-ready') {
@@ -1381,7 +1717,7 @@ async function installWindowsService(force = false): Promise<void> {
       ),
     );
     console.error(chalk.red('The service was installed but NOT started.'));
-    process.exit(EXIT_ERROR);
+    process.exit(EXIT_INSTALL_NOT_RUNNING);
   }
   // Started only once the SCM has confirmed the registration — starting a
   // service that does not exist is another way to print success over nothing.
@@ -1404,6 +1740,7 @@ async function installWindowsService(force = false): Promise<void> {
         ),
       );
     }
+    await after(account === 'switched' ? 'virtual' : 'localsystem');
     return;
   }
   const runsAs = account === 'switched' ? SERVICE_ACCOUNT : 'LocalSystem';
@@ -1428,7 +1765,962 @@ async function installWindowsService(force = false): Promise<void> {
         'then run:  syncvault service start',
     ),
   );
+  if (desktop !== null) {
+    console.error(
+      chalk.yellow(
+        "  The desktop app's jobs were NOT taken over. Once the service runs, run " +
+          '"syncvault service install --migrate-desktop-jobs" again (names already there are ' +
+          'skipped).',
+      ),
+    );
+  }
+  process.exit(EXIT_INSTALL_NOT_RUNNING);
+}
+
+// ---------------------------------------------------------------------------
+// service install: the desktop app (field feedback 2026-12, WP7)
+// ---------------------------------------------------------------------------
+
+/** What `service install` does after the service runs. Mutable only so specs can stand in. */
+export const installSteps = {
+  pair: (sid: string, name?: string): Promise<number> => pairUser(sid, name),
+  migrate: (config: DesktopConfig): Promise<MigrationResult> => migrateDesktopConfig(config),
+};
+
+/** Printed when the desktop app answers on 7432 at `service install`. */
+const DESKTOP_APP_RUNNING_TEXT =
+  'The SyncVault desktop app is running and holds port 7432 — the service cannot start next ' +
+  'to it. Close the app first (tray icon → "Beenden"; also in the sessions of other users ' +
+  'logged on to this computer), then run "syncvault service install" again. Nothing was ' +
+  'changed.';
+
+async function refuseWhileDesktopAppRuns(): Promise<void> {
+  const who = await probeListener();
+  if (who.listener !== 'app') return;
+  console.error(chalk.red(DESKTOP_APP_RUNNING_TEXT));
   process.exit(EXIT_ERROR);
+}
+
+/**
+ * Which desktop app database to take over, read now — before the service is
+ * touched, so a bad path changes nothing. An explicit `--migrate-desktop-jobs`
+ * that cannot be read refuses the install; without it, an interactive
+ * console is asked (default no) when this user's app has jobs or workflows,
+ * and anything else only gets a hint.
+ */
+export async function chooseDesktopMigration(
+  flag: boolean | string | undefined,
+  opts: { ifPresent?: boolean } = {},
+): Promise<DesktopConfig | null> {
+  // WP8: the setup's service option has no console and, on a fresh install,
+  // usually no app database. Missing = nothing to take over; a database that
+  // exists is taken over like `--migrate-desktop-jobs` (unreadable refuses).
+  if (opts.ifPresent === true && (flag === undefined || flag === false)) {
+    const dbPath = getAppDbPath();
+    if (!existsSyncImmediate(dbPath)) {
+      console.log(
+        chalk.gray(`  There is no desktop app database (${dbPath}) — nothing to take over.`),
+      );
+      return null;
+    }
+    flag = true;
+  }
+  if (flag !== undefined && flag !== false) {
+    const dbPath = typeof flag === 'string' ? path.resolve(flag) : getAppDbPath();
+    const ownDefault = sameSpelling(dbPath, getAppDbPath());
+    // Security review on T3: a FOREIGN database is read only from the
+    // administrators-only import folder; any other path is refused before it
+    // is touched (opening follows a planted junction: NTLM to its target).
+    if (typeof flag === 'string' && !ownDefault) await vetForeignImport(flag);
+    // Review round 2 (R1): a database on a network path is not even opened —
+    // reading it would log this administrator on to that server (NTLM).
+    if (typeof flag === 'string' && (await foreignDbOnNetworkPath(flag))) {
+      console.error(
+        chalk.red(
+          `Refusing to read the desktop app database ${shown(flag)}: it is on a network path ` +
+            '(or its drive cannot be checked), and ' +
+            'opening it would log this administrator on to that server. Copy it into a local ' +
+            'folder first. Nothing was changed.',
+        ),
+      );
+      process.exit(EXIT_ERROR);
+    }
+    try {
+      // Round 3, T3: an explicit path is read from a private copy made
+      // through one handle, re-checked once open — never opened by path again.
+      const config =
+        typeof flag === 'string'
+          ? await readDesktopDbCopy(dbPath, (p) => foreignDbOnNetworkPath(p))
+          : readDesktopConfig(dbPath);
+      // R1: any other database than this user's own app database is FOREIGN —
+      // it vouches for nothing (see `foreignMigrationStep`). Round 4, U7: an
+      // explicit path other than the own one is vetted into the import folder
+      // above, so it can never be the own database by another name.
+      const foreign = typeof flag === 'string' && !ownDefault;
+      return foreign ? { ...config, foreign: true, effectiveRoots: [] } : { ...config, foreign };
+    } catch (err) {
+      console.error(
+        chalk.red(
+          `Cannot take over the desktop app's jobs from ${dbPath}: ` +
+            `${err instanceof Error ? err.message : String(err)}. Nothing was changed.`,
+        ),
+      );
+      process.exit(EXIT_ERROR);
+    }
+  }
+  const dbPath = getAppDbPath();
+  if (!existsSyncImmediate(dbPath)) return null;
+  let config: DesktopConfig;
+  try {
+    config = readDesktopConfig(dbPath);
+  } catch (err) {
+    const why = err instanceof DesktopDbError ? err.message : String(err);
+    console.log(chalk.yellow(`  Could not read the desktop app's jobs (${dbPath}): ${why}.`));
+    return null;
+  }
+  const found = config.jobs.length + config.workflows.length;
+  if (found === 0) return null;
+  const what = `${config.jobs.length} job(s) and ${config.workflows.length} workflow(s)`;
+  if (!cliPrompt.interactive()) {
+    console.log(
+      chalk.yellow(
+        `  The desktop app of this user has ${what} (${dbPath}) — they are not taken over. ` +
+          'To take them over: syncvault service install --migrate-desktop-jobs',
+      ),
+    );
+    return null;
+  }
+  const answer = await cliPrompt.ask(
+    `The desktop app of this user has ${what} (${dbPath}). Take them over into the service? [y/N] `,
+  );
+  return /^(y|yes|j|ja)$/i.test(answer.trim()) ? config : null;
+}
+
+/** How {@link foreignDbOnNetworkPath} looks at the disk (injected by specs). */
+export interface DbLocationProbe {
+  platform: NodeJS.Platform;
+  /** The realpath of a drive root (`X:\`): UNC form for a mapped network drive. */
+  driveRoot(root: string): Promise<string>;
+  /** The policy's link walk (lstat + readlink, never following). */
+  linkLeadsOntoShare(p: string): Promise<boolean>;
+}
+
+const nodeDbLocationProbe = (): DbLocationProbe => ({
+  platform: process.platform,
+  driveRoot: async (root) => (await import('node:fs')).promises.realpath(root),
+  linkLeadsOntoShare: (p) => linkLeadsOntoShareAsync(p),
+});
+
+/**
+ * R1: a UNC / device spelling, or a local path whose links lead onto a share.
+ * Round 3, T3: a path on a MAPPED network drive too (the link walk skips
+ * mapped drives — their links are the server's): the drive root is resolved
+ * first, asynchronously. Fails closed: a drive root or link walk that cannot
+ * be answered counts as a network path. Exported for specs.
+ */
+export async function foreignDbOnNetworkPath(
+  raw: string,
+  probe: DbLocationProbe = nodeDbLocationProbe(),
+): Promise<boolean> {
+  const p = raw.trim();
+  if (p.startsWith('\\\\') || p.startsWith('//') || isNetworkPath(p)) return true;
+  if (probe.platform !== 'win32') return false;
+  const resolved = path.win32.resolve(p);
+  if (resolved.startsWith('\\\\')) return true;
+  try {
+    if (/^[A-Za-z]:\\/.test(resolved)) {
+      const root = await probe.driveRoot(`${resolved.charAt(0).toUpperCase()}:\\`);
+      if (root.startsWith('\\\\')) return true;
+    }
+    return await probe.linkLeadsOntoShare(resolved);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Round 3, T3: read an explicitly named app database without opening it by
+ * path more than once. `onNetwork` is asked, one handle is opened, then
+ * `onNetwork` is asked AGAIN and the path must still name the
+ * opened file (same device + inode): a junction swapped in between the check
+ * and the open is refused. The bytes are copied through that handle into a
+ * private folder (the elevated administrator's own temp, `0600`), which is
+ * what SQLite opens; the copy is removed afterwards. A `-wal` beside it is
+ * copied the same way (an app that is running keeps recent changes there).
+ * Exported for specs.
+ */
+export async function readDesktopDbCopy(
+  dbPath: string,
+  onNetwork: (p: string) => Promise<boolean>,
+): Promise<DesktopConfig> {
+  const fsp = (await import('node:fs')).promises;
+  const os = await import('node:os');
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'syncvault-migrate-'));
+  try {
+    const copy = path.join(dir, 'syncvault.db');
+    const copyThroughHandle = async (from: string, to: string): Promise<boolean> => {
+      const refusedNetwork = new Error(`${from} leads onto a network path — refused`);
+      if (await onNetwork(from)) throw refusedNetwork;
+      let handle: import('node:fs/promises').FileHandle;
+      try {
+        handle = await fsp.open(from, 'r');
+      } catch (err) {
+        const missing = err instanceof Error && 'code' in err && err.code === 'ENOENT';
+        if (from !== dbPath && missing) return false;
+        throw err;
+      }
+      try {
+        const opened = await handle.stat();
+        if (await onNetwork(from)) {
+          throw new Error(`${from} leads onto a network path once opened — refused`);
+        }
+        const now = await fsp.stat(from);
+        if (!opened.isFile() || now.dev !== opened.dev || now.ino !== opened.ino) {
+          throw new Error(`${from} changed while it was being opened — refused`);
+        }
+        await fsp.writeFile(to, await handle.readFile(), { flag: 'wx', mode: 0o600 });
+        return true;
+      } finally {
+        await handle.close();
+      }
+    };
+    await copyThroughHandle(dbPath, copy);
+    await copyThroughHandle(`${dbPath}-wal`, `${copy}-wal`);
+    return { ...readDesktopConfig(copy), dbPath };
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** `a` and `b` spelt alike (resolved; case-insensitive on Windows) — no I/O. */
+function sameSpelling(a: string, b: string): boolean {
+  const norm = (p: string): string =>
+    process.platform === 'win32' ? path.win32.resolve(p).toLowerCase() : path.resolve(p);
+  return norm(a) === norm(b);
+}
+
+/**
+ * Security review on T3 (second pass): vetting an arbitrary folder chain kept
+ * leaking (a stat before the vetting, create-child rights on the folder, a
+ * planted `-wal`). A FOREIGN database is read ONLY from the administrators-
+ * only import folder `<ProgramData>\SyncVault-import`, prepared by
+ * `prepareAdminOnlyDir` before anything else is touched. Mutable only so
+ * specs can stand in the machine.
+ */
+export interface ForeignImportDeps {
+  /** The machine's ProgramData (known folder, never the user's env var). */
+  programData: () => string;
+  /** Creates / verifies the import folder: admin-only, no link, owner checked. Throws. */
+  prepare: (dir: string) => void;
+  /** Owner and reparse state of `file`; null when they cannot be read. */
+  facts: (file: string) => Promise<{ adminOwned: boolean; reparsePoint: boolean } | null>;
+  /** Path syntax of the machine. */
+  win32: boolean;
+}
+
+export const foreignDbImport: ForeignImportDeps = {
+  programData: () => machineProgramData(),
+  prepare: (dir) => {
+    if (process.platform === 'win32') {
+      const deps = adminOnlyDirDeps();
+      prepareAdminOnlyDir(dir, deps);
+      // Like preparePairingDir, but refused instead of deleted: an entry an
+      // unprivileged account made, or a link, was not placed by an administrator.
+      const strangers = importFolderStrangers(dir, {
+        list: (d) => readdirSyncImmediate(d).map((name) => path.win32.join(d, name)),
+        isLink: deps.isLink,
+        ownerOf: (p) => deps.securityOf(p)?.owner ?? null,
+        readFailure: (p) => securityReadFailures.get(p) ?? null,
+      });
+      if (strangers.length > 0) {
+        throw new Error(
+          `it holds entries not placed by an administrator (links or other owners): ` +
+            `${strangers.map((x) => shown(x)).join(', ')} — remove them`,
+        );
+      }
+      return;
+    }
+    mkdirSyncImmediate(dir, { recursive: true, mode: 0o700 });
+  },
+  facts: importFileFacts,
+  win32: process.platform === 'win32',
+};
+
+/**
+ * Entries of the import folder that are links or not owned by SYSTEM /
+ * Administrators (owner unreadable counts as foreign). Lists only.
+ */
+export function importFolderStrangers(
+  dir: string,
+  deps: {
+    list: (dir: string) => string[];
+    isLink: (p: string) => boolean;
+    ownerOf: (p: string) => string | null;
+    /** Why the last `ownerOf(p)` was null (`timeout`, …), when known. */
+    readFailure?: (p: string) => string | null;
+  },
+): string[] {
+  return deps.list(dir).filter((entry) => {
+    if (deps.isLink(entry)) return true;
+    const owner = deps.ownerOf(entry);
+    // VM smoke before 0.12.0: unreadable (timeout) is not a stranger's entry.
+    if (owner === null) throw new SecurityUnreadableError(entry, deps.readFailure?.(entry) ?? null);
+    return !['S-1-5-18', 'S-1-5-32-544'].includes(owner);
+  });
+}
+
+/** The import folder below {@link ForeignImportDeps.programData}. */
+export function foreignDbImportDir(deps: ForeignImportDeps = foreignDbImport): string {
+  const join = deps.win32 ? path.win32.join : path.posix.join;
+  return join(deps.programData(), 'SyncVault-import');
+}
+
+/**
+ * Lexical only, no I/O: true when `raw` is exactly `<importDir>\<name>.db` —
+ * absolute, no UNC or device form, no `..` / `.` segment, no subfolder, a
+ * plain file name (no stream, no wildcard, no control character, no trailing
+ * dot or space).
+ */
+export function isForeignImportPath(raw: string, importDir: string, win32: boolean): boolean {
+  const p = win32 ? raw.replace(/\//g, '\\') : raw;
+  const sep = win32 ? '\\' : '/';
+  if (win32 ? !/^[A-Za-z]:\\/.test(p) : !p.startsWith('/') || p.startsWith('//')) return false;
+  const parts = p.split(sep);
+  if (parts.some((x, i) => x === '..' || x === '.' || (x === '' && i > 0))) return false;
+  const name = parts[parts.length - 1] ?? '';
+  if (!/^[^\\/:*?"<>|]+\.db$/i.test(name) || /[. ]$/.test(name) || hasUnsafeChars(name)) {
+    return false;
+  }
+  const folder = parts.slice(0, -1).join(sep);
+  const want = (win32 ? path.win32.normalize(importDir) : path.posix.normalize(importDir)).replace(
+    /[\\/]+$/,
+    '',
+  );
+  return win32 ? folder.toLowerCase() === want.toLowerCase() : folder === want;
+}
+
+/**
+ * Refuses (exit 1) a foreign database unless it is a closed, regular,
+ * administrator-owned `.db` file directly in the import folder. A path
+ * elsewhere is refused before it is touched at all.
+ */
+async function vetForeignImport(raw: string): Promise<void> {
+  const deps = foreignDbImport;
+  let importDir = '%ProgramData%\\SyncVault-import';
+  let known = true;
+  try {
+    importDir = foreignDbImportDir(deps);
+  } catch {
+    known = false;
+  }
+  const refuse = (why: string): never => {
+    console.error(
+      chalk.red(
+        `Refusing to read ${shown(raw)}: ${why} Copy the CLOSED database (no -wal / -shm file ` +
+          `beside it) into the administrators-only folder ${importDir}\\ and run again with that ` +
+          'path. Nothing was changed.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  };
+  if (!known) refuse('the ProgramData folder of this computer could not be determined.');
+  if (!isForeignImportPath(raw, importDir, deps.win32)) {
+    // Windows: our own folder, so the copy instruction works; the foreign
+    // path is not touched.
+    if (deps.win32) {
+      try {
+        deps.prepare(importDir);
+      } catch {
+        // Named anyway.
+      }
+    }
+    refuse(
+      'a database other than your own desktop app database is read only from the import ' +
+        'folder — anywhere else (a user folder, a network path, a link) opening it could log ' +
+        'this administrator on to another computer. For your own desktop app database pass ' +
+        'no path: syncvault service install --migrate-desktop-jobs.',
+    );
+  }
+  try {
+    deps.prepare(importDir);
+  } catch (err) {
+    refuse(
+      `the import folder could not be prepared as administrators-only (${
+        err instanceof Error ? err.message : String(err)
+      }).`,
+    );
+  }
+  const facts = await deps.facts(raw);
+  if (facts === null) refuse('it is missing or its owner could not be read.');
+  else if (facts.reparsePoint) refuse('it is a link (reparse point).');
+  else if (!facts.adminOwned) refuse('it is not owned by SYSTEM or Administrators.');
+  const fsp = (await import('node:fs')).promises;
+  for (const side of ['-wal', '-shm', '-journal']) {
+    try {
+      await fsp.lstat(`${raw}${side}`);
+    } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'ENOENT') continue;
+    }
+    refuse(`a ${side} file lies beside it (the database is open or was not closed cleanly).`);
+  }
+}
+
+export interface MachineProgramDataHost {
+  platform: NodeJS.Platform;
+  /** Never read for the folder (U6) — present so specs prove that. */
+  env: NodeJS.ProcessEnv;
+  /** `[Environment]::GetFolderPath('CommonApplicationData')`. */
+  knownFolder: () => string;
+  /** The real form of a drive root (a mapped network drive answers UNC). */
+  driveRoot: (root: string) => string;
+}
+
+const nodeMachineProgramDataHost = (): MachineProgramDataHost => ({
+  platform: process.platform,
+  env: process.env,
+  knownFolder: () =>
+    execFileSync(
+      windowsPowerShell(),
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "[Console]::Out.Write([Environment]::GetFolderPath('CommonApplicationData'))",
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+    ).trim(),
+  driveRoot: (root) => realpathSyncImmediate.native(root),
+});
+
+/**
+ * ProgramData, always asked from Windows (CSIDL_COMMON_APPDATA). Round 4, U6:
+ * never `SV_MACHINE_DATA_DIR` or `%ProgramData%` — HKCU\Environment can set
+ * either for the elevated administrator, and the import folder below it is
+ * the one place a foreign database is trusted from. A known folder on a
+ * mapped network drive is refused. Off Windows: the data dir's parent.
+ * Exported for specs.
+ */
+export function machineProgramData(
+  host: MachineProgramDataHost = nodeMachineProgramDataHost(),
+): string {
+  if (host.platform !== 'win32') return path.dirname(resolveDataDir());
+  const out = host.knownFolder();
+  if (!/^[A-Za-z]:\\/.test(out)) throw new Error('ProgramData could not be determined');
+  const root = host.driveRoot(`${out.charAt(0).toUpperCase()}:\\`);
+  if (root.startsWith('\\\\') || root.startsWith('//')) {
+    throw new Error(`ProgramData (${shown(out)}) lies on a network drive — refused`);
+  }
+  return out;
+}
+
+/**
+ * Windows: owner (read from an open handle that does not follow a reparse
+ * point) and the ReparsePoint attribute; off Windows: lstat.
+ */
+async function importFileFacts(
+  file: string,
+): Promise<{ adminOwned: boolean; reparsePoint: boolean } | null> {
+  if (process.platform !== 'win32') {
+    try {
+      const st = await (await import('node:fs')).promises.lstat(file);
+      if (!st.isFile() && !st.isSymbolicLink()) return null;
+      return {
+        adminOwned: st.uid === 0 || st.uid === process.getuid?.(),
+        reparsePoint: st.isSymbolicLink(),
+      };
+    } catch {
+      return null;
+    }
+  }
+  try {
+    // A link is refused before anything that follows one runs.
+    const st = await (await import('node:fs')).promises.lstat(file);
+    if (st.isSymbolicLink()) return { adminOwned: false, reparsePoint: true };
+    if (!st.isFile()) return null;
+  } catch {
+    return null;
+  }
+  try {
+    const out = execFileSync(
+      windowsPowerShell(),
+      ['-NoProfile', '-NonInteractive', '-Command', importFileFactsScript()],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 30_000,
+        env: { ...process.env, [ACL_TARGET_ENV]: file },
+      },
+    );
+    const attr = /^ATTR (\d+)$/m.exec(out)?.[1];
+    if (attr === undefined) return null;
+    // FILE_ATTRIBUTE_DIRECTORY 0x10, FILE_ATTRIBUTE_REPARSE_POINT 0x400.
+    if ((Number(attr) & 0x400) !== 0) return { adminOwned: false, reparsePoint: true };
+    if ((Number(attr) & 0x10) !== 0) return null;
+    const owner = /^OWNER (S-[\d-]+)$/m.exec(out)?.[1];
+    if (owner === undefined) return null;
+    return {
+      adminOwned: ['S-1-5-18', 'S-1-5-32-544'].includes(owner),
+      reparsePoint: (Number(attr) & 0x400) !== 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * In: `SV_ACL_TARGET`. Out: `ATTR <int>`, then `OWNER <sid>` unless the entry
+ * is a reparse point. The attributes are read first and without following a
+ * link (`File.GetAttributes`); `Get-Item` / `GetAccessControl`, which follow
+ * one, run only for a non-reparse entry. Changes nothing.
+ */
+export function importFileFactsScript(): string {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$a = [int][System.IO.File]::GetAttributes($env:${ACL_TARGET_ENV})`,
+    "'ATTR ' + $a",
+    'if ($a -band 0x400) { exit 0 }',
+    `$i = Get-Item -LiteralPath $env:${ACL_TARGET_ENV} -Force`,
+    "'OWNER ' + $i.GetAccessControl().GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+  ].join('; ');
+}
+
+/** `whoami /user` of this (elevated) prompt: the account that installs. */
+function readInstallingUser(): { sid: string; name: string } | null {
+  try {
+    const out = String(
+      execFileSync(system32Binary('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15_000,
+      }) ?? '',
+    );
+    const match = /"([^"]*)","(S-1-[\d-]+)"/.exec(out);
+    if (match?.[1] === undefined || match[2] === undefined || !isUserSid(match[2])) return null;
+    return { name: match[1], sid: match[2] };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Before any token goes to the new service: does the listener prove it holds
+ * it? Never exits — a failure only means the follow-up steps are skipped.
+ */
+async function verifyInstalledService(): Promise<boolean> {
+  const token = await getAuthToken();
+  if (token === undefined) {
+    console.error(chalk.yellow('  Could not read the service token from its database.'));
+    return false;
+  }
+  const clientId = process.env['SYNCVAULT_CLIENT_ID'] ?? 'master';
+  const verdict = await verifyServiceIdentity(API_BASE, clientId, token);
+  if (verdict === 'verified') {
+    identityChecked = true;
+    return true;
+  }
+  console.error(
+    chalk.yellow(`  The program on port 7432 did not prove it is the new service (${verdict}).`),
+  );
+  return false;
+}
+
+/**
+ * After the service runs: take the desktop app's jobs over (if chosen), grant
+ * what the service account may get, pair the installing user, and print one
+ * summary. Pairing problems never fail the install; an incomplete migration
+ * does (review B3: {@link EXIT_INSTALL_INCOMPLETE}, after the pairing and the
+ * summary) — entries not taken over, a migrated folder the service may not
+ * use yet, a folder only its owner can grant, a failed step (review B5: the
+ * migration reports, never exits). A partial migration must not read as a
+ * complete one.
+ */
+async function afterInstall(ctx: {
+  account: 'virtual' | 'localsystem';
+  desktop: DesktopConfig | null;
+  pair: boolean;
+}): Promise<void> {
+  const summary: string[] = [
+    `Service:  running as ${ctx.account === 'virtual' ? SERVICE_ACCOUNT : 'LocalSystem'}`,
+  ];
+  let incomplete = false;
+  const pairWanted = ctx.pair && ctx.account === 'virtual';
+  const user = pairWanted ? readInstallingUser() : null;
+  const apiOk =
+    ctx.desktop !== null || (pairWanted && user !== null) ? await verifyInstalledService() : false;
+
+  if (ctx.desktop !== null) {
+    if (!apiOk) {
+      incomplete = true;
+      summary.push(
+        'Migrated: nothing — the service could not be verified. Run "syncvault service install ' +
+          '--migrate-desktop-jobs" again once it answers (names already there are skipped).',
+      );
+    } else {
+      console.log(chalk.bold("Taking over the desktop app's jobs..."));
+      let r: MigrationResult | null = null;
+      try {
+        r = await installSteps.migrate(ctx.desktop);
+      } catch (err) {
+        incomplete = true;
+        summary.push(
+          `Failed:   taking the desktop app's jobs over: ${err instanceof Error ? err.message : String(err)}. ` +
+            'Run "syncvault service install --migrate-desktop-jobs" again (names already there ' +
+            'are skipped).',
+        );
+      }
+      if (r !== null) {
+        const done = await migrationSummary(ctx.desktop, r, ctx.account);
+        summary.push(...done.lines);
+        if (done.incomplete) incomplete = true;
+      }
+    }
+  }
+
+  if (!ctx.pair) {
+    summary.push('Paired:   nobody (--no-pair)');
+  } else if (ctx.account !== 'virtual') {
+    summary.push(
+      'Paired:   nobody — the service runs as LocalSystem. Harden it first ' +
+        '("syncvault service reconfigure"), then: syncvault service pair --user-sid <SID>',
+    );
+  } else if (user === null) {
+    summary.push(
+      'Paired:   nobody — the installing user could not be read (whoami). Pair by hand: ' +
+        'syncvault service pair --user-sid <SID>  ("whoami /user" shows the SID)',
+    );
+  } else if (!apiOk) {
+    summary.push(
+      `Paired:   nobody — the service could not be verified. Pair by hand: ` +
+        `syncvault service pair --user-sid ${user.sid}`,
+    );
+  } else {
+    const code = await installSteps.pair(user.sid, user.name);
+    summary.push(
+      code === EXIT_SUCCESS
+        ? `Paired:   ${user.name} (${user.sid}) — the account that ran this prompt`
+        : `Paired:   nobody — pairing failed (exit ${code}). Run: ` +
+            `syncvault service pair --user-sid ${user.sid}`,
+    );
+  }
+
+  console.log('');
+  console.log(chalk.bold('Summary'));
+  for (const line of summary) console.log(`  ${line}`);
+  if (incomplete) {
+    console.error(
+      chalk.yellow(
+        'The service is installed and running, but not everything is set up — see the summary ' +
+          `(exit ${EXIT_INSTALL_INCOMPLETE}).`,
+      ),
+    );
+    process.exit(EXIT_INSTALL_INCOMPLETE);
+  }
+}
+
+/**
+ * The summary lines of a migration, after the grants for its folders, and
+ * whether it left something the service cannot run yet (review B3/B4/B5).
+ */
+async function migrationSummary(
+  desktop: DesktopConfig,
+  r: MigrationResult,
+  account: 'virtual' | 'localsystem',
+): Promise<{ lines: string[]; incomplete: boolean }> {
+  const skipped = r.jobs.skipped + r.workflows.skipped;
+  const failed = r.jobs.failed + r.workflows.failed;
+  const lines: string[] = [
+    `Migrated: ${r.jobs.imported} job(s), ${r.workflows.imported} workflow(s)` +
+      (skipped > 0 ? `; ${skipped} skipped (name already in the service)` : '') +
+      (failed > 0 ? `; ${failed} FAILED (see above)` : ''),
+    ...leftBehindLines(desktop).map((l) => `          ${l}`),
+    '          The desktop app uses the service from now on (with the service installed it ' +
+      'never runs its own jobs); its own list stays in its database, unused.',
+  ];
+  if (r.allowlistAdded.length > 0) {
+    lines.push(`Allowed:  from the app's folder list: ${r.allowlistAdded.map(shown).join(', ')}`);
+  }
+  if (r.foldersAdded.length > 0) {
+    lines.push(`Allowed:  job folders the app allowed: ${r.foldersAdded.map(shown).join(', ')}`);
+  }
+  // Review round 2 (R1): a foreign database allows and grants nothing
+  // unless an interactive console confirmed the full list.
+  let notAllowed = r.notAllowed;
+  let foreignIncomplete = false;
+  let rightsDone: { lines: string[]; incomplete: boolean } | null = null;
+  if (desktop.foreign === true) {
+    const step = await foreignMigrationStep(
+      desktop.dbPath,
+      r.pending ?? { roots: [], folders: [] },
+      {
+        previewGrants: async (folders) =>
+          account === 'virtual'
+            ? (
+                await assessAndGrantFolders(await grantVetDeps(), {
+                  dryRun: true,
+                  extraFolders: folders,
+                })
+              ).wouldGrant
+            : [],
+        applyGrants: async (folders) => {
+          rightsDone = await grantMigratedFolders(account, new Set(folders));
+          return rightsDone;
+        },
+      },
+    );
+    lines.push(...step.lines.filter((l) => !(rightsDone?.lines.includes(l) ?? false)));
+    foreignIncomplete = step.incomplete;
+    notAllowed = notAllowed.filter(
+      (f) => !step.allowed.some((root) => sameEntry(root, f) || isPathWithinRoot(f, root)),
+    );
+    // Nothing granted without the confirmation: the readiness is still said.
+    rightsDone ??= await grantMigratedFolders(account, new Set());
+  }
+  if (r.allowlistRefused.length > 0) {
+    lines.push(
+      `          not taken over from the app's folder list (the service refuses them): ` +
+        r.allowlistRefused.map(shown).join(', '),
+    );
+  }
+  if (notAllowed.length > 0) {
+    lines.push(
+      'Folders:  not allowed for the service yet — the jobs fail until you run:',
+      `          syncvault allow ${notAllowed.map(shown).join(' ')}`,
+    );
+  }
+  for (const error of r.errors) {
+    lines.push(
+      `Failed:   ${error}. Run "syncvault service install --migrate-desktop-jobs" again ` +
+        '(names already there are skipped).',
+    );
+  }
+  const rights = rightsDone ?? (await grantMigratedFolders(account));
+  lines.push(...rights.lines);
+  const incomplete =
+    failed > 0 ||
+    notAllowed.length > 0 ||
+    r.errors.length > 0 ||
+    rights.incomplete ||
+    foreignIncomplete;
+  return { lines, incomplete };
+}
+
+/** What a foreign database asks for: allowlist entries and NTFS grants. */
+export interface ForeignMigrationDeps {
+  /**
+   * The grants the service's folders would get (a dry run), the folders of
+   * the foreign entries to switch on included (`folders`; they are off yet).
+   */
+  previewGrants(
+    folders: readonly string[],
+  ): Promise<ReadonlyArray<{ folder: string; right: string }>>;
+  /** Grants exactly these folders; returns the summary lines. */
+  applyGrants(folders: readonly string[]): Promise<{ lines: string[]; incomplete: boolean }>;
+}
+
+/**
+ * Review round 2 (R1): a database that is not the installing user's own app
+ * database vouches for nothing — anybody can hand an administrator one. Its
+ * jobs and workflows are imported switched OFF (round 3, T1: a foreign
+ * `delete` Sicherung on an already allowed folder would otherwise run). Its
+ * allowlist entries, the folders of its entries, the NTFS grants they would
+ * get and the entries to switch on are LISTED, every one, and applied only
+ * after an interactive "y" — entries are switched on before the grants, which
+ * count switched-on entries only (T2). Without a console, or with any other
+ * answer, nothing is applied and the install is incomplete (exit
+ * {@link EXIT_INSTALL_INCOMPLETE}); the summary names what was not done.
+ * Security review S3: every string is printed through `shown`, and an item
+ * holding a control or bidi character is refused outright (named, escaped,
+ * never applied — not even after "y"). `allowed`: the entries actually added.
+ */
+export async function foreignMigrationStep(
+  dbPath: string,
+  pending: ForeignPending,
+  deps: ForeignMigrationDeps,
+): Promise<{ lines: string[]; incomplete: boolean; allowed: string[] }> {
+  const toEnableAll = pending.enable ?? [];
+  const refused: string[] = [];
+  const keep = <T>(
+    list: readonly T[],
+    texts: (item: T) => string[],
+    label: (item: T) => string,
+  ): T[] =>
+    list.filter((item) => {
+      if (!texts(item).some(hasUnsafeChars)) return true;
+      refused.push(label(item));
+      return false;
+    });
+  const toEnable = keep(
+    toEnableAll,
+    (e) => [e.name, ...e.folders],
+    (e) => `switch on ${e.kind} ${shown(e.name)} (${e.folders.map(shown).join(', ')})`,
+  );
+  // Round 4, U4: a refused entry is never switched on — its folders are
+  // neither allowed (unless a kept entry uses them too) nor previewed for a grant.
+  const refusedFolders = toEnableAll
+    .filter((e) => !toEnable.includes(e))
+    .flatMap((e) => e.folders)
+    .filter((f) => !toEnable.some((e) => e.folders.some((k) => sameEntry(k, f))));
+  const grantsAll = await deps.previewGrants(toEnable.flatMap((e) => e.folders));
+  const roots = keep(
+    pending.roots,
+    (r) => [r],
+    (r) => `allow ${shown(r)}`,
+  );
+  const folders = keep(
+    pending.folders.filter((f) => !refusedFolders.some((r) => sameEntry(r, f))),
+    (f) => [f],
+    (f) => `allow ${shown(f)}`,
+  );
+  const grants = keep(
+    grantsAll,
+    (g) => [g.folder],
+    (g) => `grant on ${shown(g.folder)}`,
+  );
+  const refusedLines =
+    refused.length === 0
+      ? []
+      : [
+          'Refused:  names holding control or direction characters (shown escaped), never ' +
+            'applied — check that database:',
+          ...refused.map((item) => `          refused: ${item}`),
+        ];
+  const items = [
+    ...roots.map((r) => `allow (from its folder list): ${shown(r)}`),
+    ...folders.map((f) => `allow (a folder of its jobs): ${shown(f)}`),
+    ...toEnable.map((e) => `switch on ${e.kind} ${shown(e.name)}`),
+    ...grants.map((g) => `grant ${g.right} to ${SERVICE_ACCOUNT} on ${shown(g.folder)}`),
+  ];
+  if (items.length === 0) {
+    return { lines: refusedLines, incomplete: refused.length > 0, allowed: [] };
+  }
+  const interactive = cliPrompt.interactive();
+  let confirmed = false;
+  if (interactive) {
+    console.log(
+      chalk.yellow(
+        `${shown(dbPath)} is not your own desktop app database. Its jobs and workflows were ` +
+          'taken over switched OFF; before they can run it asks for:',
+      ),
+    );
+    for (const item of items) console.log(`    ${item}`);
+    for (const line of refusedLines) console.log(line);
+    const answer = await cliPrompt.ask('Allow, switch on and grant ALL of the above? [y/N] ');
+    confirmed = /^(y|yes|j|ja)$/i.test(answer.trim());
+  }
+  if (!confirmed) {
+    return {
+      lines: [
+        `Not done: ${shown(dbPath)} is not this user's own app database, so nothing was allowed, ` +
+          `switched on or granted (${interactive ? 'not confirmed' : 'no console to confirm it'}):`,
+        ...items.map((item) => `          not done: ${item}`),
+        ...refusedLines,
+        '          Once you trust them: syncvault allow "<folder>", switch the entries on (app, ' +
+          'syncvault job set <job> --enabled true or syncvault workflow set <workflow> ' +
+          '--enabled true), then "syncvault service reconfigure" ' +
+          'grants the folders.',
+      ],
+      incomplete: true,
+      allowed: [],
+    };
+  }
+  const lines: string[] = [...refusedLines];
+  let incomplete = refused.length > 0;
+  const allowed: string[] = [];
+  const mode: ApiFetchMode = { exitOnUnreachable: false };
+  const toAllow = [...roots, ...folders];
+  if (toAllow.length > 0) {
+    try {
+      const now = await requestAllowedRoots(mode);
+      const add = toAllow.filter((root) => !now.roots.some((r) => sameEntry(r, root)));
+      if (add.length > 0) await requestPutAllowedRoots([...now.roots, ...add], mode);
+      allowed.push(...toAllow);
+      lines.push(`Allowed:  (confirmed) ${toAllow.map(shown).join(', ')}`);
+    } catch (err) {
+      incomplete = true;
+      lines.push(
+        `Failed:   allowing ${toAllow.map(shown).join(', ')}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  // T1: switched on before the grants — the grants count switched-on entries only.
+  for (const entry of toEnable) {
+    const res = await apiFetch(
+      `/api/${entry.kind}s/${encodeURIComponent(entry.id)}`,
+      { method: entry.kind === 'job' ? 'PUT' : 'PATCH', body: JSON.stringify({ enabled: true }) },
+      mode,
+    );
+    if (res.error === undefined) {
+      lines.push(`Enabled:  (confirmed) ${entry.kind} ${shown(entry.name)}`);
+    } else {
+      incomplete = true;
+      lines.push(`Failed:   switching on ${entry.kind} ${shown(entry.name)}: ${res.error}`);
+    }
+  }
+  if (grants.length > 0) {
+    const done = await deps.applyGrants(grants.map((g) => g.folder));
+    lines.push(...done.lines);
+    if (done.incomplete) incomplete = true;
+  }
+  return { lines, incomplete, allowed };
+}
+
+/**
+ * The folder rights the migrated jobs need: the same readiness check and
+ * grants as `service reconfigure` (one implementation). As LocalSystem there
+ * is nothing to grant yet — the hardening checks them.
+ */
+async function grantMigratedFolders(
+  account: 'virtual' | 'localsystem',
+  only?: ReadonlySet<string>,
+): Promise<{ lines: string[]; incomplete: boolean }> {
+  if (account !== 'virtual') {
+    return {
+      lines: [
+        'Rights:   the service runs as LocalSystem; "syncvault service reconfigure" checks and ' +
+          'grants the folders when it hardens the service.',
+      ],
+      incomplete: false,
+    };
+  }
+  let readiness: FolderReadiness & { grantsMade: FolderGrant[] };
+  try {
+    readiness = await assessAndGrantFolders(
+      await grantVetDeps(),
+      only === undefined ? {} : { only },
+    );
+  } catch (err) {
+    return {
+      lines: [
+        `Rights:   could not check the folders (${err instanceof Error ? err.message : String(err)}). ` +
+          'Run "syncvault service reconfigure" to check them.',
+      ],
+      incomplete: true,
+    };
+  }
+  const lines: string[] = [];
+  const list = (label: string, folders: readonly string[]): void => {
+    if (folders.length > 0) lines.push(`Rights:   ${label}: ${folders.map(shown).join(', ')}`);
+  };
+  // Review round 2 (R1): every grant made is named.
+  for (const g of readiness.grantsMade) {
+    lines.push(`Rights:   granted ${g.right} to ${SERVICE_ACCOUNT} on ${shown(g.folder)}`);
+  }
+  list('need a grant by their owner (SyncVault app, "Dienst härten")', readiness.needsUserGrant);
+  list(NETWORK_SHARE_UNREGISTERED_TEXT, readiness.network);
+  list(`${NETWORK_SHARE_READY_TEXT} (${NETWORK_SHARE_TEST_HINT})`, readiness.networkShares);
+  list(SHARE_PASSWORD_AGAIN_TEXT, readiness.sharePasswordAgain);
+  list('do not exist — create them or fix the job', readiness.missing);
+  list(
+    `subfolders with their own permissions, unreachable for ${SERVICE_ACCOUNT}`,
+    readiness.protectedChildren,
+  );
+  list(
+    'folders or subfolders whose permissions could not be read — try again',
+    readiness.unchecked,
+  );
+  if (lines.length === 0) lines.push(`Rights:   ${SERVICE_ACCOUNT} can reach every job folder.`);
+  // Review B3/B4: a folder only its owner can grant fails its jobs until then.
+  return { lines, incomplete: readiness.needsUserGrant.length > 0 };
 }
 
 /**
@@ -1440,6 +2732,38 @@ async function installWindowsService(force = false): Promise<void> {
  * stderr (it only logs "Error:"), and a pending promise lets the process exit
  * 0. After `serviceTiming.actionTimeoutMs` this rejects instead.
  */
+/**
+ * WP9 (field report): node-windows 1.0.0-beta.8 left a debug
+ * `console.log({ loc: 'winsw.js ~line 77', xml, config })` in `winsw.js`, so
+ * `service install` printed the whole service definition. Mute exactly that
+ * call — an object whose `loc` names winsw.js — and let everything else
+ * (node-windows' own error lines included) through. Returns the restore,
+ * which leaves a console.log replaced in the meantime alone.
+ */
+export function muteWinswDebugLog(): () => void {
+  const original = console.log;
+  const filtered = (...args: unknown[]): void => {
+    if (isWinswDebugLog(args)) return;
+    original.apply(console, args);
+  };
+  console.log = filtered;
+  return () => {
+    if (console.log === filtered) console.log = original;
+  };
+}
+
+function isWinswDebugLog(args: readonly unknown[]): boolean {
+  const first = args[0];
+  return (
+    args.length === 1 &&
+    typeof first === 'object' &&
+    first !== null &&
+    'loc' in first &&
+    typeof first.loc === 'string' &&
+    first.loc.startsWith('winsw.js')
+  );
+}
+
 function runServiceAction<
   E extends 'install' | 'uninstall' | 'alreadyinstalled' | 'alreadyuninstalled',
 >(
@@ -1449,15 +2773,20 @@ function runServiceAction<
 ): Promise<E> {
   return new Promise<E>((resolve, reject) => {
     let settled = false;
+    // WP9: node-windows builds the winsw XML (and logs it) inside the action,
+    // asynchronously — muted until the action has reported, whichever way.
+    const restoreLog = muteWinswDebugLog();
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      restoreLog();
       reject(new Error(`node-windows did not report a result for "${action}"`));
     }, serviceTiming.actionTimeoutMs);
     const settle = (fn: () => void): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      restoreLog();
       fn();
     };
     for (const event of events) {
@@ -1466,7 +2795,11 @@ function runServiceAction<
     svc.on('error', (err) =>
       settle(() => reject(err instanceof Error ? err : new Error(String(err)))),
     );
-    svc[action]();
+    try {
+      svc[action]();
+    } catch (err) {
+      settle(() => reject(err instanceof Error ? err : new Error(String(err))));
+    }
   });
 }
 
@@ -1546,7 +2879,7 @@ export async function confirmServiceHealthy(
     return { ok: false, reason: `Windows reports the service as ${scm}` };
   }
   let healthy = await probeHealth();
-  for (let waited = 0; !healthy && waited < options.healthTimeoutMs; ) {
+  for (let waited = 0; !healthy && waited < options.healthTimeoutMs;) {
     await sleep(options.intervalMs);
     waited += options.intervalMs;
     if (scm !== 'unknown' && (await readScm()) !== 'running') {
@@ -1749,6 +3082,22 @@ async function runPlanned(cmd: PlannedCommand): Promise<void> {
   }
 }
 
+/** WP10 10d: a UNC job folder on no registered share, or one without password. */
+const NETWORK_SHARE_UNREGISTERED_TEXT =
+  'network folder on no share registered with user and password — register the share in the ' +
+  'SyncVault app (Settings › Folders & access › Network shares)';
+/** WP10 10d: a UNC job folder below a share registered with credentials. */
+const NETWORK_SHARE_READY_TEXT =
+  'network share with stored user and password, reached as that user (no grant needed)';
+/** Review A4: a share whose password another account protected (DPAPI). */
+const SHARE_PASSWORD_AGAIN_TEXT =
+  'network share whose password was saved under another Windows account — enter the password ' +
+  'again after the switch (SyncVault app: Settings › Folders & access › Network shares); until ' +
+  'then its runs fail with NETWORK_SHARE_SECRET_UNREADABLE';
+const NETWORK_SHARE_TEST_HINT =
+  'Not checked here — the password is readable only by the service. Check it in the SyncVault ' +
+  'app: Settings › Folders & access › Network shares › "Verbindung testen" (Test connection).';
+
 const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
   'not-absolute': 'not an absolute local path',
   protected: 'is a protected system location',
@@ -1758,6 +3107,11 @@ const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
   'link-in-path': 'passes through a symbolic link or junction',
   'user-owned':
     "belongs to a standard user — that user's SyncVault app grants it, without administrator rights",
+  'security-unreadable': 'its permissions could not be read — try again',
+  'network-share':
+    'is on a network share — no NTFS permission is granted on the NAS from here; register the ' +
+    'share with its user and password in the SyncVault app (Settings › Folders & access › ' +
+    'Network shares)',
 };
 
 /** Owner SID of `p`, via the same Get-Acl report the service uses. */
@@ -1765,23 +3119,29 @@ function readOwnerSid(p: string): string | null {
   return readSecurity(p)?.owner ?? null;
 }
 
-/** Owner + ACEs of `p` via the Get-Acl report the service also uses. */
+/** Why the last {@link readSecurity} of a path failed (0.12.0 VM smoke). */
+const securityReadFailures = new Map<string, string>();
+
+/**
+ * Owner + ACEs of `p` via the Get-Acl report the service also uses — 90 s,
+ * one retry on a timeout (`readAclReportRetrying`), else null (fail closed).
+ */
 function readSecurity(p: string): AclReport | null {
-  try {
-    const out = execFileSync(
+  const { report, failure } = readAclReportRetrying((timeout) =>
+    execFileSync(
       windowsPowerShell(),
       ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
       {
         encoding: 'utf8',
         windowsHide: true,
-        timeout: 30_000,
+        timeout,
         env: { ...process.env, [ACL_TARGET_ENV]: p },
       },
-    );
-    return parseAclReport(out);
-  } catch {
-    return null;
-  }
+    ),
+  );
+  if (failure === null) securityReadFailures.delete(p);
+  else securityReadFailures.set(p, failure);
+  return report;
 }
 
 /**
@@ -1817,6 +3177,7 @@ function grantVetDeps(): Promise<GrantVetDeps> {
 function grantVetDepsNow(): GrantVetDeps {
   return {
     securityOf: readSecurity,
+    securityFailure: (p) => securityReadFailures.get(p) ?? null,
     policyAllows: (p) => {
       try {
         resolveSafePath(p);
@@ -1852,6 +3213,7 @@ const winswLogFs = {
   read: (p: string): string => readFileSyncImmediate(p, 'utf8'),
   write: (p: string, content: string): void => writeFileSyncImmediate(p, content, 'utf8'),
   securityOf: readSecurity,
+  securityFailure: (p: string): string | null => securityReadFailures.get(p) ?? null,
 };
 
 /**
@@ -1873,21 +3235,49 @@ function ensureWinswLogDirAt(dataDir: string): void {
   ensureWinswLogDir({ logDir: winswLogDir(dataDir), fs: winswLogFs });
 }
 
-/** Folders existing jobs, workflows and the allowlist use — read from the service DB. */
-async function readConfiguredFolders(dbPath: string = getDbPath()): Promise<string[]> {
+/**
+ * Round 3, T2: ` WHERE enabled = 1` for `table` — or nothing for a table
+ * without the column (every SyncVault schema has it; hand-made test DBs may
+ * not), where every row counts as switched on.
+ */
+function switchedOnFilter(
+  db: import('better-sqlite3').Database,
+  table: 'jobs' | 'workflows',
+): string {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  const has = columns.some((c) => isRecord(c) && c['name'] === 'enabled');
+  return has ? ' WHERE enabled = 1' : '';
+}
+
+/**
+ * Folders existing jobs, workflows and the allowlist use — read from the
+ * service DB. Round 3, T2: `enabled` (the default, for every assessment and
+ * grant) reads switched-on entries only — an unconfirmed foreign entry is
+ * imported switched off and gets no grant. `all` is for the uninstall's
+ * revoke: a folder granted while its job was on must lose its ACE too.
+ * Exported for specs.
+ */
+export async function readConfiguredFolders(
+  dbPath: string = getDbPath(),
+  scope: 'enabled' | 'all' = 'enabled',
+): Promise<string[]> {
   const { existsSync } = await import('node:fs');
   if (!existsSync(dbPath)) return [];
   const { default: Database } = await import('better-sqlite3');
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
+    const where = (table: 'jobs' | 'workflows'): string =>
+      scope === 'enabled' ? switchedOnFilter(db, table) : '';
     const jobs = (
-      db.prepare('SELECT source, destination FROM jobs').all() as Array<{
+      db.prepare(`SELECT source, destination FROM jobs${where('jobs')}`).all() as Array<{
         source: string;
         destination: string;
       }>
     ).flatMap((r) => [r.source, r.destination]);
     const workflows = (
-      db.prepare('SELECT steps_json FROM workflows').all() as Array<{ steps_json: string }>
+      db.prepare(`SELECT steps_json FROM workflows${where('workflows')}`).all() as Array<{
+        steps_json: string;
+      }>
     ).map((r) => r.steps_json);
     const row = db
       .prepare("SELECT value FROM settings WHERE key = 'file_path_allowed_roots'")
@@ -1908,11 +3298,109 @@ async function readConfiguredFolders(dbPath: string = getDbPath()): Promise<stri
   }
 }
 
+/**
+ * WP10 10d: the registered network shares of the service DB — root and
+ * whether user AND password are stored. The password itself is never read
+ * (DPAPI-protected for the service's own account: this elevated prompt
+ * could not decrypt it). No table (an older schema) or no DB: none.
+ */
+async function readRegisteredShares(dbPath: string = getDbPath()): Promise<RegisteredShareInfo[]> {
+  const { existsSync } = await import('node:fs');
+  if (!existsSync(dbPath)) return [];
+  const { default: Database } = await import('better-sqlite3');
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    // Review A4: `secret_scope` (schema 19) — the account whose DPAPI scope
+    // protected the password. An older schema has no column: unknown.
+    const hasScope = (
+      db.prepare('PRAGMA table_info(network_shares)').all() as Array<{ name: unknown }>
+    ).some((c) => c.name === 'secret_scope');
+    const rows = db
+      .prepare(
+        `SELECT unc_root, username, secret_blob IS NOT NULL AS has_secret, ${
+          hasScope ? 'secret_scope' : 'NULL'
+        } AS secret_scope FROM network_shares`,
+      )
+      .all() as Array<{
+      unc_root: unknown;
+      username: unknown;
+      has_secret: unknown;
+      secret_scope: unknown;
+    }>;
+    return rows
+      .filter(
+        (
+          r,
+        ): r is {
+          unc_root: string;
+          username: unknown;
+          has_secret: unknown;
+          secret_scope: unknown;
+        } => typeof r.unc_root === 'string',
+      )
+      .map((r) => ({
+        uncRoot: r.unc_root,
+        hasCredentials:
+          typeof r.username === 'string' && r.username !== '' && Number(r.has_secret) === 1,
+        secretScope: typeof r.secret_scope === 'string' ? r.secret_scope : null,
+      }));
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Field feedback 2026-12 #8: the right each job/workflow folder needs, from
+ * the service DB (`folderRights`). Empty — every folder Modify — when there
+ * is no database or its jobs carry no type (an older schema): unsure means
+ * Modify.
+ */
+/** Round 3, T2: the rights switched-on entries need (a switched-off one raises none). */
+/**
+ * The right each folder of the service's SWITCHED-ON entries needs (T2).
+ * Round 4, U5: `{ all: true }` reads every entry — for the `--read-only`
+ * refusal, which must also see a writer that is off for now.
+ */
+export async function readFolderRights(
+  dbPath: string = getDbPath(),
+  opts: { all?: boolean } = {},
+): Promise<FolderRights> {
+  const { existsSync } = await import('node:fs');
+  if (!existsSync(dbPath)) return new Map();
+  const { default: Database } = await import('better-sqlite3');
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    let jobs: unknown[];
+    try {
+      jobs = db
+        .prepare(
+          `SELECT type, source, destination FROM jobs${opts.all === true ? '' : switchedOnFilter(db, 'jobs')}`,
+        )
+        .all();
+    } catch {
+      return new Map();
+    }
+    const workflows = (
+      db
+        .prepare(
+          `SELECT steps_json FROM workflows${opts.all === true ? '' : switchedOnFilter(db, 'workflows')}`,
+        )
+        .all() as Array<{
+        steps_json: string;
+      }>
+    ).map((r) => r.steps_json);
+    return folderRights({ jobs, workflows });
+  } finally {
+    db.close();
+  }
+}
+
 /** The stored work folder for packed Sicherungen, or null when unset (#92). */
 function readStoredStagingDir(db: import('better-sqlite3').Database): string | null {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'backup_staging_dir'").get() as
-    | { value: string }
-    | undefined;
+    { value: string } | undefined;
   const value = row?.value.trim() ?? '';
   return value === '' ? null : value;
 }
@@ -2059,6 +3547,110 @@ async function regrantStagingLockFolder(workDir: string): Promise<string | null>
  * an update leaves an existing service on its account (owner decision
  * 2026-10-03); the app offers the switch ("Dienst härten").
  */
+/**
+ * Phase 2 of `reconfigure`, also run by `service install` after it took over
+ * the desktop app's jobs (WP7): which folders of the service's jobs and
+ * workflows can the service account not reach yet? Grants what this
+ * administrator may grant (vetted, admin-owned chain; RX or Modify by role)
+ * and names the rest. Throws {@link JobConfigReadError} when the job
+ * configuration cannot be read.
+ */
+/** One NTFS grant for the service account: made, or (dry run) planned. */
+interface FolderGrant {
+  folder: string;
+  right: string;
+}
+
+async function assessAndGrantFolders(
+  vet: GrantVetDeps,
+  // Review round 2 (R1): `only` grants just these folders (what an operator
+  // confirmed); `dryRun` grants nothing and names what it would grant —
+  // `extraFolders` (dry run only) are assessed as if configured (round 3, T1:
+  // the folders of foreign entries that are still switched off).
+  opts: { only?: ReadonlySet<string>; dryRun?: boolean; extraFolders?: readonly string[] } = {},
+): Promise<FolderReadiness & { grantsMade: FolderGrant[]; wouldGrant: FolderGrant[] }> {
+  let configured: string[];
+  try {
+    configured = await readConfiguredFolders();
+  } catch (err) {
+    throw new JobConfigReadError(err);
+  }
+  if (opts.dryRun === true && opts.extraFolders !== undefined) {
+    configured = [...configured, ...opts.extraFolders];
+  }
+  // Field feedback 2026-12 #8: a folder every job only reads gets RX.
+  let rights: FolderRights;
+  try {
+    rights = await readFolderRights();
+  } catch {
+    rights = new Map();
+  }
+  // WP10 10d: folders below a share registered with credentials are ready.
+  let shares: RegisteredShareInfo[];
+  try {
+    shares = await readRegisteredShares();
+  } catch {
+    shares = [];
+  }
+  const result = classifyFolders(configured, vet, serviceSid(), rights, shares);
+  const grantsMade: FolderGrant[] = [];
+  const wouldGrant: FolderGrant[] = result.grantable.map((folder) => ({
+    folder,
+    right: RIGHT_LABEL[rightFor(folder, rights)],
+  }));
+  if (opts.dryRun === true) return { ...result, grantsMade, wouldGrant };
+  const skipped: string[] = [];
+  for (const folder of result.grantable) {
+    if (opts.only !== undefined && !opts.only.has(folder)) {
+      skipped.push(folder);
+      continue;
+    }
+    const right = rightFor(folder, rights);
+    try {
+      await runPlanned({
+        label: `${RIGHT_LABEL[right]} access to ${folder}`,
+        file: system32Binary('icacls.exe'),
+        args: grantServiceAccessArgs(folder, serviceSid(), right),
+      });
+      grantsMade.push({ folder, right: RIGHT_LABEL[right] });
+    } catch (err) {
+      result.needsUserGrant.push(folder);
+      console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
+    }
+  }
+  // Not granted (not confirmed): neither reachable nor assessed below.
+  result.grantable = result.grantable.filter((f) => !skipped.includes(f));
+  // Review 2026-11-12 #93: the grant above reaches every subfolder that
+  // inherits — not one with inheritance turned off. Walk each reachable
+  // folder (read-only, links never entered, bounded) and name what the
+  // account still could not read. Nothing is granted here: opening a
+  // deliberately restricted folder (Lohn, Buchhaltung) is the owner's call.
+  const granted = new Set(result.needsUserGrant);
+  for (const folder of [...result.granted, ...result.grantable]) {
+    if (granted.has(folder)) continue;
+    const found = assessSubfolders(readSubfolderReport(folder));
+    result.protectedChildren.push(...found.unreachable);
+    result.unchecked.push(...found.unchecked);
+    result.notFullyChecked.push(...found.unlisted);
+    if (found.incomplete) result.notFullyChecked.push(folder);
+  }
+  // #92: SyncVault's own locked folder below a custom work folder.
+  const staging = await storedStagingDir();
+  const stagingBlocked =
+    staging !== null &&
+    [...result.needsUserGrant, ...result.network, ...result.missing].includes(staging);
+  // A work folder that already blocks the switch is not prepared further.
+  if (staging !== null && !stagingBlocked) {
+    const blocking = await regrantStagingLockFolder(staging);
+    if (blocking !== null) result.needsUserGrant.push(blocking);
+  }
+  return {
+    ...result,
+    grantsMade,
+    wouldGrant: wouldGrant.filter((g) => !skipped.includes(g.folder)),
+  };
+}
+
 interface ReconfigureOptions {
   /** Switch even if job folders would stop working (the readiness gate). */
   force?: boolean;
@@ -2246,55 +3838,13 @@ async function reconfigureService(
     }
 
     // Phase 2 — which job folders would the account still be unable to reach?
-    let configured: string[];
     try {
-      configured = await readConfiguredFolders();
+      return await assessAndGrantFolders(vet);
     } catch (err) {
-      console.error(
-        chalk.red(
-          `Could not read the job configuration: ${err instanceof Error ? err.message : String(err)}`,
-        ),
-      );
+      if (!(err instanceof JobConfigReadError)) throw err;
+      console.error(chalk.red(err.message));
       throw new ReconfigureStop();
     }
-    const result = classifyFolders(configured, vet);
-    for (const folder of result.grantable) {
-      try {
-        await runPlanned({
-          label: `access to ${folder}`,
-          file: system32Binary('icacls.exe'),
-          args: grantServiceAccessArgs(folder),
-        });
-      } catch (err) {
-        result.needsUserGrant.push(folder);
-        console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
-      }
-    }
-    // Review 2026-11-12 #93: the grant above reaches every subfolder that
-    // inherits — not one with inheritance turned off. Walk each reachable
-    // folder (read-only, links never entered, bounded) and name what the
-    // account still could not read. Nothing is granted here: opening a
-    // deliberately restricted folder (Lohn, Buchhaltung) is the owner's call.
-    const granted = new Set(result.needsUserGrant);
-    for (const folder of [...result.granted, ...result.grantable]) {
-      if (granted.has(folder)) continue;
-      const found = assessSubfolders(readSubfolderReport(folder));
-      result.protectedChildren.push(...found.unreachable);
-      result.unchecked.push(...found.unchecked);
-      result.notFullyChecked.push(...found.unlisted);
-      if (found.incomplete) result.notFullyChecked.push(folder);
-    }
-    // #92: SyncVault's own locked folder below a custom work folder.
-    const staging = await storedStagingDir();
-    const stagingBlocked =
-      staging !== null &&
-      [...result.needsUserGrant, ...result.network, ...result.missing].includes(staging);
-    // A work folder that already blocks the switch is not prepared further.
-    if (staging !== null && !stagingBlocked) {
-      const blocking = await regrantStagingLockFolder(staging);
-      if (blocking !== null) result.needsUserGrant.push(blocking);
-    }
-    return result;
   };
 
   let readiness: FolderReadiness;
@@ -2309,8 +3859,22 @@ async function reconfigureService(
     return abort();
   }
   // Owner decision 2026-10-03: switch only when nothing would break. Jobs on
-  // folders the account cannot reach, or on network shares (reached as the
-  // computer account afterwards), would fail from the next run on.
+  // folders the account cannot reach, or on network shares that are not
+  // registered with user and password, would fail from the next run on.
+  // WP10 10d: a folder on a registered share with credentials is ready — the
+  // run connects the share as that user. Not checked here: the password is
+  // readable only by the service's own account.
+  for (const folder of readiness.networkShares) {
+    console.log(chalk.gray(`  · ${NETWORK_SHARE_READY_TEXT}: ${folder}`));
+  }
+  if (readiness.networkShares.length > 0) {
+    console.log(chalk.gray(`    ${NETWORK_SHARE_TEST_HINT}`));
+  }
+  // Review A4 / D3+: named, never blocking — a password is quickly entered
+  // again, and blocking would keep the service on LocalSystem.
+  for (const folder of readiness.sharePasswordAgain) {
+    console.error(chalk.yellow(`  ! ${SHARE_PASSWORD_AGAIN_TEXT}: ${folder}`));
+  }
   const blocked =
     readiness.needsUserGrant.length > 0 ||
     readiness.network.length > 0 ||
@@ -2337,7 +3901,11 @@ async function reconfigureService(
       );
     }
     for (const folder of readiness.unchecked) {
-      console.error(chalk.yellow(`  ! subfolder whose permissions could not be read: ${folder}`));
+      console.error(
+        chalk.yellow(
+          `  ! folder or subfolder whose permissions could not be read (try again): ${folder}`,
+        ),
+      );
     }
     if (readiness.protectedChildren.length > 0) {
       console.error(
@@ -2352,7 +3920,7 @@ async function reconfigureService(
       console.error(chalk.yellow(`  ! needs a grant by its owner (SyncVault app): ${folder}`));
     }
     for (const folder of readiness.network) {
-      console.error(chalk.yellow(`  ! network share, reached as the computer account: ${folder}`));
+      console.error(chalk.yellow(`  ! ${NETWORK_SHARE_UNREGISTERED_TEXT}: ${folder}`));
     }
     for (const folder of readiness.missing) {
       console.error(
@@ -2468,6 +4036,16 @@ async function reconfigureService(
   return confirmStart ? 'switched-running' : 'switched';
 }
 
+/** The service's job configuration could not be read (phase 2). */
+class JobConfigReadError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `Could not read the job configuration: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+    this.name = 'JobConfigReadError';
+  }
+}
+
 /** A refusal inside reconfigure that has already been printed. */
 class ReconfigureStop extends Error {
   constructor() {
@@ -2563,7 +4141,7 @@ export function machineServiceDefaultDataDir(env: NodeJS.ProcessEnv): string {
     if (machine.startsWith('/')) return path.posix.join(machine, 'SyncVault');
     if (/^[A-Za-z]:\\/.test(machine)) return path.win32.join(machine, 'SyncVault');
   }
-  return serviceDataDir({ ProgramData: env['ProgramData'] });
+  return path.win32.join(env['ProgramData'] ?? 'C:\\ProgramData', 'SyncVault');
 }
 
 /** The installed service's winsw XML, or null without one. */
@@ -2894,27 +4472,86 @@ async function stopWindowsService(): Promise<void> {
   process.exit(EXIT_ERROR);
 }
 
+/** How `service grant` names a right. */
+const RIGHT_LABEL: Record<FolderRight, string> = {
+  read: 'read & execute (RX)',
+  modify: 'modify (M)',
+};
+
 /**
- * `syncvault service grant <folder...>` — let the service account read and
- * write folders a user wants to back up (elevated; the desktop app runs it
- * through UAC when a folder check says the service cannot reach it).
+ * `syncvault service grant [--read-only|--modify] <folder...>` — let the
+ * service account reach folders a user wants to back up (elevated; the
+ * desktop app runs it through UAC when a folder check says the service cannot
+ * reach it). Field feedback 2026-12 #8: the right follows the folder's role
+ * in the service's jobs and workflows — RX for a folder they only read,
+ * Modify for one they write (or a folder below it) or do not use.
+ * `--read-only` asks for RX and is refused for a folder a job writes into
+ * (that backup would fail). Review B1: `--modify` forces Modify — for a
+ * writer the role table does not know (photo or config-backup destination);
+ * the app passes it when its folder notice needs write access.
  */
-async function grantServiceFolders(folders: readonly string[]): Promise<void> {
-  if (folders.length === 0) {
-    console.error(chalk.red('Usage: syncvault service grant <folder> [<folder> ...]'));
+async function grantServiceFolders(
+  folders: readonly string[],
+  opts: { readOnly?: boolean; modify?: boolean } = {},
+): Promise<void> {
+  if (folders.length === 0 || (opts.readOnly === true && opts.modify === true)) {
+    console.error(
+      chalk.red('Usage: syncvault service grant [--read-only|--modify] <folder> [<folder> ...]'),
+    );
     process.exit(EXIT_ERROR);
   }
   const vet = await grantVetDeps();
+  let rights: FolderRights;
+  try {
+    rights = await readFolderRights();
+  } catch (err) {
+    // Unsure means Modify, the grant of every version before.
+    console.error(
+      chalk.yellow(
+        `  ! could not read the job configuration (${err instanceof Error ? err.message : String(err)}); ` +
+          'folders get modify (M)',
+      ),
+    );
+    rights = new Map();
+  }
+  // Round 4, U5: the refusal sees every entry, a switched-off writer too.
+  let allRights: FolderRights = rights;
+  if (opts.readOnly === true) {
+    try {
+      allRights = await readFolderRights(getDbPath(), { all: true });
+    } catch {
+      allRights = rights;
+    }
+  }
   let failures = 0;
   for (const folder of folders) {
     try {
+      const role = rightFor(folder, rights);
+      if (opts.readOnly === true && writtenByJobs(folder, allRights)) {
+        throw new Error(
+          `${rightReason(folder, allRights)} — read-only access would make it fail; ` +
+            'grant without --read-only',
+        );
+      }
       const refusal = vetFolderForGrant(folder, vet);
       if (refusal !== null) throw new Error(GRANT_REFUSAL_TEXT[refusal]);
+      const right: FolderRight =
+        opts.modify === true ? 'modify' : opts.readOnly === true ? 'read' : role;
       await runPlanned({
-        label: `access to ${folder}`,
+        label: `${RIGHT_LABEL[right]} access to ${folder}`,
         file: system32Binary('icacls.exe'),
-        args: grantServiceAccessArgs(folder),
+        args: grantServiceAccessArgs(folder, serviceSid(), right),
       });
+      console.log(
+        chalk.gray(
+          `    ${RIGHT_LABEL[right]}: ` +
+            (opts.modify === true
+              ? 'asked for with --modify'
+              : opts.readOnly === true
+                ? 'asked for with --read-only'
+                : rightReason(folder, rights)),
+        ),
+      );
     } catch (err) {
       failures++;
       console.error(
@@ -2965,7 +4602,7 @@ async function readGrantedFolders(): Promise<string[] | null> {
     // the elevated uninstaller inherits the user's environment, which may
     // name another folder, or none where the service was relocated.
     const dbPath = path.join(installedServiceDataDir(), 'syncvault.db');
-    folders = await readConfiguredFolders(dbPath);
+    folders = await readConfiguredFolders(dbPath, 'all');
     // #92 grants `<work>\SyncVault` explicitly (its inheritance is removed),
     // so revoking the work folder alone would leave that ACE behind.
     const staging = await storedStagingDir(dbPath);
@@ -3096,6 +4733,16 @@ interface PairOptions {
   name?: string;
   /** reconfigure: switch even if job folders would stop working. */
   force?: boolean;
+  /** grant: read & execute only (field feedback 2026-12 #8). */
+  readOnly?: boolean;
+  /** grant: modify regardless of the folder's role (review B1). */
+  modify?: boolean;
+  /** install: take the desktop app's jobs over (WP7); a string names its database. */
+  migrateDesktopJobs?: boolean | string;
+  /** install: take them over only when the app database exists (WP8, the setup). */
+  migrateDesktopJobsIfPresent?: boolean;
+  /** install: `--no-pair` sets false (WP7). */
+  pair?: boolean;
 }
 
 /** `service reconfigure` refused to switch because job folders are not ready. */
@@ -3174,11 +4821,26 @@ async function pairClient(opts: PairOptions): Promise<void> {
     console.error(chalk.red('Pairing is only needed for the Windows Service.'));
     process.exit(EXIT_ERROR);
   }
+  const code = await pairUser(sid, opts.name);
+  if (code !== EXIT_SUCCESS) process.exit(code);
+}
+
+/**
+ * Pair the desktop app of the user `sid` with the service: mint a client
+ * token and hand it over in the admin-only pairing folder. Prints what
+ * happened and returns the exit code of `service pair` (0 = paired) instead
+ * of exiting — `service install` pairs the installing user with it (WP7) and
+ * must not fail an install that worked because the pairing did not.
+ */
+async function pairUser(sid: string, name?: string): Promise<number> {
   // Review 2026-11-12 #1 (owner decision R3 #1): a paired user controls the
   // WHOLE service — as LocalSystem that is SYSTEM on this machine. Pairing
   // waits for the hardening; an account that cannot be read is no permission.
   const account = readServiceAccount(WINDOWS_SERVICE_KEY);
-  if (account.kind === 'unknown') refuseUnknownAccount();
+  if (account.kind === 'unknown') {
+    console.error(chalk.red(UNKNOWN_ACCOUNT_TEXT));
+    return EXIT_ERROR;
+  }
   if (account.kind === 'localsystem') {
     console.error(
       chalk.red(
@@ -3188,18 +4850,18 @@ async function pairClient(opts: PairOptions): Promise<void> {
           'console. Then pair again.',
       ),
     );
-    process.exit(EXIT_PAIR_HARDEN_FIRST);
+    return EXIT_PAIR_HARDEN_FIRST;
   }
   // L-2: `userSid` lets the service revoke this user's earlier client — its
   // hand-over file is replaced below, so its token is held by nobody.
   const res = await apiFetch<{ id: string; token: string }>('/api/auth/clients', {
     method: 'POST',
-    body: JSON.stringify({ name: opts.name ?? sid, userSid: sid }),
+    body: JSON.stringify({ name: name ?? sid, userSid: sid }),
   });
   if (res.error !== undefined || res.data === undefined) {
     console.error(chalk.red(`Error: ${res.error ?? 'no client token returned'}`));
     // The service's own 409 (it runs as LocalSystem after all) is the same refusal.
-    process.exit(res.code === 'harden-first' ? EXIT_PAIR_HARDEN_FIRST : EXIT_ERROR);
+    return res.code === 'harden-first' ? EXIT_PAIR_HARDEN_FIRST : EXIT_ERROR;
   }
   const dir = pairingDir();
   try {
@@ -3237,12 +4899,13 @@ async function pairClient(opts: PairOptions): Promise<void> {
           '"syncvault service unpair <id>".',
       ),
     );
+    return EXIT_SUCCESS;
   } catch (err) {
     // The token was minted but not handed over: revoke it rather than leave
     // a credential nobody holds.
     await apiFetch(`/api/auth/clients/${encodeURIComponent(res.data.id)}`, { method: 'DELETE' });
     console.error(chalk.red(`Pairing failed: ${err instanceof Error ? err.message : String(err)}`));
-    process.exit(pairingFailureExit(err));
+    return pairingFailureExit(err);
   }
 }
 
@@ -3263,6 +4926,7 @@ function adminOnlyDirDeps(): import('../pairing.js').AdminOnlyDirDeps {
     isLink: (p) => lstatSyncImmediate(p).isSymbolicLink(),
     realpath: (p) => realpathSyncImmediate.native(p),
     securityOf: readSecurity,
+    securityFailure: (p) => securityReadFailures.get(p) ?? null,
   };
 }
 
@@ -3316,7 +4980,10 @@ async function manageService(
       break;
     }
     case 'grant': {
-      await grantServiceFolders(extra);
+      await grantServiceFolders(extra, {
+        readOnly: opts.readOnly === true,
+        modify: opts.modify === true,
+      });
       break;
     }
     case 'revoke-grants': {
@@ -3341,7 +5008,14 @@ async function manageService(
       break;
     }
     case 'install': {
-      await installWindowsService(opts.force === true);
+      await installWindowsService({
+        force: opts.force === true,
+        ...(opts.migrateDesktopJobs !== undefined
+          ? { migrateDesktopJobs: opts.migrateDesktopJobs }
+          : {}),
+        migrateDesktopJobsIfPresent: opts.migrateDesktopJobsIfPresent === true,
+        pair: opts.pair !== false,
+      });
       break;
     }
     case 'uninstall': {
@@ -3407,6 +5081,43 @@ const WORKFLOW_CREATE_FIELDS = [
   'enabled',
 ] as const;
 
+/**
+ * Field feedback 2026-12 (WP4): the import format was documented nowhere.
+ * The example below must really import — `cli-import-help.spec.ts` sends it
+ * through the real `POST /api/jobs`. Full reference: `docs/cli.md`.
+ */
+const IMPORT_HELP_TEXT = `
+The file is what "syncvault export" writes. A minimal file with one job
+(copy C:\\Users\\Public\\Documents to D:\\Backup\\Dokumente every night at 02:00):
+
+{
+  "formatVersion": 1,
+  "jobs": [
+    {
+      "name": "Dokumente sichern",
+      "type": "backup",
+      "source": { "type": "local", "path": "C:\\\\Users\\\\Public\\\\Documents" },
+      "destination": { "type": "local", "path": "D:\\\\Backup\\\\Dokumente" },
+      "triggers": [{ "type": "schedule", "cron": "0 2 * * *" }],
+      "options": { "conflictStrategy": "newer-wins", "deleteOrphans": false }
+    }
+  ],
+  "workflows": []
+}
+
+Required per job: name, type (backup | sync-one | sync-two), source,
+destination (both { "type": "local", "path": ... }; JSON needs \\\\ in paths)
+and options (conflictStrategy: newer-wins | source-wins | manual,
+deleteOrphans). Optional: description, triggers (default none = manual only),
+filters (default {}), enabled (default true). id, createdAt and updatedAt are
+ignored: the service assigns them. A bare JSON array of jobs is read too.
+Entries whose name already exists are skipped unless --allow-duplicates.
+--replace replaces such a job in place instead (same id, run history kept;
+refused while that job runs); workflows are still skipped.
+The CLI talks to the Windows service only, never to the desktop app.
+More: docs/cli.md
+`;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -3441,8 +5152,182 @@ async function exportJobs(opts: { output?: string }): Promise<void> {
   }
 }
 
-async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}): Promise<void> {
+/** The fields a replaced job must carry — it becomes exactly what the file says. */
+const REPLACE_REQUIRED_FIELDS = ['type', 'source', 'destination', 'options'] as const;
+
+/** What `POST /api/jobs` fills in for an absent optional field — and so does a replace. */
+const JOB_CREATE_DEFAULTS = { description: '', triggers: [], filters: {}, enabled: true } as const;
+
+/** Per kind: how many entries were created, skipped by name, or refused. */
+export interface ImportCounts {
+  imported: number;
+  skipped: number;
+  failed: number;
+}
+
+/**
+ * Create jobs and workflows (export format) through the service API — the
+ * ONE mapping from an export entry to a create body, shared by `import` and
+ * by `service install --migrate-desktop-jobs` (WP7). Names that exist are
+ * skipped (or replaced, for jobs, with `replace`). Prints a line per entry.
+ */
+async function importEntries(
+  jobs: readonly unknown[],
+  workflows: readonly unknown[],
+  opts: { allowDuplicates?: boolean; replace?: boolean } = {},
+  mode: ApiFetchMode = {},
+): Promise<{
+  counts: Record<'jobs' | 'workflows', ImportCounts>;
+  replaced: number;
+  /** Entries created (not replaced, not skipped): kind, new id, name, input index. */
+  created: CreatedEntry[];
+}> {
+  // What exists already, by name — a second import must not schedule every
+  // job twice into the same destination. `--replace` needs the job ids.
+  const existing = { jobs: new Set<string>(), workflows: new Set<string>() };
+  const jobIdsByName = new Map<string, string[]>();
+  if (opts.allowDuplicates !== true) {
+    for (const [kind, url] of [
+      ['jobs', '/api/jobs'],
+      ['workflows', '/api/workflows'],
+    ] as const) {
+      const res = await apiFetch<unknown[]>(url, undefined, mode);
+      if (res.error !== undefined) {
+        // Review B5: thrown — `import` exits, `service install` reports it.
+        throw new CliApiError({ error: `could not list the existing ${kind}: ${res.error}` });
+      }
+      for (const entry of res.data ?? []) {
+        const name = nameOf(entry);
+        if (name === null) continue;
+        existing[kind].add(name);
+        if (kind === 'jobs' && isRecord(entry) && typeof entry['id'] === 'string') {
+          jobIdsByName.set(name, [...(jobIdsByName.get(name) ?? []), entry['id']]);
+        }
+      }
+    }
+  }
+
+  const counts: Record<'jobs' | 'workflows', ImportCounts> = {
+    jobs: { imported: 0, skipped: 0, failed: 0 },
+    workflows: { imported: 0, skipped: 0, failed: 0 },
+  };
+  let replaced = 0;
+  const created: CreatedEntry[] = [];
+  /**
+   * Field feedback 2026-12 (WP5): `--replace` updates the job in place, so its
+   * id — and its run history — stays. The whole job is sent (absent optional
+   * fields as the create defaults), with `?ifIdle=1`: the service refuses
+   * while the job runs instead of rewriting it under the running run.
+   */
+  const replaceJob = async (name: string, entry: unknown): Promise<void> => {
+    const ids = jobIdsByName.get(name) ?? [];
+    const missing = isRecord(entry) ? REPLACE_REQUIRED_FIELDS.filter((k) => !(k in entry)) : [];
+    let error: string | undefined;
+    if (ids.length !== 1) {
+      error = `the name exists ${ids.length} times (${ids.join(', ')}) — not guessing which to replace`;
+    } else if (!isRecord(entry) || missing.length > 0) {
+      error = `a replacing entry needs ${isRecord(entry) ? missing.join(', ') : 'to be an object'}`;
+    } else {
+      // id and timestamps are the service's (the stored job keeps its id).
+      const fields = Object.fromEntries(
+        Object.entries(entry).filter(([k]) => !['id', 'createdAt', 'updatedAt'].includes(k)),
+      );
+      const res = await apiFetch(
+        `/api/jobs/${encodeURIComponent(ids[0] ?? '')}?ifIdle=1`,
+        { method: 'PUT', body: JSON.stringify({ ...JOB_CREATE_DEFAULTS, ...fields }) },
+        mode,
+      );
+      error = res.error === undefined ? undefined : res.error + (res.code ? ` [${res.code}]` : '');
+    }
+    if (error !== undefined) {
+      counts.jobs.failed++;
+      console.error(chalk.red(`  Failed to replace ${shown(name)}: ${error}`));
+    } else {
+      replaced++;
+      console.log(chalk.gray(`  replaced: ${shown(name)}`));
+    }
+  };
+  const importAll = async (
+    kind: 'jobs' | 'workflows',
+    entries: readonly unknown[],
+    body: (entry: unknown) => unknown,
+  ): Promise<void> => {
+    for (const [index, entry] of entries.entries()) {
+      const name = nameOf(entry);
+      if (name !== null && existing[kind].has(name)) {
+        if (opts.replace === true && kind === 'jobs') {
+          await replaceJob(name, entry);
+          continue;
+        }
+        counts[kind].skipped++;
+        console.log(
+          chalk.gray(
+            `  skipped (exists${opts.replace === true ? '; --replace replaces jobs only' : ''}): ${shown(name)}`,
+          ),
+        );
+        continue;
+      }
+      const res = await apiFetch(
+        `/api/${kind}`,
+        { method: 'POST', body: JSON.stringify(body(entry)) },
+        mode,
+      );
+      if (res.error) {
+        counts[kind].failed++;
+        console.error(
+          chalk.red(
+            `  Failed to import ${name === null ? 'an entry' : shown(name)}: ${res.error}`,
+          ) + (res.code ? ` [${res.code}]` : ''),
+        );
+      } else {
+        counts[kind].imported++;
+        const newId = isRecord(res.data) ? res.data['id'] : undefined;
+        if (typeof newId === 'string') {
+          created.push({ kind: kind === 'jobs' ? 'job' : 'workflow', id: newId, name, index });
+        }
+        if (name !== null) {
+          existing[kind].add(name);
+          const id = newId;
+          if (kind === 'jobs' && typeof id === 'string') {
+            jobIdsByName.set(name, [...(jobIdsByName.get(name) ?? []), id]);
+          }
+        }
+      }
+    }
+  };
+  await importAll('jobs', jobs, (entry) => entry);
+  // Steps and edges exactly as exported (step configs are `.strict()`); id,
+  // timestamps and annotations are left to the server.
+  await importAll('workflows', workflows, (entry) =>
+    isRecord(entry)
+      ? Object.fromEntries(
+          WORKFLOW_CREATE_FIELDS.filter((k) => k in entry).map((k) => [k, entry[k]]),
+        )
+      : entry,
+  );
+
+  return { counts, replaced, created };
+}
+
+/** One entry `importEntries` created. */
+interface CreatedEntry {
+  kind: EntryKind;
+  id: string;
+  name: string | null;
+  /** Its position in the jobs / workflows list that was imported. */
+  index: number;
+}
+
+async function importJobs(
+  file: string,
+  opts: { allowDuplicates?: boolean; replace?: boolean } = {},
+): Promise<void> {
   const { readFileSync } = await import('node:fs');
+
+  if (opts.replace === true && opts.allowDuplicates === true) {
+    console.error(chalk.red('Error: --replace and --allow-duplicates cannot be combined.'));
+    process.exit(EXIT_ERROR);
+  }
 
   let rawData: string;
   try {
@@ -3482,72 +5367,14 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
     process.exit(EXIT_ERROR);
   }
 
-  // What exists already, by name — a second import must not schedule every
-  // job twice into the same destination.
-  const existing = { jobs: new Set<string>(), workflows: new Set<string>() };
-  if (opts.allowDuplicates !== true) {
-    for (const [kind, url] of [
-      ['jobs', '/api/jobs'],
-      ['workflows', '/api/workflows'],
-    ] as const) {
-      const res = await apiFetch<unknown[]>(url);
-      if (res.error !== undefined) {
-        console.error(chalk.red(`Error: could not list the existing ${kind}: ${res.error}`));
-        process.exit(EXIT_ERROR);
-      }
-      for (const entry of res.data ?? []) {
-        const name = nameOf(entry);
-        if (name !== null) existing[kind].add(name);
-      }
-    }
-  }
-
-  const counts = {
-    jobs: { imported: 0, skipped: 0, failed: 0 },
-    workflows: { imported: 0, skipped: 0, failed: 0 },
-  };
-  const importAll = async (
-    kind: 'jobs' | 'workflows',
-    entries: unknown[],
-    body: (entry: unknown) => unknown,
-  ): Promise<void> => {
-    for (const entry of entries) {
-      const name = nameOf(entry);
-      if (name !== null && existing[kind].has(name)) {
-        counts[kind].skipped++;
-        console.log(chalk.gray(`  skipped (exists): ${name}`));
-        continue;
-      }
-      const res = await apiFetch(`/api/${kind}`, {
-        method: 'POST',
-        body: JSON.stringify(body(entry)),
-      });
-      if (res.error) {
-        counts[kind].failed++;
-        console.error(chalk.red(`  Failed to import ${name ?? 'an entry'}: ${res.error}`));
-      } else {
-        counts[kind].imported++;
-        if (name !== null) existing[kind].add(name);
-      }
-    }
-  };
-  await importAll('jobs', jobs, (entry) => entry);
-  // Steps and edges exactly as exported (step configs are `.strict()`); id,
-  // timestamps and annotations are left to the server.
-  await importAll('workflows', workflows, (entry) =>
-    isRecord(entry)
-      ? Object.fromEntries(
-          WORKFLOW_CREATE_FIELDS.filter((k) => k in entry).map((k) => [k, entry[k]]),
-        )
-      : entry,
-  );
-
+  const { counts, replaced } = await importEntries(jobs, workflows, opts).catch(exitOnApiError);
   const failed = counts.jobs.failed + counts.workflows.failed;
   const skipped = counts.jobs.skipped + counts.workflows.skipped;
   console.log(
     chalk.green(
       `Imported ${counts.jobs.imported} job(s) and ${counts.workflows.imported} workflow(s).`,
     ) +
+      (replaced > 0 ? chalk.green(` ${replaced} replaced.`) : '') +
       (skipped > 0 ? chalk.gray(` ${skipped} skipped (already there).`) : '') +
       (failed > 0 ? chalk.red(` ${failed} failed.`) : ''),
   );
@@ -3555,6 +5382,770 @@ async function importJobs(file: string, opts: { allowDuplicates?: boolean } = {}
   if (failed > 0) {
     process.exit(EXIT_ERROR);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop app → service (field feedback 2026-12, WP7)
+// ---------------------------------------------------------------------------
+
+/** What `migrateDesktopConfig` did. */
+export interface MigrationResult {
+  jobs: ImportCounts;
+  workflows: ImportCounts;
+  /** The app's stored allowlist entries added to the service's list. */
+  allowlistAdded: string[];
+  /** App allowlist entries the service refuses (system folder, network path, unreachable). */
+  allowlistRefused: string[];
+  /**
+   * Review B4: folders of the migrated entries the app's EFFECTIVE list
+   * allowed (its stored list, or its computed defaults), added one by one.
+   */
+  foldersAdded: string[];
+  /** Folders of the migrated entries the service's allowlist does not cover. */
+  notAllowed: string[];
+  /** Review B5: steps that failed — reported, never an exit. */
+  errors: string[];
+  /**
+   * Review round 2 (R1): a FOREIGN database's allowlist entries and the
+   * folders of its entries the service does not cover — never applied by
+   * the migration itself (`foreignMigrationStep` asks first).
+   */
+  pending?: ForeignPending;
+}
+
+/**
+ * Round 3, T1: an entry of a foreign database that was switched on there —
+ * imported switched OFF, switched on only after the confirmation. `folders`:
+ * the folders it names (their grants are previewed with it).
+ */
+export interface ForeignEntry {
+  kind: EntryKind;
+  id: string;
+  name: string;
+  folders: string[];
+}
+
+/** What a foreign database asks for before its entries may run. */
+export interface ForeignPending {
+  roots: string[];
+  folders: string[];
+  enable?: ForeignEntry[];
+}
+
+/** Whether the APP allowed `folder`: its own policy check against its effective list. */
+function appAllowed(folder: string, effectiveRoots: readonly string[]): boolean {
+  if (effectiveRoots.length === 0) return false;
+  try {
+    resolveSafePath(folder, { allowedRoots: [...effectiveRoots] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Take the desktop app's jobs and workflows over into the RUNNING, verified
+ * service — through its API (`importEntries`, the same path as `import`),
+ * never by writing its database. Names the service has already are skipped.
+ * The app's stored allowlist entries are added to the service's list (the
+ * FULL list is sent: a PUT replaces it). Review B4: a folder the entries use
+ * that the service does not cover but the APP allowed (stored list or its
+ * computed defaults — the service's default list is empty) is added too, as
+ * that folder. Every folder is then checked by the service itself.
+ * Review B5: a failed request is collected in `errors`, never an exit.
+ */
+/** T1: the created entries of `config` that were switched on in the foreign database. */
+function foreignEntriesToEnable(config: DesktopConfig, created: CreatedEntry[]): ForeignEntry[] {
+  const out: ForeignEntry[] = [];
+  for (const c of created) {
+    const job = c.kind === 'job' ? config.jobs[c.index] : undefined;
+    const workflow = c.kind === 'workflow' ? config.workflows[c.index] : undefined;
+    const original = job ?? workflow;
+    if (original === undefined || original.enabled === false) continue;
+    const folders = desktopConfigFolders({
+      jobs: job === undefined ? [] : [job],
+      workflows: workflow === undefined ? [] : [workflow],
+    });
+    out.push({ kind: c.kind, id: c.id, name: c.name ?? original.name, folders });
+  }
+  return out;
+}
+
+export async function migrateDesktopConfig(config: DesktopConfig): Promise<MigrationResult> {
+  const mode: ApiFetchMode = { exitOnUnreachable: false };
+  const errors: string[] = [];
+  const failed = (step: string, err: unknown): void => {
+    const message = err instanceof Error ? err.message : String(err);
+    errors.push(`${step}: ${message}`);
+    console.error(chalk.red(`  ✗ ${step}: ${message}`));
+  };
+  const none: ImportCounts = { imported: 0, skipped: 0, failed: 0 };
+  let counts: Record<'jobs' | 'workflows', ImportCounts> = { jobs: none, workflows: none };
+  let created: CreatedEntry[] = [];
+  // Round 3, T1: a foreign database's entries arrive switched OFF — its
+  // triggers must not fire before the operator confirmed them.
+  const foreign = config.foreign === true;
+  const off = (entry: unknown): unknown => (isRecord(entry) ? { ...entry, enabled: false } : entry);
+  try {
+    ({ counts, created } = await importEntries(
+      foreign ? config.jobs.map(off) : config.jobs,
+      foreign ? config.workflows.map(off) : config.workflows,
+      {},
+      mode,
+    ));
+  } catch (err) {
+    failed('taking the jobs and workflows over', err);
+  }
+  const allowlistAdded: string[] = [];
+  const allowlistRefused: string[] = [];
+  const foldersAdded: string[] = [];
+  const notAllowed: string[] = [];
+  if (config.foreign === true) {
+    // Review round 2 (R1): a foreign database changes no allowlist — what it
+    // would add is returned as `pending`, nothing is sent.
+    const pending: Required<ForeignPending> = {
+      roots: [],
+      folders: [],
+      enable: foreignEntriesToEnable(config, created),
+    };
+    try {
+      const current = await requestAllowedRoots(mode);
+      for (const root of config.allowedRoots) {
+        if ([...current.roots, ...pending.roots].some((r) => sameEntry(r, root))) continue;
+        const check = await requestFolderCheck(root, mode);
+        if (check.status === 'not-allowed') pending.roots.push(root);
+        else if (check.status !== 'allowed') allowlistRefused.push(root);
+      }
+      for (const folder of desktopConfigFolders(config)) {
+        const check = await requestFolderCheck(folder, mode);
+        if (check.status === 'allowed') continue;
+        notAllowed.push(folder);
+        const coveredByPending = pending.roots.some((r) => isPathWithinRoot(folder, r));
+        if (check.status === 'not-allowed' && !coveredByPending) pending.folders.push(folder);
+      }
+    } catch (err) {
+      failed("checking the foreign database's folders", err);
+    }
+    return {
+      ...counts,
+      allowlistAdded,
+      allowlistRefused,
+      foldersAdded,
+      notAllowed,
+      errors,
+      pending,
+    };
+  }
+  try {
+    const current = await requestAllowedRoots(mode);
+    for (const root of config.allowedRoots) {
+      if ([...current.roots, ...allowlistAdded].some((r) => sameEntry(r, root))) continue;
+      const check = await requestFolderCheck(root, mode);
+      if (check.status === 'not-allowed') allowlistAdded.push(root);
+      else if (check.status !== 'allowed') allowlistRefused.push(root);
+    }
+    if (allowlistAdded.length > 0) {
+      await requestPutAllowedRoots([...current.roots, ...allowlistAdded], mode);
+    }
+    const folders = desktopConfigFolders(config);
+    for (const folder of folders) {
+      const check = await requestFolderCheck(folder, mode);
+      if (check.status === 'not-allowed' && appAllowed(folder, config.effectiveRoots)) {
+        foldersAdded.push(folder);
+      }
+    }
+    if (foldersAdded.length > 0) {
+      const now = await requestAllowedRoots(mode);
+      await requestPutAllowedRoots([...now.roots, ...foldersAdded], mode);
+    }
+    for (const folder of folders) {
+      if ((await requestFolderCheck(folder, mode)).status !== 'allowed') notAllowed.push(folder);
+    }
+  } catch (err) {
+    failed("taking the app's folder list over", err);
+  }
+  return {
+    ...counts,
+    allowlistAdded,
+    allowlistRefused,
+    foldersAdded,
+    notAllowed,
+    errors,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Job management: job add | remove | set | show, workflow remove | set
+// ---------------------------------------------------------------------------
+// Field feedback 2026-12 (WP5): an admin on a server without a logged-in user
+// could list, run, export and import — but not create, delete or switch off a
+// single job without the GUI or a hand-built import file. Everything goes
+// through `apiFetch` (token + identity check); the service has the last word
+// on every value.
+
+/** How the CLI asks "are you sure?". Mutable only so specs can stand in a console. */
+export const cliPrompt = {
+  interactive: (): boolean => process.stdin.isTTY === true && process.stdout.isTTY === true,
+  ask: async (question: string): Promise<string> => {
+    const { createInterface } = await import('node:readline/promises');
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await rl.question(question);
+    } finally {
+      rl.close();
+    }
+  },
+};
+
+type EntryKind = 'job' | 'workflow';
+
+interface NamedEntry {
+  id: string;
+  name: string;
+}
+
+/** Print a refused request: the service's message, its code and Zod's details. */
+function printApiError(res: ApiResponse): void {
+  console.error(
+    chalk.red(`Error: ${res.error ?? 'unknown error'}`) + (res.code ? ` [${res.code}]` : ''),
+  );
+  for (const issue of res.details ?? []) {
+    if (!isRecord(issue)) continue;
+    const at = Array.isArray(issue['path']) ? issue['path'].join('.') : '';
+    const message = typeof issue['message'] === 'string' ? issue['message'] : '';
+    console.error(chalk.red(`  ${at ? `${at}: ` : ''}${message}`));
+  }
+}
+
+/**
+ * A job or workflow named on the command line: its full id, the 8-character id
+ * `list` shows (any unique prefix of 4+), or its exact name. Two matches are
+ * refused with their ids — a delete must never pick one of two by chance.
+ */
+async function resolveEntry(kind: EntryKind, ref: string): Promise<NamedEntry> {
+  const res = await apiFetch<NamedEntry[]>(`/api/${kind}s`);
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  const all = res.data ?? [];
+  const exact = all.find((e) => e.id === ref);
+  if (exact !== undefined) return exact;
+  const matches = all.filter((e) => e.name === ref || (ref.length >= 4 && e.id.startsWith(ref)));
+  const [only, ...more] = matches;
+  if (only === undefined) {
+    console.error(
+      chalk.red(
+        `Error: no ${kind} with the name or id "${ref}". ` +
+          (kind === 'job' ? '"syncvault list" shows the jobs.' : '"syncvault export" shows them.'),
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  if (more.length > 0) {
+    console.error(
+      chalk.red(`Error: "${ref}" matches ${matches.length} ${kind}s — give the id of one:`),
+    );
+    for (const e of matches) console.error(`  ${e.id}  ${e.name}`);
+    process.exit(EXIT_ERROR);
+  }
+  return only;
+}
+
+/** Folders the service may not use yet, with what to do about it. */
+async function warnAboutFolderAccess(folders: readonly string[]): Promise<void> {
+  for (const folder of folders) {
+    const res = await apiFetch<{ status: string; access?: string }>(
+      '/api/settings/allowed-roots/check',
+      { method: 'POST', body: JSON.stringify({ path: folder }) },
+    );
+    const status = res.data?.status;
+    const name = shown(folder);
+    if (status === 'not-allowed') {
+      console.error(
+        chalk.yellow(
+          `  ! ${name} is not in the service's folder list — the job will not run until it is.\n` +
+            `    Allow it:                         syncvault allow ${name}\n` +
+            `    and give the service account NTFS access: syncvault service grant ${name}`,
+        ),
+      );
+    } else if (status === 'denied') {
+      console.error(
+        chalk.yellow(`  ! ${name} is a system or network path the service never uses.`),
+      );
+    } else if (status === 'unreachable') {
+      console.error(chalk.yellow(`  ! The drive of ${name} does not answer.`));
+    } else if (res.data?.access === 'missing') {
+      console.error(chalk.yellow(`  ! ${name} does not exist yet.`));
+    } else if (res.data?.access === 'no-access') {
+      // Round 3, T2: allowed, but the service account cannot open it yet.
+      console.error(
+        chalk.yellow(
+          `  ! The service account cannot open ${name} yet.\n` +
+            `    Give it NTFS access: syncvault service grant ${name}`,
+        ),
+      );
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// allow / disallow — the service's folder allowlist (field feedback WP5b)
+// ---------------------------------------------------------------------------
+// In service mode the list starts EMPTY, and until now only the paired app
+// could edit it. Same two rules as the app (CLAUDE.md, "The allowlist is
+// reachable from the UI, and `PUT` replaces the whole list"): GET the full
+// effective list and PUT the full list — a delta would freeze a list without
+// the computed defaults — and ask the service whether a folder is covered,
+// never decide that here (case folding, links and drive letters live in the
+// service's policy).
+
+/**
+ * WP9 (field report): SyncVault.exe is a Windows GUI binary — started from a
+ * console with ELECTRON_RUN_AS_NODE, its output never reaches that console.
+ */
+const PROGRAM_HELP_TEXT = `
+On Windows run the CLI as syncvault.cmd from the install folder, e.g.
+  & "C:\\Program Files\\SyncVault\\syncvault.cmd" status
+not SyncVault.exe directly: that is a GUI program, and its output is lost in a console.
+The setup option "SyncVault-Befehl zur PATH-Variable hinzufügen" (or /PATH=1) puts the
+folder on PATH, so plain "syncvault ..." works in new consoles.`;
+
+const ALLOW_HELP_TEXT = `
+Two separate permissions — a folder used by a job in service mode usually needs BOTH:
+  syncvault allow "<folder>"          SyncVault's own folder list: which folders jobs may use
+                                      at all (the app's Einstellungen → Ordner & Zugriff).
+  syncvault service grant "<folder>"  Windows (NTFS) rights for the service account on it.
+
+The list is replaced as a whole: allow/disallow read the current list first and send it back
+complete, so the default folders stay. "syncvault allow --list" shows it.`;
+
+interface AllowedRootsAnswer {
+  roots: string[];
+  stored: boolean;
+}
+
+/** Throws {@link CliApiError}; `fetchAllowedRoots` is the exiting form. */
+async function requestAllowedRoots(mode: ApiFetchMode = {}): Promise<AllowedRootsAnswer> {
+  const res = await apiFetch<string[]>('/api/settings/allowed-roots', undefined, mode);
+  if (res.error !== undefined || !Array.isArray(res.data)) {
+    throw new CliApiError(res.error !== undefined ? res : { error: 'no folder list received' });
+  }
+  // `stored` sits next to `data` (the app's `request` unwraps `data` only).
+  const stored = isRecord(res) && res['stored'] === true;
+  return { roots: res.data, stored };
+}
+
+async function fetchAllowedRoots(): Promise<AllowedRootsAnswer> {
+  return requestAllowedRoots().catch(exitOnApiError);
+}
+
+/** Throws {@link CliApiError}; `putAllowedRoots` is the exiting form. */
+async function requestPutAllowedRoots(
+  roots: readonly string[],
+  mode: ApiFetchMode = {},
+): Promise<void> {
+  const res = await apiFetch(
+    '/api/settings/allowed-roots',
+    { method: 'PUT', body: JSON.stringify({ roots }) },
+    mode,
+  );
+  if (res.error !== undefined) throw new CliApiError(res);
+}
+
+async function putAllowedRoots(roots: readonly string[]): Promise<void> {
+  await requestPutAllowedRoots(roots).catch(exitOnApiError);
+}
+
+interface PathCheck {
+  status: string;
+  reason?: string;
+}
+
+/** Throws {@link CliApiError}; `checkFolder` is the exiting form. */
+async function requestFolderCheck(folder: string, mode: ApiFetchMode = {}): Promise<PathCheck> {
+  const res = await apiFetch<PathCheck>(
+    '/api/settings/allowed-roots/check',
+    { method: 'POST', body: JSON.stringify({ path: folder }) },
+    mode,
+  );
+  if (res.error !== undefined || res.data === undefined) {
+    throw new CliApiError(
+      res.error !== undefined ? res : { error: 'no answer from the folder check' },
+    );
+  }
+  return res.data;
+}
+
+async function checkFolder(folder: string): Promise<PathCheck> {
+  return requestFolderCheck(folder).catch(exitOnApiError);
+}
+
+function printAllowedRoots(answer: AllowedRootsAnswer): void {
+  console.log(
+    answer.stored
+      ? chalk.bold('Allowed folders (stored list):')
+      : chalk.bold(
+          "Allowed folders (computed default — nothing stored yet; from the service account's " +
+            'profile, empty for a hardened service):',
+        ),
+  );
+  if (answer.roots.length === 0) console.log('  (none — every job folder must be allowed)');
+  for (const root of answer.roots) console.log(`  ${root}`);
+}
+
+async function allowFolders(folders: readonly string[], opts: { list?: boolean }): Promise<void> {
+  if (folders.length === 0) {
+    if (opts.list === true) {
+      printAllowedRoots(await fetchAllowedRoots());
+      return;
+    }
+    console.error(chalk.red('Error: name at least one folder, or --list to show the list.'));
+    process.exit(EXIT_ERROR);
+  }
+
+  const current = await fetchAllowedRoots();
+  const toAdd: string[] = [];
+  const refused: string[] = [];
+  for (const folder of [...new Set(folders.map((f) => path.resolve(f)))]) {
+    const check = await checkFolder(folder);
+    if (check.status === 'allowed') {
+      console.log(chalk.gray(`  = ${folder} is already allowed`));
+    } else if (check.status === 'not-allowed') {
+      toAdd.push(folder);
+    } else if (check.status === 'denied') {
+      refused.push(
+        `  ✗ ${folder}: ` +
+          (check.reason === 'network-path'
+            ? 'a network path (network-path) — register its share first (Windows only), then allow folders on it'
+            : 'a system folder SyncVault never uses (protected)'),
+      );
+    } else if (check.status === 'unreachable') {
+      refused.push(`  ✗ ${folder}: its drive does not answer (unreachable)`);
+    } else {
+      refused.push(`  ✗ ${folder}: ${check.status}`);
+    }
+  }
+  if (refused.length > 0) {
+    console.error(chalk.red('Error: not allowed — the folder list was left unchanged:'));
+    for (const line of refused) console.error(chalk.red(line));
+    process.exit(EXIT_ERROR);
+  }
+  if (toAdd.length > 0) {
+    await putAllowedRoots([...current.roots, ...toAdd]);
+    for (const folder of toAdd) console.log(chalk.green(`  + ${folder}`));
+  }
+  for (const folder of toAdd) {
+    console.log(
+      chalk.gray(
+        `    In service mode the service account also needs NTFS rights: ` +
+          `syncvault service grant "${folder}"`,
+      ),
+    );
+  }
+  if (opts.list === true) printAllowedRoots(await fetchAllowedRoots());
+}
+
+/** Same entry, spelled with or without a trailing separator (and any case on Windows). */
+function sameEntry(a: string, b: string): boolean {
+  const norm = (p: string): string =>
+    process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+  return norm(a) === norm(b);
+}
+
+async function disallowFolders(folders: readonly string[]): Promise<void> {
+  const current = await fetchAllowedRoots();
+  const remove = new Set<string>();
+  const unknown: string[] = [];
+  for (const folder of folders) {
+    const entry = current.roots.find((root) => sameEntry(root, folder));
+    if (entry === undefined) unknown.push(folder);
+    else remove.add(entry);
+  }
+  if (unknown.length > 0) {
+    console.error(
+      chalk.red('Error: not an entry of the folder list — nothing was changed:\n') +
+        unknown.map((f) => chalk.red(`  ${f}`)).join('\n'),
+    );
+    printAllowedRoots(current);
+    process.exit(EXIT_ERROR);
+  }
+
+  // Name the jobs that will stop running — the app shows the same before a removal.
+  const usage = await apiFetch<Array<{ root: string; entities: Array<{ name: string }> }>>(
+    '/api/settings/allowed-roots/usage',
+  );
+  await putAllowedRoots(current.roots.filter((root) => !remove.has(root)));
+  for (const root of remove) {
+    console.log(chalk.green(`  - ${root}`));
+    const users = usage.data?.find((u) => u.root === root)?.entities ?? [];
+    if (users.length > 0) {
+      console.error(
+        chalk.yellow(
+          `    ! used by: ${users.map((u) => u.name).join(', ')} — these stop running ` +
+            'unless another entry covers their folders.',
+        ),
+      );
+    }
+  }
+}
+
+/** The scheduler's own check (node-cron, via the shared trigger schema). */
+function assertRunnableCron(cron: string): void {
+  if (!TriggerSchema.safeParse({ type: TriggerType.Schedule, cron }).success) {
+    console.error(
+      chalk.red(
+        `Error: "${cron}" is not a cron expression the scheduler can run ` +
+          '(five fields, e.g. "0 1 * * *" = every night at 01:00).',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+}
+
+interface JobAddOptions {
+  name: string;
+  source: string;
+  dest: string;
+  type?: string;
+  cron?: string;
+  disabled?: boolean;
+  conflict?: string;
+  deleteOrphans?: boolean;
+}
+
+/**
+ * `syncvault job add` — what the user leaves out comes from
+ * `NEW_JOB_DEFAULTS` in core, the same defaults the app's job builder uses.
+ */
+async function addJob(opts: JobAddOptions): Promise<void> {
+  const type = JobTypeSchema.safeParse(opts.type ?? NEW_JOB_DEFAULTS.type);
+  if (!type.success) {
+    console.error(chalk.red(`Error: --type must be one of ${Object.values(JobType).join(', ')}.`));
+    process.exit(EXIT_ERROR);
+  }
+  const conflict = ConflictStrategySchema.safeParse(
+    opts.conflict ?? NEW_JOB_DEFAULTS.conflictStrategy,
+  );
+  if (!conflict.success) {
+    console.error(
+      chalk.red(`Error: --conflict must be one of ${Object.values(ConflictStrategy).join(', ')}.`),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  if (opts.cron !== undefined) assertRunnableCron(opts.cron);
+  // Review C1/D1: without --cron the job watches its source for changes — a
+  // watcher is never put on a network share, so such a job would never run.
+  if (opts.cron === undefined && isNetworkPath(opts.source.trim())) {
+    console.error(
+      chalk.red(
+        'Error: a source on a network share cannot be watched for changes — ' +
+          'give it a schedule, e.g. --cron "0 1 * * *" (every night at 01:00).',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+
+  const body = {
+    name: opts.name,
+    type: type.data,
+    source: { type: 'local', path: opts.source },
+    destination: { type: 'local', path: opts.dest },
+    triggers:
+      opts.cron !== undefined
+        ? [{ type: TriggerType.Schedule, cron: opts.cron }]
+        : triggersForWatchEvents(NEW_JOB_DEFAULTS.watchEvents),
+    filters: newJobFilters(type.data),
+    options: {
+      conflictStrategy: conflict.data,
+      deleteOrphans: opts.deleteOrphans ?? newJobDeleteOrphans(type.data),
+    },
+    enabled: opts.disabled !== true,
+  };
+  const res = await apiFetch<{ id: string; name: string }>('/api/jobs', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green(`Job created: ${res.data?.name ?? opts.name} (${res.data?.id ?? '?'})`));
+  await warnAboutFolderAccess([opts.source, opts.dest]);
+}
+
+/**
+ * How many files of `id`'s runs sit in the undo trash (`GET /api/undo/owners`);
+ * null when the service does not say. Review B6.
+ */
+async function undoTrashCount(id: string): Promise<number | null> {
+  const res = await apiFetch<unknown[]>('/api/undo/owners');
+  if (res.error !== undefined || !Array.isArray(res.data)) return null;
+  const owner = res.data.find((o) => isRecord(o) && o['id'] === id);
+  if (owner === undefined) return 0;
+  const count = isRecord(owner) ? owner['count'] : undefined;
+  return typeof count === 'number' ? count : null;
+}
+
+/**
+ * `syncvault job remove` / `workflow remove`: asks unless --yes; never
+ * guesses. Review B6: the DELETE removes the entry's undo trash too — the
+ * question says so (with the count the service reports) and `--keep-undo`
+ * keeps it (`?keepUndo=true`).
+ */
+async function removeEntry(
+  kind: EntryKind,
+  ref: string,
+  opts: { yes?: boolean; keepUndo?: boolean },
+): Promise<void> {
+  const target = await resolveEntry(kind, ref);
+  // Security review S3: the name comes from the database — printed escaped.
+  const label = `${kind} ${shown(target.name)} (${shown(target.id)})`;
+  const keepUndo = opts.keepUndo === true;
+  const files = await undoTrashCount(target.id);
+  const trash =
+    files === null || files === 0 ? 'its undo trash' : `its undo trash (${files} files)`;
+  if (opts.yes !== true) {
+    if (!cliPrompt.interactive()) {
+      console.error(chalk.red(`Error: not removing ${label} without confirmation — add --yes.`));
+      process.exit(EXIT_ERROR);
+    }
+    const answer = await cliPrompt.ask(
+      `Remove ${label}? A running run is stopped; its run history goes with it` +
+        (keepUndo
+          ? `; ${trash} is kept (--keep-undo). [y/N] `
+          : ` and ${trash} is deleted too (--keep-undo keeps it). [y/N] `),
+    );
+    if (!/^y(es)?$/i.test(answer.trim())) {
+      console.error('Not removed.');
+      process.exit(EXIT_ERROR);
+    }
+  }
+  const query = keepUndo ? '?keepUndo=true' : '';
+  const res = await apiFetch(`/api/${kind}s/${encodeURIComponent(target.id)}${query}`, {
+    method: 'DELETE',
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  const trashDone = keepUndo
+    ? `${trash.replace(/^its/, 'Its')} was kept.`
+    : files === 0
+      ? ''
+      : `${trash.replace(/^its/, 'Its')} deleted.`;
+  console.log(chalk.green(`Removed ${label}.${trashDone === '' ? '' : ` ${trashDone}`}`));
+}
+
+interface JobSetOptions {
+  enabled?: string;
+  cron?: string;
+  name?: string;
+}
+
+/**
+ * `syncvault job set` — PUT /api/jobs/:id updates only the fields it is sent,
+ * so the body carries only what changes. `--cron` replaces the schedule and
+ * keeps every other trigger (a "manual only" marker goes: the job now has one).
+ */
+async function setJob(ref: string, opts: JobSetOptions): Promise<void> {
+  const update: Record<string, unknown> = {};
+  if (opts.enabled !== undefined) {
+    if (opts.enabled !== 'true' && opts.enabled !== 'false') {
+      console.error(chalk.red('Error: --enabled takes true or false.'));
+      process.exit(EXIT_ERROR);
+    }
+    update['enabled'] = opts.enabled === 'true';
+  }
+  if (opts.name !== undefined) update['name'] = opts.name;
+  if (opts.cron !== undefined) assertRunnableCron(opts.cron);
+  if (Object.keys(update).length === 0 && opts.cron === undefined) {
+    console.error(chalk.red('Error: nothing to change — give --enabled, --cron or --name.'));
+    process.exit(EXIT_ERROR);
+  }
+
+  const target = await resolveEntry('job', ref);
+  if (opts.cron !== undefined) {
+    const current = await apiFetch<{ triggers?: unknown[] }>(
+      `/api/jobs/${encodeURIComponent(target.id)}`,
+    );
+    if (current.error !== undefined) {
+      printApiError(current);
+      process.exit(EXIT_ERROR);
+    }
+    const kept = (current.data?.triggers ?? []).filter(
+      (t) =>
+        !isRecord(t) || (t['type'] !== TriggerType.Schedule && t['type'] !== TriggerType.Manual),
+    );
+    update['triggers'] = [{ type: TriggerType.Schedule, cron: opts.cron }, ...kept];
+  }
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(target.id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(update),
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green(`Job updated: ${shown(target.name)} (${target.id})`));
+  // Round 3, T2: grants and readiness (reconfigure, the app) count switched-on
+  // entries only — a job switched on now says what its folders still need.
+  if (update['enabled'] === true) {
+    const job = await apiFetch<{ source?: unknown; destination?: unknown }>(
+      `/api/jobs/${encodeURIComponent(target.id)}`,
+    );
+    const local = [job.data?.source, job.data?.destination].flatMap((loc) =>
+      isRecord(loc) && loc['type'] === 'local' && typeof loc['path'] === 'string'
+        ? [loc['path']]
+        : [],
+    );
+    await warnAboutFolderAccess(local);
+  }
+}
+
+/**
+ * `syncvault workflow set <workflow> --enabled true|false` (round 4, U9) —
+ * PATCH /api/workflows/:id with that one field. The foreign-migration
+ * summary points here to switch a workflow on; folders it needs are then
+ * granted by `service reconfigure` (switched-on entries only, T2).
+ */
+async function setWorkflow(ref: string, opts: { enabled?: string }): Promise<void> {
+  if (opts.enabled !== 'true' && opts.enabled !== 'false') {
+    console.error(
+      chalk.red(
+        opts.enabled === undefined
+          ? 'Error: nothing to change — give --enabled true or false.'
+          : 'Error: --enabled takes true or false.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  const enabled = opts.enabled === 'true';
+  const target = await resolveEntry('workflow', ref);
+  const res = await apiFetch(`/api/workflows/${encodeURIComponent(target.id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(
+    chalk.green(
+      `Workflow ${enabled ? 'switched on' : 'switched off'}: ${shown(target.name)} (${target.id})`,
+    ),
+  );
+}
+
+/** `syncvault job show` — the job as the API returns it (credentials redacted there). */
+async function showJob(ref: string): Promise<void> {
+  const target = await resolveEntry('job', ref);
+  const res = await apiFetch<unknown>(`/api/jobs/${encodeURIComponent(target.id)}`);
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(JSON.stringify(res.data, null, 2));
 }
 
 async function createBackup(opts: { out?: string }): Promise<void> {
@@ -3672,6 +6263,10 @@ async function restoreBackup(source: string, opts: { service?: boolean }): Promi
 const SHELL_COMMANDS = [
   'list',
   'run',
+  'job',
+  'workflow',
+  'allow',
+  'disallow',
   'status',
   'logs',
   'service',
@@ -3700,7 +6295,9 @@ function generateCompletion(shell: string): void {
           '  }',
           `  local commands="${commands}"`,
           '  case "$prev" in',
-          '    service) COMPREPLY=($(compgen -W "install uninstall start stop status" -- "$cur")) ; return ;;',
+          '    service) COMPREPLY=($(compgen -W "install uninstall start stop status pair clients unpair reconfigure grant" -- "$cur")) ; return ;;',
+          '    job) COMPREPLY=($(compgen -W "add remove set show" -- "$cur")) ; return ;;',
+          '    workflow) COMPREPLY=($(compgen -W "remove" -- "$cur")) ; return ;;',
           '    completion) COMPREPLY=($(compgen -W "bash zsh powershell" -- "$cur")) ; return ;;',
           '  esac',
           '  COMPREPLY=($(compgen -W "$commands" -- "$cur"))',
@@ -3716,21 +6313,33 @@ function generateCompletion(shell: string): void {
           '# SyncVault zsh completion',
           '_syncvault() {',
           '  local state',
-          "  _arguments '1:command:->command'",
+          "  _arguments '1:command:->command' '2:subcommand:->subcommand'",
           '  case $state in',
           '    command)',
           '      local commands',
           '      commands=(',
           "        'list:List all configured jobs'",
           "        'run:Trigger a job run'",
+          "        'job:Add, remove, change or show a job'",
+          "        'workflow:Remove a workflow'",
+          "        'allow:Allow folders for jobs (service folder list)'",
+          "        'disallow:Remove folders from the service folder list'",
           "        'status:Show service status'",
           "        'logs:Show recent logs'",
           "        'service:Manage Windows service'",
           "        'export:Export jobs as JSON'",
           "        'import:Import jobs from a JSON file'",
+          "        'backup:Create a config backup'",
+          "        'restore:Restore the config database'",
           "        'completion:Output shell completion script'",
           '      )',
           "      _describe 'commands' commands",
+          '    ;;',
+          '    subcommand)',
+          '      case $words[2] in',
+          "        job) _values 'job command' add remove set show ;;",
+          "        workflow) _values 'workflow command' remove ;;",
+          '      esac',
           '    ;;',
           '  esac',
           '}',
@@ -3746,6 +6355,10 @@ function generateCompletion(shell: string): void {
           "Register-ArgumentCompleter -Native -CommandName @('syncvault') -ScriptBlock {",
           '  param($wordToComplete, $commandAst, $cursorPosition)',
           `  $commands = @('${SHELL_COMMANDS.join("', '")}')`,
+          '  $words = @($commandAst.CommandElements | ForEach-Object { $_.ToString() })',
+          "  $sub = $words.Count -gt 2 -or ($words.Count -eq 2 -and $wordToComplete -eq '')",
+          "  if ($sub -and $words[1] -eq 'job') { $commands = @('add', 'remove', 'set', 'show') }",
+          "  elseif ($sub -and $words[1] -eq 'workflow') { $commands = @('remove', 'set') }",
           '  $commands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {',
           "    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)",
           '  }',
@@ -3772,7 +6385,8 @@ export function createProgram(): Command {
   program
     .name('syncvault')
     .description('SyncVault CLI — manage backup & sync jobs')
-    .version(SERVICE_VERSION);
+    .version(SERVICE_VERSION)
+    .addHelpText('after', PROGRAM_HELP_TEXT);
 
   program
     .command('list')
@@ -3784,9 +6398,99 @@ export function createProgram(): Command {
   program
     .command('run')
     .description('Trigger a job run')
-    .argument('<jobId>', 'The job ID to run')
-    .action(async (jobId: string) => {
-      await runJob(jobId);
+    .argument('<job>', 'Job id (or the 8 characters "list" shows) or exact name')
+    .action(async (ref: string) => {
+      await runJob(ref);
+    });
+
+  program
+    .command('allow')
+    .description("Add folders to the service's folder list (which folders jobs may use)")
+    .argument('[folders...]', 'Folders to allow')
+    .option('--list', 'Show the folder list (and whether it is stored or the computed default)')
+    .addHelpText('after', ALLOW_HELP_TEXT)
+    .action(async (folders: string[], opts: { list?: boolean }) => {
+      await allowFolders(folders, opts);
+    });
+
+  program
+    .command('disallow')
+    .description("Remove folders from the service's folder list")
+    .argument('<folders...>', 'Entries of the list (as "allow --list" shows them)')
+    .addHelpText('after', ALLOW_HELP_TEXT)
+    .action(async (folders: string[]) => {
+      await disallowFolders(folders);
+    });
+
+  const job = program.command('job').description('Add, remove, change or show a job');
+  job
+    .command('add')
+    .description('Create a job (defaults as in the app: copy, newer wins, runs on file changes)')
+    .requiredOption('--name <name>', 'Job name')
+    .requiredOption('--source <folder>', 'Source folder')
+    .requiredOption('--dest <folder>', 'Destination folder')
+    .option(
+      '--type <type>',
+      `${Object.values(JobType).join(' | ')} (default ${NEW_JOB_DEFAULTS.type}: copy, never deletes)`,
+    )
+    .option(
+      '--cron <expr>',
+      'Run on a schedule, e.g. "0 1 * * *" (default: on file changes; required for a network share)',
+    )
+    .option('--disabled', 'Create the job switched off')
+    .option(
+      '--conflict <strategy>',
+      `${Object.values(ConflictStrategy).join(' | ')} (default ${NEW_JOB_DEFAULTS.conflictStrategy})`,
+    )
+    .option('--delete-orphans', 'Delete what is gone from the source (default: sync-one only)')
+    .option('--no-delete-orphans', 'Never delete in the destination')
+    .action(async (opts: JobAddOptions) => {
+      await addJob(opts);
+    });
+  job
+    .command('remove')
+    .description('Delete a job (asks first; --yes on a non-interactive console)')
+    .argument('<job>', 'Job id (or the 8 characters "list" shows) or exact name')
+    .option('--yes', 'Do not ask')
+    .option('--keep-undo', "Keep the job's undo trash (deleted with it otherwise)")
+    .action(async (ref: string, opts: { yes?: boolean; keepUndo?: boolean }) => {
+      await removeEntry('job', ref, opts);
+    });
+  job
+    .command('set')
+    .description('Change a job: switch it on/off, its schedule or its name')
+    .argument('<job>', 'Job id (or the 8 characters "list" shows) or exact name')
+    .option('--enabled <true|false>', 'Switch the job on or off')
+    .option('--cron <expr>', 'Replace the schedule (other triggers stay)')
+    .option('--name <name>', 'Rename the job')
+    .action(async (ref: string, opts: JobSetOptions) => {
+      await setJob(ref, opts);
+    });
+  job
+    .command('show')
+    .description('Print a job as JSON')
+    .argument('<job>', 'Job id (or the 8 characters "list" shows) or exact name')
+    .action(async (ref: string) => {
+      await showJob(ref);
+    });
+
+  const workflow = program.command('workflow').description('Manage workflows (Sicherungen)');
+  workflow
+    .command('set')
+    .description('Switch a workflow (Sicherung) on or off')
+    .argument('<workflow>', 'Workflow id or exact name')
+    .option('--enabled <true|false>', 'Switch the workflow on or off')
+    .action(async (ref: string, opts: { enabled?: string }) => {
+      await setWorkflow(ref, opts);
+    });
+  workflow
+    .command('remove')
+    .description('Delete a workflow (asks first; --yes on a non-interactive console)')
+    .argument('<workflow>', 'Workflow id or exact name')
+    .option('--yes', 'Do not ask')
+    .option('--keep-undo', "Keep the workflow's undo trash (deleted with it otherwise)")
+    .action(async (ref: string, opts: { yes?: boolean; keepUndo?: boolean }) => {
+      await removeEntry('workflow', ref, opts);
     });
 
   program
@@ -3820,6 +6524,28 @@ export function createProgram(): Command {
         'service account; install: re-register over a custom service account (the job-folder ' +
         'check still keeps it on LocalSystem until the folders are ready)',
     )
+    .option(
+      '--migrate-desktop-jobs [path]',
+      "install: take the desktop app's jobs and workflows over into the service (default: " +
+        "this user's app database; without the option a console asks when it has any). Another " +
+        "user's database: jobs only — its folders are allowed and granted only after a console " +
+        'confirms the full list; never from a network path',
+    )
+    .option(
+      '--migrate-desktop-jobs-if-present',
+      'install: like --migrate-desktop-jobs, but no app database is no error (used by the setup)',
+    )
+    .option('--no-pair', 'install: do not pair the installing user with the service')
+    .option(
+      '--read-only',
+      'grant: read & execute only (RX) — for a folder the jobs only read; without it the ' +
+        "right follows the folder's role in the jobs (RX if only read, else modify)",
+    )
+    .option(
+      '--modify',
+      'grant: modify (M) regardless of the jobs — for a folder something else writes into ' +
+        '(photo destination, config backup)',
+    )
     .action(async (action: string, args: string[], opts: PairOptions) => {
       await manageService(action, args[0], opts, args);
     });
@@ -3837,7 +6563,12 @@ export function createProgram(): Command {
     .description('Import jobs and workflows from a "syncvault export" file')
     .argument('<file>', 'Path to the JSON file')
     .option('--allow-duplicates', 'Also import entries whose name already exists')
-    .action(async (file: string, opts: { allowDuplicates?: boolean }) => {
+    .option(
+      '--replace',
+      'Replace a job whose name already exists, in place (same id and run history)',
+    )
+    .addHelpText('after', IMPORT_HELP_TEXT)
+    .action(async (file: string, opts: { allowDuplicates?: boolean; replace?: boolean }) => {
       await importJobs(file, opts);
     });
 

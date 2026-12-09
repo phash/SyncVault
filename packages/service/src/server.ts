@@ -24,12 +24,14 @@ import {
   WorkflowRepository,
   KnownHostsRepository,
   BackupArtifactRepository,
+  NetworkShareRepository,
 } from '@syncvault/core';
 import type { Database, DamagedRowInfo, StructuredLogger } from '@syncvault/core';
 import { sweepStagingLeftovers } from './scrubbed-backup.js';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import { migrateLegacyEmailSettings } from './settings-keys.js';
 import { attachEmailNotifications } from './services/email-notifier.js';
+import { attachEventLogNotifications } from './services/event-log.js';
 import { initFileLogger, getFileLogger } from './logger.js';
 import authPlugin, { authenticateToken, type TokenIdentity } from './auth.js';
 import jobRoutes from './routes/job-routes.js';
@@ -44,6 +46,14 @@ import pathPolicyRoutes from './routes/path-policy-routes.js';
 import knownHostsRoutes from './routes/known-hosts-routes.js';
 import backupRoutes from './routes/backup-routes.js';
 import backupStagingRoutes from './routes/backup-staging-routes.js';
+import networkShareRoutes from './routes/network-share-routes.js';
+import { createSecretProtector, type SecretProtector } from './network-share-secrets.js';
+import { createShareConnector, type ShareConnector } from './network-share-connect.js';
+import {
+  checkShareServer,
+  resolveShareAddresses,
+  type ServerVerdict,
+} from './network-share-self.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -60,6 +70,8 @@ export interface Repositories {
   /** Ledger of Sicherung artifacts — the only authority the workflow
    *  `retention` step consults before deleting a backup. */
   backupArtifacts: BackupArtifactRepository;
+  /** Registered network shares (WP10); the password blob stays inside it. */
+  networkShares: NetworkShareRepository;
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +88,21 @@ declare module 'fastify' {
     /** Where the executor puts undo backups; '' when undo is not configured. */
     undoDir: string;
     appVersion: string;
+    /** DPAPI for network share passwords (WP10); a seam for tests. */
+    networkShareSecrets: SecretProtector;
+    /** Connects registered shares around runs and tests (WP10 10b); a seam for tests. */
+    networkShareConnector: ShareConnector;
+    /**
+     * Where a share's server name points (security review on 10b): routes
+     * refuse a name resolving to this machine. Late-bound by the connector
+     * too; a seam for tests (no real DNS in specs).
+     */
+    networkShareServerCheck: (uncRoot: string) => Promise<ServerVerdict>;
+    /**
+     * Review A5: the addresses a share's server name resolves to (undefined:
+     * it does not) — the identity of one share under two names. A seam.
+     */
+    networkShareServerAddresses: (uncRoot: string) => Promise<string[] | undefined>;
   }
 }
 
@@ -393,9 +420,28 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     workflows: new WorkflowRepository(db, { onDamagedRow }),
     knownHosts: new KnownHostsRepository(db),
     backupArtifacts: new BackupArtifactRepository(db),
+    networkShares: new NetworkShareRepository(db),
   };
 
   app.decorate('repos', repos);
+  app.decorate('networkShareSecrets', createSecretProtector());
+  app.decorate('networkShareServerCheck', (uncRoot: string) => checkShareServer(uncRoot));
+  app.decorate('networkShareServerAddresses', (uncRoot: string) => resolveShareAddresses(uncRoot));
+  app.decorate(
+    'networkShareConnector',
+    createShareConnector({
+      shares: repos.networkShares,
+      // Late-bound: the protector is a seam tests replace after creation.
+      secrets: {
+        unprotect: (blob) => app.networkShareSecrets.unprotect(blob),
+        currentScope: () => app.networkShareSecrets.currentScope(),
+      },
+      checkServer: (uncRoot) => app.networkShareServerCheck(uncRoot),
+      onWarn: (message, meta) => {
+        getFileLogger().warn(message, meta);
+      },
+    }),
+  );
   app.decorate('db', db);
   const resolvedDbPath = options?.dbPath ?? ':memory:';
   app.decorate('dataDir', resolvedDbPath === ':memory:' ? '' : path.dirname(resolvedDbPath));
@@ -455,6 +501,9 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   app.decorate('syncEngine', syncEngine);
   // SVC-5: completion / failure mails. Reads the enable flag per event.
   attachEmailNotifications(syncEngine, repos);
+  // Field feedback 2026-12: failed runs also go to the Windows Application
+  // event log (no-op elsewhere, and while the source is unregistered).
+  attachEventLogNotifications(syncEngine, repos);
 
   // Register auth plugin (optional, enabled by default)
   if (options?.enableAuth !== false) {
@@ -483,6 +532,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(knownHostsRoutes, { prefix: '/api' }),
     app.register(backupRoutes, { prefix: '/api' }),
     app.register(backupStagingRoutes, { prefix: '/api' }),
+    app.register(networkShareRoutes, { prefix: '/api' }),
   ];
   // Review 2026-11-12 #203: the companion PWA, /api/mobile/* and the relay
   // WebSocket were removed; no shipped entry point ever mounted them.

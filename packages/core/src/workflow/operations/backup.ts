@@ -55,6 +55,7 @@ import {
   hashFile,
   prepareStagingWorkRoot,
   removeOwnFilesAndDir,
+  reserveDestinationSpace,
   reserveStagingSpace,
   StagingNotPrivateError,
   sweepOrphanPrivateStagingDirs,
@@ -1036,18 +1037,35 @@ export async function createBackup(
         }),
   };
 
-  const written = options.packed
-    ? await writePackedArtifact(
-        target,
-        groups,
-        plans,
-        options,
-        writerCtx,
-        files.length,
-        verified,
-        sizes,
-      )
-    : await writeRunFolder(target, groups, plans, writerCtx, files.length);
+  // Field feedback 2026-12 (WP6): an unpacked run folder is a full copy on
+  // the destination. Reserve its bytes there BEFORE the run folder exists, so
+  // a full NAS fails the run up front (BACKUP_DEST_NO_SPACE) instead of
+  // mid-copy. Retention runs only after a successful backup and is never
+  // counted as space it might free. (Packed: the work-folder reservation in
+  // `writePackedArtifact`.)
+  const releaseDestSpace = options.packed
+    ? (): void => undefined
+    : await reserveDestinationSpace(
+        destDir,
+        files.reduce((sum, file) => sum + (sizes.get(file) ?? 0), 0),
+      );
+  let written: number;
+  try {
+    written = options.packed
+      ? await writePackedArtifact(
+          target,
+          groups,
+          plans,
+          options,
+          writerCtx,
+          files.length,
+          verified,
+          sizes,
+        )
+      : await writeRunFolder(target, groups, plans, writerCtx, files.length);
+  } finally {
+    releaseDestSpace();
+  }
 
   let sourceBytes = 0;
   for (const file of files) sourceBytes += sizes.get(file) ?? 0;

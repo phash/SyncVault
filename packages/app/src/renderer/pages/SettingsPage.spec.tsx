@@ -2810,3 +2810,102 @@ describe('SettingsPage', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// WP8: the embedded-mode notice leads here — Settings › Dienst explains how
+// to set the Windows service up (the setup option or the elevated CLI).
+// ---------------------------------------------------------------------------
+describe('SettingsPage — set up as a Windows service (WP8)', () => {
+  const okFetch = (): void => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+    );
+  };
+  const bridge = (link: string, available: boolean): void => {
+    vi.stubGlobal('syncvault', {
+      service: {
+        getStatus: vi.fn().mockResolvedValue('running'),
+        getLink: vi.fn().mockResolvedValue(link),
+        getInstallOffer: vi.fn().mockResolvedValue({
+          available,
+          cli: available ? 'C:\\Program Files\\SyncVault\\syncvault.cmd' : null,
+        }),
+      },
+      app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+      on: vi.fn(),
+      removeAllListeners: vi.fn(),
+    });
+  };
+  const inTree = (params: Record<string, string>, extra?: React.ReactNode): React.JSX.Element => (
+    <I18nextProvider i18n={i18n}>
+      <FakeWebSocketProvider socket={socket}>
+        <NavigationProvider initialPage="settings" initialParams={params}>
+          {extra}
+          <SettingsPage />
+        </NavigationProvider>
+      </FakeWebSocketProvider>
+    </I18nextProvider>
+  );
+
+  beforeEach(() => {
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('opens on the Dienst tab and names the command, in embedded mode on Windows', async () => {
+    okFetch();
+    bridge('embedded', true);
+    render(inTree({ section: 'service' }));
+    expect(await screen.findByRole('tab', { name: /Dienst/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    const section = await screen.findByRole('region', { name: 'Als Windows-Dienst einrichten' });
+    expect(section).toHaveTextContent(
+      '"C:\\Program Files\\SyncVault\\syncvault.cmd" service install --migrate-desktop-jobs',
+    );
+    expect(section).toHaveTextContent(/SyncVault beenden/);
+    expect(section).toHaveTextContent(/als Administrator/);
+  });
+
+  it('switches to the Dienst tab when the notice is clicked on another Settings tab', async () => {
+    okFetch();
+    bridge('embedded', true);
+    function Jump(): React.JSX.Element {
+      const { navigate } = useNavigation();
+      return (
+        <button type="button" onClick={() => navigate('settings', { section: 'service' })}>
+          jump
+        </button>
+      );
+    }
+    render(inTree({}, <Jump />));
+    expect(await screen.findByRole('tab', { name: /Allgemein/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'jump' }));
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: /Dienst/ })).toHaveAttribute('aria-selected', 'true'),
+    );
+    expect(
+      await screen.findByRole('region', { name: 'Als Windows-Dienst einrichten' }),
+    ).toBeVisible();
+  });
+
+  it.each([
+    ['in service mode', 'paired', true],
+    ['without a Windows service (Linux, macOS)', 'embedded', false],
+  ] as const)('shows no set-up section %s', async (_label, link, available) => {
+    okFetch();
+    bridge(link, available);
+    render(inTree({ section: 'service' }));
+    await screen.findByRole('tab', { name: /Dienst/ });
+    await waitFor(() => expect(window.syncvault?.service?.getLink).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole('region', { name: 'Als Windows-Dienst einrichten' })).toBeNull();
+  });
+});

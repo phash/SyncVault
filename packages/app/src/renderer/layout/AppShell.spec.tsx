@@ -22,6 +22,30 @@ describe('AppShell', () => {
     mockMatchMedia(false);
   });
 
+  // WP8: the embedded-mode notice leads to Settings › Dienst.
+  describe('embedded-mode notice', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      window.sessionStorage.clear();
+    });
+
+    it('opens Settings on the Dienst tab', async () => {
+      vi.stubGlobal('syncvault', {
+        service: {
+          getLink: vi.fn().mockResolvedValue('embedded'),
+          getInstallOffer: vi.fn().mockResolvedValue({ available: true, cli: 'C:\\x.cmd' }),
+        },
+      });
+      const onNavigate = vi.fn();
+      render(<AppShell onNavigate={onNavigate}>Content</AppShell>);
+      const main = screen.getByRole('main');
+      await userEvent.click(
+        await within(main).findByRole('button', { name: /Als Dienst einrichten/ }),
+      );
+      expect(onNavigate).toHaveBeenCalledWith('settings', { section: 'service' });
+    });
+  });
+
   describe('rendering', () => {
     it('should render with app-shell testid', () => {
       render(<AppShell>Content</AppShell>);

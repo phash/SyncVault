@@ -500,6 +500,36 @@ describe('SimpleJobBuilderPage', () => {
     expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
   });
 
+  // Review C1/D1: "Automatisch" was the default, and on a share folder the
+  // job was saved and never ran (no watcher is ever put on a share). The
+  // option stays visible but disabled, with the reason, and the form switches
+  // to the schedule — the builder's own default time, not one picked silently.
+  it('a share source disables "Automatisch", says why and switches to the schedule', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+    );
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    expect(screen.getByTestId('simple-when-auto')).toBeChecked();
+
+    fireEvent.change(screen.getByTestId('simple-source-0'), {
+      target: { value: '\\\\nas\\daten' },
+    });
+
+    const auto = screen.getByTestId('simple-when-auto');
+    await waitFor(() => expect(auto).toBeDisabled());
+    expect(screen.getByTestId('simple-when-schedule')).toBeChecked();
+    expect(screen.getByTestId('simple-when-share-hint')).toHaveTextContent(/Netzwerkfreigabe/);
+    expect(auto).toHaveAttribute('aria-describedby', 'simple-when-share-hint');
+
+    // Back to a local folder: the automatic choice comes back.
+    fireEvent.change(screen.getByTestId('simple-source-0'), { target: { value: 'C:\\daten' } });
+    await waitFor(() => expect(screen.getByTestId('simple-when-auto')).toBeChecked());
+    expect(screen.getByTestId('simple-when-auto')).not.toBeDisabled();
+  });
+
   // Review 2026-10-04 (ENG-1): the service refuses a job whose source lies
   // inside its destination (a mirror deleted the source as an "orphan"). The
   // user must learn WHY, not read "Speichern fehlgeschlagen".
@@ -852,7 +882,7 @@ describe('Save checks the folders first', () => {
     expect(posted(fetchMock, '/api/jobs')).toBe(0);
   });
 
-  it('does not save a network folder and names the drive-letter way out', async () => {
+  it('does not save a network folder and names the way out', async () => {
     const fetchMock = folderFetch({
       'C:\\Docs': { status: 'allowed', access: 'ok' },
       'E:\\Ziel': { status: 'denied', reason: 'network-path' },
@@ -863,7 +893,7 @@ describe('Save checks the folders first', () => {
     await fillTyped(user);
     await user.click(screen.getByTestId('simple-save'));
 
-    expect(await screen.findByText(/als Netzlaufwerk verbinden/)).toBeInTheDocument();
+    expect(await screen.findByText(/im System einbinden/)).toBeInTheDocument();
     expect(posted(fetchMock, '/api/jobs')).toBe(0);
     expect(screen.queryByText('Speichern fehlgeschlagen. Bitte erneut versuchen.')).toBeNull();
   });
@@ -1155,6 +1185,22 @@ describe('Sicherung mode fields', () => {
     for (const id of ['simple-backup-format', 'simple-name-template', 'simple-keep-count']) {
       expect(screen.getByTestId(id)).toHaveAccessibleName();
     }
+  });
+
+  // Field feedback 2026-12 (WP6): "keep all" filled a NAS within a week.
+  it('warns when every backup is kept and offers the default in one click', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    expect(screen.queryByTestId('simple-unbounded-warning')).toBeNull();
+    await user.clear(screen.getByTestId('simple-keep-count'));
+    await user.type(screen.getByTestId('simple-keep-count'), '0');
+    expect(screen.getByTestId('simple-unbounded-warning')).toHaveTextContent(
+      i18n.t('retention.unboundedWarning'),
+    );
+    await user.click(screen.getByTestId('simple-limit-backups'));
+    expect(screen.getByTestId('simple-keep-count')).toHaveValue(3);
+    expect(screen.queryByTestId('simple-unbounded-warning')).toBeNull();
   });
 });
 

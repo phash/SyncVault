@@ -27,6 +27,8 @@ describe('saveErrorKey', () => {
     [{ code: 'adapter-not-wired' }, 'pipeline.errorAdapterNotWired'],
     // Review 2026-11-12 #0: a folder on a drive that does not reply.
     [{ code: 'root-unreachable', field: 'destination' }, 'simpleJob.error.driveUnreachable'],
+    // Review C1/D1: a file-change trigger on a share folder.
+    [{ code: 'watch-on-network-share' }, 'simpleJob.error.watchOnNetworkShare'],
     [
       { error: 'Validation failed', details: [{ path: ['steps', 0, 'config', 'path'] }] },
       'simpleJob.error.pathRejected',

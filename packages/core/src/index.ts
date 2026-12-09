@@ -25,6 +25,12 @@ export {
 } from './db/index.js';
 export type { CreateWorkflowData, UpdateWorkflowData, KnownHost } from './db/index.js';
 export { BackupArtifactRepository } from './db/repositories/index.js';
+export {
+  NetworkShareRepository,
+  NetworkShareConflictError,
+  InvalidShareRootError,
+} from './db/repositories/index.js';
+export type { NetworkShare, NewNetworkShare, NetworkShareUpdate } from './db/repositories/index.js';
 export type {
   BackupArtifact,
   NewBackupArtifact,
@@ -46,6 +52,7 @@ export {
   isAccessProbeName,
   ACCESS_PROBE_PREFIX,
   findSyncRootOverlap,
+  findUncAliasOverlap,
   assertSyncRootsDisjoint,
   describeOverlap,
   SyncRootsOverlapError,
@@ -69,6 +76,7 @@ export type {
   SweepTempFilesOptions,
   SweepTempFilesResult,
   SyncRootOverlap,
+  ShareAddressResolver,
 } from './sync-engine/index.js';
 
 export { SyncExecutor, PauseController } from './sync-engine/index.js';
@@ -93,6 +101,14 @@ export {
   startDstGapGuard,
   createWorkflowWatchIgnore,
   watchSourceRoots,
+  isNetworkPath,
+  watchableRoot,
+  resolveWatchRoots,
+  resolveWatchRootLimited,
+  createDriveLimiter,
+  networkWatchRoot,
+  hasFileEventTrigger,
+  WATCH_ON_NETWORK_SHARE_CODE,
 } from './scheduler/index.js';
 export type {
   SchedulerEvents,
@@ -220,6 +236,7 @@ export {
   StagingLeftoverError,
   StagingNotPrivateError,
   StagingSpaceError,
+  DestinationSpaceError,
   stagingWorkDirName,
   sweepOrphanPrivateStagingDirs,
 } from './workflow/operations/backup-staging.js';

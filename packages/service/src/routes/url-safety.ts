@@ -72,7 +72,7 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<SafeExterna
   // (A records only) left open.
   let addresses: LookupAddress[];
   try {
-    addresses = await dns.lookup(url.hostname, { all: true, verbatim: true });
+    addresses = await dns.lookup(url.hostname, { all: true, order: 'verbatim' });
   } catch {
     throw new SyncVaultError(`Could not resolve hostname ${url.hostname}`, 'DNS_RESOLUTION_FAILED');
   }

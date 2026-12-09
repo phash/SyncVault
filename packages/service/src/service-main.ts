@@ -52,9 +52,9 @@ import {
   grantsModify,
   grantsRepermission,
   isLockedDown,
-  parseAclReport,
   protectedDirectoryAclScript,
   psSingleQuoted,
+  readAclReportRetrying,
   SERVICE_ACCOUNT,
   serviceSid,
   SID_ADMINISTRATORS,
@@ -64,13 +64,14 @@ import {
 import {
   TREE_HARDENED_MARKER,
   treeMarkerTrusted,
-  vetDataDirAncestors,
+  findDataDirAncestorRefusal,
   type GrantVetDeps,
 } from './service-account.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { consumePlannedStopMarker } from './planned-stop.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
 import { resolveDataDir } from './paths.js';
+import { SERVICE_VERSION } from './version.js';
 
 // ── Paths ────────────────────────────────────────────────────────────────
 
@@ -146,7 +147,32 @@ export function assertDataDirAncestorsSafe(
   deps: GrantVetDeps,
 ): void {
   if (!env['SYNCVAULT_DATA_DIR'] || env['SYNCVAULT_TRUST_DATA_DIR'] === '1') return;
-  if (vetDataDirAncestors(dataDir, deps) !== null) throw new DataDirParentExposedError(dataDir);
+  const refusal = findDataDirAncestorRefusal(dataDir, deps);
+  if (refusal === null) return;
+  if (refusal.refusal === 'security-unreadable') {
+    throw new DataDirSecurityUnreadableError(dataDir, refusal.folder, refusal.cause);
+  }
+  throw new DataDirParentExposedError(dataDir);
+}
+
+/**
+ * 0.12.0 VM smoke: the permissions of a folder above an explicit data dir
+ * could not be read (a Get-Acl timeout under load). Refused like an exposed
+ * parent, but said as what it is. Code: `DATA_DIR_SECURITY_UNREADABLE`.
+ */
+export class DataDirSecurityUnreadableError extends SyncVaultError {
+  constructor(dir: string, folder: string, cause?: string) {
+    super(
+      `Refusing to start: could not read the permissions of "${folder}"` +
+        (cause !== undefined ? ` (${cause})` : '') +
+        `, a folder above the data directory "${dir}", so it is not known whether the ` +
+        'permissions the service writes there could be redirected. Try again (start the ' +
+        'service again once the machine is less busy).',
+      'DATA_DIR_SECURITY_UNREADABLE',
+      { dir, folder, ...(cause !== undefined ? { cause } : {}) },
+    );
+    this.name = 'DataDirSecurityUnreadableError';
+  }
 }
 
 /**
@@ -698,23 +724,26 @@ function readProcessSid(): string | null {
   }
 }
 
+/** Why the last {@link readAclReport} of a folder failed (0.12.0 VM smoke). */
+const aclReadFailures = new Map<string, string>();
+
 function readAclReport(dir: string): AclReport | null {
-  try {
-    return parseAclReport(
-      execFileSync(
-        windowsPowerShell(),
-        ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
-        {
-          encoding: 'utf8',
-          windowsHide: true,
-          timeout: 15_000,
-          env: { ...process.env, [ACL_TARGET_ENV]: dir },
-        },
-      ),
-    );
-  } catch {
-    return null;
-  }
+  // 90 s, one retry on a timeout (VM: the read timed out under load).
+  const { report, failure } = readAclReportRetrying((timeout) =>
+    execFileSync(
+      windowsPowerShell(),
+      ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout,
+        env: { ...process.env, [ACL_TARGET_ENV]: dir },
+      },
+    ),
+  );
+  if (failure === null) aclReadFailures.delete(dir);
+  else aclReadFailures.set(dir, failure);
+  return report;
 }
 
 /** Thrown when the data directory could not be locked down. Code: `DATA_DIR_NOT_HARDENED`. */
@@ -914,6 +943,7 @@ export async function main(): Promise<void> {
           }
         },
         securityOf: readAclReport,
+        securityFailure: (p) => aclReadFailures.get(p) ?? null,
       });
     }
     // Ensure the data dir exists before Fastify tries to open the DB.
@@ -1044,6 +1074,8 @@ export async function main(): Promise<void> {
     app = await createServer({
       dbPath,
       mode: 'service',
+      // 0.12.0 VM smoke: without it `/health` answered version "unknown".
+      appVersion: SERVICE_VERSION,
       ...(isWindows ? { serviceAccount: identity } : {}),
       logger: { level: 'info' },
       logDir,

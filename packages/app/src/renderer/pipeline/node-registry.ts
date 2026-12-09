@@ -19,50 +19,18 @@ const localSource: NodeDefinition = {
   validSuccessors: ['action', 'destination'],
 };
 
-const ftpSource: NodeDefinition = {
-  type: 'ftp-source',
+/**
+ * A job stored with an FTP / SFTP source (adapters removed; the service reads
+ * the location as `{ type: 'unsupported' }`). Shown, never offered, no fields:
+ * `validatePipeline` refuses to save a graph that holds it.
+ */
+const unsupportedSource: NodeDefinition = {
+  type: 'unsupported-source',
   category: 'source',
-  labelKey: 'pipeline.nodes.ftpSource',
-  descriptionKey: 'pipeline.nodes.ftpSourceDesc',
+  labelKey: 'pipeline.nodes.unsupportedSource',
+  descriptionKey: 'pipeline.nodes.unsupportedDesc',
   icon: 'server',
-  configFields: [
-    { key: 'host', labelKey: 'pipeline.config.host', type: 'text', required: true },
-    { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 21 },
-    { key: 'username', labelKey: 'pipeline.config.username', type: 'text', required: true },
-    { key: 'password', labelKey: 'pipeline.config.password', type: 'password', required: true },
-    {
-      key: 'path',
-      labelKey: 'pipeline.config.path',
-      type: 'text',
-      required: true,
-      placeholder: '/',
-    },
-    { key: 'secure', labelKey: 'pipeline.config.secure', type: 'checkbox', defaultValue: false },
-  ],
-  validPredecessors: [],
-  validSuccessors: ['action', 'destination'],
-};
-
-const sftpSource: NodeDefinition = {
-  type: 'sftp-source',
-  category: 'source',
-  labelKey: 'pipeline.nodes.sftpSource',
-  descriptionKey: 'pipeline.nodes.sftpSourceDesc',
-  icon: 'lock',
-  configFields: [
-    { key: 'host', labelKey: 'pipeline.config.host', type: 'text', required: true },
-    { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 22 },
-    { key: 'username', labelKey: 'pipeline.config.username', type: 'text', required: true },
-    { key: 'password', labelKey: 'pipeline.config.password', type: 'password' },
-    { key: 'privateKey', labelKey: 'pipeline.config.privateKey', type: 'text' },
-    {
-      key: 'path',
-      labelKey: 'pipeline.config.path',
-      type: 'text',
-      required: true,
-      placeholder: '/',
-    },
-  ],
+  configFields: [],
   validPredecessors: [],
   validSuccessors: ['action', 'destination'],
 };
@@ -418,52 +386,14 @@ const localDest: NodeDefinition = {
   validSuccessors: [],
 };
 
-const ftpDest: NodeDefinition = {
-  type: 'ftp-dest',
+/** The destination side of `unsupportedSource`. */
+const unsupportedDest: NodeDefinition = {
+  type: 'unsupported-dest',
   category: 'destination',
-  labelKey: 'pipeline.nodes.ftpDest',
-  descriptionKey: 'pipeline.nodes.ftpDestDesc',
+  labelKey: 'pipeline.nodes.unsupportedDest',
+  descriptionKey: 'pipeline.nodes.unsupportedDesc',
   icon: 'server',
-  configFields: [
-    { key: 'host', labelKey: 'pipeline.config.host', type: 'text', required: true },
-    { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 21 },
-    { key: 'username', labelKey: 'pipeline.config.username', type: 'text', required: true },
-    { key: 'password', labelKey: 'pipeline.config.password', type: 'password', required: true },
-    {
-      key: 'path',
-      labelKey: 'pipeline.config.path',
-      type: 'text',
-      required: true,
-      placeholder: '/',
-    },
-    { key: 'secure', labelKey: 'pipeline.config.secure', type: 'checkbox', defaultValue: false },
-    ...CONFLICT_FIELDS,
-  ],
-  validPredecessors: ['source', 'action'],
-  validSuccessors: [],
-};
-
-const sftpDest: NodeDefinition = {
-  type: 'sftp-dest',
-  category: 'destination',
-  labelKey: 'pipeline.nodes.sftpDest',
-  descriptionKey: 'pipeline.nodes.sftpDestDesc',
-  icon: 'lock',
-  configFields: [
-    { key: 'host', labelKey: 'pipeline.config.host', type: 'text', required: true },
-    { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 22 },
-    { key: 'username', labelKey: 'pipeline.config.username', type: 'text', required: true },
-    { key: 'password', labelKey: 'pipeline.config.password', type: 'password' },
-    { key: 'privateKey', labelKey: 'pipeline.config.privateKey', type: 'text' },
-    {
-      key: 'path',
-      labelKey: 'pipeline.config.path',
-      type: 'text',
-      required: true,
-      placeholder: '/',
-    },
-    ...CONFLICT_FIELDS,
-  ],
+  configFields: [],
   validPredecessors: ['source', 'action'],
   validSuccessors: [],
 };
@@ -497,11 +427,10 @@ const ACTION_NODES = {
 /**
  * Every node the editor OFFERS (sidebar, suggestions).
  *
- * Review 2026-11-12 #34: the FTP / SFTP nodes are not offered. No sync path
- * carries them (the job route answers `adapter-not-wired`, the workflow
- * schema has no host fields), so a graph with one could never be saved.
- * Their definitions stay resolvable through `getNodeDefinition`, so a stored
- * graph that still has one is shown as it is.
+ * Review 2026-11-12 #34 / field feedback 2026-12: FTP / SFTP are gone (the job
+ * route answers `adapter-not-wired`, the workflow schema has no host fields).
+ * A job stored with one is shown by the unsupported nodes, which stay
+ * resolvable through `getNodeDefinition` but are never offered.
  */
 export const NODE_REGISTRY: readonly NodeDefinition[] = [
   // Sources
@@ -512,13 +441,12 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
   localDest,
 ];
 
-/** Definitions no longer offered, but still shown for stored graphs. */
-const LEGACY_NODES: readonly NodeDefinition[] = [ftpSource, sftpSource, ftpDest, sftpDest];
+/** Definitions never offered, but shown for stored jobs. */
+const LEGACY_NODES: readonly NodeDefinition[] = [unsupportedSource, unsupportedDest];
 
 /**
- * Node types of the removed FTP / SFTP adapters. A graph holding one is
- * refused before save (`validatePipeline`): compiled into a workflow it would
- * lose its connection and silently become a local folder.
+ * Node types of a stored job's removed (FTP / SFTP) location. A graph holding
+ * one is refused before save (`validatePipeline`).
  */
 export const LEGACY_NODE_TYPES: ReadonlySet<string> = new Set(LEGACY_NODES.map((n) => n.type));
 

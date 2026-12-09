@@ -51,6 +51,11 @@ describe('folderCheckErrorKey', () => {
     [{ status: 'unknown', access: 'unknown' }, null],
     [{ status: 'unreachable', access: 'unknown' }, 'simpleJob.error.driveUnreachable'],
     [{ status: 'denied', access: 'ok', reason: 'network-path' }, 'simpleJob.error.networkPath'],
+    // WP10 10c: an unregistered share names the way out (Netzwerkfreigaben).
+    [
+      { status: 'denied', access: 'ok', reason: 'network-path', hint: 'register-share' },
+      'simpleJob.error.networkShareNotRegistered',
+    ],
     [{ status: 'denied', access: 'ok', reason: 'protected' }, 'simpleJob.error.folderDenied'],
     [NOT_ALLOWED, 'simpleJob.error.folderNotGranted'],
   ])('%j → %s', (check, key) => {

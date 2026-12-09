@@ -14,6 +14,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -40,6 +41,8 @@ vi.mock('../logger.js', async (importOriginal) => {
 // Fix-up of run 3: a legacy run whose executor could not remove a temp.
 // The real executor only reports it on a lock; this one says so up front.
 const leftBehind = vi.hoisted(() => ({ on: false }));
+// Round 4, U8: who asks the realpath-based containment check, and about what.
+const withinCalls = vi.hoisted(() => [] as Array<[string, string]>);
 vi.mock('@syncvault/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@syncvault/core')>();
   class ReportingExecutor extends actual.SyncExecutor {
@@ -48,7 +51,14 @@ vi.mock('@syncvault/core', async (importOriginal) => {
       return super.execute(...args);
     }
   }
-  return { ...actual, SyncExecutor: ReportingExecutor };
+  return {
+    ...actual,
+    SyncExecutor: ReportingExecutor,
+    isPathWithinRoot: (child: string, root: string): boolean => {
+      withinCalls.push([child, root]);
+      return actual.isPathWithinRoot(child, root);
+    },
+  };
 });
 
 const DEAD_RUN = '00000000-0000-4000-8000-00000000dead';
@@ -142,6 +152,37 @@ describe('SyncEngineService — scoped temp-file sweep (#13)', () => {
     expect(existsSync(aSrc)).toBe(true);
     expect(existsSync(bDst)).toBe(true);
     expect(repos.runs.findByJobId(idA, { limit: 5, offset: 0 })[0]?.status).toBe(RunStatus.Error);
+  });
+
+  // Round 4, U8: the nesting of the canonical roots was decided with the
+  // realpath-based isPathWithinRoot — a synchronous realpath per pair on the
+  // event loop, after the asynchronous probe had already resolved them.
+  // The results are canonical: compared lexically, no I/O.
+  it('folds a nested root into its parent without a realpath (U8)', async () => {
+    const a = folders('a');
+    const inner = join(a.dst, 'inner');
+    mkdirSync(inner);
+    const idA = job('A', 'sync-one', a);
+    const idB = job('B', 'sync-one', { src: a.src, dst: inner });
+    repos.settings.set('temp_sweep_full_done', '1');
+    interrupted(idA);
+    interrupted(idB);
+    const outer = stale(a.dst);
+    const nested = stale(inner);
+    withinCalls.length = 0;
+    syncEngine.start();
+    await vi.waitFor(() => {
+      expect(existsSync(outer)).toBe(false);
+      expect(existsSync(nested)).toBe(false);
+    });
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    const real = (p: string): string => realpathSync.native(p);
+    expect(
+      withinCalls.filter(
+        ([c, r]) =>
+          [real(a.dst), real(inner)].includes(c) && [real(a.dst), real(inner)].includes(r),
+      ),
+    ).toEqual([]);
   });
 
   it('sweeps source and destination of an interrupted two-way job', async () => {

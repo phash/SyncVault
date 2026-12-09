@@ -13,15 +13,19 @@ import {
   planReconfigure,
   pointWinswLogs,
   vetFolderForGrant,
+  uncShareKey,
   vetDataDirAncestors,
+  findDataDirAncestorRefusal,
   winswLogDir,
   withWinswLogpath,
   assessSubfolders,
   treeMarkerTrusted,
 } from './service-account.js';
+import { folderRights } from './folder-rights.js';
 import {
   parseSubfolderReport,
   protectedSubfolderScript,
+  SecurityUnreadableError,
   serviceSid,
   type AclReport,
 } from './windows-acl.js';
@@ -144,6 +148,36 @@ describe('collectConfiguredFolders', () => {
   });
 });
 
+// Round 3, T2: a switched-off entry (e.g. an unconfirmed one from a foreign
+// database) gets no grant and blocks no readiness.
+describe('collectConfiguredFolders — switched-off entries (T2)', () => {
+  it('skips a job or workflow stored with enabled: false', () => {
+    const folders = collectConfiguredFolders({
+      jobs: [
+        JSON.stringify({
+          enabled: false,
+          source: { path: 'C:\\Off' },
+          destination: { path: 'D:\\Off' },
+        }),
+        JSON.stringify({
+          enabled: true,
+          source: { path: 'C:\\On' },
+          destination: { path: 'D:\\On' },
+        }),
+      ],
+      workflows: [
+        JSON.stringify({
+          enabled: false,
+          steps: [{ type: 'source', config: { path: 'E:\\Off' } }],
+        }),
+        JSON.stringify({ steps: [{ type: 'source', config: { path: 'E:\\On' } }] }),
+      ],
+      allowedRoots: null,
+    });
+    expect(folders).toEqual(['C:\\On', 'D:\\On', 'E:\\On']);
+  });
+});
+
 // Security review of the virtual-account commit: every grant runs as an
 // administrator; a junction anywhere in the path would grant the account the
 // junction's TARGET.
@@ -208,6 +242,35 @@ describe('vetDataDirAncestors (#62)', () => {
       aces: p.endsWith('SyncVault') ? [{ sid: 'S-1-5-32-545', type: 'Allow', rights: MODIFY }] : [],
     }));
     expect(vetDataDirAncestors('C:\\ProgramData\\SyncVault', deps)).toBeNull();
+  });
+
+  // 0.12.0 VM smoke: a Get-Acl that timed out under load read as "a standard
+  // user may rename it". Still refused (fail closed), under its own name.
+  it('refuses an ancestor whose permissions cannot be read as security-unreadable', () => {
+    const deps = {
+      ...chain((p) =>
+        p === 'D:\\Daten' ? null : { owner: 'S-1-5-32-544', protected: false, aces: [] },
+      ),
+      securityFailure: (p: string) => (p === 'D:\\Daten' ? 'timeout' : null),
+    };
+    expect(vetDataDirAncestors('D:\\Daten\\SyncVault', deps)).toBe('security-unreadable');
+    expect(findDataDirAncestorRefusal('D:\\Daten\\SyncVault', deps)).toEqual({
+      refusal: 'security-unreadable',
+      folder: 'D:\\Daten',
+      cause: 'timeout',
+    });
+  });
+
+  it('names the folder of every other refusal too', () => {
+    const deps = chain((p) => ({
+      owner: p === 'D:\\Daten' ? 'S-1-5-21-1-2-3-1001' : 'S-1-5-32-544',
+      protected: false,
+      aces: [],
+    }));
+    expect(findDataDirAncestorRefusal('D:\\Daten\\SyncVault', deps)).toEqual({
+      refusal: 'user-owned',
+      folder: 'D:\\Daten',
+    });
   });
 
   it('refuses an ancestor that is a link', () => {
@@ -371,12 +434,20 @@ describe('vetFolderForGrant', () => {
         withOwner((p) => (p === 'D:\\' ? ti : 'S-1-5-18')),
       ),
     ).toBeNull();
+    // VM smoke before 0.12.0: an ACL that could not be read (timeout) is
+    // refused as such — never as a folder a standard user controls.
     expect(
       vetFolderForGrant(
         'D:\\Data',
         withOwner(() => null),
       ),
-    ).toBe('user-owned');
+    ).toBe('security-unreadable');
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner((p) => (p === 'D:\\' ? null : ADMINS)),
+      ),
+    ).toBe('security-unreadable');
   });
 
   // Security review: an Administrators-owned folder with an inherited
@@ -414,6 +485,9 @@ describe('vetFolderForGrant', () => {
       'protected',
     );
     expect(vetFolderForGrant('relative', deps)).toBe('not-absolute');
+    // WP10 10d: an NTFS grant on a NAS from this machine is never made —
+    // the share is reached with its registered user, not the service account.
+    expect(vetFolderForGrant('\\\\nas\\backup\\x', deps)).toBe('network-share');
     expect(
       vetFolderForGrant('D:\\file.txt', {
         ...deps,
@@ -523,6 +597,32 @@ describe('pointWinswLogs', () => {
     expect(foreign.files.get(xmlPath)).toBe(original);
   });
 
+  // VM smoke before 0.12.0: under load the setup's `service install` said
+  // "resources\\daemon is not owned by SYSTEM or Administrators" — the read
+  // had timed out. Still refused, but named as unreadable, with the cause.
+  it.each([
+    ['C:\\Program Files\\SyncVault\\resources\\daemon'],
+    ['C:\\Program Files\\SyncVault\\resources\\daemon\\syncvault.xml'],
+    ['C:\\ProgramData\\SyncVault\\logs\\winsw'],
+  ])('an unreadable ACL on %s is refused as unreadable, not as a wrong owner', (target) => {
+    const { fs, files } = fakeFs({
+      securityOf: (p) =>
+        p === target ? null : { owner: 'S-1-5-32-544', protected: true, aces: [] },
+      securityFailure: (p) => (p === target ? 'timeout' : null),
+    });
+    let err: unknown;
+    try {
+      pointWinswLogs({ daemonDir, logDir, fs });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(SecurityUnreadableError);
+    expect((err as Error).message).toContain(target);
+    expect((err as Error).message).toContain('timeout');
+    expect((err as Error).message).not.toMatch(/not owned/);
+    expect(files.get(xmlPath)).toBe(original);
+  });
+
   // Security review: a recursive mkdir follows a junction planted at `logs`
   // (the service account may write the data dir) and the leaf check never
   // sees it. Each level is created on its own, and checked before descending.
@@ -584,6 +684,26 @@ describe('pointWinswLogs', () => {
 });
 
 // Owner decision 2026-10-03: switch only once nothing would break.
+describe('uncShareKey (WP10 10d)', () => {
+  it('names the share of a plain UNC path, case-folded', () => {
+    expect(uncShareKey('\\\\NAS\\Backup\\praxis\\x')).toBe('\\\\nas\\backup');
+    expect(uncShareKey('\\\\nas\\backup')).toBe('\\\\nas\\backup');
+  });
+
+  it('places nothing it cannot read plainly', () => {
+    for (const p of [
+      'C:\\Data',
+      '//nas/backup/x',
+      '\\\\?\\UNC\\nas\\backup',
+      '\\\\.\\pipe\\x',
+      '\\\\nas\\backup\\..\\other',
+      '\\\\nas',
+    ]) {
+      expect(uncShareKey(p)).toBeNull();
+    }
+  });
+});
+
 describe('classifyFolders', () => {
   const sid = serviceSid();
   const dir = { isSymbolicLink: () => false, isDirectory: () => true };
@@ -592,6 +712,14 @@ describe('classifyFolders', () => {
     lstat: () => dir,
     realpath: (p: string) => p,
   };
+
+  // VM smoke before 0.12.0: a folder whose ACL could not be read is not
+  // "owned by a standard user" — it blocks as unchecked (try again).
+  it('puts a folder whose permissions could not be read under unchecked, not needsUserGrant', () => {
+    const result = classifyFolders(['D:\\Slow'], { ...base, securityOf: () => null }, sid);
+    expect(result.unchecked).toEqual(['D:\\Slow']);
+    expect(result.needsUserGrant).toEqual([]);
+  });
 
   it('separates granted, admin-grantable, user-owned and network folders', () => {
     const result = classifyFolders(
@@ -619,12 +747,78 @@ describe('classifyFolders', () => {
       grantable: ['D:\\AdminData'],
       needsUserGrant: ['C:\\Users\\m\\Docs'],
       network: ['\\\\nas\\share'],
+      networkShares: [],
+      sharePasswordAgain: [],
       missing: [],
       // #93: filled in by reconfigure's subfolder walk, not by this pass.
       protectedChildren: [],
       unchecked: [],
       notFullyChecked: [],
     });
+  });
+
+  // WP10 10d: the field case — a hardened service writing to the NAS. A
+  // folder below a share registered WITH user and password needs no NTFS
+  // grant (the run connects as that user) and does not block the switch;
+  // nothing is looked up for it (the elevated CLI cannot read the service's
+  // DPAPI password, and a lookup would log on as this computer).
+  it('counts folders on a registered share with credentials as ready, never asking them', () => {
+    const asked: string[] = [];
+    const result = classifyFolders(
+      ['\\\\NAS\\backup\\praxis', '\\\\nas\\nopw\\x', '\\\\other\\s\\y'],
+      {
+        policyAllows: () => true,
+        lstat: (p: string) => {
+          asked.push(p);
+          return dir;
+        },
+        realpath: (p: string) => {
+          asked.push(p);
+          return p;
+        },
+        securityOf: (p: string) => {
+          asked.push(p);
+          return null;
+        },
+      },
+      sid,
+      new Map(),
+      [
+        { uncRoot: '\\\\nas\\backup', hasCredentials: true, secretScope: sid },
+        { uncRoot: '\\\\nas\\nopw', hasCredentials: false, secretScope: null },
+      ],
+    );
+    expect(result.networkShares).toEqual(['\\\\NAS\\backup\\praxis']);
+    expect(result.sharePasswordAgain).toEqual([]);
+    expect(result.network).toEqual(['\\\\nas\\nopw\\x', '\\\\other\\s\\y']);
+    expect([...result.granted, ...result.grantable, ...result.needsUserGrant]).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  // Review A4 / D3+: hardening LocalSystem → virtual account makes a DPAPI
+  // blob of LocalSystem unreadable. Such shares are named ("enter the
+  // password again") but do NOT block the switch: a password is easy to
+  // re-enter, and blocking would keep the service on LocalSystem.
+  it('names shares whose password another account protected, without blocking', () => {
+    const result = classifyFolders(
+      ['\\\\nas\\a\\x', '\\\\nas\\b\\y', '\\\\nas\\c\\z'],
+      {
+        policyAllows: () => true,
+        lstat: () => null,
+        realpath: (p: string) => p,
+        securityOf: () => null,
+      },
+      sid,
+      new Map(),
+      [
+        { uncRoot: '\\\\nas\\a', hasCredentials: true, secretScope: sid },
+        { uncRoot: '\\\\nas\\b', hasCredentials: true, secretScope: 'S-1-5-18' },
+        { uncRoot: '\\\\nas\\c', hasCredentials: true, secretScope: null },
+      ],
+    );
+    expect(result.networkShares).toEqual(['\\\\nas\\a\\x']);
+    expect(result.sharePasswordAgain).toEqual(['\\\\nas\\b\\y', '\\\\nas\\c\\z']);
+    expect(result.network).toEqual([]);
   });
 
   // F10 (review 2026-10-04): a read-only ACE is not a grant.
@@ -646,6 +840,47 @@ describe('classifyFolders', () => {
     );
     expect(result.granted).toEqual([]);
     expect(result.grantable).toEqual(['D:\\ReadOnly', 'D:\\ThisFolderOnly']);
+  });
+
+  // Field feedback 2026-12 #8: a folder every job only reads needs RX — an
+  // RX grant there is enough, and a missing one is granted as RX.
+  it('counts an RX grant on a read-only folder as granted, never on a written one', () => {
+    const securityOf = (): AclReport => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces: [{ sid, type: 'Allow', rights: 0x1200a9, inheritance: 3 }],
+    });
+    const rights = folderRights({
+      jobs: [{ type: 'backup', source: { path: 'E:\\Src' }, destination: { path: 'M:\\Dst' } }],
+      workflows: [],
+    });
+    const result = classifyFolders(['E:\\Src', 'M:\\Dst'], { ...base, securityOf }, sid, rights);
+    expect(result.granted).toEqual(['E:\\Src']);
+    expect(result.grantable).toEqual(['M:\\Dst']);
+  });
+});
+
+describe('planReconfigure — rights per folder (field feedback 2026-12 #8)', () => {
+  it('grants RX to a folder only read and Modify to the rest', () => {
+    const rights = folderRights({
+      jobs: [{ type: 'backup', source: { path: 'E:\\Src' }, destination: { path: 'M:\\Dst' } }],
+      workflows: [],
+    });
+    const grants = planReconfigure({
+      dataDir: 'C:\\ProgramData\\SyncVault',
+      folders: ['E:\\Src', 'M:\\Dst', 'F:\\Unused'],
+      dataDirHasChildren: false,
+      rights,
+      ...TOOLS,
+    })
+      .filter((c) => c.label.startsWith('access to'))
+      .map((c) => [c.args[0], c.args[1], c.args[2]]);
+    const sid = serviceSid();
+    expect(grants).toEqual([
+      ['E:\\Src', '/grant', `*${sid}:(OI)(CI)RX`],
+      ['M:\\Dst', '/grant', `*${sid}:(OI)(CI)M`],
+      ['F:\\Unused', '/grant', `*${sid}:(OI)(CI)M`],
+    ]);
   });
 });
 
@@ -693,6 +928,15 @@ describe('ensureWinswLogDir', () => {
       securityOf: () => ({ owner: 'S-1-5-21-1-2-3-1001', protected: true, aces: [] }),
     });
     expect(() => ensureWinswLogDir({ logDir, fs: foreign.fs })).toThrow(/owned/);
+  });
+
+  it('refuses an unreadable ACL as unreadable (with the cause), not as a foreign owner', () => {
+    const { fs } = fakeFs({ securityOf: () => null, securityFailure: () => 'timeout' });
+    expect(() => ensureWinswLogDir({ logDir, fs })).toThrow(SecurityUnreadableError);
+    expect(() => ensureWinswLogDir({ logDir, fs })).toThrow(/could not be read.*timeout/);
+    // Without a known cause it still says what happened.
+    const bare = fakeFs({ securityOf: () => null });
+    expect(() => ensureWinswLogDir({ logDir, fs: bare.fs })).toThrow(/could not be read/);
   });
 });
 

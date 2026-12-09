@@ -26,6 +26,7 @@ import {
   PAIR_HARDEN_FIRST_EXIT,
 } from './service-pairing.js';
 import { setPairedClient } from './service-identity.js';
+import type { GrantRequest } from './service-folder-access.js';
 import {
   RECONFIGURE_ACCOUNT_NOT_RESTORED_EXIT,
   RECONFIGURE_LEFT_STOPPED_EXIT,
@@ -99,8 +100,10 @@ const CHANNELS = [
   'service:pair',
   'service:grant',
   'service:unreachableFolders',
+  'service:recheckFolders',
   'service:hardening',
   'service:hardeningOffer',
+  'service:installOffer',
   'service:harden',
   'service:waitReady',
   'service:startupPhase',
@@ -192,6 +195,16 @@ export function forwardMaximizedState(win: BrowserWindow): void {
   };
   win.on('maximize', () => send(true));
   win.on('unmaximize', () => send(false));
+}
+
+/** One `service:grant` entry, validated; null when it is not one (review B1). */
+function grantRequestOf(entry: unknown): GrantRequest | null {
+  const isFolder = (p: unknown): p is string => typeof p === 'string' && /^[A-Za-z]:[\\/]/.test(p);
+  if (isFolder(entry)) return { path: entry, needsWrite: false };
+  if (entry === null || typeof entry !== 'object') return null;
+  const folder: unknown = Reflect.get(entry, 'path');
+  const needsWrite: unknown = Reflect.get(entry, 'needsWrite');
+  return isFolder(folder) && typeof needsWrite === 'boolean' ? { path: folder, needsWrite } : null;
 }
 
 export function registerIpcHandlers(
@@ -302,24 +315,28 @@ export function registerIpcHandlers(
   });
 
   // SEC-6: let the service account reach a folder the user picked (UAC).
-  ipcMainHandle('service:grant', async (_event, folders: unknown) => {
+  // Review B1: an entry is a folder (its right follows its role in the jobs)
+  // or `{ path, needsWrite }` from a folder notice (Modify when it writes).
+  ipcMainHandle('service:grant', async (_event, entries: unknown) => {
+    const requests = Array.isArray(entries) ? entries.map(grantRequestOf) : null;
     if (
-      !Array.isArray(folders) ||
-      folders.length === 0 ||
-      folders.length > 32 ||
-      !folders.every((f) => typeof f === 'string' && /^[A-Za-z]:[\\/]/.test(f))
+      requests === null ||
+      requests.length === 0 ||
+      requests.length > 32 ||
+      !requests.every((r): r is GrantRequest => r !== null)
     ) {
       return { ok: false, error: 'invalid' };
     }
+    const folders = requests.map((r) => r.path);
     // Review 2026-11-12 #80: a drive letter mapped in this session does not
     // exist for the service — no icacls, no UAC prompt that cannot help.
-    for (const folder of folders as string[]) {
+    for (const folder of folders) {
       if (await isMappedNetworkDrive(folder)) return { ok: false, error: 'mapped-drive' };
     }
     try {
-      const code = await grantServiceAccess(folders as string[]);
+      const code = await grantServiceAccess(requests);
       if (code === 0) {
-        const granted = new Set((folders as string[]).map((f) => f.toLowerCase()));
+        const granted = new Set(folders.map((f) => f.toLowerCase()));
         setUnreachableJobFolders(
           getUnreachableJobFolders().filter((f) => !granted.has(f.toLowerCase())),
         );
@@ -343,6 +360,18 @@ export function registerIpcHandlers(
     return getUnreachableJobFolders();
   });
 
+  // Round 3, T2: the list counts switched-on entries only — the Jobs page
+  // asks for a fresh one after switching an entry on. Paired app only; the
+  // answer arrives as `service:unreachable-folders-changed`.
+  ipcMainHandle('service:recheckFolders', async () => {
+    if (getServiceLinkState() !== 'paired') return;
+    try {
+      setUnreachableJobFolders(await findUnreachableAfterConnect(SERVICE_BASE_URL));
+    } catch {
+      // A withheld token or a lost link: the list stays as it is.
+    }
+  });
+
   // "Dienst härten" (owner decision 2026-10-03): status, then the elevated
   // switch — which itself refuses (exit 3) while a folder is not ready.
   //
@@ -362,6 +391,14 @@ export function registerIpcHandlers(
     if (getServiceLinkState() !== 'paired') return false;
     return currentHardeningOffer(SERVICE_BASE_URL);
   });
+
+  // WP8: the "backups only run while this app is open" notice and the
+  // Settings section that leads to the service. No action here: the service
+  // is installed by the setup or the elevated CLI (the app holds 7432, so
+  // `service install` refuses while it runs).
+  ipcMainHandle('service:installOffer', () =>
+    serviceInstallOffer(process.platform, process.execPath),
+  );
 
   ipcMainHandle('service:harden', async () => {
     // Review 2026-11-12 #59: one elevated switch at a time — two raced on
@@ -547,13 +584,19 @@ export function registerIpcHandlers(
     return { success: true };
   });
 
+  // Electron 43: the dialog no longer remembers the last folder (it opens in
+  // Downloads). Start in Documents, then in the folder picked last.
+  let lastPickedFolder: string | null = null;
   ipcMainHandle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
     if (runMode.skipDialogs) return null;
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     const result = await dialog.showOpenDialog(win, {
       properties: ['openDirectory'],
+      defaultPath: lastPickedFolder ?? app.getPath('documents'),
     });
-    return result.canceled ? null : (result.filePaths[0] ?? null);
+    const picked = result.canceled ? null : (result.filePaths[0] ?? null);
+    if (picked !== null) lastPickedFolder = picked;
+    return picked;
   });
 
   // Review 2026-11-12 #78: in service mode the service cannot see a drive
@@ -929,4 +972,16 @@ function serviceLogDir(): string | null {
   if (process.platform !== 'win32' || getServiceLinkState() === 'embedded') return null;
   const programData = process.env['ProgramData'] ?? 'C:\\ProgramData';
   return path.win32.join(programData, 'SyncVault', 'logs');
+}
+
+/**
+ * WP8: whether this platform has a Windows service to set up, and the CLI
+ * the instructions name (`syncvault.cmd` in the install root, next to the exe).
+ */
+export function serviceInstallOffer(
+  platform: NodeJS.Platform,
+  execPath: string,
+): { available: boolean; cli: string | null } {
+  if (platform !== 'win32') return { available: false, cli: null };
+  return { available: true, cli: path.win32.join(path.win32.dirname(execPath), 'syncvault.cmd') };
 }

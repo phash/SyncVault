@@ -512,15 +512,7 @@ describe('JobCard — plain-language summary', () => {
   it('keeps the type label when only a When line exists (non-local job)', () => {
     const remote: Job = {
       ...mirrorJob,
-      source: {
-        type: 'ftp',
-        host: 'nas',
-        port: 21,
-        username: 'u',
-        password: 'p',
-        path: '/share',
-        secure: true,
-      },
+      source: { type: 'unsupported', adapter: 'ftp' },
     };
     render(
       <JobCard

@@ -110,10 +110,10 @@ describe('NodeConfigPanel', () => {
 
   it('renders a number input for field type "number"', () => {
     vi.mocked(getNodeDefinition).mockReturnValue({
-      type: 'ftp-source',
+      type: 'local-source',
       category: 'source',
-      labelKey: 'pipeline.nodes.ftpSource',
-      descriptionKey: 'pipeline.nodes.ftpSource',
+      labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'server',
       configFields: [
         { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 21 },
@@ -128,10 +128,10 @@ describe('NodeConfigPanel', () => {
 
   it('renders a password input for field type "password"', () => {
     vi.mocked(getNodeDefinition).mockReturnValue({
-      type: 'ftp-source',
+      type: 'local-source',
       category: 'source',
-      labelKey: 'pipeline.nodes.ftpSource',
-      descriptionKey: 'pipeline.nodes.ftpSource',
+      labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'server',
       configFields: [
         { key: 'password', labelKey: 'pipeline.config.password', type: 'password', required: true },
@@ -146,10 +146,10 @@ describe('NodeConfigPanel', () => {
 
   it('renders a checkbox for field type "checkbox"', () => {
     vi.mocked(getNodeDefinition).mockReturnValue({
-      type: 'ftp-source',
+      type: 'local-source',
       category: 'source',
-      labelKey: 'pipeline.nodes.ftpSource',
-      descriptionKey: 'pipeline.nodes.ftpSource',
+      labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'server',
       configFields: [
         {
@@ -216,10 +216,10 @@ describe('NodeConfigPanel', () => {
 
   it('updates local config when number field changes', () => {
     vi.mocked(getNodeDefinition).mockReturnValue({
-      type: 'ftp-source',
+      type: 'local-source',
       category: 'source',
-      labelKey: 'pipeline.nodes.ftpSource',
-      descriptionKey: 'pipeline.nodes.ftpSource',
+      labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'server',
       configFields: [
         { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 21 },
@@ -235,10 +235,10 @@ describe('NodeConfigPanel', () => {
 
   it('handles empty string for number field (clears value)', () => {
     vi.mocked(getNodeDefinition).mockReturnValue({
-      type: 'ftp-source',
+      type: 'local-source',
       category: 'source',
-      labelKey: 'pipeline.nodes.ftpSource',
-      descriptionKey: 'pipeline.nodes.ftpSource',
+      labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'server',
       configFields: [
         { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 21 },
@@ -255,10 +255,10 @@ describe('NodeConfigPanel', () => {
 
   it('updates local config when checkbox changes', () => {
     vi.mocked(getNodeDefinition).mockReturnValue({
-      type: 'ftp-source',
+      type: 'local-source',
       category: 'source',
-      labelKey: 'pipeline.nodes.ftpSource',
-      descriptionKey: 'pipeline.nodes.ftpSource',
+      labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'server',
       configFields: [
         {

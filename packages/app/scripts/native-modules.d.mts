@@ -38,6 +38,11 @@ export declare function verifyPackedContents(args: {
   asarEntries: readonly string[];
 }): string[];
 
+export declare function verifyCommandFolder(args: {
+  appOutDir: string;
+  platform: string;
+}): string[];
+
 export declare const PACKED_WORKSPACES: readonly string[];
 
 export declare function verifyPackedDependencies(args: {

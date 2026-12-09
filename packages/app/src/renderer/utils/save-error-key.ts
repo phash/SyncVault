@@ -69,6 +69,8 @@ export function saveErrorKey(err: unknown, fallbackKey: string): string {
   if (err.code === 'adapter-not-wired') return 'pipeline.errorAdapterNotWired';
   // Review 2026-11-12 #0: a folder on a drive that does not reply.
   if (err.code === 'root-unreachable') return 'simpleJob.error.driveUnreachable';
+  // Review C1/D1: a file-change trigger cannot watch a folder on a share.
+  if (err.code === 'watch-on-network-share') return 'simpleJob.error.watchOnNetworkShare';
   // Review 2026-11-12 #32: a folder the path schema refuses (a share, a
   // device path) — retrying can never help, so do not say it would.
   if (err.status === 400 && refusesAFolderPath(err.body?.['details'])) {

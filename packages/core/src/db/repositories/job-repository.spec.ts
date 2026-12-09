@@ -168,13 +168,7 @@ describe('JobRepository', () => {
 
   describe('JSON serialization round-trip', () => {
     it('should correctly round-trip Location objects', () => {
-      const source: Location = {
-        type: 'sftp',
-        host: 'example.com',
-        port: 22,
-        username: 'user',
-        path: '/remote',
-      };
+      const source: Location = { type: 'local', path: '/data/src' };
       const input = { ...makeJobInput(), source };
       const job = repo.create(input);
       const found = repo.findById(job.id)!;
@@ -292,6 +286,101 @@ describe('JobRepository — a damaged row', () => {
       table: 'jobs',
       id: bad.id,
       column: 'source',
+    });
+  });
+});
+
+// FTP / SFTP were removed (adapters 2026-10-03, schemas field feedback
+// 2026-12). A database from before can still hold such a job. It must stay
+// listed (never dropped: it is the user's data), carry nothing of the old
+// connection out of the repository (host, user, password, private key stay
+// in the row) and be recognisable as not runnable.
+describe('JobRepository — a stored job of a removed location type (ftp / sftp)', () => {
+  let db: Database.Database;
+  let repo: JobRepository;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+    repo = new JobRepository(db);
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  const ftpSource = {
+    type: 'ftp',
+    host: 'ftp.example.com',
+    port: 21,
+    username: 'alice',
+    password: 'hunter2-ftp',
+    path: '/backup',
+    secure: false,
+  };
+  const sftpDest = {
+    type: 'sftp',
+    host: 'sftp.example.com',
+    port: 22,
+    username: 'bob',
+    password: 'hunter2-sftp',
+    privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----SECRET',
+    path: '/remote',
+  };
+
+  function insertRaw(id: string, source: unknown, destination: unknown): void {
+    db.prepare(
+      `INSERT INTO jobs (id, name, description, type, source, destination, triggers, filters, options, enabled, created_at, updated_at)
+       VALUES (?, ?, NULL, 'backup', ?, ?, '[]', '{}', '{"conflictStrategy":"newer-wins","deleteOrphans":false}', 1, ?, ?)`,
+    ).run(id, `Legacy ${id}`, JSON.stringify(source), JSON.stringify(destination), 1, 1);
+  }
+
+  it('is listed with its locations read as unsupported, the other jobs unchanged', () => {
+    const good = repo.create(makeJobInput());
+    insertRaw('legacy-ftp', ftpSource, { type: 'local', path: '/dest' });
+    insertRaw('legacy-sftp', { type: 'local', path: '/src' }, sftpDest);
+
+    const all = repo.findAll();
+    expect(all.map((j) => j.id).sort()).toEqual([good.id, 'legacy-ftp', 'legacy-sftp'].sort());
+    expect(repo.findEnabled()).toHaveLength(3);
+
+    const ftp = repo.findById('legacy-ftp')!;
+    expect(ftp.source).toEqual({ type: 'unsupported', adapter: 'ftp' });
+    expect(ftp.destination).toEqual({ type: 'local', path: '/dest' });
+    const sftp = repo.findById('legacy-sftp')!;
+    expect(sftp.destination).toEqual({ type: 'unsupported', adapter: 'sftp' });
+    expect(repo.findById(good.id)!.source).toEqual({ type: 'local', path: '/src' });
+  });
+
+  it('never hands the old connection data out', () => {
+    insertRaw('legacy-ftp', ftpSource, sftpDest);
+    const text = JSON.stringify([repo.findAll(), repo.findById('legacy-ftp')]);
+    for (const secret of ['hunter2-ftp', 'hunter2-sftp', 'SECRET', 'alice', 'example.com']) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it('keeps the stored row as it was through an edit of other fields', () => {
+    insertRaw('legacy-ftp', ftpSource, sftpDest);
+
+    repo.update('legacy-ftp', { enabled: false, name: 'Renamed' });
+
+    const row = db
+      .prepare('SELECT source, destination, enabled, name FROM jobs WHERE id = ?')
+      .get('legacy-ftp') as { source: string; destination: string; enabled: number; name: string };
+    expect(JSON.parse(row.source)).toEqual(ftpSource);
+    expect(JSON.parse(row.destination)).toEqual(sftpDest);
+    expect(row.enabled).toBe(0);
+    expect(row.name).toBe('Renamed');
+  });
+
+  it('reads a location without a known type the same way, never as a local folder', () => {
+    insertRaw('no-type', { path: '/remote/only' }, { type: 'local', path: '/dest' });
+    insertRaw('not-an-object', null, { type: 'local', path: '/dest' });
+
+    expect(repo.findById('no-type')!.source).toEqual({ type: 'unsupported', adapter: 'unknown' });
+    expect(repo.findById('not-an-object')!.source).toEqual({
+      type: 'unsupported',
+      adapter: 'unknown',
     });
   });
 });

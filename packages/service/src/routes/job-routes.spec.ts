@@ -269,6 +269,57 @@ describe('Job Routes', () => {
       const body = res.json<{ data: { enabled: boolean } }>();
       expect(body.data.enabled).toBe(false);
     });
+
+    // Field feedback 2026-12 (WP5): `syncvault import --replace` must not
+    // rewrite a job under its own running run. The app still edits a running
+    // job (disable, rename) — only a caller that asks with ?ifIdle=1 is refused.
+    describe('?ifIdle=1 (import --replace)', () => {
+      async function createJob(): Promise<string> {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/jobs',
+          payload: makeJobPayload(),
+        });
+        return res.json<{ data: { id: string } }>().data.id;
+      }
+
+      it('refuses with 409 already-running while the job runs, and changes nothing', async () => {
+        const id = await createJob();
+        vi.spyOn(app.syncEngine, 'getRunningJobs').mockReturnValue([id]);
+
+        const res = await app.inject({
+          method: 'PUT',
+          url: `/api/jobs/${id}?ifIdle=1`,
+          payload: { name: 'Replaced' },
+        });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.json<{ code: string }>().code).toBe(JobStateErrorCode.AlreadyRunning);
+        const after = await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
+        expect(after.json<{ data: { name: string } }>().data.name).toBe('Test Backup Job');
+      });
+
+      it('updates an idle job', async () => {
+        const id = await createJob();
+        const res = await app.inject({
+          method: 'PUT',
+          url: `/api/jobs/${id}?ifIdle=1`,
+          payload: { name: 'Replaced' },
+        });
+        expect(res.statusCode).toBe(200);
+      });
+
+      it('without ?ifIdle a running job is still editable (app toggle)', async () => {
+        const id = await createJob();
+        vi.spyOn(app.syncEngine, 'getRunningJobs').mockReturnValue([id]);
+        const res = await app.inject({
+          method: 'PUT',
+          url: `/api/jobs/${id}`,
+          payload: { enabled: false },
+        });
+        expect(res.statusCode).toBe(200);
+      });
+    });
   });
 
   // ── DELETE /api/jobs/:id ────────────────────────────────────────────
@@ -469,90 +520,67 @@ describe('Job Routes', () => {
 
   // ── H1 (audit v0.4.2): credential redaction on responses ────────────────
   describe('credential redaction (H1)', () => {
-    // After B2 (audit v0.4.2) the API-side gate rejects new SFTP/FTP jobs.
-    // These tests therefore create a legacy-style SFTP job directly via
-    // the repository (simulating a DB row from before the gate landed) and
-    // verify that the READ paths still redact credentials in responses.
+    // The API refuses FTP / SFTP jobs and the schemas are gone (field
+    // feedback 2026-12), so a job with credentials exists only as a row
+    // written before: inserted here with raw SQL. Its location is read as
+    // `unsupported`, and nothing of the connection reaches a response.
+    const SFTP_DEST = {
+      type: 'sftp',
+      host: 'sftp.example.com',
+      port: 22,
+      username: 'alice',
+      password: 'super-secret-password-123',
+      privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nAAA...\n-----END OPENSSH PRIVATE KEY-----',
+      path: '/backups',
+    };
+
     function createLegacySftpJob(): string {
-      return app.repos.jobs.create({
-        name: 'Legacy SFTP Job',
-        description: 'H1 redaction regression guard',
-        type: 'backup' as never,
-        source: { type: 'local', path: '/tmp/src' },
-        destination: {
-          type: 'sftp',
-          host: 'sftp.example.com',
-          port: 22,
-          username: 'alice',
-          password: 'super-secret-password-123',
-          privateKey:
-            '-----BEGIN OPENSSH PRIVATE KEY-----\nAAA...\n-----END OPENSSH PRIVATE KEY-----',
-          path: '/backups',
-        },
-        triggers: [],
-        filters: {},
-        options: {
-          conflictStrategy: 'newer-wins' as never,
-          deleteOrphans: false,
-        },
-        enabled: true,
-      }).id;
+      const id = 'legacy-sftp-job';
+      app.db
+        .prepare(
+          `INSERT INTO jobs (id, name, description, type, source, destination, triggers, filters, options, enabled, created_at, updated_at)
+           VALUES (?, 'Legacy SFTP Job', NULL, 'backup', ?, ?, '[]', '{}', '{"conflictStrategy":"newer-wins","deleteOrphans":false}', 1, 1, 1)`,
+        )
+        .run(id, JSON.stringify({ type: 'local', path: '/tmp/src' }), JSON.stringify(SFTP_DEST));
+      return id;
     }
 
-    it('GET /api/jobs must redact credentials on list responses', async () => {
+    function expectNoCredentials(text: string): void {
+      expect(text).not.toContain('super-secret-password-123');
+      expect(text).not.toContain('PRIVATE KEY');
+      expect(text).not.toContain('alice');
+    }
+
+    it('GET /api/jobs lists the job without credentials', async () => {
       createLegacySftpJob();
 
       const res = await app.inject({ method: 'GET', url: '/api/jobs' });
-      const body = res.json<{
-        data: Array<{ destination: { password?: string; privateKey?: string } }>;
-      }>();
+      const body = res.json<{ data: Array<{ destination: unknown }> }>();
       expect(body.data).toHaveLength(1);
-      expect(body.data[0]?.destination.password).toBe('***');
-      expect(body.data[0]?.destination.privateKey).toBe('***');
+      expect(body.data[0]?.destination).toEqual({ type: 'unsupported', adapter: 'sftp' });
+      expectNoCredentials(res.body);
     });
 
-    it('GET /api/jobs/:id must redact credentials on detail response', async () => {
-      const id = createLegacySftpJob();
-
-      const res = await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
-      const body = res.json<{
-        data: { destination: { password?: string; privateKey?: string } };
-      }>();
-      expect(body.data.destination.password).toBe('***');
-      expect(body.data.destination.privateKey).toBe('***');
-    });
-
-    it('redaction must NOT mutate the stored job — the engine still sees real credentials', async () => {
-      const id = createLegacySftpJob();
-
-      // Read straight from the repo (bypasses HTTP serialization)
-      const stored = app.repos.jobs.findById(id);
-      expect(stored).not.toBeNull();
-      const dest = stored!.destination as {
-        type: string;
-        password?: string;
-        privateKey?: string;
-      };
-      expect(dest.password).toBe('super-secret-password-123');
-      expect(dest.privateKey).toContain('BEGIN OPENSSH PRIVATE KEY');
-    });
-
-    it('GET /api/jobs/:id does not leak credentials even after multiple reads', async () => {
+    it('GET /api/jobs/:id answers without credentials, every time', async () => {
       const id = createLegacySftpJob();
 
       for (let i = 0; i < 3; i++) {
         const res = await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
-        const body = res.json<{
-          data: { destination: { password?: string; privateKey?: string } };
-        }>();
-        expect(body.data.destination.password).toBe('***');
-        expect(body.data.destination.privateKey).toBe('***');
+        expect(res.statusCode).toBe(200);
+        expectNoCredentials(res.body);
       }
+    });
 
-      // And the stored data remains intact (no accidental self-mutation)
-      const stored = app.repos.jobs.findById(id);
-      const dest = stored!.destination as { password?: string };
-      expect(dest.password).toBe('super-secret-password-123');
+    it('reading never rewrites the stored row', async () => {
+      const id = createLegacySftpJob();
+
+      await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
+      await app.inject({ method: 'GET', url: '/api/jobs' });
+
+      const row = app.db.prepare('SELECT destination FROM jobs WHERE id = ?').get(id) as {
+        destination: string;
+      };
+      expect(JSON.parse(row.destination)).toEqual(SFTP_DEST);
     });
   });
 
@@ -590,6 +618,45 @@ describe('Job Routes', () => {
       expect(body.code).toBe('adapter-not-wired');
       expect(body.field).toBe('destination');
       expect(body.adapter).toBe('ftp');
+      // The CLI's `import` prints this sentence per entry: it names the type.
+      expect(body.error).toContain('"ftp"');
+      expect(body.error).toContain('not supported');
+    });
+
+    // An entry of an export file written by an older version, exactly as the
+    // CLI's `import` posts it (id, timestamps and all): refused with the same
+    // sentence, not a bare "Validation failed".
+    it('POST /api/jobs with an exported FTP job entry answers the same 400', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: {
+          id: 'old-id',
+          name: 'Old FTP export',
+          type: 'backup',
+          enabled: true,
+          source: {
+            type: 'ftp',
+            host: 'h',
+            port: 21,
+            username: 'u',
+            password: '***',
+            path: '/',
+            secure: false,
+          },
+          destination: { type: 'local', path: '/tmp/dst' },
+          triggers: [],
+          filters: {},
+          options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      const body = res.json<{ error: string; code: string; field: string }>();
+      expect(body.code).toBe('adapter-not-wired');
+      expect(body.field).toBe('source');
+      expect(body.error).toContain('"ftp"');
     });
 
     it('POST /api/jobs with SFTP source returns 400 adapter-not-wired (field=source)', async () => {

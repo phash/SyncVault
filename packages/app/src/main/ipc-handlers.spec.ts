@@ -308,7 +308,43 @@ describe('registerIpcHandlers', () => {
     // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92),
     // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15),
     // app:setUiLanguage (#54). 0.11.2: report:collect, report:send, report:save.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(38);
+    // WP8: service:installOffer.
+    expect(ipcMain.handle).toHaveBeenCalledTimes(40);
+  });
+
+  // WP8: the "backups only run while this app is open" notice and the
+  // Settings section exist only where a Windows service can be installed.
+  it('service:installOffer offers the service only on Windows, with the CLI next to the exe', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const offer = (await (
+      await getHandler('service:installOffer')
+    )()) as {
+      available: boolean;
+      cli: string | null;
+    };
+    if (process.platform === 'win32') {
+      expect(offer.available).toBe(true);
+      expect(offer.cli).toMatch(/syncvault\.cmd$/);
+    } else {
+      expect(offer).toEqual({ available: false, cli: null });
+    }
+  });
+
+  it('serviceInstallOffer: Windows only; syncvault.cmd sits next to SyncVault.exe', async () => {
+    const { serviceInstallOffer } = await import('./ipc-handlers.js');
+    expect(serviceInstallOffer('win32', 'C:\\Program Files\\SyncVault\\SyncVault.exe')).toEqual({
+      available: true,
+      cli: 'C:\\Program Files\\SyncVault\\syncvault.cmd',
+    });
+    expect(serviceInstallOffer('linux', '/opt/SyncVault/syncvault')).toEqual({
+      available: false,
+      cli: null,
+    });
+    expect(serviceInstallOffer('darwin', '/Applications/SyncVault.app/x')).toEqual({
+      available: false,
+      cli: null,
+    });
   });
 
   // Review 2026-11-12 #54: the per-user UI language goes to startup-prefs,
@@ -365,6 +401,29 @@ describe('registerIpcHandlers', () => {
     vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
     ready({ success: true });
     expect(await answer).toBe('paired');
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+  });
+
+  // Round 3, T2: the unreachable-folder list counts switched-on entries only,
+  // so switching a job on asks for a fresh list (paired app only).
+  it('service:recheckFolders scans again when paired, and does nothing otherwise', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const auth = await import('./auth-state.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    vi.mocked(deps.findUnreachableAfterConnect).mockClear();
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('embedded');
+    await (
+      await getHandler('service:recheckFolders')
+    )();
+    expect(deps.findUnreachableAfterConnect).not.toHaveBeenCalled();
+    vi.mocked(deps.findUnreachableAfterConnect).mockResolvedValueOnce(['D:\\Neu']);
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
+    await (
+      await getHandler('service:recheckFolders')
+    )();
+    expect(deps.findUnreachableAfterConnect).toHaveBeenCalledTimes(1);
+    expect(auth.setUnreachableJobFolders).toHaveBeenCalledWith(['D:\\Neu']);
     vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
   });
 
@@ -490,8 +549,33 @@ describe('registerIpcHandlers', () => {
       expect(await grant(undefined, bad)).toEqual({ ok: false, error: 'invalid' });
     }
     expect(deps.grantServiceAccess).not.toHaveBeenCalled();
+    for (const bad of [
+      [{ path: 'C:\\x', needsWrite: 'yes' }],
+      [{ path: 'rel', needsWrite: true }],
+    ]) {
+      expect(await grant(undefined, bad)).toEqual({ ok: false, error: 'invalid' });
+    }
+    expect(deps.grantServiceAccess).not.toHaveBeenCalled();
     expect(await grant(undefined, ['C:\\Users\\m\\Fotos'])).toEqual({ ok: true });
-    expect(deps.grantServiceAccess).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
+    expect(deps.grantServiceAccess).toHaveBeenCalledWith([
+      { path: 'C:\\Users\\m\\Fotos', needsWrite: false },
+    ]);
+  });
+
+  // Review B1: the notice says which right the folder needs; main grants
+  // max(role, need) — a photo destination is no job folder.
+  it('service:grant passes the needed right per folder on to the grant', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const grant = await getHandler('service:grant');
+    expect(await grant(undefined, [{ path: 'E:\\Fotos', needsWrite: true }, 'D:\\Quelle'])).toEqual(
+      { ok: true },
+    );
+    expect(deps.grantServiceAccess).toHaveBeenCalledWith([
+      { path: 'E:\\Fotos', needsWrite: true },
+      { path: 'D:\\Quelle', needsWrite: false },
+    ]);
   });
 
   // Review 2026-11-12 #77: only a declined UAC prompt is "cancelled". An
@@ -662,6 +746,47 @@ describe('registerIpcHandlers', () => {
       });
       expect(await (await getHandlerLatest('dialog:openDirectory'))()).toBeNull();
       expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+    });
+
+    // Electron 43: the open dialog no longer remembers the last folder and
+    // starts in Downloads. The picker starts in Documents, then in the folder
+    // picked last.
+    it('dialog:openDirectory starts in Documents, then in the folder picked last', async () => {
+      const { app, dialog } = await import('electron');
+      vi.mocked(app.getPath).mockImplementation((name: string) =>
+        name === 'documents' ? '/home/u/Documents' : '/tmp',
+      );
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+        ...stubHooks,
+        runMode: { dev: false, e2e: false, skipDialogs: false },
+      });
+      const pick = await getHandlerLatest('dialog:openDirectory');
+      const show = vi.mocked(dialog.showOpenDialog);
+      show.mockClear();
+      show.mockResolvedValueOnce({ canceled: false, filePaths: ['/data/projects'] });
+      expect(await pick()).toBe('/data/projects');
+      expect(show).toHaveBeenNthCalledWith(
+        1,
+        expect.anything(),
+        expect.objectContaining({ defaultPath: '/home/u/Documents' }),
+      );
+
+      show.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+      expect(await pick()).toBeNull();
+      expect(show).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        expect.objectContaining({ defaultPath: '/data/projects' }),
+      );
+
+      show.mockResolvedValueOnce({ canceled: false, filePaths: ['/data/other'] });
+      await pick();
+      expect(show).toHaveBeenNthCalledWith(
+        3,
+        expect.anything(),
+        expect.objectContaining({ defaultPath: '/data/projects' }),
+      );
     });
   });
 
@@ -966,12 +1091,11 @@ describe('registerIpcHandlers', () => {
 
   it('app:getAutostart reads the marked login item', async () => {
     const { app: electronApp } = await import('electron');
+    // Electron 44 removed the macOS-12-only openAsHidden / wasOpenedAsHidden /
+    // restoreState fields from LoginItemSettings.
     vi.mocked(electronApp.getLoginItemSettings).mockReturnValue({
       openAtLogin: true,
-      openAsHidden: false,
       wasOpenedAtLogin: false,
-      wasOpenedAsHidden: false,
-      restoreState: false,
       status: 'enabled',
       executableWillLaunchAtLogin: true,
       launchItems: [],
@@ -1473,7 +1597,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(38);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(40);
   });
 
   it('removes each expected channel', async () => {

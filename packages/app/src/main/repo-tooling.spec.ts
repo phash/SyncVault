@@ -805,6 +805,30 @@ describe('Windows Service mode packaging (defects 2 + 3)', () => {
     expect(extraFilesAt).toBeLessThan(nsisBlockStart);
   });
 
+  // 0.12.0 VM smoke: with $INSTDIR on PATH a bare `syncvault` found
+  // SyncVault.exe before syncvault.cmd (PATHEXT tries .EXE first, names are
+  // case-insensitive) and opened the GUI. The PATH entry is a `bin` folder that
+  // holds the command and nothing else.
+  it('ships bin\\syncvault.cmd, only on Windows, forwarding to the root shim', () => {
+    expect(builderYml).toMatch(
+      /extraFiles:\s*\n(?:\s*- from: [^\n]+\n\s*to: [^\n]+\n)*?\s*- from: build\/syncvault-bin\.cmd\s*\n\s*to: bin\/syncvault\.cmd/,
+    );
+    const binAt = builderYml.indexOf('build/syncvault-bin.cmd');
+    expect(binAt).toBeGreaterThan(builderYml.indexOf('\nwin:\n'));
+    expect(binAt).toBeLessThan(builderYml.indexOf('\nnsis:\n'));
+    const file = path.join(APP_DIR, 'build', 'syncvault-bin.cmd');
+    const bin = readFileSync(file, 'utf8');
+    // No `call`: it would double carets and expand % a second time in the
+    // arguments. Without it the root shim takes over the batch and its
+    // `exit /b %ERRORLEVEL%` is the exit code the caller sees.
+    expect(bin).toMatch(/^"%~dp0\.\.\\syncvault\.cmd" %\*\r?$/m);
+    expect(bin).not.toMatch(/^\s*call\b/im);
+    // A clear message instead of "not recognized" when %~dp0 is wrong (cmd's
+    // quoted-name-via-PATH quirk) or the install is damaged.
+    expect(bin).toMatch(/if not exist "%~dp0\.\.\\syncvault\.cmd"/);
+    expect(readFileSync(file).includes('\r\n')).toBe(true);
+  });
+
   it('gives the shim a CLI path that matches where the CLI is actually built', () => {
     const shim = readFileSync(path.join(APP_DIR, 'build', 'syncvault.cmd'), 'utf8');
     // `@syncvault/service`'s package.json "main" is dist/index.js; the CLI is
@@ -2077,7 +2101,15 @@ describe('build/installer.nsh service-mode update', () => {
   // chose, and the purge then deleted THAT while the real data dir stayed.
   describe('machine data dir from the known folder, not the environment (#207)', () => {
     it('reads ProgramData nowhere from the environment', () => {
-      expect(code).not.toMatch(/ReadEnvStr\s+\S+\s+"ProgramData"/i);
+      // Review B7: the one read saves the user's value to put it back after
+      // `service install` ran with the known-folder value — never used as a path.
+      const saved = 'ReadEnvStr $SvSavedProgramData "ProgramData"';
+      expect(code.replace(saved, '')).not.toMatch(/ReadEnvStr\s+\S+\s+"ProgramData"/i);
+      const uses = code.match(/[^\n]*\$SvSavedProgramData[^\n]*/g) ?? [];
+      expect(uses.map((l) => l.trim())).toEqual([
+        saved,
+        `System::Call 'kernel32::SetEnvironmentVariable(t "ProgramData", t "$SvSavedProgramData")i'`,
+      ]);
     });
 
     it('takes CSIDL_COMMON_APPDATA through SetShellVarContext all, then goes back to current', () => {
@@ -2403,6 +2435,374 @@ describe('build/installer.nsh service-mode update', () => {
 });
 
 // ---------------------------------------------------------------------------
+// build/installer.nsh — "Als Windows-Dienst einrichten" on a fresh install (WP8)
+// ---------------------------------------------------------------------------
+// Field feedback 2026-12 #3: after a plain install only the desktop app ran,
+// and jobs ran only while someone had it open. A fresh install now offers the
+// service (checked by default on Windows Server, `/SERVICE=1` when silent).
+// An update — and any setup over an existing installation — never changes the
+// service state (owner decision 2026-10-03), so the option is not offered
+// there at all.
+describe('build/installer.nsh service option on a fresh install (WP8)', () => {
+  const nsh = readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  const code = nsh
+    .split('\n')
+    .filter((line) => !/^\s*;/.test(line))
+    .join('\n');
+  const macroBody = (name: string): string => {
+    const m = new RegExp(`!macro ${name}\\b([\\s\\S]*?)!macroend`).exec(code);
+    expect(m, `installer.nsh defines no ${name} macro`).not.toBeNull();
+    return m?.[1] ?? '';
+  };
+
+  it('decides in .onInit whether SyncVault was installed here before', () => {
+    const init = macroBody('customInit');
+    expect(init).toContain('!insertmacro svDetectExistingInstall');
+    expect(init).toContain('!insertmacro svServiceChoiceFromCmdLine');
+    const detect = macroBody('svDetectExistingInstall');
+    // An auto-update, a setup run over an installed copy, a registered install.
+    expect(detect).toContain('${isUpdated}');
+    expect(detect).toMatch(/\$\{FileExists\} "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"/);
+    expect(detect).toMatch(/ReadRegStr \$R0 HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
+    expect(detect).toMatch(
+      /StrCpy \$SvExistingInstall "no"[\s\S]*StrCpy \$SvExistingInstall "yes"/,
+    );
+  });
+
+  it('reads /SERVICE=1 or /SERVICE=0 from the command line; nothing else switches it on', () => {
+    const cmd = macroBody('svServiceChoiceFromCmdLine');
+    expect(cmd).toContain('${GetParameters}');
+    expect(cmd).toMatch(/\$\{GetOptions\} \$R0 "\/SERVICE=" \$R1/);
+    expect(cmd).toMatch(/\$\{If\} \$R1 == "1"\s*\n\s*StrCpy \$SvServiceChoice "1"/);
+  });
+
+  it('shows a page after the folder choice, skipped over an existing install or service', () => {
+    const page = macroBody('customPageAfterChangeDir');
+    expect(page).toMatch(/Page custom svServicePageCreate svServicePageLeave/);
+    const create = /Function svServicePageCreate([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    const abortExisting = create.indexOf('${If} $SvExistingInstall != "no"');
+    expect(abortExisting, 'no skip over an existing install').toBeGreaterThan(-1);
+    expect(create.slice(abortExisting, create.indexOf('${EndIf}', abortExisting))).toContain(
+      'Abort',
+    );
+    expect(create).toMatch(/sc\.exe" query \$\{SYNCVAULT_SERVICE_KEY\}/);
+    expect(create).toContain('${NSD_CreateCheckbox}');
+    expect(create).toContain('Als Windows-Dienst einrichten (empfohlen für Server)');
+    expect(create).toContain('Install as Windows service (recommended for servers)');
+    // The command line wins; else the default follows the OS.
+    expect(create).toMatch(/\$\{If\} \$SvServiceChoice == ""\s*\n\s*!insertmacro svServerDefault/);
+    const leave = /Function svServicePageLeave([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    expect(leave).toContain('${NSD_GetState} $SvServiceCheckbox');
+  });
+
+  it('checks the box by default on Windows Server, read from the 64-bit registry', () => {
+    const server = macroBody('svServerDefault');
+    expect(server).toContain('SetRegView 64');
+    expect(server).toMatch(
+      /ReadRegStr \$R0 HKLM "SYSTEM\\CurrentControlSet\\Control\\ProductOptions" "ProductType"/,
+    );
+    // WinNT = client; ServerNT = server; LanmanNT = domain controller.
+    expect(server).toMatch(/\$\{If\} \$R0 != ""\s*\n\s*\$\{AndIf\} \$R0 != "WinNT"/);
+    // A page Function in this file calls no electron-builder plugin.
+    expect(server).not.toMatch(/StdUtils/);
+  });
+
+  it('runs `service install` only on a fresh install, when chosen, without a registered service', () => {
+    const install = macroBody('customInstall');
+    // Last: the files, the daemon and the event-log source are in place.
+    expect(install.trim().split('\n').pop()?.trim()).toBe('!insertmacro svInstallServiceIfChosen');
+    const body = macroBody('svInstallServiceIfChosen');
+    const existing = body.indexOf('${If} $SvExistingInstall != "no"');
+    const chosen = body.indexOf('${ElseIf} $SvServiceChoice != "1"');
+    const query = body.indexOf('sc.exe" query ${SYNCVAULT_SERVICE_KEY}');
+    const run = body.indexOf('service install --migrate-desktop-jobs-if-present');
+    expect(existing).toBeGreaterThan(-1);
+    expect(chosen).toBeGreaterThan(existing);
+    expect(query).toBeGreaterThan(chosen);
+    expect(run).toBeGreaterThan(query);
+    // Elevated + the user's environment (#149, #161): node mode for this call
+    // only, no NODE_OPTIONS / NODE_PATH, the machine data dir from the known folder.
+    expect(body.slice(0, run)).toContain('!insertmacro svMachineDataDir $SvMachineDir');
+    expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "NODE_OPTIONS", p 0\)/);
+    expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "NODE_PATH", p 0\)/);
+    expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "ELECTRON_RUN_AS_NODE", t "1"\)/);
+    // Review round 2, R4: nor the CLI's own variables from the user's
+    // environment — another data dir, a token or client id for the elevated
+    // call, a skipped ancestor check.
+    for (const name of [
+      'SYNCVAULT_DATA_DIR',
+      'SYNCVAULT_TOKEN',
+      'SYNCVAULT_CLIENT_ID',
+      'SYNCVAULT_TRUST_DATA_DIR',
+    ]) {
+      expect(body.slice(0, run)).toContain(`SetEnvironmentVariable(t "${name}", p 0)`);
+    }
+    // No console, no prompt: stdin is nul; the output goes to the admin-only log folder.
+    const line = body.slice(body.lastIndexOf('\n', run), body.indexOf('\n', run));
+    expect(line).toMatch(
+      /^\s*nsExec::Exec `"\$SYSDIR\\cmd\.exe" \/d \/s \/c ""\$INSTDIR\\SyncVault\.exe" /,
+    );
+    expect(line).toContain('<nul >"${SV_LOG_DIR}\\service-install.log" 2>&1"`');
+  });
+
+  it('judges by the exit code and keeps the installation when the service setup fails', () => {
+    const body = macroBody('svInstallServiceIfChosen');
+    const run = body.indexOf('service install --migrate-desktop-jobs-if-present');
+    const after = body.slice(run);
+    expect(after).toMatch(/^[^\n]*\n\s*Pop \$0/);
+    const fail = after.indexOf('${If} $0 != 0');
+    expect(fail).toBeGreaterThan(-1);
+    for (const name of ['svServiceIncompleteBox', 'svServiceNotRunningBox', 'svServiceFailedBox']) {
+      const box = macroBody(name);
+      expect(box, name).toMatch(/MessageBox MB_OK\|MB_ICONEXCLAMATION "[^\n]*" \/SD IDOK/);
+      expect(box, name).toContain('${SV_LOG_DIR}\\service-install.log');
+    }
+    // Never Abort / Quit: SyncVault itself was installed.
+    expect(body).not.toMatch(/\bAbort\b|\bQuit\b|SetErrorLevel/);
+  });
+
+  // Review B3 (pre-0.12.0): "registered but stopped" was reported as "runs
+  // as a service" — the box chose by `sc query` (registered), not by the
+  // state. Each exit code of `service install` has its own message; an
+  // unknown code asks Windows whether the service is RUNNING.
+  it('has a message per exit code and asks the real state for any other code', () => {
+    const body = macroBody('svInstallServiceIfChosen');
+    const after = body.slice(body.indexOf('service install --migrate-desktop-jobs-if-present'));
+    expect(after).toMatch(/\$\{If\} \$0 == 10\s*\n\s*!insertmacro svServiceIncompleteBox/);
+    expect(after).toMatch(/\$\{ElseIf\} \$0 == 11\s*\n\s*!insertmacro svServiceNotRunningBox/);
+    const other = after.indexOf('!insertmacro svServiceStateNow $1');
+    expect(other).toBeGreaterThan(after.indexOf('$0 == 11'));
+    const tail = after.slice(other);
+    expect(tail).toMatch(/\$\{If\} \$1 == 0\s*\n\s*!insertmacro svServiceIncompleteBox/);
+    expect(tail).toMatch(/\$\{ElseIf\} \$1 == 1\s*\n\s*!insertmacro svServiceNotRunningBox/);
+    expect(tail).toMatch(/\$\{Else\}\s*\n\s*!insertmacro svServiceFailedBox/);
+    // The registration alone (sc query) never decides "it runs".
+    expect(after).not.toMatch(/sc\.exe" query/);
+    // Running = Get-Service says Running (exit 0); registered = 1; missing = 2.
+    const state = macroBody('svServiceStateNow');
+    expect(state).toContain(
+      "if ((Get-Service -Name '${SYNCVAULT_SERVICE_KEY}' -ErrorAction Stop).Status -eq 'Running') { exit 0 } else { exit 1 } } catch { exit 2 }",
+    );
+    expect(state).not.toMatch(/ExecToStack/);
+    // Only the incomplete box says "läuft"; the not-running one says it does not.
+    expect(macroBody('svServiceIncompleteBox')).toMatch(/läuft als Windows-Dienst/);
+    expect(macroBody('svServiceNotRunningBox')).toMatch(/läuft aber nicht/);
+    expect(macroBody('svServiceNotRunningBox')).toMatch(/is not running/);
+    expect(macroBody('svServiceNotRunningBox')).toContain('service start');
+    expect(macroBody('svServiceFailedBox')).not.toMatch(/läuft als|runs as/);
+  });
+
+  // Review B7: the CLI computes its data dir from ProgramData, which the
+  // elevated setup inherited from the user; the known-folder value goes in
+  // for this one call and the old value comes back afterwards.
+  it('sets ProgramData to the known-folder data root for `service install` only', () => {
+    const body = macroBody('svInstallServiceIfChosen');
+    const run = body.indexOf('service install --migrate-desktop-jobs-if-present');
+    const save = body.indexOf('ReadEnvStr $SvSavedProgramData "ProgramData"');
+    const set = body.indexOf('SetEnvironmentVariable(t "ProgramData", t "$SvMachineDir")');
+    const restore = body.indexOf(
+      'SetEnvironmentVariable(t "ProgramData", t "$SvSavedProgramData")',
+    );
+    expect(save).toBeGreaterThan(body.indexOf('!insertmacro svMachineDataDir $SvMachineDir'));
+    expect(set).toBeGreaterThan(save);
+    expect(set).toBeLessThan(run);
+    expect(restore).toBeGreaterThan(run);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// build/installer.nsh — optional PATH entry on a fresh install (WP9)
+// ---------------------------------------------------------------------------
+// Field feedback 2026-12: `SyncVault.exe` is a GUI binary, so typing the
+// documented `syncvault …` needs the install folder on PATH. Offered on the
+// fresh-install page, OFF by default (the user's choice, not the installer's),
+// `/PATH=1` when silent; a real uninstall takes exactly that entry off again.
+// PATH is never read or written by NSIS itself: its strings are capped at
+// NSIS_MAX_STRLEN, and the classic ReadRegStr/StrCpy/WriteRegExpandStr round
+// trip truncates a long machine PATH for good. A PowerShell script does it,
+// with the folder in an environment variable.
+describe('build/installer.nsh PATH option (WP9)', () => {
+  const nsh = readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  const code = nsh
+    .split('\n')
+    .filter((line) => !/^\s*;/.test(line))
+    .join('\n');
+  const macroBody = (name: string): string => {
+    const m = new RegExp(`!macro ${name}\\b([\\s\\S]*?)!macroend`).exec(code);
+    expect(m, `installer.nsh defines no ${name} macro`).not.toBeNull();
+    return m?.[1] ?? '';
+  };
+  const script = (): string => {
+    const m = /!define SV_PATH_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+    expect(m, 'no SV_PATH_PS define').not.toBeNull();
+    return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+  };
+
+  it('documents the encoded script verbatim next to it', () => {
+    const doc = /; SV_PATH_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+    expect(doc, 'no "; SV_PATH_PS source:" comment block').not.toBeNull();
+    const source = (doc?.[1] ?? '')
+      .split('\n')
+      .filter((l) => l !== '')
+      .map((l) => l.slice(3))
+      .join('\n');
+    expect(script()).toBe(source);
+  });
+
+  it('takes the folder and the mode from environment variables only', () => {
+    const ps = script();
+    expect(ps).toContain('$dir = $env:SV_PATH_DIR');
+    expect(ps).toContain('$mode = $env:SV_PATH_MODE');
+    expect(ps).not.toMatch(/\$INSTDIR|Program Files/);
+    expect(ps).toMatch(/\$mode -ne 'add' -and \$mode -ne 'remove'\)\) \{ exit 3 \}/);
+  });
+
+  it('edits the machine Path in the 64-bit registry, keeping REG_EXPAND_SZ and %vars%', () => {
+    const ps = script();
+    expect(ps).toContain('[Microsoft.Win32.RegistryView]::Registry64');
+    expect(ps).toContain("'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'");
+    // The stored kind is written back; a missing value becomes REG_EXPAND_SZ.
+    expect(ps).toContain("$kind = $k.GetValueKind('Path')");
+    expect(ps).toContain('$kind = [Microsoft.Win32.RegistryValueKind]::ExpandString');
+    expect(ps).toContain("$k.SetValue('Path', $new, $kind)");
+    // Read unexpanded, or every %SystemRoot% entry would be frozen to its value.
+    expect(ps).toContain('DoNotExpandEnvironmentNames');
+    // [Environment]::SetEnvironmentVariable writes REG_SZ, and setx truncates at 1024.
+    expect(ps).not.toMatch(/SetEnvironmentVariable|setx/i);
+  });
+
+  it('adds the folder once and removes only entries naming it', () => {
+    const ps = script();
+    // One comparison for both directions: case-insensitive, trailing \ ignored.
+    expect(ps).toContain("$dir = $dir.TrimEnd('\\')");
+    expect(ps).toContain("Where-Object { $_.Trim().TrimEnd('\\') -ine $dir }");
+    // add: already present → nothing written; the old value is kept verbatim.
+    expect(ps).toMatch(/if \(\$rest\.Count -ne \$parts\.Count\) \{ exit 0 \}/);
+    expect(ps).toContain("$new = $old + ';' + $dir");
+    // remove: nothing to remove → nothing written.
+    expect(ps).toMatch(/if \(\$rest\.Count -eq \$parts\.Count\) \{ exit 0 \}/);
+    expect(ps).toContain("$new = $rest -join ';'");
+  });
+
+  it('never reads or writes PATH through NSIS strings', () => {
+    expect(code).not.toMatch(/ReadRegStr[^\n]*"Path"/i);
+    expect(code).not.toMatch(/WriteReg\w*Str[^\n]*"Path"/i);
+    expect(code).not.toMatch(/EnVar::|EnvVarUpdate/);
+  });
+
+  it('reads /PATH=1 from the command line; off otherwise, also on Windows Server', () => {
+    expect(macroBody('customInit')).toContain('!insertmacro svPathChoiceFromCmdLine');
+    const cmd = macroBody('svPathChoiceFromCmdLine');
+    expect(cmd).toMatch(/StrCpy \$SvPathChoice "0"/);
+    expect(cmd).toMatch(/\$\{GetOptions\} \$R0 "\/PATH=" \$R1/);
+    expect(cmd).toMatch(/\$\{If\} \$R1 == "1"\s*\n\s*StrCpy \$SvPathChoice "1"/);
+    expect(macroBody('svServerDefault')).not.toContain('SvPathChoice');
+  });
+
+  it('puts an unchecked checkbox on the fresh-install page, also when a service exists', () => {
+    const page = macroBody('customPageAfterChangeDir');
+    const create = /Function svServicePageCreate([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    expect(create).toContain('SyncVault-Befehl zur PATH-Variable hinzufügen');
+    expect(create).toContain('Add the SyncVault command to the PATH variable');
+    expect(create).toMatch(/\$\{NSD_CreateCheckbox\}[^\n]*\n\s*Pop \$SvPathCheckbox/);
+    // Checked only when /PATH=1 said so.
+    expect(create).toMatch(
+      /\$\{If\} \$SvPathChoice == "1"\s*\n\s*\$\{NSD_Check\} \$SvPathCheckbox/,
+    );
+    // A registered service hides the service box, not the page — unless the
+    // PATH option is hidden too (review D6: a folder outside Program Files).
+    const query = create.indexOf('sc.exe" query ${SYNCVAULT_SERVICE_KEY}');
+    expect(query).toBeGreaterThan(-1);
+    const beforeDialog = create.slice(query, create.indexOf('nsDialogs::Create'));
+    expect(beforeDialog.match(/\bAbort\b/g) ?? []).toHaveLength(1);
+    expect(beforeDialog).toMatch(
+      /\$\{If\} \$7 != "1"\s*\n\s*StrCpy \$SvPathChoice "0"\s*\n\s*\$\{If\} \$5 == "0"\s*\n\s*Abort/,
+    );
+    const leave = /Function svServicePageLeave([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    expect(leave).toContain('${NSD_GetState} $SvPathCheckbox');
+    expect(leave).toMatch(/StrCpy \$SvPathChoice "1"/);
+  });
+
+  it('adds the entry on a fresh install when chosen, through the script, and announces it', () => {
+    const install = macroBody('customInstall');
+    const add = install.indexOf('!insertmacro svAddToPathIfChosen');
+    expect(add).toBeGreaterThan(-1);
+    expect(add).toBeLessThan(install.indexOf('!insertmacro svInstallServiceIfChosen'));
+    const body = macroBody('svAddToPathIfChosen');
+    expect(body.indexOf('${If} $SvExistingInstall != "no"')).toBeGreaterThan(-1);
+    expect(body).toMatch(/\$SvPathChoice != "1"/);
+    expect(body).toContain('!insertmacro svEditMachinePath "add"');
+    const edit = macroBody('svEditMachinePath');
+    // The bin folder (only syncvault.cmd), never $INSTDIR: there SyncVault.exe
+    // wins the PATHEXT race and a bare `syncvault` opens the GUI.
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_DIR", t "\$INSTDIR\\bin"\)/);
+    expect(code).not.toMatch(/SV_PATH_DIR", t "\$INSTDIR"/);
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_MODE", t "\$\{MODE\}"\)/);
+    expect(edit).toMatch(
+      /nsExec::Exec `"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -NonInteractive -EncodedCommand \$\{SV_PATH_PS\}`/,
+    );
+    expect(edit).not.toMatch(/ExecToStack/);
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_DIR", p 0\)/);
+    expect(edit).toMatch(/SetEnvironmentVariable\(t "SV_PATH_MODE", p 0\)/);
+    expect(edit).toMatch(
+      /SendMessage \$\{HWND_BROADCAST\} \$\{WM_SETTINGCHANGE\} 0 "STR:Environment" \/TIMEOUT=/,
+    );
+  });
+
+  // Review D6 (pre-0.12.0): a machine PATH entry for a folder a standard
+  // user can write lets them plant `syncvault.cmd` for every administrator.
+  // Offered and applied only for a $INSTDIR below Program Files.
+  it('decides from $INSTDIR whether it lies below Program Files, without plugins', () => {
+    const trusted = macroBody('svInstDirTrusted');
+    // `..` could climb out of Program Files, `/` is a second spelling: either
+    // makes the folder untrusted (GetFullPathName fails for a folder that does
+    // not exist yet — the page runs before the files are written).
+    expect(trusted).toMatch(/\$\{If\} \$R2 == "\.\."/);
+    expect(trusted).toMatch(/\$\{If\} \$R2 == "\/"/);
+    for (const root of ['$PROGRAMFILES64', '$PROGRAMFILES']) {
+      expect(trusted).toContain(`StrCpy $R1 "${root}\\"`);
+    }
+    // A prefix compare with the trailing separator: "Program Files Evil" is not below.
+    expect(trusted).toMatch(/StrLen \$R3 \$R1\s*\n\s*StrCpy \$R2 \$INSTDIR \$R3/);
+    // `==` in LogicLib is case-insensitive (StrCmp), never StrCmpS.
+    expect(trusted).toMatch(/\$\{If\} \$R2 == \$R1/);
+    expect(trusted).not.toMatch(/StrCmpS|\bS==/);
+    expect(trusted).not.toMatch(/StdUtils|::/);
+  });
+
+  it('hides the checkbox for a custom folder and ignores /PATH=1 there, with a log line', () => {
+    const page = macroBody('customPageAfterChangeDir');
+    const create = /Function svServicePageCreate([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    const check = create.indexOf('!insertmacro svInstDirTrusted $7');
+    expect(check).toBeGreaterThan(-1);
+    const box = create.indexOf('Pop $SvPathCheckbox');
+    expect(create.lastIndexOf('${If} $7 == "1"', box)).toBeGreaterThan(check);
+    const leave = /Function svServicePageLeave([\s\S]*?)FunctionEnd/.exec(page)?.[1] ?? '';
+    expect(leave).toMatch(
+      /\$\{If\} \$SvPathCheckbox != ""[\s\S]*\$\{NSD_GetState\} \$SvPathCheckbox/,
+    );
+    const body = macroBody('svAddToPathIfChosen');
+    const trusted = body.indexOf('!insertmacro svInstDirTrusted $R9');
+    const add = body.indexOf('!insertmacro svEditMachinePath "add"');
+    expect(trusted).toBeGreaterThan(-1);
+    expect(trusted).toBeLessThan(add);
+    expect(body).toMatch(/svLog "path option: refused - \$INSTDIR is not below Program Files/);
+  });
+
+  it('removes the entry on a real uninstall only, never on an update', () => {
+    const un = macroBody('customUnInstall');
+    const remove = un.indexOf('!insertmacro svEditMachinePath "remove"');
+    expect(remove).toBeGreaterThan(-1);
+    const guard = un.lastIndexOf('${IfNot} ${isUpdated}', remove);
+    expect(guard).toBeGreaterThan(-1);
+    expect(un.slice(guard, remove)).not.toContain('${EndIf}');
+    // Add and remove share svEditMachinePath, so the entry removed is exactly
+    // the one added ($INSTDIR\bin).
+    expect(code.match(/SetEnvironmentVariable\(t "SV_PATH_DIR", t "[^"]*"\)/g)).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // build/installer.nsh really compiles (TST-21)
 // ---------------------------------------------------------------------------
 // The string checks above cannot see an NSIS error. The first version of the
@@ -2475,6 +2875,14 @@ describe('build/installer.nsh compiles with makensis', () => {
     '!else',
     // Declared by electron-builder's installer.nsi, set by setLinkVars.
     'Var newDesktopLink',
+    // WP8: electron-builder inserts customInit in .onInit and the page macro
+    // after the directory page (assistedInstaller.nsh).
+    'Function .onInit',
+    '  !insertmacro customInit',
+    'FunctionEnd',
+    '!insertmacro customPageAfterChangeDir',
+    // A custom page needs the instfiles page, or makensis warns (8000).
+    'Page instfiles',
     // electron-builder runs customUnInstallCheck inside its Function
     // handleUninstallResult, with the old uninstaller's exit code in $R0.
     'Function stubHandleUninstallResult',
@@ -3304,6 +3712,56 @@ describe('afterPack: packed content', () => {
   it('runs from afterPack', () => {
     const src = readFileSync(path.join(APP_DIR, 'scripts', 'native-modules.mjs'), 'utf8');
     expect(src).toMatch(/\.\.\.verifyPackedContents\(/);
+  });
+
+  // 0.12.0 VM smoke: the PATH entry is $INSTDIR\bin. An .exe (or any other
+  // file) there could shadow syncvault.cmd again.
+  function files(appOutDir: string, rels: string[]): void {
+    for (const rel of rels) {
+      const p = path.join(appOutDir, rel);
+      mkdirSync(path.dirname(p), { recursive: true });
+      writeFileSync(p, 'x');
+    }
+  }
+
+  it('accepts a Windows package whose bin folder holds only syncvault.cmd', async () => {
+    const { verifyCommandFolder } = await load();
+    withOut((out) => {
+      files(out, ['SyncVault.exe', 'syncvault.cmd', 'bin/syncvault.cmd']);
+      expect(verifyCommandFolder({ appOutDir: out, platform: 'win32' })).toEqual([]);
+    });
+  });
+
+  it('names a Windows package without bin/syncvault.cmd or the root shim', async () => {
+    const { verifyCommandFolder } = await load();
+    withOut((out) => {
+      files(out, ['SyncVault.exe']);
+      const problems = verifyCommandFolder({ appOutDir: out, platform: 'win32' }).join('\n');
+      expect(problems).toMatch(/bin\/syncvault\.cmd/);
+      expect(problems).toMatch(/syncvault\.cmd.*install root/);
+    });
+  });
+
+  it('names an .exe or any other file in bin', async () => {
+    const { verifyCommandFolder } = await load();
+    withOut((out) => {
+      files(out, ['syncvault.cmd', 'bin/syncvault.cmd', 'bin/SyncVault.exe', 'bin/readme.txt']);
+      const problems = verifyCommandFolder({ appOutDir: out, platform: 'win32' }).join('\n');
+      expect(problems).toMatch(/bin\/SyncVault\.exe/);
+      expect(problems).toMatch(/bin\/readme\.txt/);
+    });
+  });
+
+  it('checks nothing on Linux', async () => {
+    const { verifyCommandFolder } = await load();
+    withOut((out) => {
+      expect(verifyCommandFolder({ appOutDir: out, platform: 'linux' })).toEqual([]);
+    });
+  });
+
+  it('runs the command folder check from afterPack', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'native-modules.mjs'), 'utf8');
+    expect(src).toMatch(/\.\.\.verifyCommandFolder\(\{/);
   });
 });
 

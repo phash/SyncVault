@@ -26,6 +26,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { SyncVaultError } from '../../models/errors.js';
 import { system32Binary, windowsPowerShell } from '../../platform/windows-binaries.js';
+import { availableBytes } from '../../models/free-space.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -79,6 +80,26 @@ export class StagingSpaceError extends SyncVaultError {
       { dir, requiredBytes, availableBytes },
     );
     this.name = 'StagingSpaceError';
+  }
+}
+
+/**
+ * Field feedback 2026-12 (WP6): the DESTINATION volume cannot hold an
+ * unpacked Sicherung (dated run folder). Raised before the run folder is
+ * created, so nothing was written, nothing is recorded and retention does not
+ * run. Retention frees space only AFTER a successful backup — it is never
+ * counted in advance.
+ */
+export class DestinationSpaceError extends SyncVaultError {
+  constructor(dir: string, requiredBytes: number, availableBytes: number) {
+    super(
+      `Not enough free space on the backup destination "${dir}": the backup needs ` +
+        `${requiredBytes} bytes there and ${availableBytes} are free. Nothing was written. ` +
+        'Free up space there (older backups too) or keep fewer backups.',
+      'BACKUP_DEST_NO_SPACE',
+      { dir, requiredBytes, availableBytes },
+    );
+    this.name = 'DestinationSpaceError';
   }
 }
 
@@ -201,11 +222,48 @@ export async function reserveStagingSpace(
 ): Promise<() => void> {
   const key = await fsp.realpath(root);
   const info = await fsp.statfs(key);
-  const reserved = reservedBytes.get(key) ?? 0;
-  const available = info.bavail * info.bsize - reserved;
-  if (available < requiredBytes) {
-    throw new StagingSpaceError(root, requiredBytes, Math.max(0, available));
+  return reserveIn(key, availableBytes(info), requiredBytes, (available) => {
+    throw new StagingSpaceError(root, requiredBytes, available);
+  });
+}
+
+/**
+ * Field feedback 2026-12 (WP6): the same reservation for an UNPACKED
+ * Sicherung's destination folder, before its run folder is created — throws
+ * BACKUP_DEST_NO_SPACE. Shares the per-folder ledger with the work folder, so
+ * concurrent backups into one folder see each other.
+ *
+ * A volume that cannot report its free space (`statfs` fails — some network
+ * file systems) is not refused: the copy then fails loudly on `ENOSPC`
+ * (`BackupWriteFailedError`) and publishes nothing, which is still safe.
+ * Returns the release function.
+ */
+export async function reserveDestinationSpace(
+  dir: string,
+  requiredBytes: number,
+): Promise<() => void> {
+  const key = await fsp.realpath(dir);
+  let free: number;
+  try {
+    const info = await fsp.statfs(key);
+    free = availableBytes(info);
+  } catch {
+    return () => undefined;
   }
+  return reserveIn(key, free, requiredBytes, (available) => {
+    throw new DestinationSpaceError(dir, requiredBytes, available);
+  });
+}
+
+function reserveIn(
+  key: string,
+  free: number,
+  requiredBytes: number,
+  refuse: (availableBytes: number) => never,
+): () => void {
+  const reserved = reservedBytes.get(key) ?? 0;
+  const available = free - reserved;
+  if (available < requiredBytes) refuse(Math.max(0, available));
   reservedBytes.set(key, reserved + requiredBytes);
   let released = false;
   return () => {

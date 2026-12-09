@@ -1,9 +1,16 @@
 // ---------------------------------------------------------------------------
 // SyncVault — FilePathPolicy (SEC-C2)
 // ---------------------------------------------------------------------------
-// Central path validator. Rejects traversal sequences, UNC/device paths,
-// null bytes, and OS-critical directories unconditionally. Optionally enforces
-// a user-configurable allowlist of root directories.
+// Central path validator. Rejects traversal sequences, device paths, null
+// bytes, and OS-critical directories unconditionally. Optionally enforces a
+// user-configurable allowlist of root directories.
+//
+// UNC (WP10): a plain `\\server\share\…` path (`unc-path.ts`) is structurally
+// fine on Windows; at run time it is admitted only below an allowlisted UNC
+// root — registering a network share puts its root there. A UNC path is never
+// dereferenced (no network I/O) unless the allowlist names its share (SEC-7:
+// a realpath of `\\attacker\x` makes the machine account authenticate
+// there). POSIX hosts refuse every UNC spelling (mount the share instead).
 //
 // Allowlist semantics:
 //   allowedRoots = undefined   → skip allowlist check (structural checks still apply)
@@ -22,6 +29,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { z } from 'zod';
 import { SyncVaultError } from './errors.js';
+import { isUncPathWithin, parseUncPath } from './unc-path.js';
+import { uncConnections } from './unc-connections.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 
 // ── Error classes ──────────────────────────────────────────────────────────
@@ -58,6 +67,27 @@ export interface PathPolicyOptions {
    * - [...paths]: only allow paths inside one of these roots.
    */
   allowedRoots?: string[];
+  /**
+   * WP10: admit a plain `\\server\share\…` path WITHOUT an allowlist. Off by
+   * default — a UNC path without an allowlist is refused, so no caller that
+   * does I/O on the result (a probe, a mkdir) can be made to contact a server
+   * a client named (SEC-7). Opt in only where the result is never touched:
+   * the structural Zod refines and the allowlist checks. With `allowedRoots`
+   * the registered-root gate decides instead and this flag is not needed.
+   * Never dereferenced without an allowlist; device paths and admin shares
+   * stay refused either way.
+   */
+  allowUnc?: boolean;
+  /**
+   * WP10 10c: a path below an allowlisted share that THIS process has not
+   * connected with credentials is refused (`PathNotAllowedError`) — any
+   * filesystem call there would authenticate the computer account. With
+   * `uncLexical` such a path is answered in its lexical form instead, without
+   * a single filesystem call. Only for callers that never touch the result
+   * (the folder check of the job builder). A connected share is dereferenced
+   * as usual either way.
+   */
+  uncLexical?: boolean;
 }
 
 export interface WritePathPolicyOptions extends PathPolicyOptions {
@@ -84,7 +114,39 @@ export interface PathPolicyHost {
   realpath: (p: string) => string;
   /** True only when `p` itself (not its target) is a symlink / junction. */
   isSymbolicLink: (p: string) => boolean;
+  /**
+   * WP10 10c: true when the share `p` lies on is connected with credentials
+   * in this process (`unc-connections.ts`). Absent: never — fails closed.
+   */
+  uncShareConnected?: (p: string) => boolean;
+  /**
+   * WP10 10d: what `p` ITSELF is, without following it (lstat, then
+   * readlink for a link): `missing` (or unreadable), `plain`, or a symlink /
+   * junction with its raw target (null when it cannot be read). With it, the
+   * policy walks a local path one component at a time before any realpath
+   * and refuses a link whose target is a network path — a realpath through
+   * it would open an SMB session as the process identity. Absent: no walk.
+   */
+  linkTarget?: (p: string) => LinkProbe;
 }
+
+/**
+ * Review N1: thrown by the synchronous host shim of the async policy when an
+ * answer it needs has not been fetched yet. Never escapes this module; every
+ * `catch` in the policy that guards a host call rethrows it.
+ */
+class PolicyIoPending extends Error {
+  constructor(
+    readonly op: 'realpath' | 'linkTarget',
+    readonly target: string,
+  ) {
+    super(`path policy lookup pending: ${op} ${target}`);
+  }
+}
+
+/** One path component as {@link PathPolicyHost.linkTarget} sees it. */
+export type LinkProbe =
+  { kind: 'missing' } | { kind: 'plain' } | { kind: 'link'; target: string | null };
 
 export interface PathPolicy {
   resolveSafePath(input: string, options?: PathPolicyOptions): string;
@@ -105,6 +167,21 @@ export function nodePathPolicyHost(): PathPolicyHost {
         return fs.lstatSync(p).isSymbolicLink();
       } catch {
         return false;
+      }
+    },
+    uncShareConnected: (p) => uncConnections.isConnected(p),
+    linkTarget: (p): LinkProbe => {
+      let isLink: boolean;
+      try {
+        isLink = fs.lstatSync(p).isSymbolicLink();
+      } catch {
+        return { kind: 'missing' };
+      }
+      if (!isLink) return { kind: 'plain' };
+      try {
+        return { kind: 'link', target: fs.readlinkSync(p) };
+      } catch {
+        return { kind: 'link', target: null };
       }
     },
   };
@@ -332,10 +409,37 @@ export function isOwnAppDataPath(
  * arguments must already be folded with the host's case rule.
  */
 function isWithinOrEqual(p: PlatformPath, child: string, parent: string): boolean {
+  // A share root reads `\\nas\s` or `\\nas\s\` depending on who spelt it
+  // (realpath keeps the separator); `path.relative` sees no relation between
+  // the two. Drive roots (`c:\`) keep theirs — `c:` alone means "cwd on c:".
+  if (p === path.win32) {
+    child = trimUncSeparator(child);
+    parent = trimUncSeparator(parent);
+  }
   if (child === parent) return true;
   // path.relative returns '..' if child is above parent
   const rel = p.relative(parent, child);
   return rel !== '' && !rel.startsWith('..') && !p.isAbsolute(rel);
+}
+
+function trimUncSeparator(s: string): string {
+  return s.startsWith('\\\\') ? s.replace(/\\+$/, '') : s;
+}
+
+/** A lexical, already-structural path in UNC form (Windows hosts only reach here). */
+function isUncForm(lexical: string): boolean {
+  return lexical.startsWith('\\\\');
+}
+
+/**
+ * The comparison form of a UNC path WITHOUT touching the network: the
+ * normalised spelling from `unc-path.ts`. Roots and containment use it, so
+ * only the checked path itself is ever dereferenced — and only once the
+ * allowlist names its share.
+ */
+function uncLexicalKey(lexical: string): string {
+  const parsed = parseUncPath(lexical);
+  return parsed.ok ? parsed.value.path : lexical;
 }
 
 /**
@@ -368,6 +472,139 @@ function assertWindowsStructure(input: string, lexical: string): void {
       throw new PathTraversalError(`Path segment with a trailing dot or space: ${input}`);
     }
   }
+}
+
+/**
+ * More reparse hops than Windows follows itself (63): a longer chain cannot
+ * be opened by anyone, so the walk stops there and nothing is looked up.
+ */
+const MAX_LINK_HOPS = 64;
+
+/**
+ * A raw link target in the form the walk compares: the `\\?\` / `\??\`
+ * prefixes of NT and Win32 file names dropped (`\\?\UNC\srv\s` →
+ * `\\srv\s`, `\??\C:\x` → `C:\x`). A volume GUID path stays as it is.
+ */
+function plainLinkTarget(target: string): string {
+  const t = target.replace(/\//g, '\\');
+  const m = /^(?:\\\\\?\\|\\\?\?\\)(.*)$/.exec(t);
+  if (m === null) return t;
+  const rest = m[1] ?? '';
+  if (/^unc\\/i.test(rest)) return `\\\\${rest.slice(4)}`;
+  if (/^[A-Za-z]:(\\|$)/.test(rest)) return rest;
+  // `\??\Volume{…}\` is how a mount point stores its volume.
+  if (/^volume\{/i.test(rest)) return `\\\\?\\${rest}`;
+  return t;
+}
+
+/** A local volume without a drive letter (`\\?\Volume{…}\`) — a mount folder. */
+function isVolumeGuidPath(t: string): boolean {
+  return /^\\\\\?\\volume\{[0-9a-f-]+\}(\\|$)/i.test(t);
+}
+
+/**
+ * Review A1: the prefix SyncVault uses for a link target it refuses to
+ * follow. It starts with `\\` so `refuseUncResult` refuses it and no
+ * comparison key can ever match it — the walk answers with it instead of
+ * letting realpath follow the link.
+ */
+const REFUSED_LINK_PREFIX = '\\\\?\\syncvault-refused-link\\';
+
+/**
+ * Review A1 (fail closed): the only link targets the walk follows are a
+ * relative path (no root, no drive) and a plain drive path `X:\…` — after
+ * `plainLinkTarget` dropped the `\\?\` / `\??\` prefix — plus a local
+ * volume GUID path. Everything else (`\Device\Mup\…`, `\GLOBAL??\UNC\…`,
+ * `\??\GLOBALROOT\…`, `\DosDevices\…`, a rooted `\x` without a drive, a
+ * drive-relative `C:x`) may name a network redirector and is a network hop.
+ */
+function isFollowableTarget(t: string): boolean {
+  if (/^[A-Za-z]:\\/.test(t) || isVolumeGuidPath(t)) return true;
+  return !t.startsWith('\\') && !t.includes(':');
+}
+
+/** Where a link walk stands: the resolved local folder reached so far. */
+interface WalkState {
+  current: string;
+  hops: number;
+}
+
+/** The end of a link walk over some components. */
+type WalkResult =
+  { kind: 'hop'; hop: string } | { kind: 'stopped' } | { kind: 'done'; state: WalkState };
+
+/** `abs` as its root and the components below it. */
+function splitWin(abs: string): { root: string; rest: string[] } {
+  const root = path.win32.parse(abs).root;
+  return {
+    root,
+    rest: abs
+      .slice(root.length)
+      .split('\\')
+      .filter((s) => s !== ''),
+  };
+}
+
+/**
+ * WP10 10d: walk the components `rest` from `state.current` one at a time,
+ * never following anything — each `linkTarget` call lstat's a component whose
+ * parents are all known to be plain folders. A link is replaced by its target
+ * and the walk goes on there; the first hop onto a network path (or a device)
+ * ends it (`hop`: that network path with the rest of the input appended). A
+ * missing component ends it as `stopped` (nothing below can be opened
+ * either), and so does a chain longer than {@link MAX_LINK_HOPS}.
+ *
+ * Review A1: a target that is not followable ({@link isFollowableTarget})
+ * or cannot be read is answered as `REFUSED_LINK_PREFIX` + target — never
+ * left to realpath, which would follow it through the redirector.
+ */
+function walkLinks(host: PathPolicyHost, state: WalkState, components: string[]): WalkResult {
+  const linkTarget = host.linkTarget;
+  if (linkTarget === undefined) return { kind: 'stopped' };
+  const p = path.win32;
+  let current = state.current;
+  let rest = [...components];
+  let hops = state.hops;
+  while (rest.length > 0) {
+    const segment = rest.shift() ?? '';
+    const next = p.join(current, segment);
+    const probe = linkTarget(next);
+    if (probe.kind === 'missing') return { kind: 'stopped' };
+    if (probe.kind === 'plain') {
+      current = next;
+      continue;
+    }
+    if (probe.target === null) {
+      return { kind: 'hop', hop: `${REFUSED_LINK_PREFIX}unreadable target of ${next}` };
+    }
+    hops += 1;
+    if (hops > MAX_LINK_HOPS) return { kind: 'stopped' };
+    const target = plainLinkTarget(probe.target);
+    if (target.startsWith('\\\\') && !isVolumeGuidPath(target) && parseUncPath(target).ok) {
+      return { kind: 'hop', hop: rest.length === 0 ? target : p.join(target, ...rest) };
+    }
+    if (!isFollowableTarget(target)) {
+      return { kind: 'hop', hop: `${REFUSED_LINK_PREFIX}${probe.target}` };
+    }
+    const resolved = p.isAbsolute(target) ? p.resolve(target) : p.resolve(current, target);
+    const there = splitWin(resolved);
+    current = there.root;
+    rest = [...there.rest, ...rest];
+  }
+  return { kind: 'done', state: { current, hops } };
+}
+
+/**
+ * The whole walk of `lexical` from its drive root: the network hop, or null
+ * when there is none. Review A6 / S2: every component is lstat'ed on every
+ * call, in a run policy too — the root's own components included. A run-long
+ * memory of a root's walk (N2) let a root component swapped for a share link
+ * mid-run reach the realpath of every later copy.
+ */
+function networkHopOf(host: PathPolicyHost, lexical: string): string | null {
+  const start = splitWin(lexical);
+  const result = walkLinks(host, { current: start.root, hops: 0 }, start.rest);
+  return result.kind === 'hop' ? result.hop : null;
 }
 
 /**
@@ -405,7 +642,8 @@ function dereferenceSymlinks(host: PathPolicyHost, absolutePath: string): string
     try {
       const real = host.realpath(existingAncestor);
       return trailingSegments.length === 0 ? real : p.join(real, ...trailingSegments.reverse());
-    } catch {
+    } catch (err) {
+      if (err instanceof PolicyIoPending) throw err;
       // Any error — pop the last segment and try the parent. See the
       // comment block above for why we treat EACCES like ENOENT here.
       const parent = p.dirname(existingAncestor);
@@ -446,7 +684,15 @@ export function createPathPolicy(
   const rootKeyOf = (root: string): string => {
     const hit = cache ? rootKeys.get(root) : undefined;
     if (hit !== undefined) return hit;
-    const key = fold(canonicalOf(p.resolve(root)));
+    const lexicalRoot = p.resolve(root);
+    // A UNC root (a registered share) is compared lexically: no network I/O
+    // for roots, ever. A share that answers with another name (DFS) then
+    // falls outside the root — refused, never widened.
+    const key = fold(
+      host.platform === 'win32' && isUncForm(lexicalRoot)
+        ? uncLexicalKey(lexicalRoot)
+        : canonicalOf(lexicalRoot),
+    );
     if (cache) rootKeys.set(root, key);
     return key;
   };
@@ -456,7 +702,8 @@ export function createPathPolicy(
     let share: string | null;
     try {
       share = host.realpath(drive);
-    } catch {
+    } catch (err) {
+      if (err instanceof PolicyIoPending) throw err;
       share = null;
     }
     // Only a successful lookup is remembered: one failure (a NAS still
@@ -497,13 +744,38 @@ export function createPathPolicy(
     return real;
   }
 
+  /**
+   * WP10 10d: the realpath of a local path follows every link on it — one
+   * onto `\\server\share` opens an SMB session as the process identity
+   * (the computer account in service mode) before anything here could refuse
+   * the answer. The path is walked first ({@link networkHopOf}); a network
+   * hop is returned as is, never looked up, and `refuseUncResult` refuses
+   * it. Skipped on a mapped drive: its links are the server's (remote-to-
+   * remote / remote-to-local evaluation is off by default), and every lstat
+   * there would be a round trip.
+   */
+  function dereference(lexical: string): string {
+    if (host.platform === 'win32' && host.linkTarget !== undefined && !isUncForm(lexical)) {
+      if (!onMappedDrive(lexical)) {
+        const hop = networkHopOf(host, lexical);
+        if (hop !== null) return hop;
+      }
+    }
+    return dereferenceSymlinks(host, lexical);
+  }
+
+  function onMappedDrive(lexical: string): boolean {
+    const drive = /^[A-Za-z]:\\/.test(lexical) ? `${lexical.charAt(0).toUpperCase()}:\\` : null;
+    return drive !== null && (shareOf(drive)?.startsWith('\\\\') ?? false);
+  }
+
   /** Symlink dereference (SEC-M4) in the form every comparison here uses. */
   function canonicalOf(lexical: string): string {
-    return keepDriveForm(lexical, dereferenceSymlinks(host, lexical));
+    return keepDriveForm(lexical, dereference(lexical));
   }
 
   /** Steps 1–2: structural checks only; returns the lexical absolute path. */
-  function structural(input: string): string {
+  function structural(input: string, options: PathPolicyOptions): string {
     // ── 1. Structural: empty & null bytes ───────────────────────────────────
     if (!input || typeof input !== 'string') {
       throw new PathTraversalError('Path must be a non-empty string');
@@ -513,32 +785,84 @@ export function createPathPolicy(
     }
 
     // ── 2. Structural: UNC and device paths ─────────────────────────────────
-    // Windows UNC: \\server\share  (also forward-slash variant //server/share)
-    // Windows device paths: \\?\ or \\.\
-    if (input.startsWith('\\\\') || input.startsWith('//')) {
+    // Windows device paths (\\?\, \\.\) and the forward-slash spelling
+    // //server/share are refused. A plain \\server\share\… (WP10) passes on
+    // Windows only — the allowlist decides at run time; `parseUncPath`
+    // refuses admin shares (C$, ADMIN$, IPC$, PRINT$) and device namespaces.
+    if (input.startsWith('//')) {
       throw new PathTraversalError(`UNC/device paths are not allowed: ${input}`);
+    }
+    if (input.startsWith('\\\\')) {
+      if (host.platform !== 'win32') {
+        throw new PathTraversalError(
+          `UNC paths are only supported on Windows (mount the share and use the mount path): ${input}`,
+        );
+      }
+      const unc = parseUncPath(input);
+      if (!unc.ok) {
+        throw new PathTraversalError(`UNC/device paths are not allowed (${unc.reason}): ${input}`);
+      }
+      // Default refusal: only an allowlist (checked lexically before any
+      // lookup) or an explicit opt-in admits a share path.
+      if (options.allowedRoots === undefined && options.allowUnc !== true) {
+        throw new PathTraversalError(`UNC paths are not allowed here: ${input}`);
+      }
+      return unc.value.path;
     }
     const lexical = p.resolve(input);
     if (host.platform === 'win32') assertWindowsStructure(input, lexical);
     return lexical;
   }
 
-  /** A canonical result on a network share is refused like a UNC input. */
-  function refuseUncResult(input: string, resolved: string): void {
+  /**
+   * A canonical result on a network share is refused unless the input was a
+   * plain UNC path itself (WP10) and the result is one too.
+   */
+  function refuseUncResult(input: string, lexical: string, resolved: string): void {
     // A local path whose link leads onto a network share: the UNC rule of
     // step 2 applies to where a path goes, not only to how it is spelt.
     // Refused here, up front, rather than by the next validation of the
     // result in the middle of a run.
+    if (host.platform === 'win32' && resolved.startsWith(REFUSED_LINK_PREFIX)) {
+      throw new PathTraversalError(
+        `Path goes through a link that is not a local folder (refused): ${input} -> ${resolved.slice(REFUSED_LINK_PREFIX.length)}`,
+      );
+    }
     if (host.platform === 'win32' && resolved.startsWith('\\\\')) {
+      if (isUncForm(lexical) && parseUncPath(resolved).ok) return;
       throw new PathTraversalError(
         `Path resolves to a network share (UNC), which is not allowed: ${input} -> ${resolved}`,
       );
     }
   }
 
+  /**
+   * WP10 / SEC-7: a UNC path is dereferenced only when the allowlist names
+   * its share — checked LEXICALLY first, so an unlisted server is never
+   * contacted. Without an allowlist (the structural Zod refines) a UNC path
+   * is not dereferenced at all. 10c: and only once this process connected
+   * the share with its credentials — before that, any lookup authenticates
+   * the computer account (refused, or lexical with `uncLexical`). True when
+   * the path may be dereferenced.
+   */
+  function uncMayDereference(lexical: string, options: PathPolicyOptions): boolean {
+    if (host.platform !== 'win32' || !isUncForm(lexical)) return true;
+    const { allowedRoots } = options;
+    if (allowedRoots === undefined) return false;
+    if (!allowedRoots.some((root) => isUncPathWithin(lexical, root))) {
+      throw new PathNotAllowedError(`Path is not within any allowed root: ${lexical}`);
+    }
+    if (host.uncShareConnected?.(lexical) === true) return true;
+    if (options.uncLexical === true) return false;
+    throw new PathNotAllowedError(
+      `Network share is not connected (its credentials are needed first): ${lexical}`,
+    );
+  }
+
   /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
-  function canonicalise(input: string): string {
-    const lexical = structural(input);
+  function canonicalise(input: string, options: PathPolicyOptions): string {
+    const lexical = structural(input, options);
+    if (!uncMayDereference(lexical, options)) return lexical;
 
     // ── 3. Canonicalise — symlink dereference (SEC-M4) ──────────────────────
     // SEC-M4: before v0.2.2 we only did `path.resolve()` (purely lexical). A
@@ -547,7 +871,7 @@ export function createPathPolicy(
     // check, then the scanner read the contents of the target. Realpath on
     // the longest existing ancestor also expands 8.3 short names.
     const resolved = canonicalOf(lexical);
-    refuseUncResult(input, resolved);
+    refuseUncResult(input, lexical, resolved);
     return resolved;
   }
 
@@ -610,13 +934,15 @@ export function createPathPolicy(
     // split below only ever sees a sane absolute path. The leaf itself is
     // never dereferenced (#28: one realpath less per call) — it is checked
     // for being a link below, and a link is refused whatever it points at.
-    const lexical = structural(input);
+    const lexical = structural(input, options);
     const leaf = p.basename(lexical);
-    const parent = canonicalOf(p.dirname(lexical));
-    refuseUncResult(input, parent);
+    const mayTouch = uncMayDereference(lexical, options);
+    const parent = mayTouch ? canonicalOf(p.dirname(lexical)) : p.dirname(lexical);
+    refuseUncResult(input, lexical, parent);
     const target = p.join(parent, leaf);
     assertAllowed(target, options);
-    if (host.isSymbolicLink(target)) {
+    // 10c: no lstat on a share this process has not connected.
+    if (mayTouch && host.isSymbolicLink(target)) {
       throw new PathNotAllowedError(`Refusing to ${kind} through a symbolic link: ${target}`);
     }
     if (options.root !== undefined) {
@@ -633,7 +959,7 @@ export function createPathPolicy(
 
   return {
     resolveSafePath(input, options = {}): string {
-      const resolved = canonicalise(input);
+      const resolved = canonicalise(input, options);
       assertAllowed(resolved, options);
       return resolved;
     },
@@ -650,10 +976,18 @@ export function createPathPolicy(
     // UNC for a mapped drive. Two drive letters can name one share, and
     // compared in the drive form a mirror from N:\docs into M:\data (both on
     // \\nas\share) passed the overlap guard and deleted its own source.
+    // A UNC path is compared lexically (case-insensitive): no network I/O
+    // for an overlap check, which runs on paths not yet allowlist-checked.
     isPathWithinRoot(child, root): boolean {
-      const childKey = fold(dereferenceSymlinks(host, p.resolve(child)));
-      const rootKey = fold(dereferenceSymlinks(host, p.resolve(root)));
-      return isWithinOrEqual(p, childKey, rootKey);
+      const keyOf = (x: string): string => {
+        const lexical = p.resolve(x);
+        return fold(
+          host.platform === 'win32' && isUncForm(lexical)
+            ? uncLexicalKey(lexical)
+            : dereference(lexical),
+        );
+      };
+      return isWithinOrEqual(p, keyOf(child), keyOf(root));
     },
   };
 }
@@ -668,9 +1002,134 @@ export function createPathPolicy(
  * drive re-pointed mid-run makes the fresh parent fall outside the cached
  * key and the path is refused. Create one per run, never share it across
  * runs (an allowlist change between runs must take effect).
+ * Review S2: the link walk is NOT remembered — every call lstat's every
+ * component of the checked path, the root's own included, so a link swapped
+ * in anywhere mid-run is seen before the next realpath (copy or delete).
  */
 export function createRunPathPolicy(host: PathPolicyHost = nodePathPolicyHost()): PathPolicy {
   return createPathPolicy(host, { cacheRoots: true });
+}
+
+// ── Async policy (review N1) ───────────────────────────────────────────────
+
+/**
+ * {@link PathPolicyHost} with every filesystem call answered by a promise —
+ * for code on the main / service event loop, where a synchronous realpath on
+ * a sleeping NAS (a mapped drive) freezes the app until the server wakes up.
+ */
+export interface AsyncPathPolicyHost extends Omit<
+  PathPolicyHost,
+  'realpath' | 'isSymbolicLink' | 'linkTarget'
+> {
+  /** `fs.promises.realpath` semantics (native): rejects when the path is missing. */
+  realpath: (p: string) => Promise<string>;
+  /** As {@link PathPolicyHost.linkTarget}; never rejects. Absent: no walk. */
+  linkTarget?: (p: string) => Promise<LinkProbe>;
+}
+
+/** The real process host, async (libuv thread pool — the event loop stays free). */
+export function nodeAsyncPathPolicyHost(): AsyncPathPolicyHost {
+  return {
+    platform: process.platform,
+    env: process.env,
+    homedir: () => os.homedir(),
+    realpath: (p) => fs.promises.realpath(p),
+    uncShareConnected: (p) => uncConnections.isConnected(p),
+    linkTarget: async (p): Promise<LinkProbe> => {
+      let isLink: boolean;
+      try {
+        isLink = (await fs.promises.lstat(p)).isSymbolicLink();
+      } catch {
+        return { kind: 'missing' };
+      }
+      if (!isLink) return { kind: 'plain' };
+      try {
+        return { kind: 'link', target: await fs.promises.readlink(p) };
+      } catch {
+        return { kind: 'link', target: null };
+      }
+    },
+  };
+}
+
+/** More lookups than any real path needs (depth × link hops). */
+const MAX_ASYNC_LOOKUPS = 4096;
+
+/**
+ * Review N1: runs the SYNCHRONOUS policy code `run` against a host whose
+ * answers are fetched asynchronously. Each pass runs `run` until it asks for
+ * an answer not fetched yet (`PolicyIoPending`); that one is awaited and the
+ * pass starts over. The policy therefore makes exactly the calls it makes
+ * synchronously, in the same order — the link walk before any realpath (A2)
+ * — and the event loop is never blocked by the filesystem. Every answer is
+ * fetched once per call, so all passes see the same filesystem.
+ */
+async function withAsyncHost<T>(
+  host: AsyncPathPolicyHost,
+  run: (h: PathPolicyHost) => T,
+): Promise<T> {
+  type Answer = { ok: true; value: string } | { ok: false; error: unknown };
+  const reals = new Map<string, Answer>();
+  const probes = new Map<string, LinkProbe>();
+  const asyncLink = host.linkTarget;
+  const probeOf = (p: string): LinkProbe => {
+    const hit = probes.get(p);
+    if (hit === undefined) throw new PolicyIoPending('linkTarget', p);
+    return hit;
+  };
+  const shim: PathPolicyHost = {
+    platform: host.platform,
+    env: host.env,
+    homedir: host.homedir,
+    ...(host.uncShareConnected === undefined ? {} : { uncShareConnected: host.uncShareConnected }),
+    realpath: (p) => {
+      const hit = reals.get(p);
+      if (hit === undefined) throw new PolicyIoPending('realpath', p);
+      if (hit.ok) return hit.value;
+      throw hit.error;
+    },
+    isSymbolicLink: (p) => asyncLink !== undefined && probeOf(p).kind === 'link',
+    ...(asyncLink === undefined ? {} : { linkTarget: probeOf }),
+  };
+  for (let i = 0; i < MAX_ASYNC_LOOKUPS; i++) {
+    try {
+      return run(shim);
+    } catch (err) {
+      if (!(err instanceof PolicyIoPending)) throw err;
+      if (err.op === 'realpath') {
+        try {
+          reals.set(err.target, { ok: true, value: await host.realpath(err.target) });
+        } catch (error) {
+          reals.set(err.target, { ok: false, error });
+        }
+      } else if (asyncLink !== undefined) {
+        probes.set(err.target, await asyncLink(err.target));
+      }
+    }
+  }
+  throw new PathTraversalError('Path needs too many filesystem lookups');
+}
+
+/**
+ * Review N1: `resolveSafePath` without blocking the event loop — the same
+ * checks, the same answer, every filesystem call made through promises. For
+ * the main process / service loop (watch roots, the folders a Sicherung
+ * writes to); the executors keep the synchronous run policy.
+ */
+export function resolveSafePathAsync(
+  input: string,
+  options: PathPolicyOptions = {},
+  host: AsyncPathPolicyHost = nodeAsyncPathPolicyHost(),
+): Promise<string> {
+  return withAsyncHost(host, (h) => createPathPolicy(h).resolveSafePath(input, options));
+}
+
+/** Review N1: {@link linkLeadsOntoShare} without blocking the event loop. */
+export function linkLeadsOntoShareAsync(
+  input: string,
+  host: AsyncPathPolicyHost = nodeAsyncPathPolicyHost(),
+): Promise<boolean> {
+  return withAsyncHost(host, (h) => linkLeadsOntoShare(input, h));
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────
@@ -692,6 +1151,54 @@ export function createRunPathPolicy(host: PathPolicyHost = nodePathPolicyHost())
  */
 export function isPathWithinRoot(child: string, root: string): boolean {
   return createPathPolicy(nodePathPolicyHost()).isPathWithinRoot(child, root);
+}
+
+/**
+ * Round 4, U8: containment of two paths that are ALREADY canonical (results
+ * of `resolveSafePath`), compared lexically with the host's case rule — no
+ * I/O. Not a security check: two drive letters naming one share are not
+ * related here (use {@link isPathWithinRoot} where that matters).
+ */
+export function isCanonicalPathWithin(
+  child: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const fold =
+    platform === 'win32' || platform === 'darwin'
+      ? (s: string): string => s.toLowerCase()
+      : (s: string): string => s;
+  return isWithinOrEqual(p, fold(p.resolve(child)), fold(p.resolve(root)));
+}
+
+/**
+ * Review P1: true when touching `input` would follow a LOCAL link onto a
+ * network share (or through a link the policy refuses: an NT-namespace or an
+ * unreadable target) — answered by the policy's own link walk, one lstat /
+ * readlink per component, never a realpath through the link. For callers
+ * that touch a configured folder before the policy does (an async `stat`
+ * follows every link, and on a share that is an SMB session as the process
+ * identity). False for a UNC spelling (the caller decides those itself), on
+ * a mapped drive (its links are the server's, as in the policy) and on POSIX.
+ */
+export function linkLeadsOntoShare(
+  input: string,
+  host: PathPolicyHost = nodePathPolicyHost(),
+): boolean {
+  if (host.platform !== 'win32' || host.linkTarget === undefined) return false;
+  if (input.startsWith('\\\\') || input.startsWith('//')) return false;
+  const lexical = path.win32.resolve(input);
+  if (isUncForm(lexical)) return false;
+  if (/^[A-Za-z]:\\/.test(lexical)) {
+    try {
+      if (host.realpath(`${lexical.charAt(0).toUpperCase()}:\\`).startsWith('\\\\')) return false;
+    } catch (err) {
+      if (err instanceof PolicyIoPending) throw err;
+      // An unreadable drive root: walk anyway — the walk only lstats.
+    }
+  }
+  return networkHopOf(host, lexical) !== null;
 }
 
 /**
@@ -772,8 +1279,9 @@ export function resolveSafeReadPath(input: string, options: WritePathPolicyOptio
  * Only includes directories that actually exist — nothing worse than an
  * allowlist entry that points at a folder the user doesn't have.
  */
-export function getDefaultAllowedRoots(): string[] {
-  const home = os.homedir();
+export function getDefaultAllowedRoots(home: string = os.homedir()): string[] {
+  // Review B4: `service install` passes the desktop app user's home — the
+  // app's defaults, not those of whoever runs the elevated CLI.
   if (!home) return [];
 
   const candidates = [

@@ -46,7 +46,7 @@ run_step       "Lint (eslint)"      npm run lint
 # ── Native module ABI management (v0.2.3) ───────────────────────────────
 #
 # Electron bundles its own Node with a different ABI than the host Node
-# (as of 2026-06: Electron 42.x = ABI 146, host Node 26.x = ABI 147).
+# (as of 2026-12: Electron 44.x = ABI 149, host Node 26.x = ABI 147).
 # vitest runs under the host Node, Electron (dev + e2e) runs under its
 # own Node. A single compiled binary can only match ONE of the two ABIs,
 # so we have to switch contexts around the vitest step.

@@ -35,6 +35,8 @@ export const EMAIL_REASONS: Record<EmailLanguage, Readonly<Record<string, string
       'Die Pause endete nach 24 Stunden von selbst; der Job lief danach wieder automatisch.',
     RUN_TIMESTAMPS_NOT_KEPT:
       'Die Dateien wurden kopiert, aber das Ziel übernimmt keine Änderungszeiten. Deshalb werden sie bei jedem Lauf erneut kopiert. Prüfen Sie die Einstellungen der Freigabe bzw. wie das Laufwerk eingebunden ist.',
+    WATCH_ON_NETWORK_SHARE:
+      'Läuft nie automatisch: Ordner auf einer Netzwerkfreigabe können nicht auf Änderungen überwacht werden. Bitte den Job auf einen Zeitplan umstellen.',
     'root-unreachable':
       'Das Laufwerk antwortet nicht — es wurde nichts gesichert. Bitte prüfen, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und die Sicherung dann erneut starten.',
     SOURCE_NOT_FOUND:
@@ -79,6 +81,8 @@ export const EMAIL_REASONS: Record<EmailLanguage, Readonly<Record<string, string
       'The pause ended by itself after 24 hours; the job then ran automatically again.',
     RUN_TIMESTAMPS_NOT_KEPT:
       "The files were copied, but the destination does not keep modification times, so they are copied again on every run. Check the share's settings or how the drive is mounted.",
+    WATCH_ON_NETWORK_SHARE:
+      'Never runs automatically: folders on a network share cannot be watched for changes. Please switch the job to a schedule.',
     'root-unreachable':
       'The drive is not responding — nothing was backed up. Check that the network drive is connected and the device is switched on, then start the backup again.',
     SOURCE_NOT_FOUND:
@@ -123,6 +127,8 @@ export const EMAIL_REASONS: Record<EmailLanguage, Readonly<Record<string, string
       'La pausa è terminata da sola dopo 24 ore; poi il job è stato di nuovo eseguito automaticamente.',
     RUN_TIMESTAMPS_NOT_KEPT:
       "I file sono stati copiati, ma la destinazione non mantiene le date di modifica, quindi vengono copiati di nuovo a ogni esecuzione. Controlla le impostazioni della condivisione o come è montata l'unità.",
+    WATCH_ON_NETWORK_SHARE:
+      'Non viene mai eseguito automaticamente: le cartelle su una condivisione di rete non possono essere monitorate per le modifiche. Imposta il processo su una pianificazione.',
     'root-unreachable':
       'L’unità non risponde — non è stato eseguito alcun backup. Verifica che l’unità di rete sia collegata e che il dispositivo sia acceso, quindi avvia di nuovo il backup.',
     SOURCE_NOT_FOUND:
@@ -169,6 +175,8 @@ export const EMAIL_REASONS: Record<EmailLanguage, Readonly<Record<string, string
       "La pause s'est terminée d'elle-même après 24 heures ; la tâche s'est ensuite exécutée automatiquement.",
     RUN_TIMESTAMPS_NOT_KEPT:
       'Les fichiers ont été copiés, mais la destination ne conserve pas les dates de modification : ils sont donc recopiés à chaque exécution. Vérifiez les paramètres du partage ou la façon dont le lecteur est monté.',
+    WATCH_ON_NETWORK_SHARE:
+      'Ne s’exécute jamais automatiquement : les dossiers d’un partage réseau ne peuvent pas être surveillés pour détecter les modifications. Passez la tâche à une planification.',
     'root-unreachable':
       'Le lecteur ne répond pas — rien n’a été sauvegardé. Vérifier que le lecteur réseau est connecté et que l’appareil est allumé, puis relancer la sauvegarde.',
     SOURCE_NOT_FOUND:
@@ -214,6 +222,8 @@ export const EMAIL_REASONS: Record<EmailLanguage, Readonly<Record<string, string
       'La pausa terminó sola tras 24 horas; después, el trabajo volvió a ejecutarse automáticamente.',
     RUN_TIMESTAMPS_NOT_KEPT:
       'Los archivos se copiaron, pero el destino no conserva las fechas de modificación, por lo que se vuelven a copiar en cada ejecución. Revisa la configuración del recurso compartido o cómo está montada la unidad.',
+    WATCH_ON_NETWORK_SHARE:
+      'Nunca se ejecuta automáticamente: las carpetas de un recurso compartido de red no se pueden vigilar en busca de cambios. Cambia la tarea a una programación.',
     'root-unreachable':
       'La unidad no responde: no se ha copiado nada. Comprueba que la unidad de red está conectada y que el dispositivo está encendido, y vuelve a iniciar la copia.',
     SOURCE_NOT_FOUND:

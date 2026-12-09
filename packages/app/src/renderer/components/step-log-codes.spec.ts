@@ -8,6 +8,7 @@ describe('step-log codes — work folder for archives (0.10.4 §C)', () => {
     ['BACKUP_VERIFY_MISMATCH', 'simpleJob.error.verifyMismatch'],
     ['BACKUP_TRANSFER_FAILED', 'simpleJob.error.transferFailed'],
     ['BACKUP_STAGING_NO_SPACE', 'simpleJob.error.stagingNoSpace'],
+    ['BACKUP_DEST_NO_SPACE', 'simpleJob.error.destNoSpace'],
     ['BACKUP_STAGING_NOT_PRIVATE', 'simpleJob.error.stagingNotPrivate'],
   ])('explains %s', (code, key) => {
     expect(stepLogCodeKey(code)).toBe(key);
@@ -39,6 +40,29 @@ describe("step-log codes — a plain job's file errors (review 2026-11-12 #40)",
     ['FILE_PATH_TOO_LONG', 'fileError.pathTooLong'],
     ['FILE_CASE_TWIN', 'fileError.caseTwin'],
     ['SOURCE_LINK_SKIPPED', 'fileError.linkSkipped'],
+  ])('explains %s', (code, key) => {
+    expect(stepLogCodeKey(code)).toBe(key);
+  });
+});
+
+// Field feedback 2026-12: a job stored with an FTP / SFTP location (removed)
+// is refused when it runs; the history says so in the user's language.
+describe('step-log codes — a removed location type (field feedback 2026-12)', () => {
+  it('explains LOCATION_TYPE_UNSUPPORTED', () => {
+    expect(stepLogCodeKey('LOCATION_TYPE_UNSUPPORTED')).toBe('pipeline.errorAdapterNotWired');
+  });
+});
+
+// WP10: a run whose network share could not be connected says why, in the
+// user's language, with the way out (Settings › Folders & access).
+describe('step-log codes — network shares (WP10)', () => {
+  it.each([
+    ['NETWORK_SHARE_AUTH_FAILED', 'runReason.networkShareAuthFailed'],
+    ['NETWORK_SHARE_UNREACHABLE', 'runReason.networkShareUnreachable'],
+    ['NETWORK_SHARE_SECRET_UNREADABLE', 'runReason.networkSharePassword'],
+    ['NETWORK_SHARE_CREDENTIALS_MISSING', 'runReason.networkSharePassword'],
+    // Review C1/D1: a stored watch trigger on a share folder, recorded once per start.
+    ['WATCH_ON_NETWORK_SHARE', 'runReason.watchOnNetworkShare'],
   ])('explains %s', (code, key) => {
     expect(stepLogCodeKey(code)).toBe(key);
   });

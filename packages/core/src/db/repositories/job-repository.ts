@@ -43,14 +43,35 @@ function parseJobOptions(id: string, json: string): JobOptions {
   return raw as unknown as JobOptions;
 }
 
+/**
+ * A stored location. `local` is read as stored. Anything else — an FTP / SFTP
+ * location saved before those adapters were removed, or a value without a
+ * type — is read as an `UnsupportedLocation`: never as a local folder (a
+ * remote `/backup` is not this machine's `/backup`), and without the old
+ * connection data, which stays in the row. The row itself is never rewritten
+ * here; `update` writes a location only when the caller passes a new one.
+ */
+function parseLocation(id: string, column: string, text: string): Location {
+  const raw = parseColumn('jobs', id, column, text);
+  const type = typeof raw === 'object' && raw !== null && 'type' in raw ? raw.type : undefined;
+  if (type === 'local') {
+    // Same trust level as the other JSON columns: written from a validated Job.
+    return raw as Location;
+  }
+  return {
+    type: 'unsupported',
+    adapter: typeof type === 'string' && type !== '' ? type : 'unknown',
+  };
+}
+
 function rowToJob(row: JobRow): Job {
   return {
     id: row.id,
     name: row.name,
     description: row.description ?? '',
     type: row.type as JobType,
-    source: parseColumn('jobs', row.id, 'source', row.source) as Location,
-    destination: parseColumn('jobs', row.id, 'destination', row.destination) as Location,
+    source: parseLocation(row.id, 'source', row.source),
+    destination: parseLocation(row.id, 'destination', row.destination),
     triggers: parseColumn('jobs', row.id, 'triggers', row.triggers) as Trigger[],
     filters: parseColumn('jobs', row.id, 'filters', row.filters) as FileFilter,
     options: parseJobOptions(row.id, row.options),

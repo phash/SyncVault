@@ -7,7 +7,13 @@ import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
 import { createJobWatchIgnore } from './watch-ignore.js';
-import { watchSourceRoots } from './watch-roots.js';
+import {
+  isNetworkPath,
+  watchSourceRoots,
+  watchableRoot,
+  WATCH_ON_NETWORK_SHARE_CODE,
+  type WatchRootResolver,
+} from './watch-roots.js';
 import { lateRunCronOptions } from './cron-options.js';
 import { startDstGapGuard, type DstGapGuard } from './dst-gap.js';
 import type {
@@ -40,6 +46,11 @@ export interface JobFinishedEvent {
 export interface JobErrorEvent {
   jobId: string;
   error: string;
+  /**
+   * Review C1/D1: a stable code for refusals the service records as a run
+   * (`WATCH_ON_NETWORK_SHARE`: a file-change trigger on a share folder).
+   */
+  code?: string;
 }
 
 /**
@@ -90,6 +101,27 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
   private dstGuards: Map<string, DstGapGuard[]> = new Map();
   private watchers: Map<string, WatcherInfo[]> = new Map();
   private running: boolean = false;
+  /**
+   * Review N1: a watch root is resolved asynchronously; the watcher is put
+   * on only if the job's generation is still the one that asked (a removal
+   * or a stop in between bumps it).
+   */
+  private watchGeneration: Map<string, number> = new Map();
+  private generationCounter = 0;
+  private pendingWatchSetups: Set<Promise<void>> = new Set();
+  private readonly resolveWatchRoot: WatchRootResolver | undefined;
+
+  constructor(options: { resolveWatchRoot?: WatchRootResolver } = {}) {
+    super();
+    this.resolveWatchRoot = options.resolveWatchRoot;
+  }
+
+  /** Resolves once every watch root asked for so far is resolved and set up (tests). */
+  async watchersSettled(): Promise<void> {
+    while (this.pendingWatchSetups.size > 0) {
+      await Promise.all([...this.pendingWatchSetups]);
+    }
+  }
 
   /**
    * Start the scheduler — sets up triggers for all enabled jobs.
@@ -147,6 +179,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
       }
     }
     this.watchers.clear();
+    this.watchGeneration.clear();
 
     this.running = false;
     this.emit('scheduler:stopped');
@@ -175,6 +208,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     for (const guard of this.dstGuards.get(jobId) ?? []) guard.stop();
     this.dstGuards.delete(jobId);
 
+    this.watchGeneration.delete(jobId); // N1: a pending resolution is dropped
     // Close file watchers for this job
     const watcherInfos = this.watchers.get(jobId);
     if (watcherInfos) {
@@ -315,6 +349,55 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     }
 
     const watchPath = job.source.path;
+    // WP10 10c: a watcher keeps an SMB session open for good, and nobody
+    // connected it with the share's credentials — Windows would log on as
+    // the computer account. Network shares run on a schedule instead.
+    if (isNetworkPath(watchPath)) {
+      this.emit('job:error', {
+        jobId: job.id,
+        error:
+          'File watcher triggers are not supported on a network share — use a schedule for this job',
+        code: WATCH_ON_NETWORK_SHARE_CODE,
+      });
+      return;
+    }
+    // Review A2: a local folder that is a link onto a share (or one the path
+    // policy refuses) is not watched either — chokidar would follow it.
+    // Review N1: resolved asynchronously — a sleeping NAS must not block the
+    // event loop (the Electron main process in embedded mode).
+    const generation = ++this.generationCounter;
+    this.watchGeneration.set(job.id, generation);
+    const setup = watchableRoot(watchPath, this.resolveWatchRoot)
+      .then((real) => {
+        if (this.watchGeneration.get(job.id) !== generation) return;
+        if (real === null) {
+          this.emit('job:error', {
+            jobId: job.id,
+            error:
+              'File watcher trigger: the source folder leads onto a network share or cannot be checked — it is not watched; use a schedule for this job',
+            code: WATCH_ON_NETWORK_SHARE_CODE,
+          });
+          return;
+        }
+        this.startFileWatcher(job, triggers, watchPath, real);
+      })
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.emit('job:error', { jobId: job.id, error: message });
+      })
+      .finally(() => {
+        this.pendingWatchSetups.delete(setup);
+      });
+    this.pendingWatchSetups.add(setup);
+  }
+
+  /** The watcher itself, once `watchPath` is known to resolve to `real`. */
+  private startFileWatcher(
+    job: Job,
+    triggers: FileEventTrigger[],
+    watchPath: string,
+    real: string,
+  ): void {
     // The union of what the triggers ask for, and the shortest of their
     // waiting times. The trigger type is only logged; the first one stands
     // for the group.
@@ -349,6 +432,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
         followSymlinks: false,
       },
       (root) => createJobWatchIgnore(root, job.filters),
+      new Map([[watchPath, real]]),
     );
 
     const info: WatcherInfo = {

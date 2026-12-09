@@ -10,8 +10,8 @@ NODE_MODULE_VERSION, missing bindings, ABI drift).
 for `require(esm)` stability and newer V8, **NOT because it matches
 Electron's ABI**. That floor is a minimum, not a pin — the dev host
 currently runs **Node 26.x (`process.versions.modules` = `147`)**, while
-**Electron 42.11.18's** bundled Node (the version pinned as
-`electronVersion` in `packages/app/electron-builder.yml`) reports **ABI `146`**. Host Node and
+**Electron 44.12.2's** bundled Node (the version pinned as
+`electronVersion` in `packages/app/electron-builder.yml`) reports **ABI `149`**. Host Node and
 Electron are different Node forks with different module-version numbers
 regardless of the exact versions, so a single compiled `.node` only ever
 matches one of the two runtimes.
@@ -22,7 +22,7 @@ live in v0.4.0 via
 `node -e "console.log(process.versions.modules)"` returning `137` (the
 host Node ABI at the time) on the same Windows host where Electron
 successfully loaded its native modules at its bundled ABI `143`. The
-exact numbers have since moved (now 147 host / 146 Electron); the lesson
+exact numbers have since moved (now 147 host / 149 Electron); the lesson
 — host ABI ≠ Electron ABI regardless of version string — has not.
 
 **The actual defense against drift is CI-M2** — the
@@ -32,7 +32,7 @@ against Electron headers via node-gyp. Don't remove.
 
 ## Native module ABI mismatch
 
-Electron 42.11.18 bundles Node at ABI 146; the host Node is whatever you
+Electron 44.12.2 bundles Node at ABI 149; the host Node is whatever you
 have installed (currently Node 26.x = ABI 147). Whenever the host ABI
 differs from Electron's, `npm install` compiles `better-sqlite3` /
 `keytar` against the HOST ABI and Electron refuses to load them with:
@@ -40,7 +40,7 @@ differs from Electron's, `npm install` compiles `better-sqlite3` /
 ```
 The module '…/better-sqlite3.node' was compiled against a different
 Node.js version using NODE_MODULE_VERSION 147. This version of Node.js
-requires NODE_MODULE_VERSION 146.
+requires NODE_MODULE_VERSION 149.
 ```
 
 Fix: rebuild for Electron's ABI:

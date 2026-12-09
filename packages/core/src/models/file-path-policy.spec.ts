@@ -14,6 +14,7 @@ import {
   PathTraversalError,
   PathNotAllowedError,
   isPathWithinRoot,
+  isCanonicalPathWithin,
   isNetworkSharePath,
   resolveSafeReadPath,
 } from './file-path-policy.js';
@@ -45,9 +46,11 @@ describe('resolveSafePath', () => {
     expect(() => resolveSafePath(target, { allowedRoots: ALLOWED })).toThrow(PathNotAllowedError);
   });
 
-  it('rejects UNC paths', () => {
+  // WP10: on Windows a plain UNC path is structurally fine and refused only
+  // by the allowlist (no registered share here); POSIX refuses it outright.
+  it('rejects UNC paths outside the allowlist', () => {
     expect(() => resolveSafePath('\\\\server\\share\\file.txt', { allowedRoots: ALLOWED })).toThrow(
-      PathTraversalError,
+      process.platform === 'win32' ? PathNotAllowedError : PathTraversalError,
     );
   });
 
@@ -293,6 +296,24 @@ describe('resolveSafePath — symlink dereference (SEC-M4)', () => {
 // allowlist to enforce.
 // ---------------------------------------------------------------------------
 
+// Review B4 (pre-0.12.0): `service install` computes the DESKTOP app's
+// defaults — for the app user's home, not the elevated CLI's.
+describe('getDefaultAllowedRoots(home)', () => {
+  it('computes the defaults for the home it is given, existing folders only', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-defaults-'));
+    try {
+      fs.mkdirSync(path.join(home, 'Documents'));
+      fs.mkdirSync(path.join(home, 'Desktop'));
+      expect(getDefaultAllowedRoots(home)).toEqual([
+        path.join(home, 'Documents'),
+        path.join(home, 'Desktop'),
+      ]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('resolveAllowedRootsForSync (FILE-POLICY-H1)', () => {
   let warnSpy: MockInstance<typeof console.warn>;
 
@@ -405,7 +426,7 @@ describe('isPathWithinRoot', () => {
 
 // Review 2026-11-12 #52: the UI names the real way out for a share (connect it
 // as a drive letter) instead of calling it "protected by the system". The
-// predicate only names the reason; the policy still refuses every UNC path.
+// predicate only names the reason; the policy decides (WP10: registered shares).
 describe('isNetworkSharePath', () => {
   it.each(['\\\\nas\\share', '\\\\nas\\share\\sub', '//nas/share'])('is true for %s', (p) => {
     expect(isNetworkSharePath(p)).toBe(true);
@@ -418,7 +439,14 @@ describe('isNetworkSharePath', () => {
     },
   );
 
-  it('does not relax the policy: a share is still refused', () => {
+  // WP10: Windows admits a share only below an allowlisted UNC root (a
+  // registered share); POSIX never resolves UNC — mount the share instead.
+  it('does not relax the policy: an unregistered share is still refused at run time', () => {
+    expect(() => resolveSafePath('\\\\nas\\share', { allowedRoots: ALLOWED })).toThrow();
+  });
+
+  it('refuses UNC even structurally on POSIX', () => {
+    if (process.platform === 'win32') return;
     expect(() => resolveSafePath('\\\\nas\\share')).toThrow(PathTraversalError);
   });
 });
@@ -508,5 +536,46 @@ describe('getDefaultAllowedRoots — only roots the policy accepts', () => {
     expect(roots).toEqual([path.join(home, 'Pictures')]);
     // Every default passes the same check PUT /settings/allowed-roots runs.
     for (const root of roots) expect(() => resolveSafePath(root)).not.toThrow();
+  });
+});
+
+// WP10 against the real Windows host: a plain UNC path passes the structural
+// check (the Zod refines) without any network I/O, and is admitted at run
+// time only below an allowlisted UNC root. The server below never exists —
+// the structural answer must not depend on reaching it.
+describe('plain UNC paths on Windows (WP10)', () => {
+  const itWin = process.platform === 'win32' ? it : it.skip;
+  const UNC = '\\\\sv-unc-test-nowhere\\share';
+
+  itWin('accepts the plain form structurally, normalised', () => {
+    expect(resolveSafePath(`${UNC}\\a\\..\\b`)).toBe(`${UNC}\\b`);
+  });
+
+  itWin('refuses admin shares and device spellings structurally', () => {
+    expect(() => resolveSafePath('\\\\sv-unc-test-nowhere\\C$\\x')).toThrow(PathTraversalError);
+    expect(() => resolveSafePath('\\\\?\\UNC\\sv-unc-test-nowhere\\share')).toThrow(
+      PathTraversalError,
+    );
+  });
+
+  // Admission itself (realpath of the share) is covered with a fake host in
+  // file-path-policy-platform.spec.ts — a real lookup of a server that does
+  // not exist can take the SMB redirector's full timeout.
+  itWin('refuses it below a share the allowlist does not name', () => {
+    expect(() =>
+      resolveSafePath('\\\\sv-unc-test-nowhere\\other\\x', { allowedRoots: [UNC] }),
+    ).toThrow(PathNotAllowedError);
+  });
+});
+
+// Round 4, U8: canonical results compared without I/O.
+describe('isCanonicalPathWithin (U8)', () => {
+  it('compares lexically, with the host case rule, and touches no file', () => {
+    expect(isCanonicalPathWithin('C:\\Data\\x', 'c:\\data', 'win32')).toBe(true);
+    expect(isCanonicalPathWithin('C:\\data', 'C:\\data\\', 'win32')).toBe(true);
+    expect(isCanonicalPathWithin('C:\\database', 'C:\\data', 'win32')).toBe(false);
+    expect(isCanonicalPathWithin('\\\\nas\\s\\a', '\\\\NAS\\s\\', 'win32')).toBe(true);
+    expect(isCanonicalPathWithin('/a/B', '/a/b', 'linux')).toBe(false);
+    expect(isCanonicalPathWithin('/no/such/x', '/no/such', 'linux')).toBe(true);
   });
 });

@@ -120,22 +120,24 @@ describe('JobScheduler', () => {
 
   // ── Start / Stop ────────────────────────────────────────────────────────
 
-  it('should emit scheduler:started when started with empty jobs', () => {
+  it('should emit scheduler:started when started with empty jobs', async () => {
     const handler = vi.fn();
     scheduler.on('scheduler:started', handler);
 
     scheduler.start([]);
+    await scheduler.watchersSettled();
 
     expect(handler).toHaveBeenCalledOnce();
     expect(scheduler.isRunning()).toBe(true);
   });
 
-  it('should emit scheduler:stopped and clean up all tasks on stop', () => {
+  it('should emit scheduler:stopped and clean up all tasks on stop', async () => {
     const stoppedHandler = vi.fn();
     scheduler.on('scheduler:stopped', stoppedHandler);
 
     const job = makeJob({ triggers: [cronTrigger()] });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     scheduler.stop();
 
@@ -143,10 +145,11 @@ describe('JobScheduler', () => {
     expect(scheduler.isRunning()).toBe(false);
   });
 
-  it('isRunning() reflects state correctly', () => {
+  it('isRunning() reflects state correctly', async () => {
     expect(scheduler.isRunning()).toBe(false);
 
     scheduler.start([]);
+    await scheduler.watchersSettled();
     expect(scheduler.isRunning()).toBe(true);
 
     scheduler.stop();
@@ -155,11 +158,12 @@ describe('JobScheduler', () => {
 
   // ── Cron triggers ────────────────────────────────────────────────────────
 
-  it('should create cron task when adding job with cron trigger', () => {
+  it('should create cron task when adding job with cron trigger', async () => {
     const scheduleSpy = vi.spyOn(cron, 'schedule');
 
     const job = makeJob({ triggers: [cronTrigger('*/10 * * * *')] });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(scheduleSpy).toHaveBeenCalledWith(
       '*/10 * * * *',
@@ -170,7 +174,7 @@ describe('JobScheduler', () => {
     expect(MISSED_RUN_TOLERANCE_MS).toBeGreaterThan(60 * 60 * 1000);
   });
 
-  it('should emit job:trigger when cron fires', () => {
+  it('should emit job:trigger when cron fires', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
@@ -204,6 +208,7 @@ describe('JobScheduler', () => {
 
     const job = makeJob({ id: 'cron-job', triggers: [cronTrigger()] });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(cronCallback).toBeDefined();
     const now = new Date();
@@ -215,7 +220,7 @@ describe('JobScheduler', () => {
     });
   });
 
-  it('should emit job:error for invalid cron expression', () => {
+  it('should emit job:error for invalid cron expression', async () => {
     const errorHandler = vi.fn();
     scheduler.on('job:error', errorHandler);
 
@@ -224,6 +229,7 @@ describe('JobScheduler', () => {
       triggers: [cronTrigger('not-a-cron')],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(errorHandler).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -233,13 +239,14 @@ describe('JobScheduler', () => {
     );
   });
 
-  it('should emit job:error when cron trigger has an invalid cron expression', () => {
+  it('should emit job:error when cron trigger has an invalid cron expression', async () => {
     const errorHandler = vi.fn();
     scheduler.on('job:error', errorHandler);
 
     const trigger: Trigger = { type: TriggerType.Schedule, cron: 'not-valid-cron' };
     const job = makeJob({ id: 'bad-cron', triggers: [trigger] });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(errorHandler).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -249,7 +256,7 @@ describe('JobScheduler', () => {
     );
   });
 
-  it('should cancel cron task when removing job', () => {
+  it('should cancel cron task when removing job', async () => {
     const mockDestroy = vi.fn();
     vi.spyOn(cron, 'schedule').mockReturnValue({
       start: vi.fn(),
@@ -275,6 +282,7 @@ describe('JobScheduler', () => {
 
     const job = makeJob({ id: 'remove-me', triggers: [cronTrigger()] });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     scheduler.removeJob('remove-me');
 
@@ -292,6 +300,7 @@ describe('JobScheduler', () => {
       triggers: [fileWatcherTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(mockWatch).toHaveBeenCalledWith('/watch/path', {
       ignoreInitial: true,
@@ -310,7 +319,7 @@ describe('JobScheduler', () => {
     });
   });
 
-  it('should debounce file watcher events (default 30s)', () => {
+  it('should debounce file watcher events (default 30s)', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
@@ -319,6 +328,7 @@ describe('JobScheduler', () => {
       triggers: [fileWatcherTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     const watcher = mockWatcherInstances[0]!;
 
@@ -343,9 +353,10 @@ describe('JobScheduler', () => {
 
   // Review of fix run 4: an edit re-registers the triggers; the service must
   // know a change was waiting out its debounce, or it is lost with the timer.
-  it('hasPendingTrigger tells whether a watcher debounce is armed', () => {
+  it('hasPendingTrigger tells whether a watcher debounce is armed', async () => {
     const job = makeJob({ id: 'pending-job', triggers: [fileWatcherTrigger()] });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
     expect(scheduler.hasPendingTrigger('pending-job')).toBe(false);
     mockWatcherInstances[0]!.emit('change', '/watch/path/file.txt');
     expect(scheduler.hasPendingTrigger('pending-job')).toBe(true);
@@ -354,7 +365,7 @@ describe('JobScheduler', () => {
     expect(scheduler.hasPendingTrigger('unknown')).toBe(false);
   });
 
-  it('should use custom debounce value from trigger', () => {
+  it('should use custom debounce value from trigger', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
@@ -363,6 +374,7 @@ describe('JobScheduler', () => {
       triggers: [fileWatcherTrigger(5000)],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     const watcher = mockWatcherInstances[0]!;
     watcher.emit('change', '/watch/path/file.txt');
@@ -376,7 +388,7 @@ describe('JobScheduler', () => {
     expect(triggerHandler).toHaveBeenCalledOnce();
   });
 
-  it('should only fire one trigger after rapid changes within debounce window', () => {
+  it('should only fire one trigger after rapid changes within debounce window', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
@@ -385,6 +397,7 @@ describe('JobScheduler', () => {
       triggers: [fileWatcherTrigger(1000)],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     const watcher = mockWatcherInstances[0]!;
 
@@ -407,12 +420,13 @@ describe('JobScheduler', () => {
     expect(triggerHandler).toHaveBeenCalledOnce();
   });
 
-  it('should close file watcher when removing job', () => {
+  it('should close file watcher when removing job', async () => {
     const job = makeJob({
       id: 'close-watcher',
       triggers: [fileWatcherTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     const watcher = mockWatcherInstances[0]!;
 
@@ -421,24 +435,17 @@ describe('JobScheduler', () => {
     expect(watcher.close).toHaveBeenCalledOnce();
   });
 
-  it('should emit job:error if file watcher source is not local', () => {
+  it('should emit job:error if file watcher source is not local', async () => {
     const errorHandler = vi.fn();
     scheduler.on('job:error', errorHandler);
 
     const job = makeJob({
       id: 'remote-watch',
-      source: {
-        type: 'ftp',
-        host: 'example.com',
-        port: 21,
-        username: 'user',
-        password: 'pass',
-        path: '/remote/path',
-        secure: false,
-      },
+      source: { type: 'unsupported', adapter: 'ftp' },
       triggers: [fileWatcherTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(errorHandler).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -448,9 +455,36 @@ describe('JobScheduler', () => {
     );
   });
 
+  // WP10 10c: a watcher holds the folder open for good — on a network share
+  // that is an SMB session nobody connected with credentials, i.e. the
+  // computer account's NTLM logon at the server. Refused, loudly.
+  it('never watches a network share; says so as a job error', async () => {
+    const { watch } = await import('chokidar');
+    vi.mocked(watch).mockClear();
+    const errorHandler = vi.fn();
+    scheduler.on('job:error', errorHandler);
+
+    const job = makeJob({
+      id: 'unc-watch',
+      source: { type: 'local', path: '\\\\nas\\daten\\praxis' },
+      triggers: [fileWatcherTrigger()],
+    });
+    scheduler.start([job]);
+    await scheduler.watchersSettled();
+
+    expect(watch).not.toHaveBeenCalled();
+    expect(errorHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobId: 'unc-watch',
+        error: expect.stringContaining('network share'),
+        code: 'WATCH_ON_NETWORK_SHARE',
+      }),
+    );
+  });
+
   // ── System start triggers ────────────────────────────────────────────────
 
-  it('should emit job:trigger immediately for system-start trigger on start', () => {
+  it('should emit job:trigger immediately for system-start trigger on start', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
@@ -459,6 +493,7 @@ describe('JobScheduler', () => {
       triggers: [systemStartTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(triggerHandler).toHaveBeenCalledWith({
       jobId: 'startup-job',
@@ -468,44 +503,50 @@ describe('JobScheduler', () => {
 
   // CORE-17: addJob runs on every job save (create AND edit). Firing the
   // system-start trigger there ran the job each time the user pressed Save.
-  it('does NOT fire a system-start trigger when a job is added or re-saved', () => {
+  it('does NOT fire a system-start trigger when a job is added or re-saved', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
     scheduler.start([]);
+    await scheduler.watchersSettled();
 
     const job = makeJob({
       id: 'added-startup',
       triggers: [systemStartTrigger()],
     });
     scheduler.addJob(job);
+    await scheduler.watchersSettled();
     scheduler.removeJob(job.id);
     scheduler.addJob(job);
+    await scheduler.watchersSettled();
 
     expect(triggerHandler).not.toHaveBeenCalled();
   });
 
-  it('fires system-start once per start(), not once per scheduleJob', () => {
+  it('fires system-start once per start(), not once per scheduleJob', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
     scheduler.start([makeJob({ id: 'boot', triggers: [systemStartTrigger()] })]);
+    await scheduler.watchersSettled();
 
     expect(triggerHandler).toHaveBeenCalledTimes(1);
   });
 
   // Review 2026-11-12 #73: a restart after a config restore must not run
   // every system-start job again.
-  it('fires no system-start with fireSystemStart: false, but still schedules', () => {
+  it('fires no system-start with fireSystemStart: false, but still schedules', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
     const job = makeJob({ id: 'boot', triggers: [systemStartTrigger(), cronTrigger()] });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
     expect(triggerHandler).toHaveBeenCalledTimes(1);
     scheduler.stop();
     const schedule = vi.spyOn(cron, 'schedule');
 
     scheduler.start([job], { fireSystemStart: false });
+    await scheduler.watchersSettled();
 
     expect(triggerHandler).toHaveBeenCalledTimes(1);
     expect(schedule).toHaveBeenCalled();
@@ -514,7 +555,7 @@ describe('JobScheduler', () => {
 
   // CORE-18: drive-connect was accepted by the schema but never wired to
   // anything. A stored trigger from an older version must not throw.
-  it('ignores a legacy drive-connect trigger loaded from an old database', () => {
+  it('ignores a legacy drive-connect trigger loaded from an old database', async () => {
     const triggerHandler = vi.fn();
     const errorHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
@@ -524,6 +565,7 @@ describe('JobScheduler', () => {
     Object.assign(job, { triggers: [legacy] });
 
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(triggerHandler).not.toHaveBeenCalled();
     expect(errorHandler).not.toHaveBeenCalled();
@@ -531,7 +573,7 @@ describe('JobScheduler', () => {
 
   // ── Disabled jobs ────────────────────────────────────────────────────────
 
-  it('should not schedule disabled jobs on start', () => {
+  it('should not schedule disabled jobs on start', async () => {
     const scheduleSpy = vi.spyOn(cron, 'schedule');
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
@@ -542,16 +584,18 @@ describe('JobScheduler', () => {
       triggers: [cronTrigger(), systemStartTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(scheduleSpy).not.toHaveBeenCalled();
     // Should not trigger system-start for disabled job either
     expect(triggerHandler).not.toHaveBeenCalled();
   });
 
-  it('should not schedule disabled jobs via addJob', () => {
+  it('should not schedule disabled jobs via addJob', async () => {
     const scheduleSpy = vi.spyOn(cron, 'schedule');
 
     scheduler.start([]);
+    await scheduler.watchersSettled();
 
     const job = makeJob({
       id: 'disabled-add',
@@ -559,13 +603,14 @@ describe('JobScheduler', () => {
       triggers: [cronTrigger()],
     });
     scheduler.addJob(job);
+    await scheduler.watchersSettled();
 
     expect(scheduleSpy).not.toHaveBeenCalled();
   });
 
   // ── Multiple triggers per job ─────────────────────────────────────────────
 
-  it('should set up all triggers for a job with multiple triggers', () => {
+  it('should set up all triggers for a job with multiple triggers', async () => {
     const scheduleSpy = vi.spyOn(cron, 'schedule');
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
@@ -575,6 +620,7 @@ describe('JobScheduler', () => {
       triggers: [cronTrigger(), systemStartTrigger(), fileWatcherTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     // Cron task should be created
     expect(scheduleSpy).toHaveBeenCalledOnce();
@@ -589,7 +635,7 @@ describe('JobScheduler', () => {
 
   // ── Robustness: errors in one job don't prevent others ────────────────────
 
-  it('should continue scheduling other jobs if one job trigger fails', () => {
+  it('should continue scheduling other jobs if one job trigger fails', async () => {
     const triggerHandler = vi.fn();
     const errorHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
@@ -606,6 +652,7 @@ describe('JobScheduler', () => {
     });
 
     scheduler.start([badJob, goodJob]);
+    await scheduler.watchersSettled();
 
     // Bad job should emit error
     expect(errorHandler).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'bad-job' }));
@@ -619,7 +666,7 @@ describe('JobScheduler', () => {
 
   // ── Manual triggers ───────────────────────────────────────────────────────
 
-  it('should not set up anything for manual triggers', () => {
+  it('should not set up anything for manual triggers', async () => {
     const scheduleSpy = vi.spyOn(cron, 'schedule');
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
@@ -629,6 +676,7 @@ describe('JobScheduler', () => {
       triggers: [manualTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     expect(scheduleSpy).not.toHaveBeenCalled();
     expect(triggerHandler).not.toHaveBeenCalled();
@@ -637,7 +685,7 @@ describe('JobScheduler', () => {
 
   // ── Stop cleans up everything ─────────────────────────────────────────────
 
-  it('should stop all cron tasks and close all watchers on stop', () => {
+  it('should stop all cron tasks and close all watchers on stop', async () => {
     const mockDestroy = vi.fn();
     vi.spyOn(cron, 'schedule').mockReturnValue({
       start: vi.fn(),
@@ -671,6 +719,7 @@ describe('JobScheduler', () => {
     });
 
     scheduler.start([cronJob, watchJob]);
+    await scheduler.watchersSettled();
 
     const watcher = mockWatcherInstances[0]!;
 
@@ -680,7 +729,7 @@ describe('JobScheduler', () => {
     expect(watcher.close).toHaveBeenCalledOnce();
   });
 
-  it('should clear debounce timers on stop', () => {
+  it('should clear debounce timers on stop', async () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
@@ -689,6 +738,7 @@ describe('JobScheduler', () => {
       triggers: [fileWatcherTrigger(5000)],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     const watcher = mockWatcherInstances[0]!;
 
@@ -707,20 +757,23 @@ describe('JobScheduler', () => {
 
   // ── addJob / removeJob ────────────────────────────────────────────────────
 
-  it('should add a job dynamically after scheduler started', () => {
+  it('should add a job dynamically after scheduler started', async () => {
     const scheduleSpy = vi.spyOn(cron, 'schedule');
 
     scheduler.start([]);
+    await scheduler.watchersSettled();
     expect(scheduleSpy).not.toHaveBeenCalled();
 
     const job = makeJob({ id: 'dynamic', triggers: [cronTrigger()] });
     scheduler.addJob(job);
+    await scheduler.watchersSettled();
 
     expect(scheduleSpy).toHaveBeenCalledOnce();
   });
 
-  it('should handle removeJob for a job that was never added', () => {
+  it('should handle removeJob for a job that was never added', async () => {
     scheduler.start([]);
+    await scheduler.watchersSettled();
 
     // Should not throw
     expect(() => scheduler.removeJob('nonexistent')).not.toThrow();
@@ -728,7 +781,7 @@ describe('JobScheduler', () => {
 
   // ── File watcher error propagation ────────────────────────────────────────
 
-  it('should emit job:error when file watcher emits an error', () => {
+  it('should emit job:error when file watcher emits an error', async () => {
     const errorHandler = vi.fn();
     scheduler.on('job:error', errorHandler);
 
@@ -737,6 +790,7 @@ describe('JobScheduler', () => {
       triggers: [fileWatcherTrigger()],
     });
     scheduler.start([job]);
+    await scheduler.watchersSettled();
 
     const watcher = mockWatcherInstances[0]!;
     watcher.emit('error', new Error('Permission denied'));
@@ -754,20 +808,22 @@ describe('JobScheduler', () => {
   // at every start, and one added file started the job twice — the second
   // start hit "already running" and wrote a bogus "skipped" run.
   describe('several file-event triggers on one job (review 2026-11-12 #20)', () => {
-    it('opens one watcher, not one per trigger', () => {
+    it('opens one watcher, not one per trigger', async () => {
       const job = makeJob({
         triggers: [fileWatcherTrigger(), fileAddedTrigger(), fileDeletedTrigger()],
       });
       scheduler.start([job]);
+      await scheduler.watchersSettled();
 
       expect(mockWatcherInstances).toHaveLength(1);
     });
 
-    it('fires once per burst of changes', () => {
+    it('fires once per burst of changes', async () => {
       const triggerHandler = vi.fn();
       scheduler.on('job:trigger', triggerHandler);
       const job = makeJob({ id: 'auto', triggers: [fileWatcherTrigger(), fileAddedTrigger()] });
       scheduler.start([job]);
+      await scheduler.watchersSettled();
 
       mockWatcherInstances[0]!.emit('add', '/source/dir/new.txt');
       vi.advanceTimersByTime(30_000);
@@ -776,11 +832,12 @@ describe('JobScheduler', () => {
       expect(triggerHandler).toHaveBeenCalledWith({ jobId: 'auto', triggerType: 'file-watcher' });
     });
 
-    it('listens for exactly the events the triggers ask for', () => {
+    it('listens for exactly the events the triggers ask for', async () => {
       const triggerHandler = vi.fn();
       scheduler.on('job:trigger', triggerHandler);
       const job = makeJob({ triggers: [fileAddedTrigger(100), fileDeletedTrigger(100)] });
       scheduler.start([job]);
+      await scheduler.watchersSettled();
       const watcher = mockWatcherInstances[0]!;
 
       watcher.emit('change', '/source/dir/a.txt');
@@ -796,11 +853,12 @@ describe('JobScheduler', () => {
       expect(triggerHandler).toHaveBeenCalledTimes(2);
     });
 
-    it('waits the shortest of the configured debounce times', () => {
+    it('waits the shortest of the configured debounce times', async () => {
       const triggerHandler = vi.fn();
       scheduler.on('job:trigger', triggerHandler);
       const job = makeJob({ triggers: [fileWatcherTrigger(60_000), fileAddedTrigger(5_000)] });
       scheduler.start([job]);
+      await scheduler.watchersSettled();
 
       mockWatcherInstances[0]!.emit('add', '/source/dir/new.txt');
       vi.advanceTimersByTime(4_999);
@@ -809,32 +867,26 @@ describe('JobScheduler', () => {
       expect(triggerHandler).toHaveBeenCalledTimes(1);
     });
 
-    it('reports a non-local source once, not once per trigger', () => {
+    it('reports a non-local source once, not once per trigger', async () => {
       const errorHandler = vi.fn();
       scheduler.on('job:error', errorHandler);
       const job = makeJob({
-        source: {
-          type: 'ftp',
-          host: 'example.com',
-          port: 21,
-          username: 'user',
-          password: 'pass',
-          path: '/remote/path',
-          secure: false,
-        },
+        source: { type: 'unsupported', adapter: 'ftp' },
         triggers: [fileWatcherTrigger(), fileAddedTrigger()],
       });
       scheduler.start([job]);
+      await scheduler.watchersSettled();
 
       expect(errorHandler).toHaveBeenCalledTimes(1);
       expect(mockWatcherInstances).toHaveLength(0);
     });
 
-    it('closes the watcher and its pending trigger when the job is removed', () => {
+    it('closes the watcher and its pending trigger when the job is removed', async () => {
       const triggerHandler = vi.fn();
       scheduler.on('job:trigger', triggerHandler);
       const job = makeJob({ triggers: [fileWatcherTrigger(), fileAddedTrigger()] });
       scheduler.start([job]);
+      await scheduler.watchersSettled();
       const watcher = mockWatcherInstances[0]!;
       watcher.emit('add', '/source/dir/new.txt');
 
@@ -858,6 +910,7 @@ describe('JobScheduler', () => {
       const triggerHandler = vi.fn();
       scheduler.on('job:trigger', triggerHandler);
       scheduler.start([makeJob({ id: 'nightly', triggers: [cronTrigger('0 3 * * *')] })]);
+      await scheduler.watchersSettled();
 
       // Asleep from before 03:00 until 08:00: the timer fires five hours late.
       vi.setSystemTime(new Date(2026, 0, 1, 8, 0, 0));
@@ -872,6 +925,7 @@ describe('JobScheduler', () => {
       const triggerHandler = vi.fn();
       scheduler.on('job:trigger', triggerHandler);
       scheduler.start([makeJob({ id: 'nightly', triggers: [cronTrigger('0 3 * * *')] })]);
+      await scheduler.watchersSettled();
       vi.setSystemTime(new Date(2026, 0, 1, 8, 0, 0));
       await vi.runOnlyPendingTimersAsync();
 
@@ -886,6 +940,7 @@ describe('JobScheduler', () => {
       const triggerHandler = vi.fn();
       scheduler.on('job:trigger', triggerHandler);
       scheduler.start([makeJob({ triggers: [cronTrigger('0 3 * * *')] })]);
+      await scheduler.watchersSettled();
 
       vi.setSystemTime(new Date(2026, 0, 1, 3, 0, 5));
       await vi.runOnlyPendingTimersAsync();
@@ -900,6 +955,7 @@ describe('JobScheduler', () => {
       scheduler.on('job:trigger', triggerHandler);
       scheduler.on('job:missed', missedHandler);
       scheduler.start([makeJob({ id: 'minutely', triggers: [cronTrigger('* * * * *')] })]);
+      await scheduler.watchersSettled();
 
       vi.setSystemTime(new Date(2026, 0, 1, 12, 10, 30));
       await vi.runOnlyPendingTimersAsync();
@@ -916,6 +972,7 @@ describe('JobScheduler', () => {
       scheduler.on('job:trigger', triggerHandler);
       scheduler.on('job:missed', missedHandler);
       scheduler.start([makeJob({ id: 'weekly', triggers: [cronTrigger('0 3 * * 4')] })]);
+      await scheduler.watchersSettled();
 
       // Thursday 03:00 was the slot; the PC wakes on Saturday.
       vi.setSystemTime(new Date(2026, 0, 3, 9, 0, 0));
@@ -933,16 +990,17 @@ describe('JobScheduler', () => {
   // job save, pause and resume re-schedules, so the service grew until it
   // restarted.
   describe('cron tasks of a removed job (review 2026-11-12 #104)', () => {
-    it("leave node-cron's registry when the job is removed", () => {
+    it("leave node-cron's registry when the job is removed", async () => {
       const before = cron.getTasks().size;
       for (let i = 0; i < 20; i++) {
         scheduler.addJob(makeJob({ id: `j${i}`, triggers: [cronTrigger('0 3 * * *')] }));
+        await scheduler.watchersSettled();
         scheduler.removeJob(`j${i}`);
       }
       expect(cron.getTasks().size).toBe(before);
     });
 
-    it("leave node-cron's registry when the scheduler stops", () => {
+    it("leave node-cron's registry when the scheduler stops", async () => {
       const before = cron.getTasks().size;
       scheduler.start([
         makeJob({ id: 'a', triggers: [cronTrigger('0 3 * * *')] }),
@@ -958,10 +1016,105 @@ describe('JobScheduler', () => {
       const triggerHandler = vi.fn();
       scheduler.on('job:trigger', triggerHandler);
       scheduler.addJob(makeJob({ id: 'gone', triggers: [cronTrigger('0 3 * * *')] }));
+      await scheduler.watchersSettled();
       scheduler.removeJob('gone');
       vi.setSystemTime(new Date(2026, 0, 1, 3, 0, 5));
       await vi.runOnlyPendingTimersAsync();
       expect(triggerHandler).not.toHaveBeenCalled();
     });
+  });
+});
+
+// Review N1: the A2 fix resolved the watch root with the synchronous policy —
+// in embedded mode on the Electron main process. A sleeping NAS behind a
+// mapped drive (the field install's M:) froze the app until it woke up. The
+// root is now resolved asynchronously; scheduling returns at once.
+describe('JobScheduler — watch roots resolved without blocking (review N1)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const slowResolver =
+    (answer: string | null, ms = 5000) =>
+    (root: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        setTimeout(() => {
+          if (answer === null) reject(new Error(`refused: ${root}`));
+          else resolve(answer);
+        }, ms);
+      });
+
+  it('scheduling returns at once while the drive takes 5 s; the watcher follows', async () => {
+    vi.useFakeTimers();
+    mockWatcherInstances.length = 0;
+    const scheduler = new JobScheduler({ resolveWatchRoot: slowResolver('/real/src') });
+    const job = makeJob({
+      id: 'slow',
+      source: { type: 'local', path: 'M:\\daten' },
+      triggers: [fileWatcherTrigger(), cronTrigger()],
+    });
+    scheduler.start([job]);
+    // Returned synchronously; the cron trigger is armed, no watcher yet.
+    expect(mockWatcherInstances).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(5000);
+    await scheduler.watchersSettled();
+    expect(mockWatcherInstances).toHaveLength(1);
+    scheduler.stop();
+  });
+
+  it('a refused root is reported once the answer is in', async () => {
+    vi.useFakeTimers();
+    const scheduler = new JobScheduler({ resolveWatchRoot: slowResolver(null) });
+    const errors = vi.fn();
+    scheduler.on('job:error', errors);
+    scheduler.start([
+      makeJob({
+        id: 'r',
+        source: { type: 'local', path: 'M:\\x' },
+        triggers: [fileWatcherTrigger()],
+      }),
+    ]);
+    expect(errors).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5000);
+    await scheduler.watchersSettled();
+    expect(errors).toHaveBeenCalledWith(
+      expect.objectContaining({ jobId: 'r', code: 'WATCH_ON_NETWORK_SHARE' }),
+    );
+    scheduler.stop();
+  });
+
+  it('a job removed (or the scheduler stopped) before the answer gets no watcher', async () => {
+    vi.useFakeTimers();
+    mockWatcherInstances.length = 0;
+    const scheduler = new JobScheduler({ resolveWatchRoot: slowResolver('/real/src') });
+    scheduler.start([
+      makeJob({
+        id: 'a',
+        source: { type: 'local', path: 'M:\\a' },
+        triggers: [fileWatcherTrigger()],
+      }),
+      makeJob({
+        id: 'b',
+        source: { type: 'local', path: 'M:\\b' },
+        triggers: [fileWatcherTrigger()],
+      }),
+    ]);
+    scheduler.removeJob('a');
+    await vi.advanceTimersByTimeAsync(5000);
+    await scheduler.watchersSettled();
+    expect(mockWatcherInstances).toHaveLength(1);
+    scheduler.stop();
+    // Re-added and stopped before the answer: nothing either.
+    scheduler.start([
+      makeJob({
+        id: 'c',
+        source: { type: 'local', path: 'M:\\c' },
+        triggers: [fileWatcherTrigger()],
+      }),
+    ]);
+    scheduler.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    await scheduler.watchersSettled();
+    expect(mockWatcherInstances).toHaveLength(1);
   });
 });

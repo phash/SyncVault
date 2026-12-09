@@ -17,11 +17,19 @@ import { describe, it, expect } from 'vitest';
 import { JobType, TriggerType, ConflictStrategy } from './types.js';
 import type { Job, Location } from './types.js';
 import type { Workflow, WorkflowStep, WorkflowStepType } from '../workflow/workflow-types.js';
-import { VALID_WORKFLOW_STEP_TYPES } from './workflow-schemas.js';
+import {
+  STEP_PATH_SCHEMA,
+  VALID_WORKFLOW_STEP_TYPES,
+  WorkflowStepSchema,
+} from './workflow-schemas.js';
+import { z } from 'zod';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   collectWorkflowLocalPaths,
   collectJobLocalPaths,
   STEP_PATH_FIELDS,
+  sourceStepPath,
 } from './local-paths.js';
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
@@ -132,6 +140,25 @@ describe('collectWorkflowLocalPaths', () => {
   it('has a STEP_PATH_FIELDS entry for every step type the schema accepts', () => {
     expect(Object.keys(STEP_PATH_FIELDS).sort()).toEqual([...VALID_WORKFLOW_STEP_TYPES].sort());
   });
+
+  // WP10 10b: a run connects the network shares of exactly these paths. A
+  // path field missing here is a folder the run never connects — the step
+  // then fails on a share that needs credentials. Enumerated from the schema
+  // itself: every config key validated as a path must be listed, and every
+  // key whose name says path/dir must be validated as one.
+  it('lists every path-bearing config key of every step type in WorkflowStepSchema', () => {
+    for (const member of WorkflowStepSchema.options) {
+      const type = member.shape.type.value;
+      let config: z.ZodType = member.shape.config;
+      while (config instanceof z.ZodDefault) config = config.unwrap() as z.ZodType;
+      expect(config).toBeInstanceOf(z.ZodObject);
+      const shape = (config as z.ZodObject).shape as Record<string, z.ZodType>;
+      const pathKeys = Object.keys(shape).filter((key) => shape[key] === STEP_PATH_SCHEMA);
+      const namedLikePaths = Object.keys(shape).filter((key) => /path|dir/i.test(key));
+      expect(namedLikePaths.sort(), type).toEqual([...pathKeys].sort());
+      expect([...STEP_PATH_FIELDS[type]].sort(), type).toEqual([...pathKeys].sort());
+    }
+  });
 });
 
 // ── collectJobLocalPaths ───────────────────────────────────────────────────
@@ -142,35 +169,46 @@ describe('collectJobLocalPaths', () => {
     expect(collectJobLocalPaths(j).sort()).toEqual(['C:\\Docs', 'E:\\Backup']);
   });
 
-  // An FTP/SFTP path is a path on the remote host. It is not subject to the
-  // local filesystem allowlist, so removing a local root can never break it —
-  // reporting it would send the user hunting for a problem that isn't there.
-  it('ignores the remote end of a local-to-ftp job', () => {
-    const j = job(
-      { type: 'local', path: 'C:\\Docs' },
-      {
-        type: 'ftp',
-        host: 'example.com',
-        port: 21,
-        username: 'u',
-        password: 'p',
-        path: '/remote/backup',
-        secure: true,
-      },
-    );
+  // A stored FTP / SFTP location (removed adapters) is read as `unsupported`
+  // and has no local path: removing a local root can never break it.
+  it('ignores an unsupported (removed ftp / sftp) end', () => {
+    const j = job({ type: 'local', path: 'C:\\Docs' }, { type: 'unsupported', adapter: 'ftp' });
     expect(collectJobLocalPaths(j)).toEqual(['C:\\Docs']);
-  });
-
-  it('ignores an sftp source', () => {
-    const j = job(
-      { type: 'sftp', host: 'example.com', port: 22, username: 'u', path: '/remote/src' },
-      { type: 'local', path: 'E:\\Backup' },
-    );
-    expect(collectJobLocalPaths(j)).toEqual(['E:\\Backup']);
+    const k = job({ type: 'unsupported', adapter: 'sftp' }, { type: 'local', path: 'E:\\Backup' });
+    expect(collectJobLocalPaths(k)).toEqual(['E:\\Backup']);
   });
 
   it('returns each distinct path once when both ends are the same folder', () => {
     const j = job({ type: 'local', path: 'C:\\Docs' }, { type: 'local', path: 'C:\\Docs' });
     expect(collectJobLocalPaths(j)).toEqual(['C:\\Docs']);
+  });
+});
+
+// Round 3, T8: the alias check (service) and the executor must read a source
+// step's folder from the same keys. One helper; the executor reads no source
+// key by hand.
+describe('sourceStepPath (T8)', () => {
+  it('reads path, then the legacy localPath, like the executor always did', () => {
+    expect(sourceStepPath({ path: 'C:\\a' })).toBe('C:\\a');
+    expect(sourceStepPath({ localPath: 'C:\\b' })).toBe('C:\\b');
+    expect(sourceStepPath({ path: 'C:\\a', localPath: 'C:\\b' })).toBe('C:\\a');
+    expect(sourceStepPath({})).toBe('');
+    expect(sourceStepPath({ path: null, localPath: 'C:\\b' })).toBe('C:\\b');
+    expect(sourceStepPath({ path: { x: 1 } })).toBe('');
+  });
+
+  it('honours every key STEP_PATH_FIELDS lists for a source', () => {
+    for (const key of STEP_PATH_FIELDS.source) {
+      expect(sourceStepPath({ [key]: 'C:\\x' }), key).toBe('C:\\x');
+    }
+  });
+
+  it('the workflow executor reads a source folder only through it (drift)', () => {
+    const src = readFileSync(
+      fileURLToPath(new URL('../workflow/workflow-executor.ts', import.meta.url)),
+      'utf8',
+    );
+    expect(src).not.toMatch(/config\['localPath'\]|cfg\['localPath'\]/);
+    expect(src).toMatch(/sourceStepPath\(/);
   });
 });

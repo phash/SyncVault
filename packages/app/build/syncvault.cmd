@@ -14,9 +14,12 @@ REM directory, so:
 REM
 REM     & "C:\Program Files\SyncVault\syncvault.cmd" service install
 REM
-REM works as-is from an elevated prompt, and adding the install directory to
-REM PATH (the user's choice, not the installer's) makes the documented bare
-REM `syncvault service install` work too.
+REM works as-is from an elevated prompt. The documented bare
+REM `syncvault service install` works once bin\ is on PATH (the user's choice,
+REM not the installer's: the setup's checkbox "SyncVault-Befehl zur
+REM PATH-Variable hinzufuegen" is off by default, or `/PATH=1` when silent).
+REM bin\syncvault.cmd hands over to this file; the install directory itself
+REM must never be on PATH - SyncVault.exe would win over this .cmd there.
 REM
 REM `%~dp0` is this file's own directory WITH a trailing backslash - do not add
 REM another one. Deliberately no `pushd`: the CLI resolves everything from

@@ -13,11 +13,13 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
   resolveAllowedRootsForSync,
+  parseAllowedRootsFromSettings,
   resolveSafePath,
   isPathWithinRoot,
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
   isNetworkSharePath,
+  findShareFor,
   ACCESS_PROBE_PREFIX,
 } from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
@@ -93,15 +95,24 @@ export function classifyPath(input: string, allowedRoots: string[]): PathCheckSt
 export function classifyPathCanonical(
   input: string,
   allowedRoots: string[],
+  options: { uncLexical?: boolean } = {},
 ): { status: PathCheckStatus; canonical?: string } {
   let structural: string;
   try {
-    structural = resolveSafePath(input);
+    // Structural only; a share path outside a registered share is refused
+    // before this (register-share), and no I/O follows on this result.
+    structural = resolveSafePath(input, { allowUnc: true });
   } catch {
     return { status: 'denied' };
   }
   try {
-    return { status: 'allowed', canonical: resolveSafePath(input, { allowedRoots }) };
+    return {
+      status: 'allowed',
+      canonical: resolveSafePath(input, {
+        allowedRoots,
+        ...(options.uncLexical === true ? { uncLexical: true } : {}),
+      }),
+    };
   } catch {
     return { status: 'not-allowed', canonical: structural };
   }
@@ -202,6 +213,15 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
   const storedRoots = (): string[] =>
     resolveAllowedRootsForSync(repos.settings.get('file_path_allowed_roots'));
 
+  /**
+   * WP10: a network path counts only on a REGISTERED share — registering is
+   * the consent (and stores the credentials). Any other UNC path is refused
+   * here with the hint to register its share, before the policy or the drive
+   * probe ever see it.
+   */
+  const unregisteredShare = (p: string): boolean =>
+    isNetworkSharePath(p) && findShareFor(p, repos.networkShares.findAll()) === undefined;
+
   // ── GET /settings/allowed-roots ──────────────────────────────────────────
   app.get('/settings/allowed-roots', async (_request: FastifyRequest, reply: FastifyReply) => {
     // FILE-POLICY-H1 (v0.2.2): `resolveAllowedRootsForSync` returns the stored
@@ -209,7 +229,12 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
     // Same helper is used by the sync engine — GET and the engine now return
     // the same answer, which was NOT the case before v0.2.2 (the UI hinted
     // defaults but the engine silently skipped the allowlist).
-    return reply.send({ data: storedRoots() });
+    // `stored`: whether a list was saved (WP5b, `syncvault allow --list`) —
+    // until then the answer is the computed default, and the first PUT
+    // freezes whatever it receives.
+    const stored =
+      parseAllowedRootsFromSettings(repos.settings.get('file_path_allowed_roots')) !== undefined;
+    return reply.send({ data: storedRoots(), stored });
   });
 
   // ── PUT /settings/allowed-roots ──────────────────────────────────────────
@@ -228,6 +253,21 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
           error: 'Validation failed',
           ...(full ? { code: 'too-many-roots', max: MAX_ALLOWED_ROOTS } : {}),
           details: parsed.error.issues,
+        });
+      }
+
+      // WP10: a UNC root only on a registered share (registering grants it).
+      const unregistered = parsed.data.roots.filter(unregisteredShare);
+      if (unregistered.length > 0) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          code: 'root-not-usable',
+          details: unregistered.map((root) => ({
+            path: root,
+            message: 'Register this network share first (Settings › Folders & access)',
+            reason: 'network-path',
+            hint: 'register-share',
+          })),
         });
       }
 
@@ -263,7 +303,8 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
       const inert = parsed.data.roots.filter((root) => {
         if (onSilentDrive(drives, root)) return false;
         try {
-          resolveSafePath(root);
+          // A registered share's root is a valid entry (checked above).
+          resolveSafePath(root, { allowUnc: true });
           return false;
         } catch {
           return true;
@@ -301,11 +342,33 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         });
       }
 
+      // WP10: a share nobody registered is never looked at.
+      if (unregisteredShare(parsed.data.path)) {
+        return reply.send({
+          data: { status: 'denied', reason: 'network-path', hint: 'register-share' },
+        });
+      }
+
       // Review 2026-11-12 #0: ask the drives on the thread pool before the
       // synchronous policy. A folder on a drive that does not reply is not
       // touched at all; an allowed folder on such a drive is left out, which
       // only narrows the allowlist.
       const roots = storedRoots();
+      // WP10 10c: a folder on a registered share is judged LEXICALLY and never
+      // looked at — no SMB connection exists outside a run, and any listing
+      // would log on as this computer. "Verbindung testen" on the share asks
+      // the real question (as the engine's account).
+      const onShare = isNetworkSharePath(parsed.data.path);
+      if (onShare) {
+        const { status } = classifyPathCanonical(parsed.data.path, roots, { uncLexical: true });
+        return reply.send({
+          data: {
+            status,
+            onShare: true,
+            ...(status === 'denied' ? { reason: 'network-path' } : {}),
+          },
+        });
+      }
       const drives = await probePolicyDrives(app, [parsed.data.path], roots);
       if (onSilentDrive(drives, parsed.data.path)) {
         return reply.send({ data: { status: 'unreachable' } });

@@ -36,6 +36,11 @@ import { describeJob } from '../utils/job-summary.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 import { BackupHistoryList, type BackupHistoryApi } from './BackupHistoryList.js';
 import { workflowToSimpleForm } from '../pages/simple-job-mapping.js';
+import {
+  DEFAULT_KEEP_COUNT,
+  unboundedBackupStepIds,
+  workflowWithDefaultRetention,
+} from '../utils/backup-retention.js';
 
 export interface DisplayJob {
   id: string;
@@ -97,6 +102,12 @@ interface JobCardProps {
    * again. Receives the state to set.
    */
   onToggleEnabled?: (id: string, enabled: boolean) => void | Promise<void>;
+  /**
+   * Field feedback 2026-12 (WP6): save the workflow with a retention that
+   * keeps {@link DEFAULT_KEEP_COUNT} backups. Called only after the user
+   * confirmed — never applied silently.
+   */
+  onLimitBackups?: (id: string, patch: Pick<Workflow, 'steps' | 'edges'>) => void | Promise<void>;
 }
 
 /**
@@ -311,6 +322,7 @@ function JobCardImpl({
   pausing = false,
   onShowLog,
   onToggleEnabled,
+  onLimitBackups,
 }: JobCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const isWorkflow = job.type === 'workflow';
@@ -364,6 +376,13 @@ function JobCardImpl({
    * side by side and ↻ read like "continue".
    */
   const [confirmPaused, setConfirmPaused] = useState<'restart' | 'discard' | null>(null);
+  // Field feedback 2026-12 (WP6): a Sicherung no retention limits grows the
+  // destination with every run until it is full.
+  const unboundedBackup = useMemo(
+    () => (workflow ? unboundedBackupStepIds(workflow.steps).length > 0 : false),
+    [workflow],
+  );
+  const [confirmLimit, setConfirmLimit] = useState(false);
 
   // Plain-language "what / when / details" lines. Memoized on the underlying
   // job/workflow objects (stable across WS progress events) and on `t`, whose
@@ -764,6 +783,29 @@ function JobCardImpl({
         </p>
       )}
 
+      {unboundedBackup && (
+        <div
+          className="sv-job-card__retention-warning"
+          data-testid={`job-unbounded-backup-${job.id}`}
+        >
+          {/* Glyph plus words: never colour alone. */}
+          <span>
+            <span aria-hidden="true">{STATUS_ICONS['warning']} </span>
+            {t('retention.unboundedWarning')}
+          </span>
+          {onLimitBackups && workflow && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={() => setConfirmLimit(true)}
+              data-testid={`job-limit-backups-${job.id}`}
+            >
+              {t('retention.fixButton', { count: DEFAULT_KEEP_COUNT })}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* v0.3.0: compact live progress strip — renders only when the job
           is currently running and the WebSocket has delivered a progress
           sample. Intentionally smaller than the Dashboard running-jobs
@@ -856,6 +898,20 @@ function JobCardImpl({
             else if (onStop) void onStop(job.id, isWorkflow);
           }}
           onCancel={() => setConfirmPaused(null)}
+        />
+      )}
+
+      {confirmLimit && workflow && onLimitBackups && (
+        <ConfirmDialog
+          title={t('retention.confirmTitle')}
+          message={t('retention.confirmMessage', { count: DEFAULT_KEEP_COUNT, name: job.name })}
+          confirmLabel={t('retention.confirmButton', { count: DEFAULT_KEEP_COUNT })}
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => {
+            setConfirmLimit(false);
+            void onLimitBackups(workflow.id, workflowWithDefaultRetention(workflow));
+          }}
+          onCancel={() => setConfirmLimit(false)}
         />
       )}
     </div>

@@ -19,18 +19,27 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  cliPrompt,
   createProgram,
+  installSteps,
+  type MigrationResult,
   EXIT_RECONFIGURE_ACCOUNT_NOT_RESTORED,
   EXIT_RECONFIGURE_LEFT_STOPPED,
   EXIT_UNINSTALL_BACKUP_NOTHING,
+  EXIT_INSTALL_INCOMPLETE,
+  EXIT_INSTALL_NOT_RUNNING,
   resourcesDirVetDeps,
+  foreignDbImport,
   pairingDirCleanup,
   revokeGrantsFs,
   serviceMainOverride,
   serviceTiming,
   windowsServiceOptions,
+  dataDirAncestorRefusalText,
 } from './cli.js';
 import { challengeMac } from '../auth.js';
+import { ConflictStrategy, createDatabase, JobRepository, JobType } from '@syncvault/core';
+import type { DesktopConfig } from './desktop-migration.js';
 
 // Review 2026-11-12 #61: the install specs point SYNCVAULT_SERVICE_MAIN at a
 // tmp script with the platform stubbed to win32 — there is no icacls here to
@@ -89,6 +98,9 @@ const nodeWindowsLifecycle = vi.hoisted(() => [] as string[]);
 // What each successive `uninstall()` emits ('none': nothing, the winsw-stderr
 // path in node-windows' daemon.js).
 const nodeWindowsUninstallEvents = vi.hoisted(() => [] as string[]);
+// WP9: node-windows 1.0.0-beta.8's winsw.js console.logs `{ loc, xml, config }`
+// while it builds the XML, i.e. during `install()` before it emits.
+const nodeWindowsDebugLog = vi.hoisted(() => ({ on: false }));
 // Review 2026-11-12 #63: in a re-registration (`install` answered
 // 'alreadyinstalled'), the uninstall really removes the service from the SCM
 // until the next install — unless a test keeps it `markedForDeletion`.
@@ -129,6 +141,9 @@ vi.mock('node-windows', () => {
     private reRegistering = false;
     install(): void {
       nodeWindowsLifecycle.push('install');
+      if (nodeWindowsDebugLog.on) {
+        console.log({ loc: 'winsw.js ~line 77', xml: [{ id: 'syncvault.exe' }], config: {} });
+      }
       const event = nodeWindowsInstallEvents.shift() ?? 'install';
       if (event === 'alreadyinstalled') this.reRegistering = true;
       else scmRegistration.removed = false;
@@ -317,7 +332,11 @@ describe('CLI', () => {
   // ── run ──────────────────────────────────────────────────────────
 
   describe('run', () => {
+    // WP5b: `run` resolves its argument (id, unique prefix, exact name) first.
     it('should trigger a job and display run ID', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse(200, { data: [{ id: 'job-123', name: 'Nightly' }] }),
+      );
       mockFetch.mockResolvedValueOnce(jsonResponse(202, { data: { runId: 'run-abc123' } }));
 
       await runCommand(['run', 'job-123']);
@@ -331,12 +350,21 @@ describe('CLI', () => {
     });
 
     it('should handle job not found', async () => {
-      mockFetch.mockResolvedValueOnce(jsonResponse(404, { error: 'Job not found' }));
+      mockFetch.mockResolvedValueOnce(jsonResponse(200, { data: [] }));
 
       await expect(runCommand(['run', 'bad-id'])).rejects.toThrow('process.exit');
 
       const output = consoleErrors.join('\n');
-      expect(output).toContain('Job not found');
+      expect(output).toContain('no job with the name or id "bad-id"');
+    });
+
+    it('should print the refusal of the run itself', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(200, { data: [{ id: 'job-123', name: 'A' }] }));
+      mockFetch.mockResolvedValueOnce(jsonResponse(404, { error: 'Job not found' }));
+
+      await expect(runCommand(['run', 'job-123'])).rejects.toThrow('process.exit');
+
+      expect(consoleErrors.join('\n')).toContain('Job not found');
     });
   });
 
@@ -344,10 +372,14 @@ describe('CLI', () => {
 
   describe('status', () => {
     it('should display service status', async () => {
-      mockFetch.mockResolvedValueOnce(
-        jsonResponse(200, {
-          data: { status: 'ok', version: '0.1.0', uptime: 3661 },
-        }),
+      // The REAL /health shape — no `{ data }` envelope (field feedback
+      // 2026-12: the old envelope mock hid "No status data received.").
+      mockFetch.mockImplementation((input: string) =>
+        Promise.resolve(
+          new URL(input).pathname === '/health'
+            ? jsonResponse(200, { status: 'ok', version: '0.1.0', mode: 'service', uptime: 3661 })
+            : jsonResponse(200, { data: [] }),
+        ),
       );
 
       await runCommand(['status']);
@@ -808,6 +840,121 @@ describe('CLI', () => {
             ([, args]) => Array.isArray(args) && args.includes('obj='),
           );
           expect(switched).toBe(true);
+        });
+      });
+
+      // WP10 10d: the field case — a hardened service writing to a NAS. A
+      // job folder below a share registered WITH user and password needs no
+      // NTFS grant and must not block the switch; it is not probed (the CLI
+      // cannot read the service's DPAPI password). A UNC folder on no
+      // registered share (or one without password) still blocks, with the
+      // hint to register the share.
+      describe('job folders on network shares (WP10 10d)', () => {
+        const SID = serviceSid();
+
+        async function nasJob(
+          share: { root: string; withPassword: boolean; scope?: string | null } | null,
+        ): Promise<void> {
+          const { default: Database } = await import('better-sqlite3');
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.exec(
+            'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+              'CREATE TABLE workflows (steps_json TEXT); ' +
+              'CREATE TABLE settings (key TEXT, value TEXT); ' +
+              'CREATE TABLE network_shares (id TEXT, unc_root TEXT, unc_key TEXT, ' +
+              'username TEXT, secret_blob TEXT, created_at INTEGER, updated_at INTEGER, ' +
+              'secret_scope TEXT);',
+          );
+          db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+            JSON.stringify({ type: 'local', path: 'D:\\praxisdaten' }),
+            JSON.stringify({ type: 'local', path: '\\\\NAS\\backup\\praxis' }),
+          );
+          if (share !== null) {
+            db.prepare('INSERT INTO network_shares VALUES (?, ?, ?, ?, ?, 1, 1, ?)').run(
+              'sh1',
+              share.root,
+              share.root.toLowerCase(),
+              'NAS\\backup',
+              share.withPassword ? 'AQAAANCMnd8BFdERjHoAwE' : null,
+              share.withPassword ? (share.scope === undefined ? SID : share.scope) : null,
+            );
+          }
+          db.close();
+        }
+
+        function tools(): ReturnType<typeof fakeWindowsTools> {
+          return fakeWindowsTools('Running', {
+            acl: (target) =>
+              target === 'D:\\praxisdaten'
+                ? `OWNER S-1-5-32-544\r\nPROTECTED False\r\nACE ${SID} Allow 1245631 0 3\r\n`
+                : undefined,
+            subfolders: () => 'DONE\r\n',
+          });
+        }
+
+        const askedShare = (): boolean =>
+          mockExecFileSync.mock.calls.some(([, args, opts]) => {
+            const env = (opts as { env?: Record<string, string> } | undefined)?.env ?? {};
+            const values = [
+              ...(Array.isArray(args) ? args.map(String) : []),
+              ...Object.values(env),
+            ];
+            return values.some((v) => /^\\\\nas\\/i.test(v));
+          });
+
+        it('switches with a destination on a share registered with user and password', async () => {
+          await nasJob({ root: '\\\\nas\\backup', withPassword: true });
+          mockExecFileSync.mockImplementation(tools());
+          await runCommand(['service', 'reconfigure']);
+          expect(mockExit).not.toHaveBeenCalledWith(3);
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(true);
+          const out = [...consoleLogs, ...consoleErrors].join('\n');
+          expect(out).toMatch(/NAS\\backup\\praxis/);
+          expect(out).toMatch(/Verbindung testen|Test connection/);
+          // Nothing granted on, or looked up below, the share.
+          expect(askedShare()).toBe(false);
+        });
+
+        // Review A4 / D3+: a password protected under another account (here
+        // LocalSystem's, or an unknown scope from before schema 19) cannot be
+        // read by the virtual account. Named, but the switch goes on.
+        it.each([
+          ['LocalSystem', 'S-1-5-18'],
+          ['an unknown account', null],
+        ])('switches, naming a share whose password was protected by %s', async (_label, scope) => {
+          await nasJob({ root: '\\\\nas\\backup', withPassword: true, scope });
+          mockExecFileSync.mockImplementation(tools());
+          await runCommand(['service', 'reconfigure']);
+          expect(mockExit).not.toHaveBeenCalledWith(3);
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(true);
+          const out = [...consoleLogs, ...consoleErrors].join('\n');
+          expect(out).toMatch(/enter the password again after the switch/);
+          expect(out).toMatch(/NAS\\backup\\praxis/);
+          expect(askedShare()).toBe(false);
+        });
+
+        it('refuses (exit 3) a share folder that is not registered, naming the fix', async () => {
+          await nasJob(null);
+          mockExecFileSync.mockImplementation(tools());
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+          expect(mockExit).toHaveBeenCalledWith(3);
+          expect(consoleErrors.join('\n')).toMatch(/register the share/i);
+          expect(askedShare()).toBe(false);
+        });
+
+        it('refuses (exit 3) a share registered without password', async () => {
+          await nasJob({ root: '\\\\nas\\backup', withPassword: false });
+          mockExecFileSync.mockImplementation(tools());
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+          expect(mockExit).toHaveBeenCalledWith(3);
         });
       });
 
@@ -1403,9 +1550,9 @@ describe('CLI', () => {
         expect(calls.some((c) => /net\.exe$/i.test(c.file))).toBe(false);
         expect(calls.some((c) => c.args.some((a) => a.includes('CreateDirectory')))).toBe(false);
         expect(existsSync(join(tmp, 'data'))).toBe(false);
-        // One retry, with the same 30 s the other PowerShell reads get.
+        // One retry, 90 s each (the VM smoke gave up after 2 × 30 s on a loaded host).
         expect(startNameCalls()).toHaveLength(2);
-        expect(startNameCalls().every((o) => o.timeout === 30_000)).toBe(true);
+        expect(startNameCalls().every((o) => o.timeout === 90_000)).toBe(true);
       });
 
       it('reconfigure reads the account again once when the first read fails', async () => {
@@ -1556,6 +1703,30 @@ describe('CLI', () => {
         expect(consoleLogs.join('\n')).toMatch(/Service is running/);
       });
 
+      // WP9 (field report): `service install` printed node-windows' debug
+      // object. Muted around the node-windows call; everything else, and
+      // console.log itself afterwards, untouched.
+      it('prints no node-windows debug object during install', async () => {
+        await emptyServiceDb();
+        const svc = liveService({ account: 'LocalSystem', healthy: () => true });
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+        nodeWindowsDebugLog.on = true;
+        const stub = console.log;
+        try {
+          await runCommand(['service', 'install']);
+        } finally {
+          nodeWindowsDebugLog.on = false;
+          svc.restore();
+        }
+
+        expect(mockExit).not.toHaveBeenCalled();
+        expect(nodeWindowsLifecycle.filter((c) => c === 'install').length).toBeGreaterThan(1);
+        expect(consoleLogs.join('\n')).not.toMatch(/\[object Object\]|winsw\.js|loc:/);
+        expect(consoleLogs.join('\n')).toMatch(/Service is running/);
+        expect(console.log).toBe(stub);
+      });
+
       it('install over a LocalSystem service confirms the virtual account once and keeps it', async () => {
         await emptyServiceDb();
         const svc = liveService({ account: 'LocalSystem', healthy: () => true });
@@ -1677,7 +1848,9 @@ describe('CLI', () => {
           svc.restore();
         }
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        // Review B3: registered but not running is its own exit code — the
+        // setup must never call this "runs as a service".
+        expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_NOT_RUNNING);
         expect(
           execCalls().some((c) => c.args.includes('obj=') && c.args.includes('LocalSystem')),
         ).toBe(false);
@@ -2327,6 +2500,166 @@ describe('CLI', () => {
         });
       });
 
+      // Field feedback 2026-12 #8: `service grant` gave Modify to a folder
+      // that was only the SOURCE of a backup. The right follows the
+      // folder's role in the service's jobs; `--read-only` asks for RX.
+      describe('service grant — right by role (field feedback 2026-12 #8)', () => {
+        async function dbWithBackupJob(typed = true): Promise<void> {
+          const { default: Database } = await import('better-sqlite3');
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.exec(
+            (typed
+              ? 'CREATE TABLE jobs (type TEXT, source TEXT, destination TEXT); '
+              : 'CREATE TABLE jobs (source TEXT, destination TEXT); ') +
+              'CREATE TABLE workflows (steps_json TEXT); ' +
+              'CREATE TABLE settings (key TEXT, value TEXT);',
+          );
+          const src = JSON.stringify({ type: 'local', path: 'E:\\T2medBackup' });
+          const dst = JSON.stringify({ type: 'local', path: 'M:\\NAS' });
+          if (typed) db.prepare('INSERT INTO jobs VALUES (?, ?, ?)').run('backup', src, dst);
+          else db.prepare('INSERT INTO jobs VALUES (?, ?)').run(src, dst);
+          db.close();
+        }
+        function grants(): string[][] {
+          return execCalls()
+            .filter((c) => /icacls\.exe$/i.test(c.file) && /^\/grant/.test(c.args[1] ?? ''))
+            .map((c) => c.args);
+        }
+        const SID = serviceSid();
+
+        beforeEach(() => {
+          vetHook.verdict = () => null;
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Running'));
+          mockExecFileSync.mockClear();
+        });
+        afterEach(() => {
+          vetHook.verdict = null;
+        });
+
+        it('grants read & execute to a folder that is only a backup source', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', 'E:\\T2medBackup']);
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(grants()).toEqual([
+            ['E:\\T2medBackup', '/grant', `*${SID}:(OI)(CI)RX`, '/C', '/L', '/Q'],
+          ]);
+          expect(consoleLogs.join('\n')).toMatch(/read & execute \(RX\).*only reads/i);
+        });
+
+        it('grants Modify to a destination, saying why', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', 'M:\\NAS']);
+          expect(grants()).toEqual([['M:\\NAS', '/grant', `*${SID}:(OI)(CI)M`, '/C', '/L', '/Q']]);
+          expect(consoleLogs.join('\n')).toMatch(/modify \(M\).*writes/i);
+        });
+
+        it('keeps Modify for a folder no job uses', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', 'F:\\Neu']);
+          expect(grants()[0]?.[2]).toBe(`*${SID}:(OI)(CI)M`);
+          expect(consoleLogs.join('\n')).toMatch(/no job or workflow uses it/);
+        });
+
+        it('--read-only grants RX to a folder no job uses', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', '--read-only', 'F:\\Neu']);
+          expect(grants()).toEqual([['F:\\Neu', '/grant', `*${SID}:(OI)(CI)RX`, '/C', '/L', '/Q']]);
+        });
+
+        it('--read-only refuses a folder a job writes into — that backup would fail', async () => {
+          await dbWithBackupJob();
+          await expect(runCommand(['service', 'grant', '--read-only', 'M:\\NAS'])).rejects.toThrow(
+            'process.exit called',
+          );
+          expect(grants()).toEqual([]);
+          expect(consoleErrors.join('\n')).toMatch(/M:\\NAS: .*writes into it/);
+        });
+
+        // Round 4, U5: the role reads switched-on entries only (T2), but the
+        // refusal must see every entry — switching the writer on later would
+        // otherwise fail the backup behind an RX grant.
+        it('--read-only refuses a folder a SWITCHED-OFF job writes into (U5)', async () => {
+          const { default: Database } = await import('better-sqlite3');
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.exec(
+            'CREATE TABLE jobs (type TEXT, source TEXT, destination TEXT, enabled INTEGER); ' +
+              'CREATE TABLE workflows (steps_json TEXT, enabled INTEGER); ' +
+              'CREATE TABLE settings (key TEXT, value TEXT);',
+          );
+          db.prepare('INSERT INTO jobs VALUES (?, ?, ?, 0)').run(
+            'backup',
+            JSON.stringify({ type: 'local', path: 'E:\\Quelle' }),
+            JSON.stringify({ type: 'local', path: 'M:\\Aus' }),
+          );
+          db.close();
+          await expect(runCommand(['service', 'grant', '--read-only', 'M:\\Aus'])).rejects.toThrow(
+            'process.exit called',
+          );
+          expect(grants()).toEqual([]);
+          expect(consoleErrors.join('\n')).toMatch(/M:\\Aus: .*writes into it/);
+        });
+
+        // Review B1: a folder the role table does not know as written (a photo
+        // or config-backup destination) needs Modify — the app says so.
+        it('--modify grants Modify to a folder the jobs only read', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', '--modify', 'E:\\T2medBackup']);
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(grants()).toEqual([
+            ['E:\\T2medBackup', '/grant', `*${SID}:(OI)(CI)M`, '/C', '/L', '/Q'],
+          ]);
+          expect(consoleLogs.join('\n')).toMatch(/modify \(M\): asked for with --modify/);
+        });
+
+        it('refuses --modify together with --read-only', async () => {
+          await dbWithBackupJob();
+          await expect(
+            runCommand(['service', 'grant', '--modify', '--read-only', 'F:\\Neu']),
+          ).rejects.toThrow('process.exit called');
+          expect(grants()).toEqual([]);
+        });
+
+        it('never uses /grant:r — an RX grant cannot strip an existing Modify', async () => {
+          await dbWithBackupJob();
+          await runCommand(['service', 'grant', 'E:\\T2medBackup', 'M:\\NAS']);
+          expect(grants().map((a) => a[1])).toEqual(['/grant', '/grant']);
+        });
+
+        it('a database without job types (older schema) means Modify', async () => {
+          await dbWithBackupJob(false);
+          await runCommand(['service', 'grant', 'E:\\T2medBackup']);
+          expect(grants()[0]?.[2]).toBe(`*${SID}:(OI)(CI)M`);
+        });
+
+        // An RX grant on a folder every job only reads is ready for the
+        // switch; before, only Modify counted and it blocked (exit 3).
+        it('reconfigure accepts an RX grant on a backup source as ready', async () => {
+          await dbWithBackupJob();
+          const ace = (rights: number): string =>
+            `OWNER S-1-5-32-544\r\nPROTECTED False\r\nACE ${SID} Allow ${rights} 0 3\r\n`;
+          mockExecFileSync.mockImplementation(
+            fakeWindowsTools('Running', {
+              acl: (target) =>
+                target === 'E:\\T2medBackup'
+                  ? ace(0x1200a9)
+                  : target === 'M:\\NAS'
+                    ? ace(0x1301bf)
+                    : undefined,
+            }),
+          );
+          await runCommand(['service', 'reconfigure']);
+          expect(mockExit).not.toHaveBeenCalledWith(3);
+          const switched = mockExecFileSync.mock.calls.some(
+            ([, args]) => Array.isArray(args) && args.includes('obj='),
+          );
+          expect(switched).toBe(true);
+        });
+      });
+
       // Review 2026-11-12 #115: the uninstaller's copy of the databases goes
       // to an admin-only ProgramData folder, scrubbed (uninstall-backup.spec
       // covers the copy itself). The uninstaller reads only the exit code.
@@ -2704,7 +3037,7 @@ describe('CLI', () => {
 
         await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
 
-        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_NOT_RUNNING);
         expect(consoleErrors.join('\n')).toMatch(/did not start as LocalSystem/);
         expect(consoleErrors.join('\n')).not.toMatch(/NT SERVICE/);
       });
@@ -2816,14 +3149,15 @@ describe('CLI', () => {
         expect(nodeWindowsDirectoryCalls).toEqual([resourcesDir]);
         // …and the winsw working directory travels with it, instead of
         // pointing at whatever cwd the admin happened to install from.
-        expect(nodeWindowsServiceCalls[0]?.workingdirectory).toBe(resourcesDir);
+        expect(nodeWindowsServiceCalls[0]?.workingDirectory).toBe(resourcesDir);
       });
 
       it('leaves node-windows alone for a dev checkout, where the script is a real file', async () => {
         await runCommand(['service', 'install']);
 
         expect(nodeWindowsDirectoryCalls).toEqual([]);
-        expect(nodeWindowsServiceCalls[0]?.workingdirectory).toBeUndefined();
+        // WP9: never the installing cwd — the service's own data dir.
+        expect(nodeWindowsServiceCalls[0]?.workingDirectory).toBe(join(tmp, 'data'));
       });
 
       // The install would otherwise report success over a machine with no
@@ -2858,7 +3192,8 @@ describe('CLI', () => {
         it('exits non-zero when the service is not there after start', async () => {
           scmSays('');
           await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
-          expect(mockExit).toHaveBeenCalledWith(1);
+          // Review B3: registered, not running — its own code.
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_NOT_RUNNING);
           expect(consoleErrors.join('\n')).toMatch(/did not start/i);
         });
 
@@ -2891,6 +3226,301 @@ describe('CLI', () => {
 
         expect(nodeWindowsCjs.elevate).not.toBe(originalElevate);
         expect(typeof nodeWindowsCjs.elevate).toBe('function');
+      });
+
+      // Field feedback 2026-12 (WP7): the desktop app holds 7432 and keeps
+      // its own jobs; `service install` refuses while it runs, takes its jobs
+      // over on request and pairs the user who installed.
+      describe('desktop app hand-over (WP7)', () => {
+        const SID = 'S-1-5-21-11-22-33-1001';
+        const TOKEN = 'wp7-install-token';
+        const savedSteps = { ...installSteps };
+        const savedPrompt = { ...cliPrompt };
+        let pairCalls: Array<{ sid: string; name?: string }>;
+        let migrated: DesktopConfig[];
+        let pairResult: number;
+        let appDbFile: string;
+        let migrateNotAllowed: string[];
+        let migrateErrors: string[];
+
+        /** /health as `mode`; the identity challenge answered with the service token. */
+        function listener(mode: 'app' | 'service'): void {
+          mockFetch.mockImplementation((input: string) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health') {
+              return Promise.resolve(jsonResponse(200, { status: 'ok', mode, uptime: 0 }));
+            }
+            if (url.pathname === '/auth/challenge') {
+              const nonce = url.searchParams.get('nonce') ?? '';
+              return Promise.resolve(jsonResponse(200, { mac: challengeMac(TOKEN, nonce) }));
+            }
+            return Promise.reject(new TypeError('fetch failed'));
+          });
+        }
+
+        /** The desktop app's database of the installing user, with one job. */
+        function desktopAppWithJob(): void {
+          const appDir = join(tmp, 'appdata', '@syncvault', 'app');
+          mkdirSync(appDir, { recursive: true });
+          appDbFile = join(appDir, 'syncvault.db');
+          const db = createDatabase(appDbFile);
+          new JobRepository(db).create({
+            name: 'Praxisdaten',
+            description: '',
+            type: JobType.Backup,
+            source: { type: 'local', path: 'D:\\praxisdaten' },
+            destination: { type: 'local', path: 'M:\\' },
+            triggers: [],
+            filters: {},
+            options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+            enabled: true,
+          });
+          db.close();
+        }
+
+        beforeEach(() => {
+          process.env['SYNCVAULT_TOKEN'] = TOKEN;
+          process.env['APPDATA'] = join(tmp, 'appdata');
+          listener('service');
+          const base = fakeWindowsTools('Running');
+          mockExecFileSync.mockImplementation(
+            (
+              file: string,
+              args?: readonly string[],
+              opts?: { env?: Record<string, string | undefined> },
+            ) =>
+              /whoami\.exe$/i.test(String(file))
+                ? `"PRAXIS\\admin","${SID}"\r\n`
+                : base(file, args, opts),
+          );
+          nodeWindowsLifecycle.length = 0;
+          pairCalls = [];
+          migrated = [];
+          pairResult = 0;
+          migrateNotAllowed = [];
+          migrateErrors = [];
+          installSteps.pair = (sid, name) => {
+            pairCalls.push({ sid, ...(name !== undefined ? { name } : {}) });
+            return Promise.resolve(pairResult);
+          };
+          installSteps.migrate = (config) => {
+            migrated.push(config);
+            return Promise.resolve({
+              jobs: { imported: config.jobs.length, skipped: 0, failed: 0 },
+              workflows: { imported: 0, skipped: 0, failed: 0 },
+              allowlistAdded: [],
+              allowlistRefused: [],
+              foldersAdded: [],
+              notAllowed: migrateNotAllowed,
+              errors: migrateErrors,
+            } satisfies MigrationResult);
+          };
+          cliPrompt.interactive = () => false;
+          cliPrompt.ask = () => Promise.reject(new Error('no prompt expected'));
+        });
+
+        afterEach(() => {
+          delete process.env['SYNCVAULT_TOKEN'];
+          delete process.env['APPDATA'];
+          Object.assign(installSteps, savedSteps);
+          Object.assign(cliPrompt, savedPrompt);
+        });
+
+        it('refuses while the desktop app answers on 7432 — also with --force', async () => {
+          listener('app');
+
+          await expect(runCommand(['service', 'install', '--force'])).rejects.toThrow(
+            'process.exit',
+          );
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(nodeWindowsLifecycle).toEqual([]);
+          expect(consoleErrors.join('\n')).toMatch(/desktop app.*Beenden/s);
+        });
+
+        it('asks on a console when the app has jobs, and takes them over on "y"', async () => {
+          desktopAppWithJob();
+          const questions: string[] = [];
+          cliPrompt.interactive = () => true;
+          cliPrompt.ask = (q) => {
+            questions.push(q);
+            return Promise.resolve('y');
+          };
+
+          await runCommand(['service', 'install']);
+
+          expect(questions).toHaveLength(1);
+          expect(questions[0]).toMatch(/1 job/);
+          expect(migrated.map((c) => c.jobs.map((j) => j.name))).toEqual([['Praxisdaten']]);
+          const out = consoleLogs.join('\n');
+          expect(out).toMatch(/Migrated:\s+1 job\(s\)/);
+          expect(mockExit).not.toHaveBeenCalled();
+        });
+
+        // Review B3/B4: a migrated job whose folder the service may not use
+        // fails silently — the install is running but INCOMPLETE, said by its
+        // own exit code after the summary and the pairing.
+        it('ends "running but incomplete" when a migrated folder is not allowed', async () => {
+          desktopAppWithJob();
+          migrateNotAllowed = ['D:\\praxisdaten'];
+
+          await expect(
+            runCommand(['service', 'install', '--migrate-desktop-jobs']),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_INCOMPLETE);
+          const out = consoleLogs.join('\n');
+          expect(out).toContain('syncvault allow "D:\\praxisdaten"');
+          expect(out).toMatch(/Summary/);
+          expect(pairCalls).toHaveLength(1);
+        });
+
+        // Review B5: a failed migration step is reported; pairing and the
+        // summary still happen.
+        it('pairs and prints the summary when a migration step failed', async () => {
+          desktopAppWithJob();
+          migrateErrors = ["taking the app's folder list over: boom"];
+
+          await expect(
+            runCommand(['service', 'install', '--migrate-desktop-jobs']),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_INCOMPLETE);
+          expect(pairCalls).toHaveLength(1);
+          expect(consoleLogs.join('\n')).toMatch(/Failed:.*boom/);
+        });
+
+        it('pairs and prints the summary when the migration throws', async () => {
+          desktopAppWithJob();
+          installSteps.migrate = () => Promise.reject(new Error('kaputt'));
+
+          await expect(
+            runCommand(['service', 'install', '--migrate-desktop-jobs']),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_INCOMPLETE);
+          expect(pairCalls).toHaveLength(1);
+          expect(consoleLogs.join('\n')).toMatch(/Failed:.*kaputt/);
+        });
+
+        it("names the folders the migration allowed from the app's list", async () => {
+          desktopAppWithJob();
+          installSteps.migrate = (config) =>
+            Promise.resolve({
+              jobs: { imported: config.jobs.length, skipped: 0, failed: 0 },
+              workflows: { imported: 0, skipped: 0, failed: 0 },
+              allowlistAdded: [],
+              allowlistRefused: [],
+              foldersAdded: ['C:\\Users\\m\\Documents\\Praxis'],
+              notAllowed: [],
+              errors: [],
+            });
+
+          await runCommand(['service', 'install', '--migrate-desktop-jobs']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(consoleLogs.join('\n')).toContain('C:\\Users\\m\\Documents\\Praxis');
+        });
+
+        it('takes nothing over on "n" (the default)', async () => {
+          desktopAppWithJob();
+          cliPrompt.interactive = () => true;
+          cliPrompt.ask = () => Promise.resolve('');
+
+          await runCommand(['service', 'install']);
+
+          expect(migrated).toEqual([]);
+        });
+
+        it('never asks without a console — it says how to take the jobs over', async () => {
+          desktopAppWithJob();
+
+          await runCommand(['service', 'install']);
+
+          expect(migrated).toEqual([]);
+          expect(consoleLogs.join('\n')).toContain('--migrate-desktop-jobs');
+        });
+
+        it('--migrate-desktop-jobs takes them over without asking', async () => {
+          desktopAppWithJob();
+
+          await runCommand(['service', 'install', '--migrate-desktop-jobs']);
+
+          expect(migrated).toHaveLength(1);
+          expect(migrated[0]?.dbPath).toBe(appDbFile);
+        });
+
+        it('--migrate-desktop-jobs=<path> reads that file', async () => {
+          desktopAppWithJob();
+          // A foreign database is read only from the import folder (T3).
+          const saved = { ...foreignDbImport };
+          Object.assign(foreignDbImport, {
+            programData: () => join(tmp, 'programdata'),
+            prepare: (d: string) => mkdirSync(d, { recursive: true }),
+            facts: async () => ({ adminOwned: true, reparsePoint: false }),
+            win32: false,
+          });
+          const other = join(tmp, 'programdata', 'SyncVault-import', 'elsewhere.db');
+          try {
+            mkdirSync(join(other, '..'), { recursive: true });
+            renameSync(appDbFile, other);
+            await runCommand(['service', 'install', `--migrate-desktop-jobs=${other}`]);
+          } finally {
+            Object.assign(foreignDbImport, saved);
+          }
+
+          expect(migrated[0]?.dbPath).toBe(other);
+        });
+
+        it('refuses an unreadable app database before anything is installed', async () => {
+          await expect(
+            runCommand(['service', 'install', `--migrate-desktop-jobs=${join(tmp, 'none.db')}`]),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(nodeWindowsLifecycle).toEqual([]);
+        });
+
+        it('pairs the user who ran the elevated prompt (whoami SID)', async () => {
+          await runCommand(['service', 'install']);
+
+          expect(pairCalls).toEqual([{ sid: SID, name: 'PRAXIS\\admin' }]);
+          expect(consoleLogs.join('\n')).toMatch(/Paired:\s+PRAXIS\\admin/);
+        });
+
+        it('--no-pair pairs nobody', async () => {
+          await runCommand(['service', 'install', '--no-pair']);
+
+          expect(pairCalls).toEqual([]);
+        });
+
+        it('a failed pairing leaves the install successful and prints the command', async () => {
+          pairResult = 1;
+
+          await runCommand(['service', 'install']);
+
+          expect(mockExit).not.toHaveBeenCalled();
+          expect(consoleLogs.join('\n')).toContain(`syncvault service pair --user-sid ${SID}`);
+        });
+
+        it('pairs nobody and migrates nothing when the service cannot prove its identity', async () => {
+          desktopAppWithJob();
+          // Health answers as the service, the challenge does not.
+          mockFetch.mockImplementation((input: string) =>
+            String(input).endsWith('/health')
+              ? Promise.resolve(jsonResponse(200, { status: 'ok', mode: 'service', uptime: 0 }))
+              : Promise.resolve(jsonResponse(200, { mac: 'wrong' })),
+          );
+
+          await expect(
+            runCommand(['service', 'install', '--migrate-desktop-jobs']),
+          ).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(EXIT_INSTALL_INCOMPLETE);
+          expect(pairCalls).toEqual([]);
+          expect(migrated).toEqual([]);
+          expect(consoleLogs.join('\n')).toContain('--migrate-desktop-jobs');
+        });
       });
     });
   });
@@ -2982,7 +3612,9 @@ describe('CLI', () => {
   // ── list (non-local / disabled jobs) ──────────────────────────
 
   describe('list (non-local and disabled)', () => {
-    it('should display host label for non-local source/destination', async () => {
+    // A job stored with a removed location type (FTP / SFTP) comes from the
+    // API as `{ type: 'unsupported', adapter }`: the list names it as such.
+    it('labels a stored ftp location as unsupported, naming the old type', async () => {
       mockFetch.mockResolvedValueOnce(
         jsonResponse(200, {
           data: [
@@ -2991,7 +3623,7 @@ describe('CLI', () => {
               name: 'FTP Backup',
               type: 'backup',
               enabled: true,
-              source: { type: 'ftp', host: 'ftp.example.com' },
+              source: { type: 'unsupported', adapter: 'ftp' },
               destination: { type: 'local', path: 'D:\\backup' },
               createdAt: Date.now(),
             },
@@ -3003,7 +3635,7 @@ describe('CLI', () => {
 
       const output = consoleLogs.join('\n');
       expect(output).toContain('FTP Backup');
-      expect(output).toContain('ftp.example.com');
+      expect(output).toContain('unsupported (ftp)');
     });
 
     it('should display fallback type when host is missing', async () => {
@@ -3177,8 +3809,8 @@ describe('CLI', () => {
 
       expect(posts).toHaveLength(0);
       expect(mockExit).not.toHaveBeenCalled();
-      expect(consoleLogs.join('\n')).toContain('skipped (exists): My Job');
-      expect(consoleLogs.join('\n')).toContain('skipped (exists): Nightly Sicherung');
+      expect(consoleLogs.join('\n')).toContain('skipped (exists): "My Job"');
+      expect(consoleLogs.join('\n')).toContain('skipped (exists): "Nightly Sicherung"');
     });
 
     it('--allow-duplicates imports them anyway', async () => {
@@ -3208,6 +3840,52 @@ describe('CLI', () => {
 
       expect(consoleErrors.join('\n')).toContain('Validation failed');
       expect(consoleLogs.join('\n')).toContain('2 failed');
+    });
+
+    // Field feedback 2026-12: an export from before the FTP / SFTP removal.
+    // The service refuses that entry with a sentence naming the type (see
+    // job-routes.spec "exported FTP job entry"); the CLI prints it for that
+    // entry, imports the others, and exits 1.
+    it('imports the other entries when the service refuses an ftp job', async () => {
+      const refusal =
+        'The source type "ftp" is not supported (FTP and SFTP were removed). ' +
+        'Choose a local folder or a mapped network drive.';
+      const ftpJob = {
+        name: 'Old FTP',
+        type: 'backup',
+        source: { type: 'ftp', host: 'h', port: 21, username: 'u', password: '***', path: '/' },
+        destination: { type: 'local', path: '/dst' },
+      };
+      writeFileSync(
+        tmpFile,
+        JSON.stringify({ formatVersion: 1, jobs: [ftpJob, job], workflows: [workflow] }),
+        'utf-8',
+      );
+      mockFetch.mockImplementation((input: string, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === 'POST') {
+          const body = JSON.parse(typeof init.body === 'string' ? init.body : 'null') as {
+            source?: { type?: string };
+          };
+          posts.push({ url, body });
+          return Promise.resolve(
+            body.source?.type === 'ftp'
+              ? jsonResponse(400, { error: refusal, code: 'adapter-not-wired', field: 'source' })
+              : jsonResponse(201, { data: { id: 'new' } }),
+          );
+        }
+        return Promise.resolve(jsonResponse(200, { data: [] }));
+      });
+
+      await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
+
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(consoleErrors.join('\n')).toContain(`Failed to import "Old FTP": ${refusal}`);
+      expect(posts.filter((p) => p.url.endsWith('/api/jobs'))).toHaveLength(2);
+      expect(posts.some((p) => p.url.endsWith('/api/workflows'))).toBe(true);
+      const out = consoleLogs.join('\n');
+      expect(out).toContain('Imported 1 job(s) and 1 workflow(s)');
+      expect(out).toContain('1 failed');
     });
 
     it('rejects a file that is neither an export nor a job list', async () => {
@@ -3365,13 +4043,14 @@ describe('CLI', () => {
   // ── status (no data) ──────────────────────────────────────────
 
   describe('status (no data)', () => {
-    it('should exit with code 1 when health returns no data', async () => {
+    it('should exit with code 1 when health does not identify as SyncVault', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse(200, {}));
 
       await expect(runCommand(['status'])).rejects.toThrow('process.exit');
 
+      expect(mockExit).toHaveBeenCalledWith(1);
       const output = consoleErrors.join('\n');
-      expect(output).toContain('No status data');
+      expect(output).toContain('did not identify itself as SyncVault');
     });
   });
 
@@ -3573,7 +4252,8 @@ describe('service grant (virtual service account)', () => {
       'process.exit called',
     );
     expect(consoleErrors.join('\n')).toMatch(/relative\\x: not an absolute local path/);
-    expect(consoleErrors.join('\n')).toMatch(/nas\\share: not an absolute local path/);
+    // WP10 10d: a share is never granted from here — it is registered.
+    expect(consoleErrors.join('\n')).toMatch(/nas\\share: .*network share.*register/i);
   });
 });
 
@@ -3707,6 +4387,11 @@ describe('Win32_Service queries', () => {
     expect(serviceAccountCommand('syncvault.exe').at(-1)).toMatch(/\.StartName$/);
     // Never a quoting scheme: a name that would need one is refused.
     expect(() => scmStateCommand("x' or Name like '%")).toThrow(/Not a service key/);
+  });
+
+  it('gives a slow WMI on a loaded host 90 s per account read (VM 0.12.0 smoke)', async () => {
+    const { SERVICE_ACCOUNT_READ_TIMEOUT_MS } = await import('./cli.js');
+    expect(SERVICE_ACCOUNT_READ_TIMEOUT_MS).toBeGreaterThanOrEqual(90_000);
   });
 });
 
@@ -3874,5 +4559,29 @@ describe('service pair refuses an unhardened service (#1)', () => {
 describe('resourcesDirVetDeps', () => {
   it('does not apply the path policy denylist', () => {
     expect(resourcesDirVetDeps().policyAllows('C:\\Program Files\\7-Zip')).toBe(true);
+  });
+});
+
+// 0.12.0 VM smoke: under load the Get-Acl of a folder above the data dir timed
+// out, and `service install` said a standard user could re-permission it.
+describe('dataDirAncestorRefusalText', () => {
+  it('says the permissions could not be read, with the cause, and to try again', () => {
+    const text = dataDirAncestorRefusalText('C:\\ProgramData\\SyncVault', {
+      refusal: 'security-unreadable',
+      folder: 'C:\\ProgramData',
+      cause: 'timeout',
+    });
+    expect(text).toContain('could not read the permissions of C:\\ProgramData (timeout)');
+    expect(text).toMatch(/try again/);
+    expect(text).not.toMatch(/standard user/);
+  });
+
+  it('keeps the standard-user text for a folder users may re-permission, naming it', () => {
+    const text = dataDirAncestorRefusalText('D:\\Daten\\SyncVault', {
+      refusal: 'user-owned',
+      folder: 'D:\\Daten',
+    });
+    expect(text).toContain('D:\\Daten');
+    expect(text).toMatch(/can be renamed or re-permissioned by a standard user/);
   });
 });

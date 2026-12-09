@@ -96,6 +96,41 @@ describe('createPreUpdateBackup', () => {
     expect(readdirSync(dataDir).filter((n) => n.startsWith('.backup-staging-'))).toEqual([]);
   });
 
+  // WP10: a registered share keeps its root and user name in the snapshot —
+  // the password blob is dropped (a restore asks for it again). The uninstall
+  // backup goes through the same scrub.
+  it('drops network share passwords and keeps the shares', async () => {
+    db.prepare(
+      `INSERT INTO network_shares (id, unc_root, unc_key, username, secret_blob, created_at, updated_at)
+       VALUES ('s1', '\\\\nas\\backup', '\\\\nas\\backup', 'backup', 'DPAPI-BLOB-0005', 1, 1)`,
+    ).run();
+    const res = await createPreUpdateBackup({
+      db,
+      dataDir,
+      destDir: join(dataDir, 'backups'),
+      appVersion: '0.11.2',
+      logger,
+    });
+
+    const dbFile = join(res.backupDir, 'syncvault.db');
+    expect(readFileSync(dbFile).includes(Buffer.from('DPAPI-BLOB-0005'))).toBe(false);
+    const copy = new Database(dbFile, { readonly: true });
+    try {
+      expect(copy.prepare('SELECT username, secret_blob FROM network_shares').all()).toEqual([
+        { username: 'backup', secret_blob: null },
+      ]);
+    } finally {
+      copy.close();
+    }
+    const manifest = JSON.parse(readFileSync(join(res.backupDir, 'manifest.json'), 'utf-8')) as {
+      secretsNote: string;
+    };
+    expect(manifest.secretsNote).toMatch(/network share passwords/);
+    expect(db.prepare('SELECT secret_blob FROM network_shares').get()).toEqual({
+      secret_blob: 'DPAPI-BLOB-0005',
+    });
+  });
+
   // Review 2026-11-12 #117: job rows saved by a pre-0.5 editor still carry
   // FTP/SFTP passwords and private keys, and the "credential-free" copy kept
   // them while its manifest said otherwise.

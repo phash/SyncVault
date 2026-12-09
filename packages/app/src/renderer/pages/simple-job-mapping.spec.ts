@@ -9,6 +9,10 @@ import {
   ConflictStrategy,
   WorkflowStepSchema,
   JobSchema,
+  NEW_JOB_DEFAULTS,
+  newJobDeleteOrphans,
+  newJobFilters,
+  triggersForWatchEvents,
 } from '@syncvault/core';
 import type { Job, Workflow, WorkflowStep } from '@syncvault/core';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
@@ -17,6 +21,7 @@ import {
   jobToEditableForm,
   workflowToEditableForm,
   validateSimpleForm,
+  hasNetworkShareSource,
   defaultSimpleForm,
   jobToSimpleForm,
   workflowToSimpleForm,
@@ -77,6 +82,32 @@ describe('buildJobPayload — mode', () => {
     expect(r.payload.steps.some((s) => s.type === 'backup')).toBe(true);
     expect(r.payload.steps.some((s) => s.type === 'retention')).toBe(true);
   });
+});
+
+// Field feedback 2026-12 (WP5): `syncvault job add` reads the same defaults
+// from core. The builder must hand out exactly those, mode by mode.
+describe('a new job uses the shared NEW_JOB defaults', () => {
+  const jobModes = ['copy', 'mirror', 'two-way'] as const;
+
+  it('the default form is a copy job with the shared conflict strategy, events and cron', () => {
+    const f = defaultSimpleForm();
+    expect(f.conflict).toBe(NEW_JOB_DEFAULTS.conflictStrategy);
+    expect(f.events).toEqual(NEW_JOB_DEFAULTS.watchEvents);
+    expect(f.cron).toBe(NEW_JOB_DEFAULTS.cron);
+    const r = buildJobPayload(form({ when: 'auto' }));
+    if (r.kind !== 'job') throw new Error('expected job');
+    expect(r.payload.type).toBe(NEW_JOB_DEFAULTS.type);
+    expect(r.payload.triggers).toEqual(triggersForWatchEvents(NEW_JOB_DEFAULTS.watchEvents));
+  });
+
+  for (const mode of jobModes) {
+    it(`mode=${mode}: orphans and dot files as core says for its job type`, () => {
+      const r = buildJobPayload(form({ mode, includeHidden: dotFilesDefaultForMode(mode) }));
+      if (r.kind !== 'job') throw new Error('expected job');
+      expect(r.payload.options.deleteOrphans).toBe(newJobDeleteOrphans(r.payload.type));
+      expect(r.payload.filters).toEqual(newJobFilters(r.payload.type));
+    });
+  }
 });
 
 describe('buildJobPayload — when / events', () => {
@@ -279,9 +310,9 @@ describe('jobToSimpleForm', () => {
     expect(f?.events).toEqual({ changed: true, added: false, deleted: true });
   });
 
-  it('returns null for a non-local source', () => {
+  it('returns null for an unsupported (removed ftp) source', () => {
     const job = {
-      source: { type: 'ftp' },
+      source: { type: 'unsupported', adapter: 'ftp' },
       destination: { type: 'local', path: 'x' },
     } as unknown as Job;
     expect(jobToSimpleForm(job)).toBeNull();
@@ -1406,5 +1437,26 @@ describe('keepSpanHint', () => {
 
   it('says nothing when everything is kept', () => {
     expect(keepSpanHint('0 3 * * *', 0)).toBeNull();
+  });
+});
+
+// Review C1/D1: a file-change trigger on a share folder never runs (the
+// scheduler puts no watcher on a share) — the form refuses it.
+describe('a source on a network share cannot be watched (review C1)', () => {
+  it('knows a UNC source in either spelling', () => {
+    expect(hasNetworkShareSource(form({ sources: ['C:\\x', '\\\\nas\\d'] }))).toBe(true);
+    expect(hasNetworkShareSource(form({ sources: ['//nas/d'] }))).toBe(true);
+    expect(hasNetworkShareSource(form({ sources: ['C:\\x', 'M:\\nas'] }))).toBe(false);
+  });
+
+  it('refuses "Automatisch" with a share source, accepts a schedule', () => {
+    const auto = validateSimpleForm(
+      form({ sources: ['\\\\nas\\d'], destination: 'D:\\b', when: 'auto' }),
+    );
+    expect(auto.events).toBe('simpleJob.error.watchOnNetworkShare');
+    const scheduled = validateSimpleForm(
+      form({ sources: ['\\\\nas\\d'], destination: 'D:\\b', when: 'schedule', cron: '0 1 * * *' }),
+    );
+    expect(scheduled.events).toBeUndefined();
   });
 });

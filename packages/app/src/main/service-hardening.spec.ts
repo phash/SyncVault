@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
+import { folderRights, rightFor, uncShareKey } from '@syncvault/service/client';
 import { hardeningOffer, hardeningStatus } from './service-hardening.js';
 
 const collect = ({ jobs }: { jobs: readonly string[] }): string[] =>
@@ -47,6 +48,127 @@ describe('hardeningStatus', () => {
         { path: 'D:\\New', state: 'missing' },
       ],
     });
+  });
+});
+
+// Round 3, T2: only switched-on entries count — an unconfirmed foreign entry
+// (imported switched off) must not be listed for a grant, nor its role
+// change another folder's right.
+describe('hardeningStatus — switched-off entries (T2)', () => {
+  it('lists the folders of switched-on jobs and workflows only', async () => {
+    const seen: string[] = [];
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return {
+            data: [
+              { enabled: false, source: { path: 'C:\\Off' }, destination: { path: 'E:\\Off' } },
+              { enabled: true, source: { path: 'C:\\On' }, destination: { path: 'E:\\On' } },
+            ],
+          };
+        }
+        return { data: [] };
+      },
+      collectFolders: (sources) => {
+        seen.push(...sources.jobs);
+        return collect(sources);
+      },
+      rightOf: ({ jobs }) => {
+        seen.push(...jobs.map((j) => JSON.stringify(j)));
+        return () => 'modify';
+      },
+      hasServiceAce: async () => false,
+    });
+    expect(status.folders.map((f) => f.path)).toEqual(['C:\\On', 'E:\\On']);
+    expect(seen.join('\n')).not.toContain('Off');
+  });
+});
+
+// WP10 10d: a folder on a share registered WITH user and password is
+// reached as that user — no grant, and it does not block the switch. A share
+// without password, or none at all, still blocks.
+describe('hardeningStatus — registered network shares', () => {
+  it('marks folders on a share with credentials as network-share', async () => {
+    const asked: string[] = [];
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return {
+            data: [
+              { source: { path: 'D:\\praxis' }, destination: { path: '\\\\NAS\\backup\\p' } },
+              { source: { path: '\\\\nas\\nopw\\x' }, destination: { path: '\\\\other\\s' } },
+            ],
+          };
+        }
+        if (p === '/api/network-shares') {
+          return {
+            data: [
+              { id: '1', uncRoot: '\\\\nas\\backup', username: 'u', hasPassword: true },
+              { id: '2', uncRoot: '\\\\nas\\nopw', username: 'u', hasPassword: false },
+            ],
+          };
+        }
+        return { data: [] };
+      },
+      collectFolders: collect,
+      hasServiceAce: async (f) => {
+        asked.push(f);
+        return true;
+      },
+      shareKeyOf: uncShareKey,
+    });
+    expect(status.folders).toEqual([
+      { path: 'D:\\praxis', state: 'granted' },
+      { path: '\\\\NAS\\backup\\p', state: 'network-share' },
+      { path: '\\\\nas\\nopw\\x', state: 'network' },
+      { path: '\\\\other\\s', state: 'network' },
+    ]);
+    expect(asked).toEqual(['D:\\praxis']);
+  });
+});
+
+// Review A4 / D3+: a password protected under LocalSystem cannot be read by
+// the virtual account after the switch. Named, but it does not block the
+// switch (a password is quickly re-entered; blocking would keep LocalSystem).
+describe('hardeningStatus — share passwords of another account (review A4)', () => {
+  it('marks folders on a share whose password the service account cannot read', async () => {
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return {
+            data: [
+              { source: { path: 'D:\\praxis' }, destination: { path: '\\\\nas\\a\\p' } },
+              { source: { path: 'D:\\praxis' }, destination: { path: '\\\\nas\\b\\p' } },
+            ],
+          };
+        }
+        if (p === '/api/network-shares') {
+          return {
+            data: [
+              { uncRoot: '\\\\nas\\a', username: 'u', hasPassword: true, passwordForService: true },
+              {
+                uncRoot: '\\\\nas\\b',
+                username: 'u',
+                hasPassword: true,
+                passwordForService: false,
+              },
+            ],
+          };
+        }
+        return { data: [] };
+      },
+      collectFolders: collect,
+      hasServiceAce: async () => true,
+      shareKeyOf: uncShareKey,
+    });
+    expect(status.folders).toEqual([
+      { path: 'D:\\praxis', state: 'granted' },
+      { path: '\\\\nas\\a\\p', state: 'network-share' },
+      { path: '\\\\nas\\b\\p', state: 'network-share-password' },
+    ]);
   });
 });
 
@@ -145,5 +267,40 @@ describe('hardeningOffer', () => {
 
   it('offers nothing when /health does not answer', async () => {
     expect(await hardeningOffer(async () => null)).toBe(false);
+  });
+});
+
+// Field feedback 2026-12 #8: a folder every job only reads needs no more
+// than Read & execute — the ACE check is asked for the folder's own right.
+describe('hardeningStatus — right per folder', () => {
+  it('asks for read on a backup source and modify on its destination', async () => {
+    const asked: Array<[string, string]> = [];
+    const status = await hardeningStatus({
+      getJson: async (p) => {
+        if (p === '/health') return { serviceAccount: 'localsystem' };
+        if (p === '/api/jobs') {
+          return {
+            data: [
+              { type: 'backup', source: { path: 'E:\\Src' }, destination: { path: 'M:\\Dst' } },
+            ],
+          };
+        }
+        return { data: [] };
+      },
+      collectFolders: collect,
+      rightOf: (sources) => {
+        const rights = folderRights(sources);
+        return (folder) => rightFor(folder, rights);
+      },
+      hasServiceAce: async (f, right) => {
+        asked.push([f, right]);
+        return true;
+      },
+    });
+    expect(asked).toEqual([
+      ['E:\\Src', 'read'],
+      ['M:\\Dst', 'modify'],
+    ]);
+    expect(status.folders.every((f) => f.state === 'granted')).toBe(true);
   });
 });

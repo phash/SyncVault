@@ -19,8 +19,12 @@ declare module 'node-windows' {
     stopparentfirst?: boolean;
     /** winsw `<logpath>`; defaults to winsw's own folder. */
     logpath?: string;
-    /** winsw `<workingdirectory>`; defaults to the installing process's cwd. */
-    workingdirectory?: string;
+    /**
+     * winsw `<workingdirectory>`; defaults to the installing process's cwd.
+     * camelCase: `daemon.js` reads `config.workingDirectory` and ignores a
+     * lowercase key (WP9 — the field's service ran in the admin's profile).
+     */
+    workingDirectory?: string;
     wait?: number;
     grow?: number;
     logOnAs?: { account?: string; password?: string };

@@ -17,14 +17,18 @@
 //     always answers. A hung NFS / CIFS mount below it (`/mnt/nas/...`) still
 //     reaches the synchronous realpath.
 //   - Windows: a job folder that is a local junction or symlink onto a share
-//     is probed as `C:\`; the realpath then follows the link to the share.
-// Both would need the configured folder itself probed (an async stat of the
-// path), which is not done yet.
+//     is probed as `C:\` — the probe never follows it. The policy call after
+//     it walks the link first and refuses it without a realpath (WP10 10d,
+//     review A1); callers that touch such a folder before the policy ask
+//     `linkLeadsOntoShare` first (review P1).
+// The POSIX case would need the configured folder itself probed (an async
+// stat of the path), which is not done yet.
 // ---------------------------------------------------------------------------
 
 import { stat as fsStat } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { SyncVaultError } from './errors.js';
+import { uncConnections } from './unc-connections.js';
 
 /** Stable code in run and step errors for a drive that does not answer. */
 export const ROOT_UNREACHABLE_CODE = 'root-unreachable';
@@ -106,6 +110,12 @@ export interface RootProberOptions {
    * root that does not reply in time is reported.
    */
   anyReply?: boolean;
+  /**
+   * WP10 10c: true when the share a UNC volume root lies on is connected
+   * with credentials in this process. Default: the process gate
+   * (`unc-connections.ts`).
+   */
+  uncConnected?: (p: string) => boolean;
 }
 
 /** #87: short — an allowlisted folder no step uses must not hold a run up. */
@@ -140,6 +150,8 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
   const stat = options.stat ?? fsStat;
   const pathApi = options.pathApi ?? nodePath;
   const anyReply = options.anyReply === true;
+  const uncConnected =
+    options.uncConnected ?? ((p: string): boolean => uncConnections.isConnected(p));
 
   // One request per volume at a time. A drive that never answers keeps ONE
   // thread-pool thread busy, however many runs ask about it meanwhile.
@@ -212,8 +224,19 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
   ];
 
   return async (paths, request) => {
-    const required = new Set(rootsOf(paths));
-    const roots = [...new Set([...required, ...rootsOf(request?.optional ?? [])])];
+    // WP10 / SEC-7: a share volume (`\\server\share\`) is asked only when
+    // the allowlist names it — a registered share — AND (10c) this process
+    // has connected it with its credentials. Any other is left out (counts
+    // as reachable): the policy refuses it without I/O, and a run connects
+    // first (the connect itself is the reachability check). Asking before
+    // that would authenticate the computer account at the server.
+    const askable = (root: string): boolean => !isShareVolume(root) || uncConnected(root);
+    const optionalRoots = rootsOf(request?.optional ?? []).filter(askable);
+    const listedShares = new Set(optionalRoots.filter(isShareVolume));
+    const required = new Set(
+      rootsOf(paths).filter((root) => !isShareVolume(root) || listedShares.has(root)),
+    );
+    const roots = [...new Set([...required, ...optionalRoots])];
     const cap = request?.timeoutMs ?? Number.POSITIVE_INFINITY;
     const answers = await Promise.all(
       roots.map((root) => askVolume(root, required.has(root), cap)),
@@ -225,6 +248,11 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
       isReachable: (p) => dead.size === 0 || !dead.has(volumeRootOf(p, pathApi)),
     };
   };
+}
+
+/** A UNC volume root as `volumeRootOf` gives it (`\\SERVER\SHARE\`). */
+function isShareVolume(root: string): boolean {
+  return root.startsWith('\\\\');
 }
 
 /** The process-wide prober (real `fs.promises.stat`, shared in-flight map). */

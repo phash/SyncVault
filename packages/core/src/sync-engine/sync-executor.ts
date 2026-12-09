@@ -1009,7 +1009,8 @@ export class SyncExecutor extends EventEmitter {
     // other — nothing was ever cleaned on a network drive.
     let root: string;
     try {
-      root = resolveSafePath(resolve(destRoot));
+      // The run's own (already validated) root, possibly a registered share.
+      root = resolveSafePath(resolve(destRoot), { allowUnc: true });
     } catch {
       return; // Refused now — nothing here is ours to touch.
     }

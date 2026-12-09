@@ -7,8 +7,6 @@ import {
   LogLevelSchema,
   ConflictStrategySchema,
   LocalLocationSchema,
-  FtpLocationSchema,
-  SftpLocationSchema,
   LocationSchema,
   TriggerSchema,
   FileFilterSchema,
@@ -27,7 +25,6 @@ import {
   SyncVaultError,
   InvalidPathError,
   JobNotFoundError,
-  FtpConnectionError,
   SyncAbortedError,
   DatabaseError,
 } from './errors.js';
@@ -140,143 +137,19 @@ describe('Location Schemas', () => {
     });
   });
 
-  describe('FtpLocationSchema', () => {
-    const validFtp = {
-      type: 'ftp' as const,
-      host: 'ftp.example.com',
-      port: 21,
-      username: 'user',
-      password: 'pass',
-      path: '/data',
-      secure: false,
-    };
-
-    it('accepts a valid FTP location', () => {
-      const result = FtpLocationSchema.parse(validFtp);
-      expect(result.type).toBe('ftp');
-      expect(result.host).toBe('ftp.example.com');
-      expect(result.port).toBe(21);
-      expect(result.secure).toBe(false);
-    });
-
-    it('rejects port of 0', () => {
-      expectFailure(FtpLocationSchema, { ...validFtp, port: 0 });
-    });
-
-    it('rejects negative port', () => {
-      expectFailure(FtpLocationSchema, { ...validFtp, port: -1 });
-    });
-
-    it('rejects non-integer port', () => {
-      expectFailure(FtpLocationSchema, { ...validFtp, port: 21.5 });
-    });
-
-    it('rejects empty host', () => {
-      expectFailure(FtpLocationSchema, { ...validFtp, host: '' });
-    });
-
-    it('rejects empty username', () => {
-      expectFailure(FtpLocationSchema, { ...validFtp, username: '' });
-    });
-
-    it('allows empty password', () => {
-      expectSuccess(FtpLocationSchema, { ...validFtp, password: '' });
-    });
-
-    it('rejects missing secure flag', () => {
-      expectFailure(FtpLocationSchema, {
-        type: 'ftp',
-        host: 'ftp.example.com',
-        port: 21,
-        username: 'user',
-        password: 'pass',
-        path: '/data',
-      });
-    });
-  });
-
-  describe('SftpLocationSchema', () => {
-    const validSftp = {
-      type: 'sftp' as const,
-      host: 'sftp.example.com',
-      port: 22,
-      username: 'admin',
-      path: '/home/admin',
-    };
-
-    it('accepts a valid SFTP location without password or privateKey', () => {
-      const result = SftpLocationSchema.parse(validSftp);
-      expect(result.type).toBe('sftp');
-      expect(result.password).toBeUndefined();
-      expect(result.privateKey).toBeUndefined();
-    });
-
-    it('accepts SFTP location with password', () => {
-      expectSuccess(SftpLocationSchema, { ...validSftp, password: 's3cret' });
-    });
-
-    it('accepts SFTP location with privateKey', () => {
-      expectSuccess(SftpLocationSchema, {
-        ...validSftp,
-        privateKey: '-----BEGIN RSA PRIVATE KEY-----',
-      });
-    });
-
-    it('accepts SFTP location with both password and privateKey', () => {
-      expectSuccess(SftpLocationSchema, {
-        ...validSftp,
-        password: 'pass',
-        privateKey: 'key-data',
-      });
-    });
-
-    it('rejects missing username', () => {
-      expectFailure(SftpLocationSchema, {
-        type: 'sftp',
-        host: 'sftp.example.com',
-        port: 22,
-        path: '/home/admin',
-      });
-    });
-
-    it('rejects missing path', () => {
-      expectFailure(SftpLocationSchema, {
-        type: 'sftp',
-        host: 'sftp.example.com',
-        port: 22,
-        username: 'admin',
-      });
-    });
-  });
-
   describe('LocationSchema (discriminated union)', () => {
     it('parses local location correctly', () => {
       const result = LocationSchema.parse({ type: 'local', path: '/data' });
       expect(result.type).toBe('local');
     });
 
-    it('parses ftp location correctly', () => {
-      const result = LocationSchema.parse({
-        type: 'ftp',
-        host: 'h',
-        port: 21,
-        username: 'u',
-        password: 'p',
-        path: '/',
-        secure: true,
-      });
-      expect(result.type).toBe('ftp');
-    });
-
-    it('parses sftp location correctly', () => {
-      const result = LocationSchema.parse({
-        type: 'sftp',
-        host: 'h',
-        port: 22,
-        username: 'u',
-        path: '/',
-      });
-      expect(result.type).toBe('sftp');
+    // FTP / SFTP were removed (field feedback 2026-12): no sync path carried
+    // them, yet the schema let a job with one be saved.
+    it.each([
+      { type: 'ftp', host: 'h', port: 21, username: 'u', password: 'p', path: '/', secure: true },
+      { type: 'sftp', host: 'h', port: 22, username: 'u', path: '/' },
+    ])('rejects a removed location type ($type)', (location) => {
+      expectFailure(LocationSchema, location);
     });
 
     it('rejects unknown type discriminator', () => {
@@ -515,8 +388,8 @@ describe('JobSchema', () => {
     expectFailure(JobSchema, { ...validJob, type: 'mirror' });
   });
 
-  it('accepts a job with FTP destination', () => {
-    expectSuccess(JobSchema, {
+  it('rejects a job with an FTP destination (adapter removed)', () => {
+    expectFailure(JobSchema, {
       ...validJob,
       destination: {
         type: 'ftp',
@@ -953,20 +826,6 @@ describe('Error Classes', () => {
       expect(err.code).toBe('JOB_NOT_FOUND');
       expect(err.name).toBe('JobNotFoundError');
       expect(err.context).toEqual({ jobId: 'job-999' });
-    });
-  });
-
-  describe('FtpConnectionError', () => {
-    it('formats message with host only', () => {
-      const err = new FtpConnectionError('ftp.example.com');
-      expect(err.message).toBe('FTP connection to "ftp.example.com" failed');
-      expect(err.code).toBe('FTP_CONNECTION_ERROR');
-      expect(err.name).toBe('FtpConnectionError');
-    });
-
-    it('formats message with host and reason', () => {
-      const err = new FtpConnectionError('ftp.example.com', 'timeout');
-      expect(err.message).toBe('FTP connection to "ftp.example.com" failed: timeout');
     });
   });
 

@@ -29,6 +29,8 @@ interface MockOptions {
   checkStatus?: string;
   /** Why a `denied` folder is denied (#17). */
   checkReason?: string;
+  /** WP10: `register-share` for an unregistered network share. */
+  checkHint?: string;
 }
 
 function createMockFetch(options: MockOptions = {}) {
@@ -39,6 +41,7 @@ function createMockFetch(options: MockOptions = {}) {
     putError,
     checkStatus = 'not-allowed',
     checkReason,
+    checkHint,
   } = options;
 
   return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
@@ -55,7 +58,11 @@ function createMockFetch(options: MockOptions = {}) {
         status: 200,
         json: () =>
           Promise.resolve({
-            data: { status: checkStatus, ...(checkReason ? { reason: checkReason } : {}) },
+            data: {
+              status: checkStatus,
+              ...(checkReason ? { reason: checkReason } : {}),
+              ...(checkHint ? { hint: checkHint } : {}),
+            },
           }),
       });
     }
@@ -262,8 +269,33 @@ describe('AllowedRootsSettings', () => {
   });
 
   // Review 2026-11-12 #17: a NAS share picked under "Netzwerk" was called a
-  // "Systemordner"; the builder already said to map it as a drive.
-  it('says to map a network share as a drive instead of calling it a system folder', async () => {
+  // "Systemordner". WP10 10c: the way out is registering the share (with
+  // its credentials) under Netzwerkfreigaben — not a drive letter, which
+  // the service never sees.
+  it('hands an unregistered network share to the Netzwerkfreigaben section, prefilled', async () => {
+    mockFolderPick('\\\\nas\\backup\\praxis');
+    const fetchMock = createMockFetch({
+      roots: [DOCS],
+      checkStatus: 'denied',
+      checkReason: 'network-path',
+      checkHint: 'register-share',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onRegisterShare = vi.fn();
+
+    render(<AllowedRootsSettings onRegisterShare={onRegisterShare} />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const notice = await screen.findByTestId('allowed-roots-notice');
+    expect(notice).toHaveTextContent(/Netzwerkfreigaben/);
+    expect(notice).not.toHaveTextContent(/Netzlaufwerk/);
+    expect(notice).not.toHaveTextContent(/Systemordner/);
+    expect(onRegisterShare).toHaveBeenCalledWith('\\\\nas\\backup');
+    expect(lastPutRoots(fetchMock)).toBeNull();
+  });
+
+  it('says where network shares work when the service cannot register them', async () => {
     mockFolderPick('\\\\nas\\backup');
     const fetchMock = createMockFetch({
       roots: [DOCS],
@@ -277,8 +309,8 @@ describe('AllowedRootsSettings', () => {
     fireEvent.click(screen.getByTestId('allowed-roots-add'));
 
     const error = await screen.findByTestId('allowed-roots-error');
-    expect(error).toHaveTextContent(/Netzlaufwerk/);
-    expect(error).not.toHaveTextContent(/Systemordner/);
+    expect(error).toHaveTextContent(/nur unter Windows/);
+    expect(error).not.toHaveTextContent(/Netzlaufwerk/);
     expect(lastPutRoots(fetchMock)).toBeNull();
   });
 

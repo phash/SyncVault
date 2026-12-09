@@ -10,9 +10,8 @@
 // have. Hence the exhaustive Record below rather than a lookup that returns
 // `undefined` for unknown step types.
 //
-// Only LOCAL paths are collected. An FTP/SFTP `path` names a directory on the
-// remote host and is not subject to `FilePathPolicy`, so a local root removal
-// can never break it.
+// Only LOCAL paths are collected. A stored FTP / SFTP location (removed
+// adapters) is read as `unsupported` and has no local path.
 // ---------------------------------------------------------------------------
 
 import type { Job } from './types.js';
@@ -42,6 +41,18 @@ export const STEP_PATH_FIELDS: Record<WorkflowStepType, readonly string[]> = {
   filter: [],
   wait: [],
 };
+
+/**
+ * The folder a `source` step reads: `path`, else the legacy `localPath`
+ * (`path ?? localPath`, as the executor has always read it). Round 3, T8:
+ * the ONE place that answers this — the executor and the service's alias
+ * check both call it, so a second key cannot be honoured by one and missed by
+ * the other (a move onto its own source under another server name ran).
+ */
+export function sourceStepPath(config: Readonly<Record<string, unknown>>): string {
+  const value = config['path'] ?? config['localPath'];
+  return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
+}
 
 /** Keeps first-seen order, drops empty strings and non-strings. */
 function distinctPaths(values: unknown[]): string[] {

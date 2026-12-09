@@ -297,14 +297,14 @@ describe('database that cannot be opened or written (#30, #170)', () => {
       this: Database.Database,
       sql: string,
     ) {
-      if (sql.startsWith('ALTER TABLE logs ADD COLUMN params')) {
+      if (sql.startsWith('ALTER TABLE network_shares ADD COLUMN secret_scope')) {
         throw new Database.SqliteError('database or disk is full', 'SQLITE_FULL');
       }
       return real.call(this, sql);
     });
-    // V17 only adds the column when it is missing.
+    // V19 (the latest step) adds the share secret's scope.
     const drop = new Database(p);
-    drop.exec('ALTER TABLE logs DROP COLUMN params');
+    drop.exec('ALTER TABLE network_shares DROP COLUMN secret_scope');
     drop.close();
     let err: unknown;
     try {

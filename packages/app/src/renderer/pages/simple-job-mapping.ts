@@ -9,26 +9,35 @@
 // Keeping this logic React-free makes it unit-testable in isolation.
 // ---------------------------------------------------------------------------
 
-import type { Job, Location, Trigger, FileFilter, JobOptions, Workflow } from '@syncvault/core';
+import type {
+  Job,
+  Location,
+  Trigger,
+  FileFilter,
+  JobOptions,
+  Workflow,
+  WatchEvents,
+} from '@syncvault/core';
 import {
   JobType,
   TriggerType,
   ConflictStrategy,
   assertValidNameTemplate,
   expandNameTemplate,
+  NEW_JOB_DEFAULTS,
+  newJobDeleteOrphans,
+  newJobFilters,
+  triggersForWatchEvents,
 } from '@syncvault/core';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 import { isRunnableCron } from '../utils/cron-utils.js';
+import { DEFAULT_KEEP_COUNT } from '../utils/backup-retention.js';
 
 export type SimpleMode = 'copy' | 'mirror' | 'two-way' | 'backup';
 export type SimpleWhen = 'auto' | 'schedule' | 'manual';
 
 /** Which file-system events wake an `auto` job. */
-export interface TriggerEvents {
-  changed: boolean;
-  added: boolean;
-  deleted: boolean;
-}
+export type TriggerEvents = WatchEvents;
 
 export interface SimpleJobForm {
   name: string;
@@ -61,19 +70,21 @@ export function defaultSimpleForm(): SimpleJobForm {
     sources: [],
     destination: '',
     mode: 'copy',
+    // Field feedback 2026-12 (WP5): the defaults `syncvault job add` uses
+    // too — decided once, in core (`models/types.ts`, NEW_JOB_DEFAULTS).
     when: 'auto',
-    events: { changed: true, added: true, deleted: false },
-    cron: '0 2 * * *',
+    events: { ...NEW_JOB_DEFAULTS.watchEvents },
+    cron: NEW_JOB_DEFAULTS.cron,
     include: [],
     exclude: [],
     // Review 2026-11-12 #50: names starting with a dot (.git, .ssh, .env)
     // are copied by default — see dotFilesDefaultForMode.
     includeHidden: dotFilesDefaultForMode('copy'),
-    conflict: ConflictStrategy.NewerWins,
+    conflict: NEW_JOB_DEFAULTS.conflictStrategy,
     packed: true,
     packFormat: '7z',
     nameTemplate: '',
-    keepCount: 3,
+    keepCount: DEFAULT_KEEP_COUNT,
   };
 }
 
@@ -96,24 +107,20 @@ const MODE_TO_TYPE: Record<'copy' | 'mirror' | 'two-way', JobType> = {
  * user can still switch it on per job.
  */
 export function dotFilesDefaultForMode(mode: SimpleMode): boolean {
-  return mode === 'copy' || mode === 'backup';
+  return mode === 'backup' || newJobFilters(MODE_TO_TYPE[mode]).includeHidden === true;
 }
 
-/** Default orphan-deletion behaviour implied by a sync mode. */
+/** Default orphan-deletion behaviour implied by a sync mode (mirror only). */
 export function orphanDefaultForMode(mode: SimpleMode): boolean {
-  return mode === 'mirror';
+  return mode !== 'backup' && newJobDeleteOrphans(MODE_TO_TYPE[mode]);
 }
 
 function buildTriggers(f: SimpleJobForm): Trigger[] {
   if (f.when === 'schedule') return [{ type: TriggerType.Schedule, cron: f.cron }];
   if (f.when === 'manual') return [{ type: TriggerType.Manual }];
-  // auto: one trigger per selected event, in changed → added → deleted order.
-  const triggers: Trigger[] = [];
-  if (f.events.changed) triggers.push({ type: TriggerType.FileWatcher });
-  if (f.events.added) triggers.push({ type: TriggerType.FileAdded });
-  if (f.events.deleted) triggers.push({ type: TriggerType.FileDeleted });
-  // Defensive fallback — validation prevents reaching here with no events.
-  return triggers.length > 0 ? triggers : [{ type: TriggerType.Manual }];
+  // auto: one trigger per selected event (validation prevents none; core then
+  // falls back to manual).
+  return triggersForWatchEvents(f.events);
 }
 
 function buildFilters(f: SimpleJobForm): FileFilter {
@@ -156,8 +163,7 @@ export interface EditableEntity {
 }
 
 export type BuildResult =
-  | { kind: 'job'; payload: CreateJobPayload }
-  | { kind: 'workflow'; payload: CreateWorkflowPayload };
+  { kind: 'job'; payload: CreateJobPayload } | { kind: 'workflow'; payload: CreateWorkflowPayload };
 
 function cleanSourcesOf(f: SimpleJobForm): string[] {
   // De-duplicated: the same folder listed twice produces two `source` steps
@@ -457,6 +463,19 @@ export function defaultNameTemplate(name: string): string {
   }
 }
 
+/**
+ * Review C1/D1: true when a source is a UNC path (`\\server\share`, `//…`).
+ * No watcher is ever put on a share (the scheduler refuses it, the service
+ * refuses to save it), so "Automatisch" is not offered for such a source.
+ * Lexical only — the service also refuses a local link onto a share.
+ */
+export function hasNetworkShareSource(f: Pick<SimpleJobForm, 'sources'>): boolean {
+  return f.sources.some((s) => {
+    const p = s.trim();
+    return p.startsWith('\\\\') || p.startsWith('//');
+  });
+}
+
 export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof SimpleJobForm, string>> {
   const e: Partial<Record<keyof SimpleJobForm, string>> = {};
   if (!f.name.trim()) e.name = 'simpleJob.error.name';
@@ -471,7 +490,9 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
   } else if (sources.some((s) => isSameFolder(s, f.destination.trim()))) {
     e.destination = 'simpleJob.error.sameAsSource';
   }
-  if (f.when === 'auto' && !f.events.changed && !f.events.added && !f.events.deleted) {
+  if (f.when === 'auto' && hasNetworkShareSource(f)) {
+    e.events = 'simpleJob.error.watchOnNetworkShare';
+  } else if (f.when === 'auto' && !f.events.changed && !f.events.added && !f.events.deleted) {
     e.events = 'simpleJob.error.events';
   }
   if (f.when === 'schedule') {

@@ -20,6 +20,7 @@ import path from 'node:path';
 import {
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
+  isNetworkSharePath,
   isPathWithinRoot,
   resolveSafePath,
 } from '@syncvault/core';
@@ -96,7 +97,11 @@ export function defaultStagingRoot(input: StagingDefaultInput): string {
 
 export function resolveStagingRoot(input: StagingRootInput): string {
   const stored = input.stored?.trim() ?? '';
-  if (stored !== '' && input.isReachable?.(stored) === false) {
+  if (stored !== '' && isNetworkSharePath(stored)) {
+    // Never on a share, and never asked about (SEC-7): neither the drive
+    // probe nor the policy may contact the server a stored value names.
+    input.onIgnored?.(stored, new Error('it is a network path'));
+  } else if (stored !== '' && input.isReachable?.(stored) === false) {
     input.onIgnored?.(stored, new Error('its drive did not answer'));
   } else if (stored !== '') {
     try {

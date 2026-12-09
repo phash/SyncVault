@@ -121,6 +121,9 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   BACKUP_TRANSFER_FAILED: 'simpleJob.error.transferFailed',
   // The work folder has less free space than the files to be packed.
   BACKUP_STAGING_NO_SPACE: 'simpleJob.error.stagingNoSpace',
+  // Field feedback 2026-12: an unpacked backup's destination cannot hold the
+  // sources — checked before anything is written.
+  BACKUP_DEST_NO_SPACE: 'simpleJob.error.destNoSpace',
   // The private per-run folder could not be restricted to this account.
   BACKUP_STAGING_NOT_PRIVATE: 'simpleJob.error.stagingNotPrivate',
 
@@ -155,6 +158,16 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   SOURCE_LINK_SKIPPED: 'fileError.linkSkipped',
   // Source and destination nested (ENG-1), refused when the run starts.
   'nested-sync-roots': 'runReason.nestedRoots',
+  // A job stored with an FTP / SFTP location (removed), refused when it runs.
+  LOCATION_TYPE_UNSUPPORTED: 'pipeline.errorAdapterNotWired',
+  // WP10: a registered network share could not be connected before the run.
+  NETWORK_SHARE_AUTH_FAILED: 'runReason.networkShareAuthFailed',
+  NETWORK_SHARE_UNREACHABLE: 'runReason.networkShareUnreachable',
+  NETWORK_SHARE_SECRET_UNREADABLE: 'runReason.networkSharePassword',
+  NETWORK_SHARE_CREDENTIALS_MISSING: 'runReason.networkSharePassword',
+  // Review C1/D1: a stored file-change trigger on a share folder is never
+  // armed — recorded as a failed run once per service start.
+  WATCH_ON_NETWORK_SHARE: 'runReason.watchOnNetworkShare',
 
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a

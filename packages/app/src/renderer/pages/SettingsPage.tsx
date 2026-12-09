@@ -2,7 +2,7 @@
 // SyncVault — Settings Page (Redesigned with Tabs)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { ANNOUNCE_INTERVAL_MS, useThrottledText } from '../components/WorkflowLiveStatus.js';
@@ -25,7 +25,7 @@ import { applyTheme, isThemeSetting } from '../utils/theme.js';
 import { rememberedUiSettings, rememberUiSettings } from '../startup-settings.js';
 import { SUPPORTED_LANGUAGES } from '../i18n/index.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
-import { useUnsavedWork } from '../context/NavigationContext.js';
+import { NavigationContext, useUnsavedWork } from '../context/NavigationContext.js';
 import { PROJECT_REPO_URL, PROJECT_WEBSITE_URL } from '../../shared/project-links.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
@@ -38,6 +38,7 @@ import {
 import { DEFAULT_HISTORY_RETENTION_DAYS, HISTORY_RETENTION_DAYS_KEY } from '@syncvault/core';
 import { AllowedRootsSettings } from '../components/AllowedRootsSettings.js';
 import { BackupStagingSettings } from '../components/BackupStagingSettings.js';
+import { NetworkSharesSettings } from '../components/NetworkSharesSettings.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -178,7 +179,27 @@ export function SettingsPage(): React.JSX.Element {
   const { anyRunActive: jobsRunning } = useWebSocketStatus();
   const { setUnsavedWork } = useUnsavedWork();
 
-  const [activeSection, setActiveSection] = useState<SettingsSection>('general');
+  // WP8: the embedded-mode notice opens Settings on the Dienst tab. Read from
+  // the context (not useNavigation): Settings also renders outside a provider.
+  const { params: navParams } = useContext(NavigationContext);
+  const requestedSection = navParams['section'];
+  const [activeSection, setActiveSection] = useState<SettingsSection>(
+    requestedSection === 'service' ? 'service' : requestedSection === 'paths' ? 'paths' : 'general',
+  );
+  /** WP10 10c: a share root handed to the Netzwerkfreigaben form (prefill). */
+  const [shareRoot, setShareRoot] = useState<string | null>(null);
+  /** Bumped when a share is added or removed: its root joins the allowlist. */
+  const [rootsVersion, setRootsVersion] = useState(0);
+  // A new navigation (new params object) while Settings stays mounted:
+  // adjusted during render, not in an effect.
+  const [seenNavParams, setSeenNavParams] = useState(navParams);
+  if (seenNavParams !== navParams) {
+    setSeenNavParams(navParams);
+    if (requestedSection === 'service') setActiveSection('service');
+    if (requestedSection === 'paths') setActiveSection('paths');
+  }
+  /** WP8: embedded mode on Windows — say how the service is set up. */
+  const [installOffer, setInstallOffer] = useState<{ cli: string | null } | null>(null);
   const [loading, setLoading] = useState(true);
   /**
    * APP-16: Save stays disabled until the settings were really loaded. A
@@ -586,6 +607,18 @@ export function SettingsPage(): React.JSX.Element {
       window.removeEventListener(HARDENING_CHANGED_EVENT, ask);
     };
   }, [serviceMode, serviceLink]);
+
+  useEffect(() => {
+    let alive = true;
+    void (window.syncvault?.service?.getInstallOffer?.() ?? Promise.resolve(null))
+      .then((offer) => {
+        if (alive) setInstallOffer(offer?.available === true ? { cli: offer.cli } : null);
+      })
+      .catch(() => undefined);
+    return (): void => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (window.syncvault?.service) {
@@ -1497,6 +1530,35 @@ export function SettingsPage(): React.JSX.Element {
               )}
             </div>
 
+            {serviceLink === 'embedded' && installOffer !== null && (
+              // WP8 (field feedback 2026-12 #3): the way to the service. No
+              // button: `service install` refuses while this app holds 7432,
+              // so it runs from an elevated prompt with the app closed.
+              <section
+                className="sv-form-group sv-install-service"
+                aria-labelledby="settings-install-service-title"
+                data-testid="settings-install-service"
+              >
+                <h4 id="settings-install-service-title" className="sv-label">
+                  {t('settings.installService.title')}
+                </h4>
+                <p className="sv-help-text">{t('settings.installService.explain')}</p>
+                <p className="sv-help-text">{t('settings.installService.stepsIntro')}</p>
+                <ol className="sv-help-text sv-install-service__steps">
+                  <li>{t('settings.installService.stepClose')}</li>
+                  <li>{t('settings.installService.stepAdmin')}</li>
+                  <li>
+                    {t('settings.installService.stepRun')}{' '}
+                    <code className="sv-install-service__command">
+                      {`"${installOffer.cli ?? 'syncvault.cmd'}" service install --migrate-desktop-jobs`}
+                    </code>
+                  </li>
+                </ol>
+                <p className="sv-help-text">{t('settings.installService.after')}</p>
+                <p className="sv-help-text">{t('settings.installService.installerHint')}</p>
+              </section>
+            )}
+
             <div className="sv-form-group">
               <label className="sv-checkbox-label">
                 <input
@@ -2355,7 +2417,14 @@ export function SettingsPage(): React.JSX.Element {
         {/* ── Folders & access ─────────────────────────────────── */}
         {activeSection === 'paths' && (
           <>
-            <AllowedRootsSettings />
+            <AllowedRootsSettings key={rootsVersion} onRegisterShare={setShareRoot} />
+            <NetworkSharesSettings
+              prefillRoot={shareRoot}
+              onChanged={() => {
+                setShareRoot(null);
+                setRootsVersion((v) => v + 1);
+              }}
+            />
             <BackupStagingSettings />
           </>
         )}

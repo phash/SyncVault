@@ -50,7 +50,7 @@ fi
 # ── Native module ABI rebuild (v0.2.3) ──────────────────────────────────
 #
 # Electron bundles its own Node, whose ABI differs from the host Node's
-# (as of 2026-06: Electron 42.x = ABI 146 vs host Node 26.x = ABI 147). A
+# (as of 2026-12: Electron 44.x = ABI 149 vs host Node 26.x = ABI 147). A
 # plain `npm install` compiles better-sqlite3 / keytar / ssh2 against
 # the host ABI and Electron can't load them — users see the "Der
 # eingebettete Service konnte nicht gestartet werden" error dialog.

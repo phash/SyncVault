@@ -21,6 +21,7 @@ import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ConfigBackupError, ConfigRestoreRefusedError } from '../models/errors.js';
 import { LATEST_SCHEMA_VERSION, createDatabase } from '../db/database.js';
 import { RunStatus } from '../models/types.js';
+import { parseUncPath } from '../models/unc-path.js';
 
 const DB_FILE_NAME = 'syncvault.db';
 const SIDECARS = ['-wal', '-shm'] as const;
@@ -131,8 +132,7 @@ function assertRestorable(probe: Database.Database): void {
     throw new ConfigRestoreRefusedError('not-a-syncvault-db');
   }
   const row = probe.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as
-    | { ver: number | null }
-    | undefined;
+    { ver: number | null } | undefined;
   const version = row?.ver ?? null;
   if (version === null) throw new ConfigRestoreRefusedError('not-a-syncvault-db');
   if (version > LATEST_SCHEMA_VERSION) throw new ConfigRestoreRefusedError('schema-too-new');
@@ -296,6 +296,32 @@ function insertRow(db: Database.Database, table: string, row: Row, columns: stri
 }
 
 /**
+ * Review S1: a share row whose stored `unc_key` is not the key its own
+ * `unc_root` derives to (or whose root is no plain UNC path) cannot come from
+ * SyncVault — it is dropped, so no lookup by key can land on another server.
+ */
+function dropInconsistentShares(db: Database.Database, logger: StructuredLogger): void {
+  const shares = db.prepare('SELECT id, unc_root, unc_key FROM network_shares').all() as {
+    id: string;
+    unc_root: unknown;
+    unc_key: unknown;
+  }[];
+  const del = db.prepare('DELETE FROM network_shares WHERE id = ?');
+  let dropped = 0;
+  for (const share of shares) {
+    const parsed = typeof share.unc_root === 'string' ? parseUncPath(share.unc_root) : null;
+    if (parsed?.ok === true && parsed.value.key === share.unc_key) continue;
+    del.run(share.id);
+    dropped++;
+  }
+  if (dropped > 0) {
+    logger.warn('Config restore: dropped network shares whose key does not match their path', {
+      dropped,
+    });
+  }
+}
+
+/**
  * #96: replace the backup ledger and the undo table of the restored copy at
  * `target` with the rows of the moved-aside live database at `live`. The
  * copy is migrated first, so its columns are the live ones. An undo entry
@@ -309,7 +335,7 @@ function carryOverOperationalState(
   target: string,
   logger: StructuredLogger,
 ): OperationalState {
-  let rows: { artifacts: Row[]; undo: Row[]; runs: Map<string, Row> };
+  let rows: { artifacts: Row[]; undo: Row[]; runs: Map<string, Row>; shares: Row[] };
   // Reading a WAL database creates a -shm (and maybe an empty -wal) beside
   // it, and rewrites a -shm that was there. The live database must stay
   // exactly as it was — it stays live when the restore fails, and undoRestore
@@ -340,7 +366,23 @@ function carryOverOperationalState(
           if (run) runs.set(u.run_id, run);
         }
       }
-      rows = { artifacts, undo, runs };
+      // Review D4: the passwords of the shares the live database knows —
+      // DPAPI blobs of THIS engine account, readable after the restore. A
+      // share the live database does not know keeps none (scrubbed above).
+      const hasShares =
+        source
+          .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'network_shares'`)
+          .get() !== undefined;
+      const hasScope = hasShares && tableColumns(source, 'network_shares').includes('secret_scope');
+      const shares = hasShares
+        ? (source
+            .prepare(
+              `SELECT unc_key, unc_root, username, secret_blob, ${hasScope ? 'secret_scope' : 'NULL AS secret_scope'}
+               FROM network_shares WHERE secret_blob IS NOT NULL`,
+            )
+            .all() as Row[])
+        : [];
+      rows = { artifacts, undo, runs, shares };
     } finally {
       source.close();
     }
@@ -382,6 +424,23 @@ function carryOverOperationalState(
           else runId = null;
         }
         insertRow(db, 'undo_items', { ...u, run_id: runId }, undoColumns);
+      }
+      // The user name goes with its password: they are one credential.
+      // Review S1: only onto a restored row whose ROOT is the live row's
+      // root (case-insensitive) — never by key alone; a crafted snapshot row
+      // could carry the live key under another server's root. (Rows whose
+      // key does not derive from their root were dropped before this.)
+      const keepSecret = db.prepare(
+        'UPDATE network_shares SET username = ?, secret_blob = ?, secret_scope = ? WHERE unc_key = ? AND lower(unc_root) = lower(?)',
+      );
+      for (const share of rows.shares) {
+        keepSecret.run(
+          share.username,
+          share.secret_blob,
+          share.secret_scope,
+          share.unc_key,
+          share.unc_root,
+        );
       }
     })();
     // One self-contained file again before it is moved into place.
@@ -484,11 +543,7 @@ async function removeRestoreJournal(dbPath: string): Promise<void> {
  * (and thereby create) the database — the next start tries again.
  */
 export type InterruptedRestoreOutcome =
-  | 'none'
-  | 'finished'
-  | 'rolled-back'
-  | 'unusable-journal'
-  | 'pending';
+  'none' | 'finished' | 'rolled-back' | 'unusable-journal' | 'pending';
 
 /** List backup folders under `dir`, newest first (by manifest.createdAt, mtime fallback). */
 function listBackupsIn(dir: string): BackupEntry[] {
@@ -570,8 +625,7 @@ export class ConfigBackupService {
       let schemaVersion = 0;
       try {
         const row = this.db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as
-          | { ver: number | null }
-          | undefined;
+          { ver: number | null } | undefined;
         schemaVersion = row?.ver ?? 0;
       } catch {
         schemaVersion = 0; // table absent (non-SyncVault DB) — record 0 rather than throw
@@ -725,6 +779,15 @@ export class ConfigBackupService {
         );
         const closed = copy.transaction(() => {
           for (const key of RESTORE_RESET_SETTINGS) del.run(key);
+          // WP10: a share password is a DPAPI blob bound to the account (and
+          // machine) that stored it. Snapshots carry none (scrubbed); a file
+          // that still does — an unscrubbed copy, another machine's, the
+          // desktop app's in service mode — must not come back as a password
+          // nobody can decrypt. The share stays; the user re-enters it.
+          // Review D4: the LIVE database's passwords come back below
+          // (carryOverOperationalState) for every share it knows.
+          copy.exec('UPDATE network_shares SET secret_blob = NULL, secret_scope = NULL');
+          dropInconsistentShares(copy, logger);
           return closeRuns.run(
             RunStatus.Cancelled,
             RUN_RESTORED_SNAPSHOT_CODE,

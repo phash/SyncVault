@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { useEffect, useRef, type JSX } from 'react';
 import { render, screen } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { Modal } from './Modal.js';
@@ -152,6 +153,30 @@ describe('Modal', () => {
         const closeBtn = screen.getByRole('button', { name: 'Schließen' });
         expect(closeBtn).toHaveFocus();
       });
+    });
+
+    // Review C6: a child that focuses its own field on mount (the share
+    // form's user name) lost it to the frame-delayed "first focusable" — the
+    // close button — and typed text went nowhere.
+    it('keeps focus that a child already moved inside the dialog', async () => {
+      const user = userEvent.setup();
+      function Field(): JSX.Element {
+        const ref = useRef<HTMLInputElement>(null);
+        useEffect(() => ref.current?.focus(), []);
+        return <input ref={ref} aria-label="Benutzer" />;
+      }
+      render(
+        <Modal open onClose={vi.fn()} title="Dialog">
+          <button type="button">Vorher</button>
+          <Field />
+        </Modal>,
+      );
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      const field = screen.getByLabelText('Benutzer');
+      expect(field).toHaveFocus();
+      await user.keyboard('admin');
+      expect(field).toHaveValue('admin');
     });
 
     it('should trap focus within the modal', async () => {

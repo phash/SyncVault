@@ -28,14 +28,15 @@ import { scrubSnapshotSync, type ScrubJob, type ScrubReply } from './scrubbed-ba
 /** What the manifest tells a reader about the credentials that are missing. */
 export const SECRETS_NOTE =
   'Credentials (service token, SMTP password, licence and API-key markers, FTP/SFTP job ' +
-  'passwords and keys) are removed from this copy. After a restore the service issues a new ' +
-  'token; re-enter the SMTP password.';
+  'passwords and keys, network share passwords) are removed from this copy. After a restore ' +
+  'the service issues a new token; re-enter the SMTP password and the network share passwords.';
 
 /**
  * Review 2026-11-12 #117: job rows saved before the FTP/SFTP adapters were
- * removed can still carry their credentials. The FTP schema requires a
- * `password` string, so it is blanked; SFTP's are optional and removed —
- * every row still parses after a restore.
+ * removed can still carry their credentials. The FTP schema required a
+ * `password` string, so it is blanked; SFTP's were optional and are removed.
+ * Kept after the schemas went (field feedback 2026-12): the rows are still
+ * in old databases, and a snapshot must not carry their secrets.
  */
 const JOB_CREDENTIAL_SCRUBS: readonly string[] = ['source', 'destination'].flatMap((col) => [
   `UPDATE jobs SET ${col} = json_set(${col}, '$.password', '') ` +

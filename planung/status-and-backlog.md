@@ -4,6 +4,39 @@ History, audit headlines, completed work, and the open backlog. Extracted
 from CLAUDE.md so that file can focus on rules and patterns that guide
 daily development. Linked from CLAUDE.md under "Current state & backlog".
 
+## 2026-12-09 — v0.12.0 (field feedback)
+
+Release v0.12.0 closes `feat/field-feedback`: the proposals from a real
+install (Windows Server 2019 Essentials DC, nightly Sicherung to a SMB NAS,
+service mode; `docs/SyncVault-Verbesserungsvorschlaege.md`), worked off as
+WP1–WP12 in `planung/field-feedback-2026-12/plan.md`. Headlines: registered
+network shares with DPAPI-protected credentials, connected per run (WP10,
+design `wp10-smb-design.md`); setup options for the Windows service and the
+PATH entry (WP8/WP9); `service install --migrate-desktop-jobs` (WP7); CLI
+`job`/`workflow set`/`allow`/`disallow`/`import --replace` (WP5/5b); retention
+warning, destination space check and the Windows event log (WP6); folder
+rights by role (WP2); legacy FTP/SFTP rows shown as unsupported (WP3);
+dependency advisories (WP11); Electron 44.12.2 (WP12). Four review rounds
+(`review-findings.md`: A/B/C/D, S1–S3, R1–R4, N1–N3, T1–T9, U1–U9) fixed
+before release. User-visible changes: `CHANGELOG.md`.
+
+### Open follow-ups after v0.12.0
+
+- **WP13: better-sqlite3 13 (N-API) + Electron 45.** better-sqlite3 12.11.1
+  does not compile against Electron 45's V8 15.6. With 45 a sandboxed preload
+  may `require` only `electron` (no `events`/`timers`/`url` shims, no
+  `Buffer`/`setImmediate`) — add that rule to CLAUDE.md then; sync
+  `safeStorage` goes away in 46. The client token still uses the SYNC API:
+  WP12's switch to async was reverted after the 0.12.0 VM gate (async decrypt
+  could not read the 0.11.2 DPAPI blob → every paired user re-paired). The
+  switch needs a migration (try async, fall back to sync decrypt, re-encrypt)
+  proven in the VM by updating over a paired install. Windows VM build test.
+- **Windows VM checks still open** for WP7/8/9/10 and review fix B (installer
+  service and PATH options, share connect under the virtual account, event log
+  registration) — the lists in `planung/field-feedback-2026-12/plan.md`.
+- **tar 7 allowlisted** in the security gate (fixed only in tar 8;
+  node-gyp/app-builder-lib need ^7).
+
 ## 2026-11-13 — v0.11.0 (three reviews, removals)
 
 Release v0.11.0 closes the 2026-11-12 review branch: three full reviews

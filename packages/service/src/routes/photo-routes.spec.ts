@@ -25,6 +25,8 @@ const mockResolveAllowedRootsForSync = vi.fn((_stored: string | null | undefined
 ]);
 
 vi.mock('@syncvault/core', async (importOriginal) => ({
+  // The rest of core as it is (error classes for the share lease, WP10 10d).
+  ...(await importOriginal<typeof import('@syncvault/core')>()),
   // Review 2026-11-12 #1: the copy opens its source through the real helper.
   openPlainFile: (await importOriginal<typeof import('@syncvault/core')>()).openPlainFile,
   PhotoOrganizer: vi.fn(function (this: { organize: typeof mockOrganize }) {
@@ -49,6 +51,13 @@ async function buildApp() {
   app.decorate('repos', {
     settings: { get: () => null },
   } as unknown as Repositories);
+  // WP10 10d: no folder here lies on a registered share.
+  app.decorate('networkShareConnector', {
+    supported: false,
+    needsConnect: () => false,
+    acquireForPaths: () => Promise.reject(new Error('not used')),
+    acquireCredentials: () => Promise.reject(new Error('not used')),
+  });
   await app.register(photoRoutes, { prefix: '/api' });
   await app.ready();
   return app;

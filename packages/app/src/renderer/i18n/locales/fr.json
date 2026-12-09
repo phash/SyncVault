@@ -49,6 +49,7 @@
     "modeBackupHint": "Créer une sauvegarde et nettoyer automatiquement les anciennes versions",
     "backupDestIntro": "La sauvegarde est placée dans ce dossier :",
     "whenAuto": "Automatiquement lors des modifications",
+    "whenAutoShareHint": "Les dossiers d’un partage réseau ne peuvent pas être surveillés pour détecter les modifications ; cette tâche s’exécute donc selon une planification.",
     "backupAutoHint": "Pour une sauvegarde, chaque modification crée une nouvelle sauvegarde complète et les plus anciennes sont supprimées – celles conservées ne remontent alors souvent qu’à quelques minutes. Généralement mieux : « Selon une planification », chaque jour.",
     "eventChanged": "tout changement (nouveau, modifié ou supprimé)",
     "eventAdded": "nouveaux fichiers",
@@ -136,13 +137,16 @@
       "verifyMismatch": "La sauvegarde n’est pas arrivée intacte à destination : la somme de contrôle du fichier sur la destination ne correspond pas à l’archive créée. Rien n’a été enregistré et les sauvegardes précédentes sont intactes. Vérifiez le disque de destination ou le partage réseau, puis relancez l’exécution.",
       "transferFailed": "L’archive a été créée localement mais n’a pas pu être copiée vers la destination, même après plusieurs tentatives. Rien n’a été enregistré et les sauvegardes précédentes sont intactes. Vérifiez la connexion au disque de destination ou au partage réseau.",
       "stagingNoSpace": "Il n’y a pas assez d’espace libre dans le dossier de travail pour les archives. Rien n’a été écrit. Libérez de l’espace ou choisissez un autre dossier de travail dans Paramètres › Dossiers et accès.",
+      "destNoSpace": "Il n’y a pas assez d’espace libre sur la destination de la sauvegarde. Rien n’a été écrit. Libérez de l’espace (anciennes sauvegardes comprises) ou gardez moins de sauvegardes.",
       "stagingNotPrivate": "Le dossier de travail de cette archive n’a pas pu être réservé à vous et aux administrateurs. Rien n’a été écrit. Choisissez un autre dossier de travail dans Paramètres › Dossiers et accès.",
       "tooManyEntries": "Trop de fichiers pour le format ZIP (65 535 au maximum). Choisissez 7z ou sauvegardez moins de fichiers à la fois.",
       "folderNotGranted": "SyncVault n’a pas encore accès à ce dossier. Autorisez-le avec « Autoriser le dossier », puis enregistrez à nouveau.",
       "driveUnreachable": "Un lecteur des dossiers choisis ne répond pas pour le moment – rien n’a été enregistré. Vérifiez que le lecteur réseau est connecté et que l’appareil est allumé, puis enregistrez à nouveau.",
       "folderDenied": "Ce dossier est un dossier système et ne peut pas être utilisé. Choisissez un autre dossier.",
-      "networkPath": "Connectez le dossier réseau comme lecteur réseau (par ex. M:) et choisissez-y le dossier.",
-      "pathRejected": "Un dossier source ou de destination ne peut pas être utilisé. Indiquez un dossier réseau comme lecteur réseau (par ex. M:) ; les dossiers système sont verrouillés."
+      "networkPath": "Veuillez monter le dossier réseau dans le système et choisir le dossier monté.",
+      "pathRejected": "Un dossier source ou de destination ne peut pas être utilisé. Indiquez un dossier réseau comme lecteur réseau (par ex. M:) ; les dossiers système sont verrouillés.",
+      "networkShareNotRegistered": "Ce partage réseau n’est pas encore configuré. Configurez-le dans Paramètres › Dossiers et accès › Partages réseau (ou avec « Configurer le partage » sous le champ).",
+      "watchOnNetworkShare": "Un dossier d’un partage réseau ne peut pas être surveillé pour détecter les modifications. Choisissez une planification, par ex. tous les jours à 01:00."
     },
     "formatZipLimitHint": "Le ZIP (format classique) autorise au maximum 4 Go par fichier et par archive, et 65 535 fichiers. Pour des sauvegardes plus volumineuses, choisissez 7z — il n’a pas ces limites.",
     "format7zUnavailable": "7-Zip est introuvable sur cet ordinateur. Choisissez ZIP ou installez 7-Zip (sous Linux le paquet p7zip-full).",
@@ -158,13 +162,16 @@
       "serviceGranting": "Configuration de l’accès …",
       "serviceGrantCancelled": "L'autorisation a été annulée. Le service ne peut toujours pas accéder à ce dossier.",
       "noPermission": "SyncVault n'a pas l'autorisation d'accéder à ce dossier. Vérifiez les autorisations du dossier.",
-      "networkPath": "SyncVault ne peut pas utiliser directement un dossier réseau (\\\\serveur\\partage). Connectez le partage comme lecteur réseau (par ex. M:) et choisissez-y le dossier.",
+      "networkPath": "SyncVault ne peut utiliser directement les partages réseau (\\\\serveur\\partage) que sous Windows. Montez le partage dans le système et choisissez le dossier monté.",
       "grantListFull": "La liste des dossiers autorisés est pleine ({{max}} au maximum). Retirez dans Paramètres › Dossiers et accès un dossier dont aucune tâche n’a plus besoin.",
       "sourceMissing": "Ce dossier n’existe pas. Vérifiez l’orthographe ou choisissez le dossier avec « Parcourir ».",
       "driveUnreachable": "Le lecteur de ce dossier ne répond pas pour le moment. Vérifiez que le lecteur réseau est connecté et que l’appareil est allumé, puis cliquez sur « Vérifier à nouveau ».",
       "recheck": "Vérifier à nouveau",
       "serviceCannotSeeDrive": "Le service SyncVault ne voit pas ce lecteur : il n’est connecté que dans votre session Windows (par ex. un lecteur réseau). Le service ne peut pas utiliser les lecteurs réseau de votre session, même avec une autorisation. Choisissez un dossier sur un lecteur local. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session.",
-      "serviceGrantRefused": "Accès refusé : SyncVault n’accorde pas automatiquement ce dossier au service, par exemple parce que le chemin passe par un lien, que d’autres utilisateurs peuvent remplacer le dossier, ou qu’il est absent ou protégé. Réessayer n’y changera rien. Un administrateur peut voir la raison en exécutant « syncvault service grant <dossier> » dans une console, ou donner l’accès à « NT SERVICE\\syncvault.exe » dans les propriétés du dossier."
+      "serviceGrantRefused": "Accès refusé : SyncVault n’accorde pas automatiquement ce dossier au service, par exemple parce que le chemin passe par un lien, que d’autres utilisateurs peuvent remplacer le dossier, ou qu’il est absent ou protégé. Réessayer n’y changera rien. Un administrateur peut voir la raison en exécutant « syncvault service grant <dossier> » dans une console, ou donner l’accès à « NT SERVICE\\syncvault.exe » dans les propriétés du dossier.",
+      "networkShareRegister": "Ce partage réseau n’est pas encore configuré. Configurez-le une fois avec l’utilisateur et le mot de passe du NAS.",
+      "networkShareSetUp": "Configurer le partage",
+      "networkShareInfo": "Dossier sur un partage réseau – SyncVault s’y connecte à chaque exécution avec les identifiants enregistrés."
     },
     "partialSaveOldJob": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
     "partialSaveOldWorkflow": "La nouvelle tâche a été enregistrée, mais l'ancienne sauvegarde n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
@@ -592,7 +599,8 @@
       "errorLoad": "Impossible de charger les dossiers autorisés.",
       "errorFull": "La liste est pleine ({{max}} dossiers au maximum). Retirez d’abord un dossier dont aucune tâche n’a plus besoin. Rien n’a été modifié.",
       "accessMissing": "Ce dossier n’existe pas (ou plus). Les tâches qui l’utilisent échouent jusqu’à son retour.",
-      "accessReadOnly": "SyncVault ne peut que lire ici. Cela convient comme source ; comme destination, les sauvegardes échouent."
+      "accessReadOnly": "SyncVault ne peut que lire ici. Cela convient comme source ; comme destination, les sauvegardes échouent.",
+      "networkShareBelow": "Configurez les dossiers réseau ci-dessous sous « Partages réseau » avec utilisateur et mot de passe – le partage y est déjà indiqué."
     },
     "staging": {
       "title": "Dossier de travail pour les archives",
@@ -652,7 +660,80 @@
     "restartAndInstallUpdate": "Installer la mise à jour et redémarrer",
     "restartInstallsUpdateHint": "La mise à jour téléchargée {{version}} est alors installée. SyncVault redémarre ensuite.",
     "emailLanguage": "Langue des e-mails",
-    "emailLanguageHint": "S'applique à toutes les notifications de cet ordinateur. Chaque utilisateur choisit la langue de l'interface sous « Général »."
+    "emailLanguageHint": "S'applique à toutes les notifications de cet ordinateur. Chaque utilisateur choisit la langue de l'interface sous « Général ».",
+    "installService": {
+      "title": "Configurer comme service Windows",
+      "explain": "Actuellement, les sauvegardes ne s'exécutent que tant que SyncVault est ouvert dans une session ouverte. En tant que service Windows, elles s'exécutent aussi sans session ouverte et application fermée – recommandé pour les serveurs.",
+      "stepsIntro": "Pour configurer le service :",
+      "stepClose": "Quitter SyncVault (icône de la zone de notification › Quitter, aussi dans les autres sessions).",
+      "stepAdmin": "Ouvrir une invite de commandes ou PowerShell en tant qu'administrateur.",
+      "stepRun": "Exécuter cette commande :",
+      "after": "Les tâches de cette application sont reprises dans le service, et le compte administrateur qui exécute la commande est connecté au service. Rouvrir ensuite SyncVault.",
+      "installerHint": "Lors d'une nouvelle installation, le programme d'installation propose cette configuration en option (« Install as Windows service »)."
+    },
+    "shares": {
+      "title": "Partages réseau",
+      "intro": "Configurez ici une fois un dossier sur un NAS ou un serveur (\\\\serveur\\partage) avec l’utilisateur du NAS. Choisissez ensuite les dossiers qu’il contient dans les tâches et sauvegardes comme n’importe quel dossier – le service Windows les atteint aussi, sans qu’aucun utilisateur soit connecté.",
+      "platformNote": "Veuillez monter les partages réseau dans le système et choisir le dossier monté.",
+      "empty": "Aucun partage réseau configuré.",
+      "listLabel": "Partages réseau configurés",
+      "formTitle": "Nouveau partage réseau",
+      "rootLabel": "Partage",
+      "rootHint": "Serveur et partage uniquement, par ex. \\\\nas\\donnees",
+      "userLabel": "Utilisateur",
+      "userHint": "L’utilisateur du NAS, par ex. backup ou NAS\\backup – un nom sans serveur devient serveur\\nom",
+      "passwordLabel": "Mot de passe",
+      "newPasswordLabel": "Nouveau mot de passe",
+      "userColumn": "Utilisateur : {{user}}",
+      "add": "Configurer le partage",
+      "adding": "Configuration …",
+      "test": "Tester la connexion",
+      "testing": "Test de la connexion …",
+      "testAria": "Tester la connexion à {{root}}",
+      "edit": "Modifier les identifiants",
+      "editAria": "Modifier les identifiants de {{root}}",
+      "save": "Enregistrer",
+      "saving": "Enregistrement …",
+      "cancel": "Annuler",
+      "remove": "Supprimer",
+      "removeAria": "Supprimer le partage réseau {{root}}",
+      "removeTitle": "Supprimer le partage réseau ?",
+      "removeMessage": "{{root}} est supprimé, avec son utilisateur et son mot de passe. SyncVault ne pourra plus utiliser les dossiers qu’il contient.",
+      "inUse": "{{root}} est encore utilisé par : {{names}}. Modifiez d’abord ces tâches ou sauvegardes.",
+      "added": "Le partage réseau {{root}} est configuré.",
+      "saved": "Identifiants de {{root}} enregistrés.",
+      "dialogTitle": "Configurer un partage réseau",
+      "detail": "Détails : {{detail}}",
+      "status": {
+        "untested": "Pas encore testé",
+        "needsPassword": "Saisissez à nouveau le mot de passe"
+      },
+      "result": {
+        "ok": "Connexion réussie",
+        "authFailed": "Échec de la connexion – utilisateur ou mot de passe incorrect",
+        "unreachable": "Injoignable – vérifiez le nom du serveur et le réseau",
+        "readOnly": "Lecture seule – SyncVault ne peut rien y enregistrer",
+        "passwordAgain": "Saisissez à nouveau le mot de passe",
+        "thisComputer": "Ce partage se trouve sur cet ordinateur – choisissez directement le dossier",
+        "unresolvable": "Nom du serveur introuvable",
+        "okNotVerified": "Accessible via une connexion qui existait déjà – le mot de passe n’a pas été vérifié",
+        "alreadyConnected": "Une connexion à ce serveur existe déjà – le mot de passe ne peut pas être vérifié"
+      },
+      "error": {
+        "credentialsRequired": "Veuillez saisir l’utilisateur et le mot de passe.",
+        "invalidRoot": "Indiquez uniquement le serveur et le partage, par ex. \\\\nas\\donnees (sans sous-dossier).",
+        "exists": "Ce partage est déjà configuré.",
+        "duplicate": "Ce partage est déjà configuré sous un autre nom de serveur (par exemple une adresse IP au lieu du nom).",
+        "identityUnresolved": "Un partage portant ce nom est configuré sous un autre nom de serveur qui ne peut pas être résolu pour l'instant – SyncVault ne peut pas déterminer s'il s'agit du même. Réessayez lorsque ce serveur sera joignable.",
+        "save": "Le partage n’a pas pu être enregistré.",
+        "load": "Les partages réseau n’ont pas pu être chargés.",
+        "remove": "Le partage n’a pas pu être supprimé.",
+        "test": "Le test n’a pas pu être exécuté.",
+        "rateLimited": "Trop de tentatives – veuillez patienter une minute.",
+        "passwordStore": "Le mot de passe n’a pas pu être enregistré de façon sûre.",
+        "full": "La liste des dossiers est pleine ({{max}} au maximum). Supprimez d’abord un dossier dont plus aucune tâche n’a besoin."
+      }
+    }
   },
   "compareView": {
     "title": "Aperçu",
@@ -912,19 +993,14 @@
     "nodes": {
       "localSource": "Dossier local",
       "localSourceDesc": "Lire des fichiers depuis un répertoire local.",
-      "ftpSource": "Serveur FTP",
-      "ftpSourceDesc": "Lire des fichiers depuis un serveur FTP.",
-      "sftpSource": "Serveur SFTP",
-      "sftpSourceDesc": "Lire des fichiers depuis un serveur SFTP.",
+      "unsupportedSource": "Plus pris en charge",
+      "unsupportedDest": "Plus pris en charge",
+      "unsupportedDesc": "Cette tâche a été créée avec FTP ou SFTP, que SyncVault ne prend plus en charge. Veuillez choisir un dossier local ou un lecteur réseau.",
       "filter": "Filtre",
       "filterDesc": "Filtrer les fichiers par motif, taille ou attributs.",
       "encrypt": "Chiffrer",
       "localDest": "Dossier local",
       "localDestDesc": "Écrire des fichiers dans un répertoire local.",
-      "ftpDest": "Serveur FTP",
-      "ftpDestDesc": "Téléverser des fichiers vers un serveur FTP.",
-      "sftpDest": "Serveur SFTP",
-      "sftpDestDesc": "Téléverser des fichiers vers un serveur SFTP.",
       "copyAction": "Copier",
       "copyActionDesc": "Copier des fichiers vers un dossier de destination.",
       "moveAction": "Déplacer",
@@ -952,12 +1028,6 @@
     },
     "config": {
       "path": "Chemin",
-      "host": "Hôte",
-      "port": "Port",
-      "username": "Nom d’utilisateur",
-      "password": "Mot de passe",
-      "privateKey": "Clé privée",
-      "secure": "Utiliser TLS",
       "includePatterns": "Motifs d’inclusion",
       "excludePatterns": "Motifs d’exclusion",
       "minSize": "Taille minimale (octets)",
@@ -1483,7 +1553,9 @@
       "granted": "autorisé",
       "needsGrant": "autorisation nécessaire",
       "missing": "n'existe pas",
-      "network": "Chemin réseau – empêche le changement",
+      "network": "Chemin réseau sans partage configuré – empêche le changement. Configurez le partage avec utilisateur et mot de passe dans Paramètres › Dossiers et accès › Partages réseau.",
+      "networkShare": "Partage réseau avec identifiants – le service se connecte avec l’utilisateur enregistré, aucune autorisation nécessaire. Vérifiez-le avec « Tester la connexion » dans Paramètres › Dossiers et accès › Partages réseau.",
+      "networkSharePassword": "Partage réseau dont le mot de passe a été enregistré sous un autre compte Windows – saisissez à nouveau le mot de passe après le renforcement (Paramètres › Dossiers et accès › Partages réseau). Cela ne bloque pas le changement.",
       "mappedDrive": "Lecteur réseau mappé – le service ne peut pas utiliser les lecteurs réseau de votre session. Choisissez dans la tâche un dossier sur un lecteur local. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session."
     },
     "grant": "Autoriser la sélection ({{count}})",
@@ -1503,7 +1575,7 @@
       "grant-mapped-drive": "Au moins un dossier se trouve sur un lecteur connecté uniquement dans votre session. Le service ne le voit pas et une autorisation n'y change rien."
     },
     "done": "C'est fait : le service s'exécute désormais avec le compte de service restreint et n'utilise que les dossiers autorisés.",
-    "blocked": "À corriger d'abord : créez les dossiers manquants ou corrigez la tâche. Les chemins réseau et les lecteurs connectés uniquement dans votre session empêchent le changement – faites pointer la tâche vers un dossier local. Ce n'est qu'ensuite que le service peut être renforcé."
+    "blocked": "À corriger d'abord : créez les dossiers manquants ou corrigez la tâche. Les chemins réseau sans partage configuré et les lecteurs connectés uniquement dans votre session empêchent le changement – configurez le partage ou modifiez la tâche. Ce n'est qu'ensuite que le service peut être renforcé."
   },
   "errorBoundary": {
     "appTitle": "L'interface a rencontré une erreur",
@@ -1528,7 +1600,11 @@
     "nestedRoots": "La source et la destination sont imbriquées. Choisissez deux dossiers distincts pour la tâche.",
     "pauseLifted": "La pause s'est terminée d'elle-même après 24 heures ; la tâche s'est ensuite exécutée automatiquement.",
     "restoredSnapshot": "Cette exécution était encore en cours lors de la création de la sauvegarde des paramètres restaurée. Son résultat n’y figure pas.",
-    "timestampsNotKept": "Les fichiers ont été copiés, mais la destination ne conserve pas les dates de modification : ils sont donc recopiés à chaque exécution. Vérifiez les paramètres du partage ou la façon dont le lecteur est monté."
+    "timestampsNotKept": "Les fichiers ont été copiés, mais la destination ne conserve pas les dates de modification : ils sont donc recopiés à chaque exécution. Vérifiez les paramètres du partage ou la façon dont le lecteur est monté.",
+    "networkShareAuthFailed": "La connexion au partage réseau a échoué. Rien n’a été écrit. Vérifiez l’utilisateur et le mot de passe dans Paramètres › Dossiers et accès › Partages réseau.",
+    "networkShareUnreachable": "Le partage réseau était injoignable (serveur éteint, nom erroné ou réseau coupé). Rien n’a été écrit.",
+    "networkSharePassword": "Aucun mot de passe valide n’est enregistré pour ce partage réseau (par ex. après une restauration). Saisissez-le à nouveau dans Paramètres › Dossiers et accès › Partages réseau.",
+    "watchOnNetworkShare": "Ne s’exécute jamais automatiquement : les dossiers d’un partage réseau ne peuvent pas être surveillés pour détecter les modifications. Passez la tâche à une planification."
   },
   "fileError": {
     "accessDenied": "Accès refusé : SyncVault ne peut pas lire ou écrire ce fichier ou ce dossier. Vérifiez les autorisations.",
@@ -1588,5 +1664,23 @@
       "unreadable": "illisible",
       "unreachable": "service injoignable"
     }
+  },
+  "retention": {
+    "unboundedWarning": "Les anciennes sauvegardes ne sont jamais supprimées – la destination grossit à chaque sauvegarde jusqu’à être pleine.",
+    "fixButton_one": "Ne garder que la plus récente",
+    "fixButton_other": "Ne garder que les {{count}} plus récentes",
+    "fixButton_many": "Ne garder que les {{count}} plus récentes",
+    "confirmTitle": "Supprimer automatiquement les anciennes sauvegardes ?",
+    "confirmMessage_one": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde dans chaque dossier de destination que la sauvegarde la plus récente et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
+    "confirmMessage_other": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde dans chaque dossier de destination que les {{count}} sauvegardes les plus récentes et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
+    "confirmMessage_many": "À partir de la prochaine sauvegarde réussie de « {{name}} », SyncVault ne garde dans chaque dossier de destination que les {{count}} sauvegardes les plus récentes et supprime les plus anciennes que SyncVault a créées lui-même. Les autres fichiers de la destination ne sont jamais touchés.",
+    "confirmButton_one": "Garder {{count}}",
+    "confirmButton_other": "Garder {{count}}",
+    "confirmButton_many": "Garder {{count}}"
+  },
+  "embeddedNotice": {
+    "text": "Les sauvegardes ne s'exécutent que tant que SyncVault est ouvert.",
+    "action": "Configurer comme service …",
+    "dismiss": "Masquer"
   }
 }

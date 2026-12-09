@@ -32,35 +32,41 @@ import {
   rawJobLocalPaths,
   rootUnreachableBody,
 } from './policy-drives.js';
+import { jobWatchOnShareRefusal } from './watch-on-share.js';
 
 /**
- * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
- * but the `SyncEngineService` currently hard-codes the sync-engine read/write
- * loops to local file-system paths only. Creating a job with a non-local
- * source or destination is therefore a "save now, fail at first run" trap.
- *
- * Until the adapters are wired into the sync engine (a sizable refactor
- * touching FileScanner, DiffCalculator, SyncExecutor, and the resume /
- * dedup paths), reject non-local jobs at the API boundary with a clear
- * error so the UI can render a 400 next to the dropdown instead of creating
- * a job that silently errors on every schedule tick. The same guard in the
- * engine (`sync-engine-service.ts:625-642`) stays as a second line of
- * defense for any row that slips through (legacy installs, direct DB edits,
- * future refactor mistakes).
+ * B2 (audit v0.4.2) / field feedback 2026-12: a job may name local folders
+ * only. The FTP / SFTP adapters are gone and so are their schemas, so Zod
+ * alone would answer an old export file or script with a bare "Validation
+ * failed". This answers first, from the raw body, with a sentence that says
+ * what is wrong — the CLI's `import` prints it per entry — and the code the
+ * app maps to its own message. A job STORED with such a location is read as
+ * `unsupported` and refused when it runs (`LOCATION_TYPE_UNSUPPORTED`).
  */
+function removedLocationType(
+  body: unknown,
+): { field: 'source' | 'destination'; type: string } | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  for (const field of ['source', 'destination'] as const) {
+    const location: unknown = (body as Record<string, unknown>)[field];
+    if (typeof location !== 'object' || location === null) continue;
+    const type: unknown = (location as Record<string, unknown>)['type'];
+    if (typeof type === 'string' && type !== 'local') return { field, type };
+  }
+  return undefined;
+}
+
 function rejectNonLocalLocation(
   reply: FastifyReply,
-  which: 'source' | 'destination',
-  type: string,
+  removed: { field: 'source' | 'destination'; type: string },
 ): FastifyReply {
   return reply.status(400).send({
     error:
-      `Adapter "${type}" is not yet wired into the sync engine. ` +
-      `Only local ${which}s are currently supported. ` +
-      'Remove the adapter or change to "local" to save this job.',
+      `The ${removed.field} type "${removed.type}" is not supported (FTP and SFTP were removed). ` +
+      'Choose a local folder or a mapped network drive.',
     code: 'adapter-not-wired',
-    field: which,
-    adapter: type,
+    field: removed.field,
+    adapter: removed.type,
   });
 }
 
@@ -174,10 +180,17 @@ export default function jobRoutes(app: FastifyInstance): void {
   app.post(
     '/jobs',
     async (request: FastifyRequest<{ Body: CreateJobBody }>, reply: FastifyReply) => {
+      const removed = removedLocationType(request.body);
+      if (removed !== undefined) return rejectNonLocalLocation(reply, removed);
+
       const silentField = await silentDriveField(app, rawJobLocalPaths(request.body));
       if (silentField !== undefined) {
         return reply.status(409).send(rootUnreachableBody('job', silentField));
       }
+
+      // Review C1/D1: a watcher is never put on a share — say so at save.
+      const watchOnShare = await jobWatchOnShareRefusal(request.body);
+      if (watchOnShare !== undefined) return reply.status(400).send(watchOnShare);
 
       const parsed = CreateJobBodySchema.safeParse(request.body);
       if (!parsed.success) {
@@ -187,12 +200,6 @@ export default function jobRoutes(app: FastifyInstance): void {
         });
       }
 
-      if (parsed.data.source.type !== 'local') {
-        return rejectNonLocalLocation(reply, 'source', parsed.data.source.type);
-      }
-      if (parsed.data.destination.type !== 'local') {
-        return rejectNonLocalLocation(reply, 'destination', parsed.data.destination.type);
-      }
       const overlapping = rejectOverlappingRoots(
         reply,
         parsed.data.source,
@@ -216,63 +223,79 @@ export default function jobRoutes(app: FastifyInstance): void {
   });
 
   // ── PUT /jobs/:id ─────────────────────────────────────────────────────
-  app.put<{ Params: IdParams; Body: UpdateJobBody }>('/jobs/:id', async (request, reply) => {
-    const existing = repos.jobs.findById(request.params.id);
-    if (!existing) {
-      return reply.status(404).send({ error: 'Job not found' });
-    }
-
-    // #0: a changed root is compared with the kept one (overlap check), so
-    // both drives are asked — only when a root changes at all.
-    const changed = rawJobLocalPaths(request.body);
-    if (changed.length > 0) {
-      const kept = rawJobLocalPaths(existing).filter(
-        (l) => !changed.some((c) => c.field === l.field),
-      );
-      const silentField = await silentDriveField(app, [...changed, ...kept]);
-      if (silentField !== undefined) {
-        return reply.status(409).send(rootUnreachableBody('job', silentField));
+  // Field feedback 2026-12 (WP5): `?ifIdle=1` refuses (409 already-running)
+  // while the job runs — `syncvault import --replace` rewrites the whole job
+  // and must not do that under a running run. Without it a running job stays
+  // editable (the app disables / renames it).
+  app.put<{ Params: IdParams; Body: UpdateJobBody; Querystring: { ifIdle?: string } }>(
+    '/jobs/:id',
+    async (request, reply) => {
+      const existing = repos.jobs.findById(request.params.id);
+      if (!existing) {
+        return reply.status(404).send({ error: 'Job not found' });
       }
-    }
 
-    const parsed = UpdateJobBodySchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({
-        error: 'Validation failed',
-        details: parsed.error.issues,
-      });
-    }
+      const removed = removedLocationType(request.body);
+      if (removed !== undefined) return rejectNonLocalLocation(reply, removed);
 
-    if (parsed.data.source && parsed.data.source.type !== 'local') {
-      return rejectNonLocalLocation(reply, 'source', parsed.data.source.type);
-    }
-    if (parsed.data.destination && parsed.data.destination.type !== 'local') {
-      return rejectNonLocalLocation(reply, 'destination', parsed.data.destination.type);
-    }
-    // ENG-1: checked against the MERGED job, but only when a root changes —
-    // a legacy job that already overlaps must stay editable (disable,
-    // rename); the engine refuses to run it.
-    if (parsed.data.source || parsed.data.destination) {
-      const overlapping = rejectOverlappingRoots(
-        reply,
-        parsed.data.source ?? existing.source,
-        parsed.data.destination ?? existing.destination,
-      );
-      if (overlapping) return overlapping;
-    }
+      // #0: a changed root is compared with the kept one (overlap check), so
+      // both drives are asked — only when a root changes at all.
+      const changed = rawJobLocalPaths(request.body);
+      if (changed.length > 0) {
+        const kept = rawJobLocalPaths(existing).filter(
+          (l) => !changed.some((c) => c.field === l.field),
+        );
+        const silentField = await silentDriveField(app, [...changed, ...kept]);
+        if (silentField !== undefined) {
+          return reply.status(409).send(rootUnreachableBody('job', silentField));
+        }
+      }
 
-    const updated = repos.jobs.update(request.params.id, parsed.data);
+      const watchOnShare = await jobWatchOnShareRefusal(request.body, existing);
+      if (watchOnShare !== undefined) return reply.status(400).send(watchOnShare);
 
-    // Re-register with scheduler
-    // #158: an edit that leaves the job enabled keeps a planned follow-up.
-    syncEngine.removeJobFromScheduler(updated.id, { keepFollowUp: updated.enabled });
-    if (updated.enabled) {
-      syncEngine.addJobToScheduler(updated);
-    }
-    syncEngine.notifyOwnerUpdated(updated.id, 'job', updated.enabled);
+      const parsed = UpdateJobBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          details: parsed.error.issues,
+        });
+      }
 
-    return reply.send({ data: redactJobSecrets(updated) });
-  });
+      // ENG-1: checked against the MERGED job, but only when a root changes —
+      // a legacy job that already overlaps must stay editable (disable,
+      // rename); the engine refuses to run it.
+      if (parsed.data.source || parsed.data.destination) {
+        const overlapping = rejectOverlappingRoots(
+          reply,
+          parsed.data.source ?? existing.source,
+          parsed.data.destination ?? existing.destination,
+        );
+        if (overlapping) return overlapping;
+      }
+
+      // Checked last, after every await: nothing can start the job between this
+      // check and the write.
+      if (request.query.ifIdle === '1' && syncEngine.getRunningJobs().includes(existing.id)) {
+        return reply.status(409).send({
+          error: 'The job is running — try again when it has finished',
+          code: JobStateErrorCode.AlreadyRunning,
+        });
+      }
+
+      const updated = repos.jobs.update(request.params.id, parsed.data);
+
+      // Re-register with scheduler
+      // #158: an edit that leaves the job enabled keeps a planned follow-up.
+      syncEngine.removeJobFromScheduler(updated.id, { keepFollowUp: updated.enabled });
+      if (updated.enabled) {
+        syncEngine.addJobToScheduler(updated);
+      }
+      syncEngine.notifyOwnerUpdated(updated.id, 'job', updated.enabled);
+
+      return reply.send({ data: redactJobSecrets(updated) });
+    },
+  );
 
   // ── DELETE /jobs/:id ──────────────────────────────────────────────────
   app.delete<{ Params: IdParams; Querystring: { keepUndo?: string } }>(

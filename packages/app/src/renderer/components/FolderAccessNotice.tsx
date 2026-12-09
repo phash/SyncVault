@@ -20,6 +20,9 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { PathAccess, PathCheck, PathCheckStatus } from '../hooks/useServiceApi.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
 import { allowlistFullMax, grantFolder, isDriveUnreachable } from '../hooks/folder-access.js';
+import { shareRootOf } from '../utils/network-shares.js';
+import { NetworkShareForm } from './NetworkSharesSettings.js';
+import { Modal } from './ui/Modal.js';
 
 export interface FolderAccessNoticeProps {
   /** The folder to check. Empty / undefined means "nothing chosen yet". */
@@ -57,6 +60,10 @@ interface Verdict {
   access?: PathAccess;
   /** Why a denied folder is denied. */
   reason?: PathCheck['reason'];
+  /** WP10: an unregistered network share — offer to register it. */
+  hint?: PathCheck['hint'];
+  /** WP10: the folder lies on a registered share (never probed). */
+  onShare?: boolean;
   readable?: boolean;
   writable?: boolean;
   /** Service mode, folder missing for the service: does the USER see it? */
@@ -75,6 +82,8 @@ export function FolderAccessNotice({
   const [verdict, setVerdict] = useState<Verdict | null>(null);
   const [granting, setGranting] = useState(false);
   const [failure, setFailure] = useState<{ path: string; message: string } | null>(null);
+  /** WP10 10c: the share root the "Freigabe einrichten" dialog registers. */
+  const [shareDialogRoot, setShareDialogRoot] = useState<string | null>(null);
   // F4: follows link changes pushed by main (null until the first answer).
   const link = useServiceLink();
 
@@ -86,10 +95,18 @@ export function FolderAccessNotice({
   const serviceMode = link === 'paired' || link === 'needs-pairing';
   const check = useCallback(
     async (p: string): Promise<Verdict> => {
-      const { status, access, reason, readable, writable } = await api.checkPath(p);
+      const { status, access, reason, hint, onShare, readable, writable } = await api.checkPath(p);
       if (status === 'denied') {
-        return reason === undefined ? { path: p, status } : { path: p, status, reason };
+        return {
+          path: p,
+          status,
+          ...(reason === undefined ? {} : { reason }),
+          ...(hint === undefined ? {} : { hint }),
+        };
       }
+      // WP10 10c: a folder on a registered share is never probed (no access
+      // to a share before the run's credentialed connect).
+      if (onShare === true) return { path: p, status, onShare: true };
       // #78: in service mode, a folder the service does not find may be one
       // only the user sees (a drive letter mapped in their session).
       const userSees =
@@ -169,7 +186,8 @@ export function FolderAccessNotice({
     setGranting(true);
     setFailure(null);
     try {
-      const result = await window.syncvault?.service?.grant?.([path]);
+      // Review B1: the right this field needs travels with the folder.
+      const result = await window.syncvault?.service?.grant?.([{ path, needsWrite }]);
       if (result?.ok === true) {
         setVerdict(await check(path));
       } else {
@@ -190,7 +208,7 @@ export function FolderAccessNotice({
     } finally {
       setGranting(false);
     }
-  }, [check, path, t]);
+  }, [check, needsWrite, path, t]);
 
   /** The drive did not answer: check again (and grant a picked folder). */
   const handleRecheck = useCallback(async () => {
@@ -226,6 +244,13 @@ export function FolderAccessNotice({
       setGranting(false);
     }
   }, [check, grant, grantFailure, path]);
+
+  /** WP10 10c: the share was registered — the folder is checked again. */
+  const handleShareSaved = useCallback(async () => {
+    setShareDialogRoot(null);
+    if (!path) return;
+    setVerdict(await check(path));
+  }, [check, path]);
 
   // Both pieces of state are keyed by the folder they describe, and anything
   // about a different folder is ignored rather than cleared in an effect. The
@@ -310,7 +335,52 @@ export function FolderAccessNotice({
     );
   }
 
+  // WP10 10c: a folder on a registered share. Not a warning — the service
+  // connects with the stored credentials at the start of every run.
+  if (status === 'allowed' && current?.onShare === true) {
+    return (
+      <p className="sv-help-text" role="status" data-testid="folder-access-share-info">
+        {t('simpleJob.access.networkShareInfo')}
+      </p>
+    );
+  }
+
   if (status === 'allowed' || status === 'unknown') return null;
+
+  // WP10 10c: an unregistered share. The way out is registering it with the
+  // NAS user and password — never a drive letter the service cannot see.
+  const registerRoot =
+    status === 'denied' && reason === 'network-path' && current?.hint === 'register-share' && path
+      ? shareRootOf(path)
+      : null;
+  if (registerRoot !== null) {
+    return (
+      <div className="sv-folder-access" data-testid="folder-access-notice">
+        <p className="sv-error-text" role="alert">
+          <span aria-hidden="true">⚠</span> {t('simpleJob.access.networkShareRegister')}
+        </p>
+        <button
+          type="button"
+          className="sv-btn sv-btn--secondary"
+          onClick={() => setShareDialogRoot(registerRoot)}
+          data-testid="folder-access-register-share"
+        >
+          {t('simpleJob.access.networkShareSetUp')}
+        </button>
+        <Modal
+          open={shareDialogRoot !== null}
+          onClose={() => setShareDialogRoot(null)}
+          title={t('settings.shares.dialogTitle')}
+        >
+          <NetworkShareForm
+            initialRoot={shareDialogRoot ?? registerRoot}
+            focusFirst
+            onSaved={() => void handleShareSaved()}
+          />
+        </Modal>
+      </div>
+    );
+  }
 
   return (
     <div className="sv-folder-access" data-testid="folder-access-notice">

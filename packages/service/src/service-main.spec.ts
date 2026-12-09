@@ -728,6 +728,32 @@ describe('assertDataDirAncestorsSafe (#62)', () => {
     expect(message).toMatch(/^[\x00-\x7f]*$/);
   });
 
+  // 0.12.0 VM smoke: an unreadable ACL is not a user-writable parent.
+  it('refuses an unreadable ancestor with its own code and text', async () => {
+    const { assertDataDirAncestorsSafe } = await import('./service-main.js');
+    let caught: unknown;
+    try {
+      assertDataDirAncestorsSafe(
+        'D:\\Daten\\SyncVault',
+        { SYNCVAULT_DATA_DIR: 'D:\\Daten\\SyncVault' },
+        {
+          ...exposed,
+          securityOf: (p: string) => (p === 'D:\\Daten' ? null : exposed.securityOf('C:\\')),
+          securityFailure: () => 'timeout',
+        },
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toMatchObject({ code: 'DATA_DIR_SECURITY_UNREADABLE' });
+    const message = (caught as Error).message;
+    expect(message).toContain('could not read the permissions of "D:\\Daten" (timeout)');
+    expect(message).toMatch(/try again/i);
+    expect(message).not.toMatch(/standard user/);
+    // eslint-disable-next-line no-control-regex
+    expect(message).toMatch(/^[\x00-\x7f]*$/);
+  });
+
   it('leaves the default data dir and the explicit trust escape alone', async () => {
     const { assertDataDirAncestorsSafe } = await import('./service-main.js');
     expect(() => assertDataDirAncestorsSafe('D:\\Daten\\SyncVault', {}, exposed)).not.toThrow();

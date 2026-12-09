@@ -12,7 +12,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { APP_USER_DATA_SEGMENTS, getAppDbPath, resolveAppUserDataDir } from './paths.js';
+import {
+  APP_USER_DATA_SEGMENTS,
+  getAppDbPath,
+  resolveAppUserDataDir,
+  resolveDataDir,
+} from './paths.js';
 
 describe('resolveAppUserDataDir (#100)', () => {
   const originalPlatform = process.platform;
@@ -72,5 +77,46 @@ describe('resolveAppUserDataDir (#100)', () => {
     ) as { name?: string; productName?: string };
     expect(pkg.productName).toBeUndefined();
     expect([...APP_USER_DATA_SEGMENTS]).toEqual(pkg.name?.split('/'));
+  });
+});
+
+// Review B7 (pre-0.12.0): the elevated setup inherits the user's environment,
+// where HKCU\Environment can point ProgramData anywhere. It hands over the
+// known-folder value as SV_MACHINE_DATA_DIR; `service install` must use it
+// (it did for start / revoke-grants only). SYNCVAULT_DATA_DIR still wins.
+describe('resolveDataDir — SV_MACHINE_DATA_DIR (review B7)', () => {
+  const originalPlatform = process.platform;
+  const keys = ['SV_MACHINE_DATA_DIR', 'SYNCVAULT_DATA_DIR', 'ProgramData'] as const;
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    for (const k of keys) delete process.env[k];
+  });
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+    for (const k of keys) {
+      const v = saved[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it('prefers the known-folder data root over a redirected ProgramData', () => {
+    process.env['ProgramData'] = join(tmpdir(), 'user-chosen');
+    process.env['SV_MACHINE_DATA_DIR'] = join(tmpdir(), 'machine');
+    expect(resolveDataDir()).toBe(join(tmpdir(), 'machine', 'SyncVault'));
+  });
+
+  it('keeps SYNCVAULT_DATA_DIR first', () => {
+    process.env['SV_MACHINE_DATA_DIR'] = join(tmpdir(), 'machine');
+    process.env['SYNCVAULT_DATA_DIR'] = join(tmpdir(), 'explicit');
+    expect(resolveDataDir()).toBe(join(tmpdir(), 'explicit'));
+  });
+
+  it('ignores a relative SV_MACHINE_DATA_DIR', () => {
+    process.env['ProgramData'] = join(tmpdir(), 'pd');
+    process.env['SV_MACHINE_DATA_DIR'] = 'relative\\dir';
+    expect(resolveDataDir()).toBe(join(tmpdir(), 'pd', 'SyncVault'));
   });
 });

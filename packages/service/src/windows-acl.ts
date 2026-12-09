@@ -67,15 +67,34 @@ export function serviceSid(serviceName: string = SERVICE_KEY): string {
 }
 
 /**
- * icacls arguments that let the service account read and write `dir` and
- * everything below it. `(OI)(CI)` makes it inheritable, so existing children
- * that inherit pick it up and new ones get it. Nothing else is changed.
+ * The right the service account gets on a job folder (field feedback 2026-12
+ * #8): `read` = Read & execute for a folder every job only reads (a backup
+ * source), `modify` for one any job writes. See `folder-rights.ts`.
  */
-export function grantServiceAccessArgs(dir: string, sid: string = serviceSid()): string[] {
+export type FolderRight = 'read' | 'modify';
+
+/**
+ * icacls arguments that let the service account reach `dir` and everything
+ * below it. `(OI)(CI)` makes it inheritable, so existing children that
+ * inherit pick it up and new ones get it. Nothing else is changed.
+ *
+ * Both rights are a plain, ADDITIVE `/grant` (icacls merges the SID's ACE):
+ * a folder that becomes a destination later is upgraded, never blocked, and
+ * (review B1, pre-0.12.0) an RX grant can never strip a Modify the folder
+ * already holds — `/grant:r` did, and a photo or config-backup destination
+ * the role table does not know lost its write access. Least privilege so
+ * holds for new grants only: a folder granted Modify earlier keeps it.
+ */
+export function grantServiceAccessArgs(
+  dir: string,
+  sid: string = serviceSid(),
+  right: FolderRight = 'modify',
+): string[] {
   if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
   // `/L`: if `dir` is swapped for a junction after the caller vetted it,
   // the ACE lands on the junction object, never on whatever it points to.
-  return [dir, '/grant', `*${sid}:(OI)(CI)M`, '/C', '/L', '/Q'];
+  const mask = right === 'read' ? 'RX' : 'M';
+  return [dir, '/grant', `*${sid}:(OI)(CI)${mask}`, '/C', '/L', '/Q'];
 }
 
 /**
@@ -310,12 +329,95 @@ export function grantsModify(ace: AclReport['aces'][number]): boolean {
   return (rights & GENERIC_ALL) !== 0 || (rights & MODIFY_RIGHTS) === MODIFY_RIGHTS;
 }
 
+/**
+ * FileSystemRights.ReadAndExecute without Synchronize — what `RX` grants
+ * (Modify includes it).
+ */
+const READ_EXECUTE_RIGHTS = 0x200a9;
+const GENERIC_READ = 0x80000000;
+
+/**
+ * Whether `ace` gives its holder at least what a `read` grant gives: Read &
+ * execute (or more), on the folder itself, inherited by files and
+ * subfolders.
+ */
+export function grantsReadExecute(ace: AclReport['aces'][number]): boolean {
+  if (ace.type !== 'Allow' || ace.inheritOnly === true) return false;
+  if (ace.inheritance !== INHERIT_BOTH) return false;
+  const rights = ace.rights ?? 0;
+  return (
+    (rights & (GENERIC_ALL | GENERIC_READ)) !== 0 ||
+    (rights & READ_EXECUTE_RIGHTS) === READ_EXECUTE_RIGHTS
+  );
+}
+
 /** WRITE_DAC | WRITE_OWNER | GenericAll — re-permission or re-own the object. */
 const REPERMISSION_RIGHTS = 0x40000 | 0x80000 | GENERIC_ALL;
 
 /** Whether `ace` lets its holder change the object's permissions or owner. */
 export function grantsRepermission(ace: AclReport['aces'][number]): boolean {
   return ace.type === 'Allow' && ((ace.rights ?? 0) & REPERMISSION_RIGHTS) !== 0;
+}
+
+/**
+ * 0.12.0 VM smoke: why a Get-Acl report could not be read — `timeout` (the
+ * `execFileSync` timeout kills the child: code ETIMEDOUT), the PowerShell exit
+ * code, or the spawn error code. Shown next to a refusal, so a slow machine
+ * is not reported as an insecure folder.
+ */
+export function aclReadFailureCause(err: unknown): string {
+  if (err === null || typeof err !== 'object') return 'error';
+  const e = err as { code?: unknown; status?: unknown };
+  if (e.code === 'ETIMEDOUT') return 'timeout';
+  if (typeof e.status === 'number') return `PowerShell exit ${e.status}`;
+  if (typeof e.code === 'string') return e.code;
+  return 'error';
+}
+
+/**
+ * 0.12.0 VM smoke: the owner / ACEs of `folder` could not be read (a
+ * PowerShell timeout under load, an exit code). Fails closed like a wrong
+ * owner, but says what happened — a slow machine is not an insecure folder.
+ */
+export class SecurityUnreadableError extends Error {
+  readonly code = 'security-unreadable';
+  constructor(
+    readonly folder: string,
+    readonly readFailure: string | null = null,
+  ) {
+    super(
+      `The permissions of ${folder} could not be read` +
+        `${readFailure === null ? '' : ` (${readFailure})`} — try again`,
+    );
+    this.name = 'SecurityUnreadableError';
+  }
+}
+
+/** Time one Get-Acl read may take (VM before 0.12.0: 30 s timed out under host load). */
+export const ACL_READ_TIMEOUT_MS = 90_000;
+
+/**
+ * One Get-Acl report via `runOnce` (the PowerShell call, given its timeout),
+ * retried ONCE when it timed out — never after a real error or an unreadable
+ * answer. Fails closed: `report: null` plus the cause
+ * ({@link aclReadFailureCause}); the vetting then refuses
+ * (`security-unreadable`).
+ */
+export function readAclReportRetrying(
+  runOnce: (timeoutMs: number) => string,
+  timeoutMs: number = ACL_READ_TIMEOUT_MS,
+): { report: AclReport | null; failure: string | null } {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const report = parseAclReport(runOnce(timeoutMs));
+      return report === null
+        ? { report: null, failure: 'unreadable answer' }
+        : { report, failure: null };
+    } catch (err) {
+      const cause = aclReadFailureCause(err);
+      if (cause !== 'timeout' || attempt >= 2) return { report: null, failure: cause };
+    }
+  }
 }
 
 export function parseAclReport(out: string): AclReport | null {

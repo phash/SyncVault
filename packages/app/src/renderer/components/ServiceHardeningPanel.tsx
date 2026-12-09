@@ -20,7 +20,14 @@ import {
   isHardeningDismissed,
 } from './hardening-dismissal.js';
 
-type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
+type FolderState =
+  | 'granted'
+  | 'needs-grant'
+  | 'missing'
+  | 'network'
+  | 'network-share'
+  | 'network-share-password'
+  | 'mapped-drive';
 interface Status {
   offer: boolean;
   folders: Array<{ path: string; state: FolderState }>;
@@ -192,6 +199,8 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
     'needs-grant': t('serviceHardening.state.needsGrant'),
     missing: t('serviceHardening.state.missing'),
     network: t('serviceHardening.state.network'),
+    'network-share': t('serviceHardening.state.networkShare'),
+    'network-share-password': t('serviceHardening.state.networkSharePassword'),
     'mapped-drive': t('serviceHardening.state.mappedDrive'),
   };
 
@@ -227,7 +236,9 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
               ) : (
                 <code>{folder.path}</code>
               )}{' '}
-              <span aria-hidden="true">{folder.state === 'granted' ? '✓' : '⚠'}</span>{' '}
+              <span aria-hidden="true">
+                {folder.state === 'granted' ? '✓' : folder.state === 'network-share' ? 'ℹ' : '⚠'}
+              </span>{' '}
               <span>{stateText[folder.state]}</span>
             </li>
           ))}

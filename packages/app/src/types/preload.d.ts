@@ -55,23 +55,37 @@ export interface SyncVaultAPI {
       state: string;
       error?: 'cancelled' | 'refused' | 'failed' | 'harden-first' | 'dir-foreign';
     }>;
-    /** SEC-6: let the service account reach these folders (UAC). */
-    grant: (folders: string[]) => Promise<{
+    /**
+     * SEC-6: let the service account reach these folders (UAC). Review B1:
+     * `{ path, needsWrite }` asks Modify where the folder is written.
+     */
+    grant: (folders: Array<string | { path: string; needsWrite: boolean }>) => Promise<{
       ok: boolean;
       error?: 'invalid' | 'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive';
     }>;
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: () => Promise<string[]>;
+    /** Round 3, T2: scan the folders again (after switching an entry on). */
+    recheckUnreachableFolders: () => Promise<void>;
     /** "Dienst härten": status of every job folder for the virtual account. */
     getHardening: () => Promise<{
       offer: boolean;
       folders: Array<{
         path: string;
-        state: 'granted' | 'needs-grant' | 'missing' | 'network' | 'mapped-drive';
+        state:
+          | 'granted'
+          | 'needs-grant'
+          | 'missing'
+          | 'network'
+          | 'network-share'
+          | 'network-share-password'
+          | 'mapped-drive';
       }>;
     }>;
     /** Review 2026-11-12 #15: only whether "Dienst härten" is offered. */
     getHardeningOffer: () => Promise<boolean>;
+    /** WP8: a Windows service can be set up here (Windows only), and its CLI. */
+    getInstallOffer: () => Promise<{ available: boolean; cli: string | null }>;
     /** Switch the service to its virtual account (UAC). */
     harden: () => Promise<{
       result:

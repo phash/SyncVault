@@ -7,6 +7,7 @@ import { useUpdateNotifications } from '../hooks/useUpdateNotifications.js';
 import { Toast } from '../components/ui/Toast.js';
 import { ServicePairingNotice } from '../components/ServicePairingNotice.js';
 import { ServiceHardeningPanel } from '../components/ServiceHardeningPanel.js';
+import { EmbeddedModeNotice } from '../components/EmbeddedModeNotice.js';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -48,6 +49,10 @@ export function AppShell({
         >
           <ServicePairingNotice />
           <ServiceHardeningPanel />
+          {/* WP8: without the Windows service, schedules need this app open. */}
+          <EmbeddedModeNotice
+            onSetUpService={() => onNavigate?.('settings', { section: 'service' })}
+          />
           {updates.backupFailed !== null && (
             <div className="sv-app-content__notice" data-testid="update-backup-failed">
               <Toast

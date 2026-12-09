@@ -735,12 +735,28 @@ export function JobsPage(): React.JSX.Element {
         } else {
           await api.updateJob(id, { enabled });
         }
+        // Round 3, T2: the folders the service cannot reach are listed for
+        // switched-on entries only — one switched on now is checked now.
+        if (enabled) void window.syncvault?.service?.recheckUnreachableFolders?.();
       } catch (err: unknown) {
         setErrorDialog(t(apiErrorKey(err)));
       }
       void loadData();
     },
     [api, workflows, loadData, t],
+  );
+
+  // Field feedback 2026-12 (WP6): the card's confirmed "keep N backups" fix.
+  const handleLimitBackups = useCallback(
+    async (id: string, patch: Pick<Workflow, 'steps' | 'edges'>) => {
+      try {
+        await api.updateWorkflow(id, patch);
+      } catch (err: unknown) {
+        setErrorDialog(t(apiErrorKey(err)));
+      }
+      void loadData();
+    },
+    [api, loadData, t],
   );
 
   // -- Find matching workflow run progress ----------------------------------
@@ -966,6 +982,7 @@ export function JobsPage(): React.JSX.Element {
                       onResume={handleResume}
                       onShowLog={handleShowLog}
                       onToggleEnabled={handleToggleEnabled}
+                      onLimitBackups={handleLimitBackups}
                     />
                   );
                 })}
@@ -1001,6 +1018,7 @@ export function JobsPage(): React.JSX.Element {
                 onResume={handleResume}
                 onShowLog={handleShowLog}
                 onToggleEnabled={handleToggleEnabled}
+                onLimitBackups={handleLimitBackups}
               />
             );
           })}

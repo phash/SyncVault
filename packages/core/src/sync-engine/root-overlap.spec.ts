@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   findSyncRootOverlap,
+  findUncAliasOverlap,
   assertSyncRootsDisjoint,
   SyncRootsOverlapError,
 } from './root-overlap.js';
@@ -125,5 +126,77 @@ describe('overlapping roots never reach the executor (ENG-1, real folders)', () 
 
     expect(await guardedMirror(docs, join(docs, 'Mirror'))).toBe('refused');
     expect(await readdir(join(docs, 'Mirror'))).toEqual([]);
+  });
+});
+
+// WP10: registered network shares. The guard compares UNC roots lexically and
+// case-insensitively (no network I/O): a mirror from \\nas\s\a into
+// \\NAS\S\a\b would copy the previous mirror into itself. POSIX never admits
+// a UNC path, so the case only exists on Windows.
+describe('UNC roots (WP10)', () => {
+  const itWin = process.platform === 'win32' ? it : it.skip;
+
+  itWin('refuses a mirror from a share folder into a folder below it, whatever the case', () => {
+    expect(findSyncRootOverlap('\\\\nas\\s\\a', '\\\\NAS\\S\\a\\b')).toBe('dest-inside-source');
+    expect(() => assertSyncRootsDisjoint('\\\\NAS\\S\\a\\b', '\\\\nas\\s\\a')).toThrow(
+      SyncRootsOverlapError,
+    );
+    expect(findSyncRootOverlap('\\\\nas\\s\\a', '\\\\nas\\s\\ab')).toBeUndefined();
+  });
+});
+
+// Review A5: one share under two server names (`\\nas\s`, `\\192.168.1.5\s`)
+// compared lexically as two different shares — a mirror from one into the
+// other deleted its own source. Two UNC roots on different server names are
+// compared by the addresses the names resolve to (resolver injected).
+describe('findUncAliasOverlap (review A5)', () => {
+  const resolver =
+    (table: Record<string, readonly string[] | undefined>) =>
+    async (uncRoot: string): Promise<readonly string[] | undefined> => {
+      const server = uncRoot.slice(2).split('\\')[0]?.toLowerCase() ?? '';
+      return table[server];
+    };
+  const NAS = { nas: ['192.168.1.5'], '192.168.1.5': ['192.168.1.5'], other: ['192.168.1.9'] };
+
+  it('finds the source inside the destination across two names of one server', async () => {
+    await expect(
+      findUncAliasOverlap('\\\\nas\\s\\docs', '\\\\192.168.1.5\\S', resolver(NAS)),
+    ).resolves.toBe('source-inside-dest');
+    await expect(
+      findUncAliasOverlap('\\\\nas\\s', '\\\\192.168.1.5\\s', resolver(NAS)),
+    ).resolves.toBe('same');
+    await expect(
+      findUncAliasOverlap('\\\\NAS\\s', '\\\\192.168.1.5\\s\\backup', resolver(NAS)),
+    ).resolves.toBe('dest-inside-source');
+  });
+
+  it('is undefined for disjoint folders, other shares and other servers', async () => {
+    await expect(
+      findUncAliasOverlap('\\\\nas\\s\\a', '\\\\192.168.1.5\\s\\b', resolver(NAS)),
+    ).resolves.toBeUndefined();
+    await expect(
+      findUncAliasOverlap('\\\\nas\\s', '\\\\192.168.1.5\\t', resolver(NAS)),
+    ).resolves.toBeUndefined();
+    await expect(
+      findUncAliasOverlap('\\\\nas\\s', '\\\\other\\s', resolver(NAS)),
+    ).resolves.toBeUndefined();
+  });
+
+  it('does not resolve anything for local roots, one server name or different shares', async () => {
+    const asked: string[] = [];
+    const resolve = async (r: string): Promise<readonly string[]> => {
+      asked.push(r);
+      return ['1.1.1.1'];
+    };
+    await findUncAliasOverlap('C:\\a', '\\\\nas\\s', resolve);
+    await findUncAliasOverlap('\\\\nas\\s\\a', '\\\\NAS\\s\\b', resolve);
+    await findUncAliasOverlap('\\\\nas\\s', '\\\\other\\t', resolve);
+    expect(asked).toEqual([]);
+  });
+
+  it('answers unresolved when a name does not resolve', async () => {
+    await expect(findUncAliasOverlap('\\\\nas\\s', '\\\\gone\\s', resolver(NAS))).resolves.toBe(
+      'unresolved',
+    );
   });
 });

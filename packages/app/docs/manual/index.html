@@ -172,6 +172,14 @@
       border-radius: 4px;
       color: #9cdcfe;
     }
+    pre {
+      margin: 0.75rem 0 1rem;
+      padding: 0.75rem 1rem;
+      background: rgba(255,255,255,0.05);
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+    pre code { background: none; padding: 0; }
 
     /* ── Figures / Screenshots ───────────────────────────────── */
     figure {
@@ -286,6 +294,7 @@
       <li><a href="#photo-sync">Foto-Synchronisierung</a></li>
       <li><a href="#ai-assistant">KI-Job-Assistent</a></li>
       <li><a href="#keyboard">Tastaturkürzel</a></li>
+      <li><a href="#transfer">Jobs übertragen &amp; sichern</a></li>
     </ol>
   </nav>
 
@@ -445,6 +454,25 @@
         zu erweitern. Sie können Läufe nach Job, Status oder Datumsbereich
         filtern und die aktuelle Ansicht als CSV-Datei exportieren.
       </p>
+      <h3>Alte Sicherungen, freier Platz und das Windows-Ereignisprotokoll</h3>
+      <p>
+        Eine Sicherung legt bei jedem Lauf eine neue Kopie im Ziel an. Ohne
+        <strong>Aufbewahrung</strong> („Anzahl behalten“ größer als 0)
+        werden alte Kopien nie gelöscht und das Ziel läuft irgendwann voll.
+        Die Job-Karte, der Job-Assistent und der Pipeline-Editor weisen darauf
+        hin; ein Klick auf <strong>Nur die neuesten 3 behalten</strong> legt
+        die Aufbewahrung an. Gelöscht werden nur Sicherungen, die SyncVault
+        selbst angelegt hat, und erst nach einer erfolgreichen neuen
+        Sicherung. Vor dem Schreiben prüft SyncVault, ob im Ziel (bei einer
+        Sicherung als Ordner) bzw. im Arbeitsordner (bei einem Archiv) genug
+        Platz frei ist; reicht er nicht, bricht der Lauf ab, ohne etwas zu
+        schreiben (Platz, den die Aufbewahrung danach freigeben
+        würde, zählt dabei nicht mit). Jeder fehlgeschlagene Lauf steht
+        außerdem im Windows-Ereignisprotokoll unter
+        <em>Windows-Protokolle › Anwendung</em>, Quelle <code>SyncVault</code>
+        (Ereignis-ID 1001 für Jobs, 1002 für Workflows und Sicherungen) —
+        auch ohne E-Mail-Benachrichtigung.
+      </p>
       <figure>
         <img src="./screenshots/screen-06-logs.png"
              alt="Verlauf-Seite mit einer Liste von Job-Läufen und Statusindikatoren" />
@@ -465,6 +493,51 @@
         <li><strong>Benachrichtigungen</strong> — Desktop-Toast-Benachrichtigungen und E-Mail-Berichte konfigurieren (SMTP-Einstellungen)</li>
         <li><strong>Info</strong> — Version, Lizenz und Quellcode-Links</li>
       </ul>
+      <p>
+        <strong>App oder Windows-Dienst:</strong> Ohne Dienst laufen geplante
+        Sicherungen nur, solange SyncVault in einer angemeldeten Sitzung
+        geöffnet ist – die App zeigt dann oben den Hinweis
+        „Sicherungen laufen nur, solange SyncVault geöffnet ist.“, und
+        „Als Dienst einrichten …“ führt zu <em>Einstellungen › Dienst</em>,
+        wo der Befehl dafür steht. Bei einer Neuinstallation bietet das Setup
+        die Option „Als Windows-Dienst einrichten (empfohlen für Server)“ an
+        (auf Windows Server vorausgewählt; unbeaufsichtigt mit
+        <code>/S /SERVICE=1</code>); ein Update ändert am Dienst nichts.
+        Auf derselben Seite trägt „SyncVault-Befehl zur PATH-Variable
+        hinzufügen“ (nicht vorausgewählt; unbeaufsichtigt
+        <code>/PATH=1</code>) den Ordner <code>bin</code> im Installationsordner
+        in den System-PATH ein,
+        sodass in einer neuen Konsole einfach <code>syncvault …</code>
+        genügt. Wer die App schon ohne Dienst genutzt hat, übernimmt ihre
+        Jobs beim Einrichten des Dienstes mit
+        <code>syncvault service install --migrate-desktop-jobs</code>
+        (die Setup-Option tut das automatisch).
+      </p>
+      <h3>Netzwerkfreigaben (NAS)</h3>
+      <p>
+        Ein Ordner auf einem NAS oder Server (<code>\\server\freigabe</code>)
+        wird einmal unter <em>Einstellungen › Ordner &amp; Zugriff ›
+        Netzwerkfreigaben</em> eingerichtet: Freigabe, Benutzer des NAS
+        (<code>NAS\benutzer</code> oder <code>benutzer</code>) und Passwort –
+        beide sind Pflicht. Ein Benutzername ohne Server wird als
+        <code>server\benutzer</code> angemeldet (bei
+        <code>\\nas\daten</code> also <code>nas\benutzer</code>); ein
+        Domänenkonto geben Sie als <code>DOMÄNE\benutzer</code> ein.
+        „Verbindung testen“ prüft vor dem Speichern, ob
+        SyncVault (im Dienstbetrieb: der Dienst) die Freigabe mit diesen Daten
+        erreicht und dort schreiben darf. Danach können Ordner darunter, z. B.
+        <code>\\nas\daten\praxis</code>, in Aufträgen und Sicherungen wie jeder
+        andere Ordner gewählt werden; SyncVault verbindet sich zu Beginn jedes
+        Laufs mit den hinterlegten Zugangsdaten. Ein Netzlaufwerk
+        (<code>M:</code>) sieht der Dienst nicht – richten Sie die Freigabe
+        selbst ein. Tippen oder wählen Sie einen Ordner auf einer noch nicht
+        eingerichteten Freigabe, bietet SyncVault unter dem Feld „Freigabe
+        einrichten“ an. Das Passwort wird verschlüsselt gespeichert und nie
+        angezeigt; nach einer Wiederherstellung muss es neu eingegeben werden.
+        Netzwerkfreigaben gibt es nur unter Windows – unter Linux und macOS
+        binden Sie die Freigabe im System ein und wählen den eingebundenen
+        Ordner.
+      </p>
       <figure>
         <img src="./screenshots/screen-07-settings.png"
              alt="Einstellungsseite mit der Registerkarte 'Allgemein' und Sprach- und Theme-Optionen" />
@@ -566,6 +639,110 @@
           </tr>
         </tbody>
       </table>
+    </section>
+
+    <!-- 11. Jobs übertragen & sichern -->
+    <section id="transfer">
+      <h2>11. Jobs übertragen &amp; sichern</h2>
+      <p>
+        Es gibt zwei Wege, Ihre Jobs zu sichern oder auf einen anderen Rechner
+        zu bringen: die <strong>Konfigurationssicherung</strong> in der App und
+        den <strong>Export</strong> über die Kommandozeile.
+      </p>
+
+      <h3>Konfigurationssicherung (in der App)</h3>
+      <p>
+        Unter <strong>Einstellungen → Konfigurationssicherung</strong> sichert
+        <strong>Konfiguration jetzt sichern</strong> die gesamte Konfiguration:
+        Jobs, Einstellungen und Verlauf. Mit <strong>In Ordner exportieren …</strong>
+        wählen Sie selbst einen Zielordner, etwa einen USB-Stick. Vor jedem
+        Update sichert SyncVault automatisch.
+      </p>
+      <p>
+        Zum Zurückholen wählen Sie eine Sicherung aus der Liste und klicken auf
+        <strong>Wiederherstellen</strong>, oder Sie wählen
+        <strong>Aus Ordner wiederherstellen …</strong> und geben den
+        exportierten Ordner an.
+      </p>
+      <div class="note">
+        <strong>Hinweis:</strong> Eine Wiederherstellung <em>ersetzt</em> alle
+        Jobs und Einstellungen. Sie fügt nichts hinzu. Die bisherige Datenbank
+        wird umbenannt, nicht gelöscht. Passwörter und Schlüssel
+        (SMTP-Passwort, KI-API-Schlüssel) sind nicht Teil der Sicherung und
+        müssen danach neu eingetragen werden. Solange Jobs laufen, ist die
+        Wiederherstellung gesperrt.
+      </div>
+      <p>
+        Läuft SyncVault als Windows-Dienst, stellt ein Administrator die
+        Sicherung bei gestopptem Dienst an der Kommandozeile wieder her:
+      </p>
+      <pre><code>&amp; "C:\Program Files\SyncVault\syncvault.cmd" service stop
+&amp; "C:\Program Files\SyncVault\syncvault.cmd" restore "D:\Sicherung\&lt;Ordner&gt;" --service
+&amp; "C:\Program Files\SyncVault\syncvault.cmd" service start</code></pre>
+      <p>
+        Auf demselben Weg holt ein Administrator die Jobs der App in einen neu
+        eingerichteten Dienst: Er schließt die App, gibt als Quelle die
+        Datenbank der App an
+        (<code>"$env:APPDATA\@syncvault\app\syncvault.db"</code>), verbindet
+        danach die App neu mit dem Dienst und erlaubt die Ordner der Jobs
+        unter <strong>Einstellungen → Ordner &amp; Zugriff</strong>
+        (ausführlich in <code>docs/cli.md</code> der SyncVault-Dokumentation).
+      </p>
+
+      <h3>Jobs exportieren und importieren (Kommandozeile)</h3>
+      <p>
+        <code>syncvault export</code> schreibt alle Jobs und Workflows in eine
+        JSON-Datei. <code>syncvault import</code> fügt sie auf einem anderen
+        Rechner zu den vorhandenen Jobs <em>hinzu</em>. Dieser Weg funktioniert
+        nur, wenn SyncVault als <strong>Windows-Dienst</strong> läuft. Öffnen
+        Sie dafür eine PowerShell
+        <strong>als Administrator</strong>.
+      </p>
+      <pre><code>&amp; "C:\Program Files\SyncVault\syncvault.cmd" export --output D:\jobs.json
+&amp; "C:\Program Files\SyncVault\syncvault.cmd" import D:\jobs.json</code></pre>
+      <ul>
+        <li>Ein Job oder Workflow, dessen Name schon existiert, wird übersprungen.
+          Mit <code>--allow-duplicates</code> wird er trotzdem angelegt.</li>
+        <li>Exportiert werden immer alle Jobs und Workflows, keine Auswahl.</li>
+        <li>Läuft nur die App (ohne Dienst), verweigert die Kommandozeile den
+          Export. Nutzen Sie dann die Konfigurationssicherung.</li>
+      </ul>
+
+      <h3>Den Dienst von der Kommandozeile steuern</h3>
+      <p>
+        Im Dienstbetrieb lassen sich die häufigsten Aufgaben auch ohne App
+        erledigen (PowerShell als Administrator; alle Befehle und Optionen
+        zeigt <code>syncvault &lt;befehl&gt; --help</code>):
+      </p>
+      <ul>
+        <li><code>syncvault status</code> — wer auf dem Rechner antwortet
+          (Dienst, App oder niemand), Anzahl der Jobs, letzter Lauf.</li>
+        <li><code>syncvault run "&lt;Job&gt;"</code> — einen Job sofort starten
+          (Name oder ID).</li>
+        <li><code>syncvault job add</code>, <code>job set</code>,
+          <code>job show</code>, <code>job remove</code> — Jobs anlegen,
+          ein-/ausschalten, Zeitplan oder Namen ändern, anzeigen, löschen;
+          <code>workflow set</code> / <code>workflow remove</code> für
+          Sicherungen.</li>
+        <li><code>syncvault allow "&lt;Ordner&gt;"</code>,
+          <code>allow --list</code>, <code>disallow "&lt;Ordner&gt;"</code> —
+          die Ordnerliste des Dienstes (wie <em>Einstellungen › Ordner &amp;
+          Zugriff</em>).</li>
+        <li><code>syncvault service grant "&lt;Ordner&gt;"</code> — dem
+          Dienstkonto Windows-Rechte auf einen Ordner geben: Lesen für
+          Ordner, aus denen Jobs nur lesen, Ändern für Ziele.</li>
+        <li><code>syncvault import &lt;datei&gt; --replace</code> — vorhandene
+          Jobs gleichen Namens beim Import ersetzen statt überspringen.</li>
+      </ul>
+
+      <h3>Auf einem neuen Rechner</h3>
+      <p>
+        Jobs enthalten die Ordnerpfade des alten Rechners. Prüfen Sie nach dem
+        Übertragen jeden Job: Gibt es die Ordner dort? Erlauben Sie jeden
+        Quell- und Zielordner unter <strong>Einstellungen → Ordner &amp;
+        Zugriff</strong>. Im Dienst-Modus ist diese Liste anfangs leer: Ohne
+        Freigabe läuft kein Job.
+      </p>
     </section>
 
   </article>

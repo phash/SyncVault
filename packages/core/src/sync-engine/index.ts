@@ -38,9 +38,10 @@ export {
 export type { SweepTempFilesOptions, SweepTempFilesResult } from './temp-files.js';
 export {
   findSyncRootOverlap,
+  findUncAliasOverlap,
   assertSyncRootsDisjoint,
   describeOverlap,
   SyncRootsOverlapError,
   SYNC_ROOTS_OVERLAP_CODE,
 } from './root-overlap.js';
-export type { SyncRootOverlap } from './root-overlap.js';
+export type { SyncRootOverlap, ShareAddressResolver } from './root-overlap.js';

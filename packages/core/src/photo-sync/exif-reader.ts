@@ -87,6 +87,11 @@ function parseTags(parser: ExifParser, buf: Buffer): ExifReaderLib.Tags | undefi
  * Handles files without EXIF data gracefully by returning an ExifData object
  * with `undefined` fields rather than throwing.
  */
+/** exifreader describes a GPS coordinate as a decimal number; ExifData keeps text. */
+function gpsText(description: number | string | undefined): string | undefined {
+  return description === undefined ? undefined : String(description);
+}
+
 export class ExifReader {
   /**
    * Read EXIF metadata from an image file.
@@ -139,8 +144,8 @@ export class ExifReader {
         dateTimeOriginal: tags?.DateTimeOriginal?.description,
         make: tags?.Make?.description,
         model: tags?.Model?.description,
-        gpsLatitude: tags?.GPSLatitude?.description,
-        gpsLongitude: tags?.GPSLongitude?.description,
+        gpsLatitude: gpsText(tags?.GPSLatitude?.description),
+        gpsLongitude: gpsText(tags?.GPSLongitude?.description),
       };
     } finally {
       await handle.close().catch(() => undefined);

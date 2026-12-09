@@ -3,12 +3,18 @@
 // ---------------------------------------------------------------------------
 
 // Types & Enums
-export { JobType, TriggerType, RunStatus, LogLevel, ConflictStrategy } from './types.js';
+export {
+  JobType,
+  TriggerType,
+  RunStatus,
+  LogLevel,
+  ConflictStrategy,
+  LOCATION_TYPE_UNSUPPORTED_CODE,
+} from './types.js';
 
 export type {
   LocalLocation,
-  FtpLocation,
-  SftpLocation,
+  UnsupportedLocation,
   Location,
   ManualTrigger,
   ScheduleTrigger,
@@ -49,8 +55,6 @@ export {
   LogLevelSchema,
   ConflictStrategySchema,
   LocalLocationSchema,
-  FtpLocationSchema,
-  SftpLocationSchema,
   LocationSchema,
   ManualTriggerSchema,
   ScheduleTriggerSchema,
@@ -77,7 +81,6 @@ export {
   SyncVaultError,
   InvalidPathError,
   JobNotFoundError,
-  FtpConnectionError,
   SyncAbortedError,
   DatabaseError,
   VSSError,
@@ -111,7 +114,12 @@ export {
   parseAllowedRootsFromSettings,
   resolveAllowedRootsForSync,
   isPathWithinRoot,
+  isCanonicalPathWithin,
   isNetworkSharePath,
+  linkLeadsOntoShare,
+  linkLeadsOntoShareAsync,
+  resolveSafePathAsync,
+  nodeAsyncPathPolicyHost,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';
@@ -119,8 +127,15 @@ export type {
   PathPolicyOptions,
   WritePathPolicyOptions,
   PathPolicyHost,
+  AsyncPathPolicyHost,
   PathPolicy,
 } from './file-path-policy.js';
+
+// Plain UNC paths — registered network shares (WP10)
+export { parseUncPath, parseUncRoot, isUncPathWithin, findShareFor } from './unc-path.js';
+export type { UncPath, UncParse, UncRefusal } from './unc-path.js';
+export { createUncConnectionGate, uncConnections, uncAccessPermitted } from './unc-connections.js';
+export type { UncConnectionGate } from './unc-connections.js';
 
 // Is the drive behind a folder answering? (review 2026-11-12 #0)
 export {
@@ -169,6 +184,7 @@ export {
   collectWorkflowLocalPaths,
   collectJobLocalPaths,
   STEP_PATH_FIELDS,
+  sourceStepPath,
 } from './local-paths.js';
 
 // Transfer speed maths (browser-safe — no node:* imports)
@@ -195,3 +211,12 @@ export {
   isValidUndoRetentionValue,
 } from './undo-retention.js';
 export type { UndoRetention } from './undo-retention.js';
+
+// Defaults of a new job — app builder and `syncvault job add` (field feedback 2026-12)
+export {
+  NEW_JOB_DEFAULTS,
+  newJobDeleteOrphans,
+  newJobFilters,
+  triggersForWatchEvents,
+} from './types.js';
+export type { WatchEvents } from './types.js';

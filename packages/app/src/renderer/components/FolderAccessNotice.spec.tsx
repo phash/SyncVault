@@ -3,9 +3,10 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
+import { userEvent } from '@testing-library/user-event';
 import i18n from '../i18n/index.js';
 import { FolderAccessNotice } from './FolderAccessNotice.js';
 
@@ -420,10 +421,23 @@ describe('FolderAccessNotice — what the service itself can reach', () => {
     const button = await screen.findByTestId('folder-access-service-grant');
     expect(screen.getByRole('alert')).toHaveTextContent(/Dienst/);
     fireEvent.click(button);
-    await waitFor(() => expect(grant).toHaveBeenCalledWith([DOCS]));
+    // Review B1: the grant carries the right this field needs (default: write).
+    await waitFor(() => expect(grant).toHaveBeenCalledWith([{ path: DOCS, needsWrite: true }]));
     await waitFor(() =>
       expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
     );
+  });
+
+  it('asks the service grant for read access only where the field only reads', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    const grant = vi.fn(async () => ({ ok: false, error: 'cancelled' }));
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: async () => 't', getLink: async () => 'paired', grant },
+    });
+
+    render(<FolderAccessNotice path={DOCS} needsWrite={false} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-service-grant'));
+    await waitFor(() => expect(grant).toHaveBeenCalledWith([{ path: DOCS, needsWrite: false }]));
   });
 
   // F4: main was still adopting the service when the notice mounted and
@@ -584,22 +598,127 @@ describe('FolderAccessNotice — a network folder', () => {
     vi.restoreAllMocks();
   });
 
-  function deniedFetch(reason?: string): ReturnType<typeof vi.fn> {
+  function deniedFetch(reason?: string, hint?: string): ReturnType<typeof vi.fn> {
     return vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: () => Promise.resolve({ data: { status: 'denied', ...(reason ? { reason } : {}) } }),
+      json: () =>
+        Promise.resolve({
+          data: { status: 'denied', ...(reason ? { reason } : {}), ...(hint ? { hint } : {}) },
+        }),
     });
   }
 
-  it('tells the user to connect the share as a drive, with no grant button', async () => {
-    vi.stubGlobal('fetch', deniedFetch('network-path'));
-    render(<FolderAccessNotice path={'\\\\nas\\backup'} />, { wrapper: Wrapper });
+  // WP10 10c: a drive letter is no way out for the service (it never sees
+  // the user's mapped drives) — the share is registered with credentials.
+  it('offers to set up an unregistered share, with no grant button', async () => {
+    vi.stubGlobal('fetch', deniedFetch('network-path', 'register-share'));
+    render(<FolderAccessNotice path={'\\\\nas\\backup\\praxis'} />, { wrapper: Wrapper });
 
     const notice = await screen.findByTestId('folder-access-notice');
-    expect(notice).toHaveTextContent(/Netzlaufwerk/);
+    expect(notice).toHaveTextContent(/noch nicht eingerichtet/);
+    expect(notice).not.toHaveTextContent(/Netzlaufwerk/);
     expect(notice).not.toHaveTextContent(/vom System geschützt/);
     expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+    expect(screen.getByTestId('folder-access-register-share')).toHaveTextContent(
+      'Freigabe einrichten',
+    );
+  });
+
+  it('"Freigabe einrichten" opens the form prefilled with the share root, then checks again', async () => {
+    let registered = false;
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/allowed-roots/check')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              data: registered
+                ? { status: 'allowed', onShare: true }
+                : { status: 'denied', reason: 'network-path', hint: 'register-share' },
+            }),
+        });
+      }
+      if (url.endsWith('/api/network-shares') && init?.method === 'POST') {
+        registered = true;
+        return Promise.resolve({
+          ok: true,
+          status: 201,
+          json: () =>
+            Promise.resolve({
+              data: { id: 's1', uncRoot: '\\\\nas\\backup', username: 'nas\\b', hasPassword: true },
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: [], supported: true }),
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FolderAccessNotice path={'\\\\nas\\backup\\praxis'} />, { wrapper: Wrapper });
+
+    fireEvent.click(await screen.findByTestId('folder-access-register-share'));
+    const dialog = await screen.findByRole('dialog');
+    const root = within(dialog).getByLabelText('Freigabe');
+    expect(root).toHaveValue('\\\\nas\\backup');
+    fireEvent.change(within(dialog).getByLabelText('Benutzer'), { target: { value: 'nas\\b' } });
+    fireEvent.change(within(dialog).getByLabelText('Passwort'), { target: { value: 'geheim' } });
+    fireEvent.click(within(dialog).getByTestId('share-form-save'));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await screen.findByTestId('folder-access-share-info')).toBeInTheDocument();
+    expect(screen.queryByText(/noch nicht eingerichtet/)).not.toBeInTheDocument();
+    const post = (fetchMock.mock.calls as [string, RequestInit | undefined][]).find(
+      ([u, i]) => u.endsWith('/api/network-shares') && i?.method === 'POST',
+    );
+    expect(JSON.parse(bodyText(post?.[1]?.body))).toEqual({
+      uncRoot: '\\\\nas\\backup',
+      username: 'nas\\b',
+      password: 'geheim',
+    });
+  });
+
+  // Review C6: the dialog's frame-delayed focus took the user-name field's
+  // focus away — the user typed into nothing.
+  it('the share dialog keeps the focus on the user-name field for typing', async () => {
+    vi.stubGlobal('fetch', deniedFetch('network-path', 'register-share'));
+    const user = userEvent.setup();
+    render(<FolderAccessNotice path={'\\\\nas\\backup\\praxis'} />, { wrapper: Wrapper });
+    await user.click(await screen.findByTestId('folder-access-register-share'));
+    const dialog = await screen.findByRole('dialog');
+    await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+    await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+    const username = within(dialog).getByLabelText('Benutzer');
+    expect(username).toHaveFocus();
+    await user.keyboard('backup');
+    expect(username).toHaveValue('backup');
+  });
+
+  it('says where shares work when the service cannot register them (no hint)', async () => {
+    vi.stubGlobal('fetch', deniedFetch('network-path'));
+    render(<FolderAccessNotice path={'\\\\nas\\backup'} />, { wrapper: Wrapper });
+    const notice = await screen.findByTestId('folder-access-notice');
+    expect(notice).toHaveTextContent(/nur unter Windows/);
+    expect(screen.queryByTestId('folder-access-register-share')).not.toBeInTheDocument();
+  });
+
+  it('a folder on a registered share gets a neutral note, never an access warning', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: { status: 'allowed', onShare: true } }),
+      }),
+    );
+    render(<FolderAccessNotice path={'\\\\nas\\backup\\praxis'} />, { wrapper: Wrapper });
+    const info = await screen.findByTestId('folder-access-share-info');
+    expect(info).toHaveAttribute('role', 'status');
+    expect(info).toHaveTextContent(/hinterlegten Zugangsdaten/);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('keeps the system-folder text for a protected folder', async () => {

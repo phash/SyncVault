@@ -55,22 +55,6 @@ export class JobNotFoundError extends SyncVaultError {
 }
 
 /**
- * Thrown when an FTP/FTPS connection fails.
- */
-export class FtpConnectionError extends SyncVaultError {
-  constructor(host: string, reason?: string) {
-    super(
-      reason
-        ? `FTP connection to "${host}" failed: ${reason}`
-        : `FTP connection to "${host}" failed`,
-      'FTP_CONNECTION_ERROR',
-      { host },
-    );
-    this.name = 'FtpConnectionError';
-  }
-}
-
-/**
  * Thrown when a sync run is explicitly aborted (e.g. by user cancellation).
  */
 export class SyncAbortedError extends SyncVaultError {

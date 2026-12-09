@@ -2,7 +2,7 @@
 // SyncVault — Path Policy Routes Tests (SEC-C2)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -49,6 +49,25 @@ describe('Path Policy Routes', () => {
       // (may be empty in CI if USERPROFILE is not set, which is fine)
     });
 
+    // WP5b: `syncvault allow --list` says whether the list is the computed
+    // default or a stored one; the first PUT freezes the defaults.
+    it('says stored: false while nothing (or nothing valid) is stored, true after a PUT', async () => {
+      const get = async (): Promise<boolean | undefined> =>
+        (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+          stored?: boolean;
+        }>().stored;
+      app.repos.settings.delete('file_path_allowed_roots');
+      expect(await get()).toBe(false);
+      app.repos.settings.set('file_path_allowed_roots', '{not-json');
+      expect(await get()).toBe(false);
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ABS('Documents')] },
+      });
+      expect(await get()).toBe(true);
+    });
+
     it('returns the stored roots after a PUT', async () => {
       const roots = [ABS('Documents'), ABS('Pictures')];
 
@@ -81,6 +100,39 @@ describe('Path Policy Routes', () => {
         payload: { roots },
       });
 
+      expect(res.statusCode).toBe(204);
+    });
+
+    // WP10: a UNC root is grantable only on a registered share — registering
+    // is the consent and puts the share root here itself. POSIX refuses UNC
+    // outright (not an absolute path there).
+    it('refuses a UNC root of an unregistered share, storing nothing', async () => {
+      const before = app.repos.settings.get('file_path_allowed_roots');
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ABS('Backup'), '\\\\nas\\other\\x'] },
+      });
+      expect(res.statusCode).toBe(400);
+      if (process.platform === 'win32') {
+        expect(
+          res.json<{ code: string; details: Array<{ reason?: string; hint?: string }> }>(),
+        ).toMatchObject({
+          code: 'root-not-usable',
+          details: [{ reason: 'network-path', hint: 'register-share' }],
+        });
+      }
+      expect(app.repos.settings.get('file_path_allowed_roots')).toBe(before);
+    });
+
+    const itWin = process.platform === 'win32' ? it : it.skip;
+    itWin('accepts a UNC root below a registered share', async () => {
+      app.repos.networkShares.create({ uncRoot: '\\\\sv-test-nas\\backup' });
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ABS('Backup'), '\\\\SV-TEST-NAS\\backup'] },
+      });
       expect(res.statusCode).toBe(204);
     });
 
@@ -326,6 +378,72 @@ describe('Path Policy Routes', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json<{ data: { status: string } }>().data.status).toBe('denied');
       expect(res.json<{ data: { reason?: string } }>().data.reason).toBe('network-path');
+      // WP10: the way out is registering the share, not a grant.
+      expect(res.json<{ data: { hint?: string } }>().data.hint).toBe('register-share');
+    });
+
+    // WP10: a folder on a REGISTERED share is the policy's to judge (Windows
+    // admits it — the share root is allowlisted); POSIX never resolves UNC,
+    // so there it stays denied, without the register hint (it is registered).
+    it('lets the policy judge a folder on a registered share', async () => {
+      app.repos.networkShares.create({ uncRoot: '\\\\nas\\backup' });
+      app.repos.settings.set(
+        'file_path_allowed_roots',
+        JSON.stringify([ABS('Allowed'), '\\\\nas\\backup']),
+      );
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: '\\\\NAS\\backup\\praxis' },
+      });
+      const data = res.json<{ data: { status: string; reason?: string; hint?: string } }>().data;
+      expect(data.hint).toBeUndefined();
+      expect(data).toMatchObject({ onShare: true });
+      if (process.platform !== 'win32') {
+        expect(data).toMatchObject({ status: 'denied', reason: 'network-path' });
+      } else {
+        expect(data.status).not.toBe('denied');
+      }
+    });
+
+    // WP10 10c: outside a run no credentialed connection exists, and any
+    // listing would log on as the computer account. A share folder is judged
+    // lexically, never probed — no access verdict, no filesystem call.
+    it('never looks at a folder on a registered share (no probe, no access verdict)', async () => {
+      app.repos.networkShares.create({
+        uncRoot: '\\\\nas\\backup',
+        username: 'u',
+        secretBlob: 'B',
+      });
+      app.repos.settings.set(
+        'file_path_allowed_roots',
+        JSON.stringify([ABS('Allowed'), '\\\\nas\\backup']),
+      );
+      const asked: string[] = [];
+      for (const name of ['readdir', 'stat', 'lstat', 'realpath', 'writeFile', 'open'] as const) {
+        const real = fs.promises[name].bind(fs.promises) as (...a: unknown[]) => unknown;
+        vi.spyOn(fs.promises, name).mockImplementation(((p: unknown, ...rest: unknown[]) => {
+          if (typeof p === 'string' && p.startsWith('\\\\')) asked.push(`${name} ${p}`);
+          return real(p, ...rest);
+        }) as never);
+      }
+      onTestFinished(() => {
+        vi.restoreAllMocks();
+      });
+      app.syncEngine.usePolicyProber(async (paths) => {
+        for (const p of paths) if (p.startsWith('\\\\')) asked.push(`probe ${p}`);
+        return { unreachable: [], isReachable: () => true };
+      });
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: '\\\\NAS\\backup\\praxis' },
+      });
+      const data = res.json<{ data: Record<string, unknown> }>().data;
+      expect(data['onShare']).toBe(true);
+      expect(data['access']).toBeUndefined();
+      expect(data['readable']).toBeUndefined();
+      expect(asked).toEqual([]);
     });
 
     it('gives an allowed path no reason', async () => {
@@ -415,29 +533,28 @@ describe('Path Policy Routes', () => {
       expect(usageFor(res.json())).toEqual([]);
     });
 
-    // An FTP path is a path on the remote host. Removing a local root cannot
-    // break it, so warning about it would send the user hunting for a problem
-    // that does not exist.
-    it('ignores a remote destination whose path string sits under the root', async () => {
-      app.repos.jobs.create({
-        name: 'FTP-Upload',
-        description: '',
-        type: JobType.Backup,
-        source: { type: 'local', path: ABS('Docs') },
-        destination: {
-          type: 'ftp',
-          host: 'example.com',
-          port: 21,
-          username: 'u',
-          password: 'p',
-          path: path.join(ROOT, 'remote'),
-          secure: true,
-        },
-        triggers: [{ type: TriggerType.Manual }],
-        filters: {},
-        options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: false },
-        enabled: true,
-      });
+    // A job stored with an FTP destination (removed adapter): its remote path
+    // is no local folder, so removing a local root cannot break it. The row
+    // predates the schema removal, hence raw SQL.
+    it('ignores a stored ftp destination whose path string sits under the root', async () => {
+      app.db
+        .prepare(
+          `INSERT INTO jobs (id, name, description, type, source, destination, triggers, filters, options, enabled, created_at, updated_at)
+           VALUES ('ftp-upload', 'FTP-Upload', NULL, ?, ?, ?, '[]', '{}', '{"conflictStrategy":"source-wins","deleteOrphans":false}', 1, 1, 1)`,
+        )
+        .run(
+          JobType.Backup,
+          JSON.stringify({ type: 'local', path: ABS('Docs') }),
+          JSON.stringify({
+            type: 'ftp',
+            host: 'example.com',
+            port: 21,
+            username: 'u',
+            password: 'p',
+            path: path.join(ROOT, 'remote'),
+            secure: true,
+          }),
+        );
 
       const res = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots/usage' });
 

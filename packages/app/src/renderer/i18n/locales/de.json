@@ -49,6 +49,7 @@
     "modeBackupHint": "Sicherung erstellen und alte Stände automatisch aufräumen",
     "backupDestIntro": "Die Sicherung landet in diesem Ordner:",
     "whenAuto": "Automatisch bei Änderungen",
+    "whenAutoShareHint": "Ordner auf einer Netzwerkfreigabe können nicht auf Änderungen überwacht werden. Dieser Job läuft deshalb nach Zeitplan.",
     "backupAutoHint": "Bei einer Sicherung erzeugt jede Änderung eine vollständige neue Sicherung, und die ältesten werden entfernt – die behaltenen reichen dann oft nur Minuten zurück. Meist besser: „Nach Zeitplan“, täglich.",
     "eventChanged": "jede Änderung (neu, geändert oder gelöscht)",
     "eventAdded": "neue Dateien",
@@ -133,13 +134,16 @@
       "verifyMismatch": "Die Sicherung ist am Ziel nicht unverändert angekommen: Die Prüfsumme der Datei auf dem Ziel stimmt nicht mit dem gebauten Archiv überein. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte das Ziellaufwerk bzw. die Netzwerkfreigabe prüfen und den Lauf erneut starten.",
       "transferFailed": "Das Archiv wurde lokal erstellt, ließ sich aber auch nach mehreren Versuchen nicht vollständig zum Ziel übertragen. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte die Verbindung zum Ziellaufwerk bzw. zur Netzwerkfreigabe prüfen.",
       "stagingNoSpace": "Im Arbeitsordner für Archive ist nicht genug Platz frei. Es wurde nichts geschrieben. Bitte Platz schaffen oder unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
+      "destNoSpace": "Auf dem Sicherungsziel ist nicht genug Platz frei. Es wurde nichts geschrieben. Bitte dort Platz schaffen (auch alte Sicherungen löschen) oder weniger Sicherungen behalten.",
       "stagingNotPrivate": "Der Arbeitsordner für dieses Archiv ließ sich nicht so schützen, dass nur Sie und Administratoren darauf zugreifen. Es wurde nichts geschrieben. Bitte unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
       "tooManyEntries": "Zu viele Dateien für das ZIP-Format (höchstens 65.535). Bitte 7z als Format wählen oder weniger auf einmal sichern.",
       "folderNotGranted": "SyncVault darf diesen Ordner noch nicht verwenden. Klicken Sie unter dem Feld auf „Zugriff erlauben“ und speichern Sie dann erneut.",
       "driveUnreachable": "Ein Laufwerk der gewählten Ordner antwortet gerade nicht – es wurde nichts gespeichert. Bitte prüfen Sie, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und speichern Sie dann erneut.",
       "folderDenied": "Dieser Ordner ist ein Systemordner und kann nicht verwendet werden. Bitte wählen Sie einen anderen Ordner.",
-      "networkPath": "Netzwerkordner bitte als Netzlaufwerk verbinden (z. B. M:) und den Ordner dort auswählen.",
-      "pathRejected": "Ein Quell- oder Zielordner kann nicht verwendet werden. Netzwerkordner bitte als Netzlaufwerk (z. B. M:) angeben; Systemordner sind gesperrt."
+      "networkPath": "Netzwerkordner bitte im System einbinden und den eingebundenen Ordner wählen.",
+      "pathRejected": "Ein Quell- oder Zielordner kann nicht verwendet werden. Netzwerkordner bitte als Netzlaufwerk (z. B. M:) angeben; Systemordner sind gesperrt.",
+      "networkShareNotRegistered": "Diese Netzwerkfreigabe ist noch nicht eingerichtet. Richten Sie sie unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben ein (oder mit „Freigabe einrichten“ unter dem Feld).",
+      "watchOnNetworkShare": "Ein Ordner auf einer Netzwerkfreigabe kann nicht auf Änderungen überwacht werden. Bitte einen Zeitplan wählen, z. B. täglich um 01:00 Uhr."
     },
     "formatZipLimitHint": "ZIP (klassisches Format) erlaubt höchstens 4 GB pro Datei und Archiv sowie 65.535 Dateien. Für größere Sicherungen 7z wählen — dort gibt es diese Grenzen nicht.",
     "format7zUnavailable": "7-Zip wurde auf diesem Rechner nicht gefunden. Wählen Sie ZIP, oder installieren Sie 7-Zip (unter Linux das Paket p7zip-full).",
@@ -155,13 +159,16 @@
       "serviceGranting": "Zugriff wird eingerichtet …",
       "serviceGrantCancelled": "Der Vorgang wurde abgebrochen. Der Dienst hat weiterhin keinen Zugriff auf diesen Ordner.",
       "noPermission": "SyncVault hat keine Berechtigung für diesen Ordner. Bitte prüfen Sie die Ordnerrechte.",
-      "networkPath": "Einen Netzwerkordner (\\\\Server\\Freigabe) kann SyncVault nicht direkt verwenden. Verbinden Sie die Freigabe als Netzlaufwerk (z. B. M:) und wählen Sie den Ordner dort aus.",
+      "networkPath": "Netzwerkfreigaben (\\\\Server\\Freigabe) kann SyncVault nur unter Windows direkt verwenden. Binden Sie die Freigabe im System ein und wählen Sie den eingebundenen Ordner.",
       "grantListFull": "Die Liste der erlaubten Ordner ist voll (höchstens {{max}}). Entfernen Sie unter Einstellungen › Ordner & Zugriff einen Ordner, den kein Job mehr braucht.",
       "sourceMissing": "Dieser Ordner existiert nicht. Bitte die Schreibweise prüfen oder den Ordner mit „Durchsuchen“ auswählen.",
       "driveUnreachable": "Das Laufwerk dieses Ordners antwortet gerade nicht. Bitte prüfen Sie, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und klicken Sie dann auf „Erneut prüfen“.",
       "recheck": "Erneut prüfen",
       "serviceCannotSeeDrive": "Der SyncVault-Dienst sieht dieses Laufwerk nicht – es ist nur in Ihrer Windows-Sitzung verbunden (z. B. ein Netzlaufwerk). Netzlaufwerke Ihrer Anmeldung kann der Dienst nicht verwenden; ihm Zugriff zu geben hilft hier nicht. Wählen Sie einen Ordner auf einem lokalen Laufwerk. Liegt Ihr Ziel auf einem NAS, nutzen Sie SyncVault ohne Windows-Dienst, als App in Ihrer Anmeldung.",
-      "serviceGrantRefused": "Zugriff verweigert: SyncVault gibt dem Dienst keinen automatischen Zugriff auf diesen Ordner, etwa weil der Pfad über eine Verknüpfung führt, andere Benutzer den Ordner ersetzen können, er fehlt oder geschützt ist. Eine Wiederholung hilft nicht. Ein Administrator sieht den Grund mit „syncvault service grant <Ordner>“ in einer Konsole oder gibt „NT SERVICE\\syncvault.exe“ in den Ordnereigenschaften selbst Zugriff."
+      "serviceGrantRefused": "Zugriff verweigert: SyncVault gibt dem Dienst keinen automatischen Zugriff auf diesen Ordner, etwa weil der Pfad über eine Verknüpfung führt, andere Benutzer den Ordner ersetzen können, er fehlt oder geschützt ist. Eine Wiederholung hilft nicht. Ein Administrator sieht den Grund mit „syncvault service grant <Ordner>“ in einer Konsole oder gibt „NT SERVICE\\syncvault.exe“ in den Ordnereigenschaften selbst Zugriff.",
+      "networkShareRegister": "Diese Netzwerkfreigabe ist noch nicht eingerichtet. Richten Sie sie einmal mit Benutzer und Passwort des NAS ein.",
+      "networkShareSetUp": "Freigabe einrichten",
+      "networkShareInfo": "Ordner auf einer Netzwerkfreigabe – SyncVault verbindet sich bei jedem Lauf mit den hinterlegten Zugangsdaten."
     },
     "partialSaveOldJob": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
     "partialSaveOldWorkflow": "Der neue Job wurde gespeichert, aber die alte Sicherung konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
@@ -582,7 +589,8 @@
       "errorLoad": "Die erlaubten Ordner konnten nicht geladen werden.",
       "errorFull": "Die Liste ist voll (höchstens {{max}} Ordner). Entfernen Sie zuerst einen Ordner, den kein Job mehr braucht. Es hat sich nichts geändert.",
       "accessMissing": "Dieser Ordner existiert nicht (mehr). Jobs, die ihn nutzen, schlagen fehl, bis er wieder da ist.",
-      "accessReadOnly": "Hier darf SyncVault nur lesen. Als Quelle geht das, als Ziel schlagen Sicherungen fehl."
+      "accessReadOnly": "Hier darf SyncVault nur lesen. Als Quelle geht das, als Ziel schlagen Sicherungen fehl.",
+      "networkShareBelow": "Netzwerkordner richten Sie unten unter „Netzwerkfreigaben“ mit Benutzer und Passwort ein – die Freigabe ist dort schon eingetragen."
     },
     "staging": {
       "title": "Arbeitsordner für Archive",
@@ -642,7 +650,80 @@
     "restartAndInstallUpdate": "Update installieren und neu starten",
     "restartInstallsUpdateHint": "Das heruntergeladene Update {{version}} wird dabei installiert. Danach startet SyncVault neu.",
     "emailLanguage": "Sprache der E-Mails",
-    "emailLanguageHint": "Gilt für alle Benachrichtigungen dieses Computers. Die Sprache der Oberfläche wählt jeder Benutzer unter „Allgemein“ selbst."
+    "emailLanguageHint": "Gilt für alle Benachrichtigungen dieses Computers. Die Sprache der Oberfläche wählt jeder Benutzer unter „Allgemein“ selbst.",
+    "installService": {
+      "title": "Als Windows-Dienst einrichten",
+      "explain": "Zurzeit laufen Sicherungen nur, solange SyncVault in einer angemeldeten Sitzung geöffnet ist. Als Windows-Dienst laufen sie auch ohne Anmeldung und ohne geöffnete App – empfohlen für Server.",
+      "stepsIntro": "So richten Sie den Dienst ein:",
+      "stepClose": "SyncVault beenden (Symbol im Infobereich › Beenden, auch in anderen Sitzungen).",
+      "stepAdmin": "Eine Eingabeaufforderung oder PowerShell als Administrator öffnen.",
+      "stepRun": "Diesen Befehl ausführen:",
+      "after": "Die Jobs dieser App werden in den Dienst übernommen, und das Administratorkonto, das den Befehl ausführt, wird mit dem Dienst verbunden. Danach SyncVault wieder öffnen.",
+      "installerHint": "Bei einer Neuinstallation bietet das Setup diese Einrichtung als Option an („Als Windows-Dienst einrichten“)."
+    },
+    "shares": {
+      "title": "Netzwerkfreigaben",
+      "intro": "Einen Ordner auf einem NAS oder Server (\\\\server\\freigabe) richten Sie hier einmal mit dem Benutzer des NAS ein. Danach wählen Sie Ordner darunter in Aufträgen und Sicherungen wie jeden anderen Ordner – auch der Windows-Dienst erreicht sie, ohne dass jemand angemeldet ist.",
+      "platformNote": "Netzwerkfreigaben bitte im System einbinden und den eingebundenen Ordner wählen.",
+      "empty": "Noch keine Netzwerkfreigabe eingerichtet.",
+      "listLabel": "Eingerichtete Netzwerkfreigaben",
+      "formTitle": "Neue Netzwerkfreigabe",
+      "rootLabel": "Freigabe",
+      "rootHint": "Nur Server und Freigabe, z. B. \\\\nas\\daten",
+      "userLabel": "Benutzer",
+      "userHint": "Benutzer des NAS, z. B. backup oder NAS\\backup – ein Name ohne Server gilt als Server\\Name",
+      "passwordLabel": "Passwort",
+      "newPasswordLabel": "Neues Passwort",
+      "userColumn": "Benutzer: {{user}}",
+      "add": "Freigabe einrichten",
+      "adding": "Wird eingerichtet …",
+      "test": "Verbindung testen",
+      "testing": "Verbindung wird geprüft …",
+      "testAria": "Verbindung zu {{root}} testen",
+      "edit": "Zugangsdaten ändern",
+      "editAria": "Zugangsdaten von {{root}} ändern",
+      "save": "Speichern",
+      "saving": "Wird gespeichert …",
+      "cancel": "Abbrechen",
+      "remove": "Entfernen",
+      "removeAria": "Netzwerkfreigabe {{root}} entfernen",
+      "removeTitle": "Netzwerkfreigabe entfernen?",
+      "removeMessage": "{{root}} wird entfernt, mit Benutzer und Passwort. Ordner darunter kann SyncVault danach nicht mehr verwenden.",
+      "inUse": "{{root}} wird noch verwendet von: {{names}}. Ändern Sie zuerst diese Aufträge oder Sicherungen.",
+      "added": "Netzwerkfreigabe {{root}} ist eingerichtet.",
+      "saved": "Zugangsdaten für {{root}} gespeichert.",
+      "dialogTitle": "Netzwerkfreigabe einrichten",
+      "detail": "Details: {{detail}}",
+      "status": {
+        "untested": "Noch nicht geprüft",
+        "needsPassword": "Passwort neu eingeben"
+      },
+      "result": {
+        "ok": "Verbindung in Ordnung",
+        "authFailed": "Anmeldung fehlgeschlagen – Benutzer oder Passwort stimmen nicht",
+        "unreachable": "Nicht erreichbar – Servername und Netzwerk prüfen",
+        "readOnly": "Nur lesbar – SyncVault kann dort nichts speichern",
+        "passwordAgain": "Passwort neu eingeben",
+        "thisComputer": "Diese Freigabe liegt auf diesem Rechner – bitte den Ordner direkt wählen",
+        "unresolvable": "Servername nicht gefunden",
+        "okNotVerified": "Erreichbar über eine schon bestehende Verbindung – das Passwort wurde nicht geprüft",
+        "alreadyConnected": "Mit diesem Server besteht bereits eine Verbindung – Passwort kann nicht geprüft werden"
+      },
+      "error": {
+        "credentialsRequired": "Bitte Benutzer und Passwort angeben.",
+        "invalidRoot": "Bitte nur Server und Freigabe angeben, z. B. \\\\nas\\daten (ohne Unterordner).",
+        "exists": "Diese Freigabe ist schon eingerichtet.",
+        "duplicate": "Diese Freigabe ist schon unter einem anderen Servernamen eingerichtet (z. B. als IP-Adresse statt Name).",
+        "identityUnresolved": "Eine Freigabe mit diesem Namen ist unter einem anderen Servernamen eingerichtet, der gerade nicht aufgelöst werden kann – SyncVault kann nicht feststellen, ob es dieselbe ist. Bitte später erneut versuchen, wenn der Server erreichbar ist.",
+        "save": "Die Freigabe konnte nicht gespeichert werden.",
+        "load": "Die Netzwerkfreigaben konnten nicht geladen werden.",
+        "remove": "Die Freigabe konnte nicht entfernt werden.",
+        "test": "Der Test konnte nicht ausgeführt werden.",
+        "rateLimited": "Zu viele Versuche – bitte eine Minute warten.",
+        "passwordStore": "Das Passwort konnte nicht sicher gespeichert werden.",
+        "full": "Die Ordnerliste ist voll (höchstens {{max}}). Entfernen Sie zuerst einen Ordner, den kein Auftrag mehr braucht."
+      }
+    }
   },
   "compareView": {
     "title": "Vorschau",
@@ -896,19 +977,14 @@
     "nodes": {
       "localSource": "Lokaler Ordner",
       "localSourceDesc": "Dateien aus einem lokalen Verzeichnis lesen.",
-      "ftpSource": "FTP-Server",
-      "ftpSourceDesc": "Dateien von einem FTP-Server lesen.",
-      "sftpSource": "SFTP-Server",
-      "sftpSourceDesc": "Dateien von einem SFTP-Server lesen.",
+      "unsupportedSource": "Nicht mehr unterstützt",
+      "unsupportedDest": "Nicht mehr unterstützt",
+      "unsupportedDesc": "Dieser Job wurde mit FTP oder SFTP angelegt, das SyncVault nicht mehr kann. Bitte einen lokalen Ordner oder ein Netzlaufwerk wählen.",
       "filter": "Filter",
       "filterDesc": "Dateien nach Muster, Größe oder Attributen filtern.",
       "encrypt": "Verschlüsseln",
       "localDest": "Lokaler Ordner",
       "localDestDesc": "Dateien in ein lokales Verzeichnis schreiben.",
-      "ftpDest": "FTP-Server",
-      "ftpDestDesc": "Dateien auf einen FTP-Server hochladen.",
-      "sftpDest": "SFTP-Server",
-      "sftpDestDesc": "Dateien auf einen SFTP-Server hochladen.",
       "copyAction": "Kopieren",
       "copyActionDesc": "Dateien in einen Zielordner kopieren.",
       "moveAction": "Verschieben",
@@ -936,12 +1012,6 @@
     },
     "config": {
       "path": "Pfad",
-      "host": "Host",
-      "port": "Port",
-      "username": "Benutzername",
-      "password": "Passwort",
-      "privateKey": "Privater Schlüssel",
-      "secure": "TLS verwenden",
       "includePatterns": "Einschlussmuster",
       "excludePatterns": "Ausschlussmuster",
       "minSize": "Mindestgröße (Bytes)",
@@ -1462,7 +1532,9 @@
       "granted": "freigegeben",
       "needsGrant": "Freigabe nötig",
       "missing": "existiert nicht",
-      "network": "Netzwerkpfad – verhindert die Umstellung",
+      "network": "Netzwerkpfad ohne eingerichtete Freigabe – verhindert die Umstellung. Richten Sie die Freigabe mit Benutzer und Passwort unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben ein.",
+      "networkShare": "Netzwerkfreigabe mit Zugangsdaten – der Dienst meldet sich mit dem eingetragenen Benutzer an, eine Ordnerberechtigung ist nicht nötig. Prüfen mit „Verbindung testen“ unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben.",
+      "networkSharePassword": "Netzwerkfreigabe, deren Passwort unter einem anderen Windows-Konto gespeichert wurde – Passwort nach dem Härten neu eingeben (Einstellungen › Ordner & Zugriff › Netzwerkfreigaben). Die Umstellung blockiert das nicht.",
       "mappedDrive": "Zugeordnetes Netzlaufwerk – Netzlaufwerke Ihrer Anmeldung kann der Dienst nicht verwenden. Wählen Sie im Job einen Ordner auf einem lokalen Laufwerk. Liegt Ihr Ziel auf einem NAS, nutzen Sie SyncVault ohne Windows-Dienst, als App in Ihrer Anmeldung."
     },
     "grant": "Ausgewählte freigeben ({{count}})",
@@ -1482,7 +1554,7 @@
       "grant-mapped-drive": "Mindestens ein Ordner liegt auf einem Laufwerk, das nur in Ihrer Anmeldung verbunden ist. Der Dienst sieht es nicht, eine Freigabe hilft hier nicht."
     },
     "done": "Geschafft: Der Dienst läuft jetzt mit dem eingeschränkten Dienstkonto und verwendet nur noch die freigegebenen Ordner.",
-    "blocked": "Zuerst beheben: Fehlende Ordner anlegen oder den Job korrigieren. Netzwerkpfade und nur in Ihrer Anmeldung verbundene Laufwerke verhindern die Umstellung – den Job auf einen lokalen Ordner ändern. Erst dann lässt sich der Dienst härten."
+    "blocked": "Zuerst beheben: Fehlende Ordner anlegen oder den Job korrigieren. Netzwerkpfade ohne eingerichtete Freigabe und nur in Ihrer Anmeldung verbundene Laufwerke verhindern die Umstellung – die Freigabe einrichten oder den Job ändern. Erst dann lässt sich der Dienst härten."
   },
   "errorBoundary": {
     "appTitle": "Die Oberfläche ist auf einen Fehler gestoßen",
@@ -1507,7 +1579,11 @@
     "nestedRoots": "Quelle und Ziel liegen ineinander. Bitte im Job zwei getrennte Ordner wählen.",
     "pauseLifted": "Die Pause endete nach 24 Stunden von selbst; der Job lief danach wieder automatisch.",
     "restoredSnapshot": "Diese Ausführung lief noch, als die wiederhergestellte Sicherung der Einstellungen erstellt wurde. Ihr Ergebnis ist darin nicht enthalten.",
-    "timestampsNotKept": "Die Dateien wurden kopiert, aber das Ziel übernimmt keine Änderungszeiten. Deshalb werden sie bei jedem Lauf erneut kopiert. Prüfen Sie die Einstellungen der Freigabe bzw. wie das Laufwerk eingebunden ist."
+    "timestampsNotKept": "Die Dateien wurden kopiert, aber das Ziel übernimmt keine Änderungszeiten. Deshalb werden sie bei jedem Lauf erneut kopiert. Prüfen Sie die Einstellungen der Freigabe bzw. wie das Laufwerk eingebunden ist.",
+    "networkShareAuthFailed": "Die Anmeldung an der Netzwerkfreigabe ist fehlgeschlagen. Es wurde nichts geschrieben. Prüfen Sie Benutzer und Passwort unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben.",
+    "networkShareUnreachable": "Die Netzwerkfreigabe war nicht erreichbar (Server aus, Name falsch oder Netzwerk getrennt). Es wurde nichts geschrieben.",
+    "networkSharePassword": "Für diese Netzwerkfreigabe ist kein gültiges Passwort gespeichert (z. B. nach einer Wiederherstellung). Geben Sie es unter Einstellungen › Ordner & Zugriff › Netzwerkfreigaben neu ein.",
+    "watchOnNetworkShare": "Läuft nie automatisch: Ordner auf einer Netzwerkfreigabe können nicht auf Änderungen überwacht werden. Bitte den Job auf einen Zeitplan umstellen."
   },
   "fileError": {
     "accessDenied": "Zugriff verweigert: SyncVault darf diese Datei oder diesen Ordner nicht lesen bzw. schreiben. Bitte die Berechtigungen prüfen.",
@@ -1567,5 +1643,20 @@
       "unreadable": "nicht lesbar",
       "unreachable": "Dienst nicht erreichbar"
     }
+  },
+  "retention": {
+    "unboundedWarning": "Alte Sicherungen werden nie gelöscht – das Ziel wächst mit jeder Sicherung, bis es voll ist.",
+    "fixButton_one": "Nur die neueste behalten",
+    "fixButton_other": "Nur die neuesten {{count}} behalten",
+    "confirmTitle": "Alte Sicherungen löschen lassen?",
+    "confirmMessage_one": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault in jedem Zielordner nur die neueste Sicherung und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
+    "confirmMessage_other": "Ab der nächsten erfolgreichen Sicherung von „{{name}}“ behält SyncVault in jedem Zielordner nur die neuesten {{count}} Sicherungen und löscht ältere, die SyncVault selbst angelegt hat. Andere Dateien im Ziel werden nie angefasst.",
+    "confirmButton_one": "{{count}} behalten",
+    "confirmButton_other": "{{count}} behalten"
+  },
+  "embeddedNotice": {
+    "text": "Sicherungen laufen nur, solange SyncVault geöffnet ist.",
+    "action": "Als Dienst einrichten …",
+    "dismiss": "Ausblenden"
   }
 }

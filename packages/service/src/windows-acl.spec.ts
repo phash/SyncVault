@@ -5,7 +5,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
+  ACL_READ_TIMEOUT_MS,
+  aclReadFailureCause,
   aclReportScript,
+  readAclReportRetrying,
   ownedFileReadScript,
   parseOwnedFileRead,
   createProtectedDirectoryScript,
@@ -94,6 +97,35 @@ describe('grantServiceAccessArgs', () => {
       '/L',
       '/Q',
     ]);
+  });
+
+  // Field feedback 2026-12 #8: a folder that is only read gets Read & execute.
+  // Review B1 (pre-0.12.0): ADDITIVE `/grant`, never `/grant:r` — `/grant:r`
+  // replaced the SID's explicit ACE and so stripped a Modify another use of
+  // the folder (photo destination, config backup) needed.
+  it('grants read & execute for a read-only folder, additively (never /grant:r)', () => {
+    expect(grantServiceAccessArgs('E:\\T2medBackup', 'S-1-5-80-1-2-3-4-5', 'read')).toEqual([
+      'E:\\T2medBackup',
+      '/grant',
+      '*S-1-5-80-1-2-3-4-5:(OI)(CI)RX',
+      '/C',
+      '/L',
+      '/Q',
+    ]);
+  });
+
+  // An upgrade to Modify must never be blocked or reduced by an RX ACE: a
+  // plain `/grant` adds (icacls merges it into the SID's ACE).
+  it('modify is additive, never /grant:r, never /T', () => {
+    const args = grantServiceAccessArgs('D:\\Backups', 'S-1-5-80-1-2-3-4-5', 'modify');
+    expect(args[1]).toBe('/grant');
+    expect(args).not.toContain('/T');
+    for (const right of ['read', 'modify'] as const) {
+      expect(grantServiceAccessArgs('D:\\x', 'S-1-5-80-1-2-3-4-5', right)).not.toContain(
+        '/grant:r',
+      );
+    }
+    expect(grantServiceAccessArgs('D:\\x', 'S-1-5-80-1-2-3-4-5', 'read')).not.toContain('/T');
   });
 });
 
@@ -229,5 +261,90 @@ describe('ownedFileReadScript', () => {
     expect(parseOwnedFileRead('OWNER S-1-5-18\n')).toBeNull();
     expect(parseOwnedFileRead('CONTENT e30=\n')).toBeNull();
     expect(parseOwnedFileRead('')).toBeNull();
+  });
+});
+
+// 0.12.0 VM smoke: under load the Get-Acl PowerShell timed out and the data
+// dir was refused as "can be renamed … by a standard user". The cause is named.
+describe('aclReadFailureCause', () => {
+  it('names a timeout (execFileSync kills the child: ETIMEDOUT)', () => {
+    const err = Object.assign(new Error('spawnSync powershell.exe ETIMEDOUT'), {
+      code: 'ETIMEDOUT',
+      signal: 'SIGTERM',
+      status: null,
+    });
+    expect(aclReadFailureCause(err)).toBe('timeout');
+  });
+
+  it('names the PowerShell exit code', () => {
+    expect(aclReadFailureCause(Object.assign(new Error('failed'), { status: 1 }))).toBe(
+      'PowerShell exit 1',
+    );
+  });
+
+  it('names a spawn error code, and falls back to "error"', () => {
+    expect(aclReadFailureCause(Object.assign(new Error('x'), { code: 'ENOENT' }))).toBe('ENOENT');
+    expect(aclReadFailureCause('weird')).toBe('error');
+  });
+});
+
+// VM before 0.12.0: under host load the 30 s Get-Acl read timed out, `service
+// install` refused the data dir (`security-unreadable`) and the service stayed
+// registered but stopped. 90 s and ONE retry on a timeout; still fails closed.
+describe('readAclReportRetrying', () => {
+  const REPORT = 'OWNER S-1-5-32-544\nPROTECTED True\nACE S-1-5-18 Allow 2032127 0 3\n';
+  const timedOut = (): never => {
+    throw Object.assign(new Error('spawnSync powershell.exe ETIMEDOUT'), {
+      code: 'ETIMEDOUT',
+      status: null,
+    });
+  };
+
+  it('allows each read 90 s', () => {
+    expect(ACL_READ_TIMEOUT_MS).toBe(90_000);
+    const seen: number[] = [];
+    readAclReportRetrying((t) => {
+      seen.push(t);
+      return REPORT;
+    });
+    expect(seen).toEqual([90_000]);
+  });
+
+  it('retries once after a timeout and accepts the second answer', () => {
+    let calls = 0;
+    const result = readAclReportRetrying(() => (++calls === 1 ? timedOut() : REPORT));
+    expect(calls).toBe(2);
+    expect(result.failure).toBeNull();
+    expect(result.report?.owner).toBe('S-1-5-32-544');
+  });
+
+  it('fails closed after two timeouts (the caller refuses: security-unreadable)', () => {
+    let calls = 0;
+    const result = readAclReportRetrying(() => {
+      calls++;
+      return timedOut();
+    });
+    expect(calls).toBe(2);
+    expect(result).toEqual({ report: null, failure: 'timeout' });
+  });
+
+  it('never retries a real error', () => {
+    let calls = 0;
+    const result = readAclReportRetrying(() => {
+      calls++;
+      throw Object.assign(new Error('failed'), { status: 1 });
+    });
+    expect(calls).toBe(1);
+    expect(result).toEqual({ report: null, failure: 'PowerShell exit 1' });
+  });
+
+  it('never retries an unreadable answer', () => {
+    let calls = 0;
+    const result = readAclReportRetrying(() => {
+      calls++;
+      return 'garbage';
+    });
+    expect(calls).toBe(1);
+    expect(result).toEqual({ report: null, failure: 'unreadable answer' });
   });
 });

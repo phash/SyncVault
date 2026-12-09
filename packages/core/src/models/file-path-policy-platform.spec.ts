@@ -17,6 +17,8 @@ import os from 'node:os';
 import {
   createPathPolicy,
   createRunPathPolicy,
+  linkLeadsOntoShare,
+  nodePathPolicyHost,
   resolveSafeWritePath,
   PathTraversalError,
   PathNotAllowedError,
@@ -132,7 +134,10 @@ describe('createPathPolicy — Windows UNC / device spellings (SEC-7)', () => {
     ['Win32 file namespace', '\\\\?\\C:\\Users\\alice\\Documents\\x'],
     ['Win32 device namespace', '\\\\.\\PHYSICALDRIVE0'],
     ['GLOBALROOT', '//?/GLOBALROOT/Device/HarddiskVolume1/x'],
-    ['plain UNC', '\\\\server\\share\\x'],
+    ['forward-slash UNC', '//server/share/x'],
+    ['Win32 file namespace UNC', '\\\\?\\UNC\\server\\share\\x'],
+    ['administrative share', '\\\\server\\C$\\Windows'],
+    ['IPC$', '\\\\server\\IPC$'],
   ])('rejects %s before anything touches the filesystem', (_label, input) => {
     expect(() => policy.resolveSafePath(input)).toThrow(PathTraversalError);
   });
@@ -416,8 +421,229 @@ describe('createPathPolicy — mapped network drives', () => {
     ).toThrow(PathTraversalError);
   });
 
-  it('still refuses the UNC spelling itself (SEC-7 unchanged)', () => {
-    expect(() => policy.resolveSafePath(`${NAS}\\vaultBackup`, ROOTS)).toThrow(PathTraversalError);
+  // WP10: a UNC path is structurally fine now, but only a registered share
+  // (its root in the allowlist) admits it — granting M:\ grants nothing on
+  // the UNC spelling of the same share.
+  it('refuses the UNC spelling of a share the allowlist does not name', () => {
+    expect(() => policy.resolveSafePath(`${NAS}\\vaultBackup`, ROOTS)).toThrow(PathNotAllowedError);
+  });
+});
+
+// WP10: a registered network share. Structurally a plain `\\server\share`
+// path is fine; at run time it is admitted only below an allowlisted UNC root
+// (registering a share puts its root there). Nothing about a share the
+// allowlist does not name ever reaches the filesystem — a realpath of
+// `\\attacker\x` makes the machine account authenticate there (SEC-7).
+describe('createPathPolicy — registered network shares (WP10)', () => {
+  const SHARE = '\\\\nas\\backup';
+  function spiedHost(): { host: PathPolicyHost; asked: string[] } {
+    const base = winHost({
+      existing: [`${SHARE}\\praxis\\a.txt`, '\\\\nas\\other\\x', ALICE_DOCS],
+      links: {
+        'M:': SHARE,
+        'C:\\Users\\alice\\Documents\\nas': SHARE,
+      },
+    });
+    const asked: string[] = [];
+    return {
+      asked,
+      host: {
+        ...base,
+        realpath: (p): string => {
+          asked.push(p);
+          return base.realpath(p);
+        },
+        isSymbolicLink: (p): boolean => {
+          asked.push(p);
+          return base.isSymbolicLink(p);
+        },
+        // These tests run with the share connected (credentials first, 10c).
+        uncShareConnected: () => connected,
+      },
+    };
+  }
+  let connected = true;
+  afterEach(() => {
+    connected = true;
+  });
+  const ROOTS = { allowedRoots: [SHARE] };
+
+  // WP10 10c: a share is touched only after a credentialed `New-SmbMapping`
+  // for it succeeded in this process. A realpath before that authenticates
+  // the COMPUTER account at the server (NTLM coercion on a DC).
+  describe('share not connected in this process', () => {
+    it('refuses to resolve a path below an allowlisted share, without any filesystem call', () => {
+      connected = false;
+      const { host, asked } = spiedHost();
+      const policy = createPathPolicy(host);
+      expect(() => policy.resolveSafePath(`${SHARE}\\praxis\\a.txt`, ROOTS)).toThrow(
+        /not connected/,
+      );
+      expect(() => policy.resolveSafeWritePath(`${SHARE}\\praxis\\new.txt`, ROOTS)).toThrow(
+        PathNotAllowedError,
+      );
+      expect(() => policy.resolveSafeReadPath(`${SHARE}\\praxis\\a.txt`, ROOTS)).toThrow(
+        PathNotAllowedError,
+      );
+      expect(asked.filter((p) => p.startsWith('\\\\'))).toEqual([]);
+    });
+
+    it('answers lexically with uncLexical (a caller that never touches the result)', () => {
+      connected = false;
+      const { host, asked } = spiedHost();
+      expect(
+        createPathPolicy(host).resolveSafePath('\\\\NAS\\backup\\praxis', {
+          ...ROOTS,
+          uncLexical: true,
+        }),
+      ).toBe('\\\\NAS\\backup\\praxis');
+      expect(asked.filter((p) => p.startsWith('\\\\'))).toEqual([]);
+    });
+
+    it('still refuses an unlisted share with uncLexical', () => {
+      connected = false;
+      const { host } = spiedHost();
+      expect(() =>
+        createPathPolicy(host).resolveSafePath('\\\\nas\\other\\x', {
+          ...ROOTS,
+          uncLexical: true,
+        }),
+      ).toThrow(PathNotAllowedError);
+    });
+
+    it('treats a host without the gate as not connected (fails closed)', () => {
+      const { host, asked } = spiedHost();
+      const { uncShareConnected: _ignored, ...bare } = host;
+      expect(() => createPathPolicy(bare).resolveSafePath(`${SHARE}\\praxis`, ROOTS)).toThrow(
+        /not connected/,
+      );
+      expect(asked.filter((p) => p.startsWith('\\\\'))).toEqual([]);
+    });
+  });
+  const touchedOther = (asked: string[]): boolean =>
+    asked.some((p) => p.toLowerCase().startsWith('\\\\nas\\other'));
+
+  // Security finding on 10a: without an allowlist the policy used to hand a
+  // UNC path back unchecked, and callers that do I/O on that result (the
+  // staging folder probe) contacted any server a client named. UNC is now
+  // refused by default; only an explicit opt-in (the structural Zod refines,
+  // the allowlist PUT) or an allowlist (where the registered-root gate runs
+  // first) admits it.
+  it('refuses a plain UNC path by default (no allowlist, no opt-in), without touching the network', () => {
+    const { host, asked } = spiedHost();
+    const policy = createPathPolicy(host);
+    expect(() => policy.resolveSafePath('\\\\nas\\other\\x')).toThrow(PathTraversalError);
+    expect(() => policy.resolveSafeWritePath('\\\\nas\\other\\x\\new.txt')).toThrow(
+      PathTraversalError,
+    );
+    expect(() => policy.resolveSafeReadPath('\\\\nas\\other\\x\\a.txt')).toThrow(
+      PathTraversalError,
+    );
+    expect(asked).toEqual([]);
+  });
+
+  it('accepts a plain UNC path structurally with allowUnc, without touching the network', () => {
+    const { host, asked } = spiedHost();
+    expect(createPathPolicy(host).resolveSafePath('\\\\nas\\other\\x', { allowUnc: true })).toBe(
+      '\\\\nas\\other\\x',
+    );
+    expect(asked).toEqual([]);
+  });
+
+  it('allowUnc never admits a device path or an admin share', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(() => policy.resolveSafePath('\\\\?\\C:\\x', { allowUnc: true })).toThrow(
+      PathTraversalError,
+    );
+    expect(() => policy.resolveSafePath('\\\\nas\\C$\\x', { allowUnc: true })).toThrow(
+      PathTraversalError,
+    );
+  });
+
+  it('admits a path below an allowlisted share, in its canonical form', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(policy.resolveSafePath('\\\\NAS\\Backup\\praxis\\a.txt', ROOTS)).toBe(
+      `${SHARE}\\praxis\\a.txt`,
+    );
+    expect(policy.resolveSafePath(SHARE, ROOTS)).toBe(SHARE);
+  });
+
+  it('accepts its own output again (mkdirAndReverify)', async () => {
+    const policy = createPathPolicy(spiedHost().host);
+    const canonical = policy.resolveSafePath(`${SHARE}\\praxis\\2026`, ROOTS);
+    expect(policy.resolveSafePath(canonical, ROOTS)).toBe(canonical);
+    await expect(
+      mkdirAndReverify(`${SHARE}\\praxis\\2026`, {
+        resolve: (p) => policy.resolveSafePath(p, ROOTS),
+        mkdir: async () => {},
+      }),
+    ).resolves.toBe(`${SHARE}\\praxis\\2026`);
+  });
+
+  it('refuses a share the allowlist does not name, before any filesystem call for it', () => {
+    const { host, asked } = spiedHost();
+    expect(() => createPathPolicy(host).resolveSafePath('\\\\nas\\other\\x', ROOTS)).toThrow(
+      PathNotAllowedError,
+    );
+    expect(() =>
+      createPathPolicy(host).resolveSafeWritePath('\\\\nas\\other\\x\\new.txt', ROOTS),
+    ).toThrow(PathNotAllowedError);
+    expect(touchedOther(asked)).toBe(false);
+  });
+
+  it('refuses every UNC path under an allowlist of local folders only', () => {
+    const { host, asked } = spiedHost();
+    expect(() =>
+      createPathPolicy(host).resolveSafePath(`${SHARE}\\praxis`, { allowedRoots: [ALICE_DOCS] }),
+    ).toThrow(PathNotAllowedError);
+    expect(asked.some((p) => p.startsWith('\\\\'))).toBe(false);
+  });
+
+  it('still refuses a local folder whose link leads onto the share', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(() =>
+      policy.resolveSafePath('C:\\Users\\alice\\Documents\\nas\\praxis', {
+        allowedRoots: [ALICE_DOCS, SHARE],
+      }),
+    ).toThrow(PathTraversalError);
+  });
+
+  it('keeps the mapped-drive form for a path on M:', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(policy.resolveSafePath('M:\\praxis', { allowedRoots: ['M:\\'] })).toBe('M:\\praxis');
+  });
+
+  it('resolves a write path below the share inside the destination root', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(
+      policy.resolveSafeWritePath(`${SHARE}\\praxis\\new.txt`, {
+        ...ROOTS,
+        root: '\\\\NAS\\backup\\praxis',
+      }),
+    ).toBe(`${SHARE}\\praxis\\new.txt`);
+  });
+
+  // The overlap guard (assertSyncRootsDisjoint) asks isPathWithinRoot: a
+  // mirror from \\nas\s\a into \\NAS\S\a\b would delete its own source.
+  it('sees nested UNC roots case-insensitively, without touching the network', () => {
+    const { host, asked } = spiedHost();
+    const policy = createPathPolicy(host);
+    expect(policy.isPathWithinRoot('\\\\NAS\\S\\a\\b', '\\\\nas\\s\\a')).toBe(true);
+    expect(policy.isPathWithinRoot('\\\\nas\\s\\a', '\\\\NAS\\S\\a\\b')).toBe(false);
+    expect(policy.isPathWithinRoot('\\\\nas\\s\\ab', '\\\\nas\\s\\a')).toBe(false);
+    expect(asked.some((p) => p.startsWith('\\\\'))).toBe(false);
+  });
+
+  it('sees a mapped drive and the UNC spelling of its share as one place', () => {
+    const policy = createPathPolicy(spiedHost().host);
+    expect(policy.isPathWithinRoot(`${SHARE}\\praxis`, 'M:\\')).toBe(true);
+    expect(policy.isPathWithinRoot('M:\\praxis\\a.txt', `${SHARE}\\praxis`)).toBe(true);
+  });
+
+  it('refuses UNC paths on POSIX hosts, allowlisted or not (mount the share instead)', () => {
+    const policy = createPathPolicy(posixHost({ existing: ['/home/alice'] }));
+    expect(() => policy.resolveSafePath(`${SHARE}\\praxis`)).toThrow(PathTraversalError);
+    expect(() => policy.resolveSafePath(`${SHARE}\\praxis`, ROOTS)).toThrow(PathTraversalError);
   });
 });
 
@@ -624,5 +850,311 @@ describe('createRunPathPolicy — one run, roots resolved once (#28)', () => {
         { allowedRoots: ROOTS },
       ),
     ).toThrow(/network share/);
+  });
+});
+
+// WP10 10d: `realpathSync.native` opens the path and FOLLOWS every link on
+// it. A local symlink whose target is `\\server\share` (Windows evaluates
+// local-to-remote links by default) made the policy open an SMB session as
+// the PROCESS identity — in service mode the computer account (NTLM
+// coercion, the reason share credentials are mandatory) — before
+// `refuseUncResult` refused the answer. The policy now walks the path one
+// component at a time (lstat + readlink, never following) and refuses a hop
+// onto a network target without any lookup through it.
+describe('createPathPolicy — a local link onto a share is refused before any lookup (WP10 10d)', () => {
+  const ROOTS = { allowedRoots: [ALICE_DOCS, 'D:\\Data'] };
+
+  /** The followed form of `p` (every link prefix applied, chains included). */
+  function followAll(links: ReadonlyMap<string, string>, p: string): string {
+    let cur = p;
+    for (let i = 0; i < 20; i++) {
+      const lower = cur.toLowerCase();
+      let next: string | undefined;
+      for (const [from, to] of links) {
+        if (lower === from) next = to;
+        else if (lower.startsWith(from + '\\')) next = to + cur.slice(from.length);
+        if (next !== undefined) break;
+      }
+      if (next === undefined) return cur;
+      cur = path.win32.isAbsolute(next.replace(/^\\\\\?\\UNC\\/i, '\\\\'))
+        ? next
+        : path.win32.resolve(path.win32.dirname(cur), next);
+    }
+    return cur;
+  }
+
+  function linkHost(links: Record<string, string>): { host: PathPolicyHost; contacted: string[] } {
+    const map = new Map(Object.entries(links).map(([k, v]) => [k.toLowerCase(), v] as const));
+    const base = winHost({ existing: [`${ALICE_DOCS}\\plain\\a.txt`, 'D:\\Data\\x\\f.txt'] });
+    const contacted: string[] = [];
+    const host: PathPolicyHost = {
+      ...base,
+      // What Windows would open: every link on the path followed. A network
+      // target there is an SMB session as the process identity.
+      realpath: (p) => {
+        const followed = followAll(map, p);
+        if (/^(\\\\|\/\/)/.test(followed.replace(/^\\\\\?\\UNC\\/i, '\\\\'))) {
+          contacted.push(p);
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        }
+        return base.realpath(followed);
+      },
+      isSymbolicLink: (p) => map.has(p.toLowerCase()),
+      linkTarget: (p) => {
+        const target = map.get(p.toLowerCase());
+        if (target !== undefined) return { kind: 'link', target };
+        try {
+          base.realpath(p);
+          return { kind: 'plain' };
+        } catch {
+          return { kind: 'missing' };
+        }
+      },
+    };
+    return { host, contacted };
+  }
+
+  it('refuses a symlink onto \\\\server\\share without opening it', () => {
+    const { host, contacted } = linkHost({ [`${ALICE_DOCS}\\nas`]: '\\\\evil\\x' });
+    expect(() =>
+      createPathPolicy(host).resolveSafePath(`${ALICE_DOCS}\\nas\\praxis`, ROOTS),
+    ).toThrow(PathTraversalError);
+    expect(contacted).toEqual([]);
+  });
+
+  it('refuses the \\\\?\\UNC\\ spelling of the target too', () => {
+    const { host, contacted } = linkHost({ [`${ALICE_DOCS}\\nas`]: '\\\\?\\UNC\\evil\\x' });
+    expect(() => createPathPolicy(host).resolveSafePath(`${ALICE_DOCS}\\nas`, ROOTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(contacted).toEqual([]);
+  });
+
+  it('follows a chain of local links (absolute and relative) to the network hop', () => {
+    const { host, contacted } = linkHost({
+      [`${ALICE_DOCS}\\a`]: `${ALICE_DOCS}\\b`,
+      [`${ALICE_DOCS}\\r`]: 'a',
+      [`${ALICE_DOCS}\\b`]: '\\\\evil\\x',
+    });
+    const policy = createPathPolicy(host);
+    expect(() => policy.resolveSafePath(`${ALICE_DOCS}\\a\\sub`, ROOTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(() => policy.resolveSafePath(`${ALICE_DOCS}\\r\\sub`, ROOTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(contacted).toEqual([]);
+  });
+
+  it('never opens it for a write path, a run policy or a containment check', () => {
+    const { host, contacted } = linkHost({ [`${ALICE_DOCS}\\nas`]: '\\\\evil\\x' });
+    expect(() =>
+      createPathPolicy(host).resolveSafeWritePath(`${ALICE_DOCS}\\nas\\new.txt`, {
+        ...ROOTS,
+        root: ALICE_DOCS,
+      }),
+    ).toThrow(PathTraversalError);
+    expect(() => createRunPathPolicy(host).resolveSafePath(`${ALICE_DOCS}\\nas\\x`, ROOTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(createPathPolicy(host).isPathWithinRoot(`${ALICE_DOCS}\\nas\\x`, ALICE_DOCS)).toBe(
+      false,
+    );
+    expect(contacted).toEqual([]);
+  });
+
+  // Review P1: callers that touch a job folder BEFORE the policy (the
+  // start-up temp sweep's async existence check follows links) ask the same
+  // walk first, so a local link onto a share is never opened.
+  it('linkLeadsOntoShare answers from the walk alone, without any realpath', () => {
+    const { host, contacted } = linkHost({
+      [`${ALICE_DOCS}\\nas`]: '\\\\evil\\x',
+      [`${ALICE_DOCS}\\r`]: 'nas',
+      [`${ALICE_DOCS}\\nt`]: '\\??\\GLOBALROOT\\Device\\Mup\\evil\\x',
+      [`${ALICE_DOCS}\\j`]: 'D:\\Data',
+    });
+    const realpath = host.realpath;
+    const realpaths: string[] = [];
+    const counting: PathPolicyHost = {
+      ...host,
+      realpath: (p) => {
+        realpaths.push(p);
+        return realpath(p);
+      },
+    };
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\nas\\praxis`, counting)).toBe(true);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\r\\sub`, counting)).toBe(true);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\nt`, counting)).toBe(true);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\j\\x`, counting)).toBe(false);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\plain`, counting)).toBe(false);
+    expect(linkLeadsOntoShare(`${ALICE_DOCS}\\missing\\deeper`, counting)).toBe(false);
+    expect(contacted).toEqual([]);
+    expect(realpaths.filter((p) => !/^[A-Za-z]:\\$/.test(p))).toEqual([]);
+  });
+
+  it('linkLeadsOntoShare is false on POSIX (no walk there)', () => {
+    const { host } = linkHost({});
+    expect(linkLeadsOntoShare('/home/a/x', { ...host, platform: 'linux' })).toBe(false);
+  });
+
+  it('still resolves a junction to a local folder', () => {
+    const { host, contacted } = linkHost({ [`${ALICE_DOCS}\\j`]: 'D:\\Data' });
+    expect(createPathPolicy(host).resolveSafePath(`${ALICE_DOCS}\\j\\x`, ROOTS)).toBe(
+      'D:\\Data\\x',
+    );
+    expect(contacted).toEqual([]);
+  });
+
+  // Review A1 (2026-12): NT-namespace spellings of a share were walked as
+  // if they were local folders below the current drive, the walk found the
+  // first component missing and handed the path to realpath — which follows
+  // the link through \Device\Mup onto the server. Fail closed: a target that
+  // is neither relative nor a plain `X:\` path is a network hop.
+  describe('NT-namespace and unreadable targets fail closed (review A1)', () => {
+    /** Every realpath through the link counts as contact: nothing may reach it. */
+    function strictHost(links: Record<string, string | null>): {
+      host: PathPolicyHost;
+      realpaths: string[];
+    } {
+      const map = new Map(Object.entries(links).map(([k, v]) => [k.toLowerCase(), v] as const));
+      const followable: Record<string, string> = {};
+      for (const [k, v] of Object.entries(links)) {
+        if (v !== null)
+          followable[k] = path.win32.isAbsolute(v)
+            ? v.replace(/^\\\?\?\\/, '')
+            : path.win32.resolve(path.win32.dirname(k), v);
+      }
+      const base = winHost({
+        existing: [`${ALICE_DOCS}\\plain\\a.txt`, 'D:\\Data\\x\\f.txt'],
+        links: followable,
+      });
+      const realpaths: string[] = [];
+      const host: PathPolicyHost = {
+        ...base,
+        realpath: (p) => {
+          realpaths.push(p);
+          return base.realpath(p);
+        },
+        isSymbolicLink: (p) => map.has(p.toLowerCase()),
+        linkTarget: (p) => {
+          const lower = p.toLowerCase();
+          if (map.has(lower)) return { kind: 'link', target: map.get(lower) ?? null };
+          try {
+            base.realpath(p);
+            return { kind: 'plain' };
+          } catch {
+            return { kind: 'missing' };
+          }
+        },
+      };
+      return { host, realpaths };
+    }
+    const LINK = `${ALICE_DOCS}\\nas`;
+    const throughLink = (calls: string[]): string[] =>
+      calls.filter((c) => c.toLowerCase().startsWith(LINK.toLowerCase()));
+
+    for (const target of [
+      '\\??\\GLOBALROOT\\Device\\Mup\\evil\\x',
+      '\\\\?\\GLOBALROOT\\Device\\Mup\\evil\\x',
+      '\\Device\\Mup\\evil\\x',
+      '\\GLOBAL??\\UNC\\evil\\x',
+      '\\??\\UNC\\evil\\x',
+      '\\DosDevices\\UNC\\evil\\x',
+      'C:relative\\x',
+      '\\rooted-without-drive',
+    ]) {
+      it(`refuses a link onto ${target} without a realpath through it`, () => {
+        const { host, realpaths } = strictHost({ [LINK]: target });
+        const policy = createPathPolicy(host);
+        expect(() => policy.resolveSafePath(`${LINK}\\praxis`, ROOTS)).toThrow(PathTraversalError);
+        expect(() =>
+          policy.resolveSafeWritePath(`${LINK}\\new.txt`, { ...ROOTS, root: ALICE_DOCS }),
+        ).toThrow(PathTraversalError);
+        expect(policy.isPathWithinRoot(`${LINK}\\x`, ALICE_DOCS)).toBe(false);
+        expect(throughLink(realpaths)).toEqual([]);
+      });
+    }
+
+    it('refuses a link whose target cannot be read', () => {
+      const { host, realpaths } = strictHost({ [LINK]: null });
+      expect(() => createPathPolicy(host).resolveSafePath(`${LINK}\\x`, ROOTS)).toThrow(
+        PathTraversalError,
+      );
+      expect(throughLink(realpaths)).toEqual([]);
+    });
+
+    it('still follows relative targets and the \\??\\X:\\ form of a drive path', () => {
+      const { host } = strictHost({
+        [`${ALICE_DOCS}\\rel`]: 'plain',
+        [`${ALICE_DOCS}\\nt`]: '\\??\\D:\\Data',
+      });
+      const policy = createPathPolicy(host);
+      expect(policy.resolveSafePath(`${ALICE_DOCS}\\rel\\a.txt`, ROOTS)).toBe(
+        `${ALICE_DOCS}\\plain\\a.txt`,
+      );
+      expect(policy.resolveSafePath(`${ALICE_DOCS}\\nt\\x`, ROOTS)).toBe('D:\\Data\\x');
+    });
+  });
+
+  // Review A6: a run policy remembered folders it had once seen plain and
+  // skipped their lstat for the rest of the run — a folder swapped for a
+  // link onto a share mid-run was then handed straight to realpath.
+  it('re-checks every component on every call of a run policy (review A6)', () => {
+    const links: Record<string, string> = {};
+    const base = winHost({ existing: [`${ALICE_DOCS}\\dir\\a.txt`] });
+    const realpaths: string[] = [];
+    const host: PathPolicyHost = {
+      ...base,
+      realpath: (p) => {
+        realpaths.push(p);
+        return base.realpath(p);
+      },
+      linkTarget: (p) => {
+        const target = links[p.toLowerCase()];
+        if (target !== undefined) return { kind: 'link', target };
+        try {
+          base.realpath(p);
+          return { kind: 'plain' };
+        } catch {
+          return { kind: 'missing' };
+        }
+      },
+    };
+    const policy = createRunPathPolicy(host);
+    const file = `${ALICE_DOCS}\\dir\\a.txt`;
+    expect(policy.resolveSafePath(file, ROOTS)).toBe(file);
+    links[`${ALICE_DOCS}\\dir`.toLowerCase()] = '\\\\evil\\x';
+    realpaths.length = 0;
+    expect(() => policy.resolveSafePath(file, ROOTS)).toThrow(PathTraversalError);
+    expect(realpaths.filter((c) => c.toLowerCase().includes('\\dir'))).toEqual([]);
+  });
+});
+
+// The real host on Windows: readlink gives the UNC target of a directory
+// symlink back in the `\\server\share` form the walk above relies on.
+describe('nodePathPolicyHost().linkTarget on Windows (WP10 10d)', () => {
+  const itWin = process.platform === 'win32' ? it : it.skip;
+  itWin('reports a directory symlink onto a share without following it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-linkhop-'));
+    const link = path.join(dir, 'nas');
+    try {
+      try {
+        fs.symlinkSync('\\\\sv-unc-test-nowhere\\share', link, 'dir');
+      } catch {
+        return; // no symlink privilege (no Developer Mode): nothing to check
+      }
+      const started = Date.now();
+      expect(nodePathPolicyHost().linkTarget?.(link)).toEqual({
+        kind: 'link',
+        target: '\\\\sv-unc-test-nowhere\\share',
+      });
+      expect(() => resolveSafeWritePath(path.join(link, 'x.txt'), { allowedRoots: [dir] })).toThrow(
+        PathTraversalError,
+      );
+      // No SMB lookup of a server that does not exist (that takes seconds).
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
