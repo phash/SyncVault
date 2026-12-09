@@ -43,6 +43,7 @@ import {
   importFileFactsScript,
   importFolderStrangers,
   isForeignImportPath,
+  machineProgramData,
   migrateDesktopConfig,
   readDesktopDbCopy,
   type MigrationResult,
@@ -830,6 +831,42 @@ describe('a foreign desktop database (review round 2, R1)', () => {
     });
   });
 
+  // Round 4, U4: an entry refused for its name was never switched on, but its
+  // folders were still allowed (pending.folders) and previewed for a grant.
+  describe('foreignMigrationStep — folders of a refused entry (U4)', () => {
+    it('neither allows nor grants the folders only a refused entry uses', async () => {
+      cliPrompt.interactive = () => true;
+      cliPrompt.ask = async () => 'y';
+      const previewGrants = vi.fn(async (folders: readonly string[]) =>
+        folders.map((folder) => ({ folder, right: 'Modify' })),
+      );
+      const applyGrants = vi.fn(async (folders: readonly string[]) => ({
+        lines: folders.map((f) => `granted ${f}`),
+        incomplete: false,
+      }));
+      const out = await foreignMigrationStep(
+        '/x/foreign.db',
+        {
+          roots: [],
+          folders: ['/sv-u4-only', '/sv-u4-ok'],
+          enable: [
+            { kind: 'job', id: 'evil', name: 'Böse\u202e', folders: ['/sv-u4-only'] },
+            { kind: 'job', id: 'ok', name: 'Gut', folders: ['/sv-u4-ok'] },
+          ],
+        },
+        { previewGrants, applyGrants },
+      );
+      expect(previewGrants).toHaveBeenCalledWith(['/sv-u4-ok']);
+      expect(applyGrants).toHaveBeenCalledWith(['/sv-u4-ok']);
+      const list = (await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' })).json<{
+        data: string[];
+      }>().data;
+      expect(list).toContain('/sv-u4-ok');
+      expect(list).not.toContain('/sv-u4-only');
+      expect(out.lines.join('\n')).toMatch(/refused: switch on job/);
+    });
+  });
+
   describe('foreignMigrationStep', () => {
     const pending = { roots: ['/sv-r1-root'], folders: ['/sv-r1-folder'] };
     const grants = [{ folder: 'D:\\Praxis', right: 'Modify' }];
@@ -1142,5 +1179,46 @@ describe('import folder probe and strangers (T3, security review)', () => {
         ownerOf: (p) => owners[p] ?? null,
       }),
     ).toEqual(['D\\user.db', 'D\\unknown.db', 'D\\link.db']);
+  });
+});
+
+// Round 4, U6: the import folder followed SV_MACHINE_DATA_DIR from the
+// environment — which HKCU\Environment can set for the elevated admin. The
+// folder is always the known folder (CommonApplicationData), and a known
+// folder on a mapped network drive is refused.
+describe('machineProgramData (U6)', () => {
+  it('ignores SV_MACHINE_DATA_DIR and asks Windows for the known folder', () => {
+    const knownFolder = vi.fn(() => 'C:\\ProgramData');
+    expect(
+      machineProgramData({
+        platform: 'win32',
+        env: { SV_MACHINE_DATA_DIR: 'D:\\Evil' },
+        knownFolder,
+        driveRoot: (root) => root,
+      }),
+    ).toBe('C:\\ProgramData');
+    expect(knownFolder).toHaveBeenCalled();
+  });
+
+  it('refuses a known folder on a mapped network drive', () => {
+    expect(() =>
+      machineProgramData({
+        platform: 'win32',
+        env: {},
+        knownFolder: () => 'P:\\ProgramData',
+        driveRoot: () => '\\\\nas\\share\\',
+      }),
+    ).toThrow(/network/i);
+  });
+
+  it('refuses an answer that is not a drive path', () => {
+    expect(() =>
+      machineProgramData({
+        platform: 'win32',
+        env: {},
+        knownFolder: () => '\\\\nas\\pd',
+        driveRoot: (root) => root,
+      }),
+    ).toThrow();
   });
 });

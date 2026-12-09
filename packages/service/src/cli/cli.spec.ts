@@ -2576,6 +2576,32 @@ describe('CLI', () => {
           expect(consoleErrors.join('\n')).toMatch(/M:\\NAS: .*writes into it/);
         });
 
+        // Round 4, U5: the role reads switched-on entries only (T2), but the
+        // refusal must see every entry — switching the writer on later would
+        // otherwise fail the backup behind an RX grant.
+        it('--read-only refuses a folder a SWITCHED-OFF job writes into (U5)', async () => {
+          const { default: Database } = await import('better-sqlite3');
+          const dataDir = join(tmp, 'data');
+          mkdirSync(dataDir, { recursive: true });
+          const db = new Database(join(dataDir, 'syncvault.db'));
+          db.exec(
+            'CREATE TABLE jobs (type TEXT, source TEXT, destination TEXT, enabled INTEGER); ' +
+              'CREATE TABLE workflows (steps_json TEXT, enabled INTEGER); ' +
+              'CREATE TABLE settings (key TEXT, value TEXT);',
+          );
+          db.prepare('INSERT INTO jobs VALUES (?, ?, ?, 0)').run(
+            'backup',
+            JSON.stringify({ type: 'local', path: 'E:\\Quelle' }),
+            JSON.stringify({ type: 'local', path: 'M:\\Aus' }),
+          );
+          db.close();
+          await expect(runCommand(['service', 'grant', '--read-only', 'M:\\Aus'])).rejects.toThrow(
+            'process.exit called',
+          );
+          expect(grants()).toEqual([]);
+          expect(consoleErrors.join('\n')).toMatch(/M:\\Aus: .*writes into it/);
+        });
+
         // Review B1: a folder the role table does not know as written (a photo
         // or config-backup destination) needs Modify — the app says so.
         it('--modify grants Modify to a folder the jobs only read', async () => {

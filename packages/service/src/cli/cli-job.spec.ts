@@ -490,6 +490,55 @@ describe('syncvault workflow remove', () => {
   });
 });
 
+// ── workflow set (round 4, U9) ───────────────────────────────────────────
+// The "not done" text of a foreign migration says how to switch entries on;
+// workflows had no CLI command for it.
+
+describe('syncvault workflow set', () => {
+  async function createWorkflow(name: string, enabled: boolean): Promise<string> {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: {
+        name,
+        steps: [{ id: 's1', type: 'source', config: { path: tmp } }],
+        edges: [],
+        triggers: [],
+        enabled,
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return res.json<{ data: { id: string } }>().data.id;
+  }
+  async function stored(id: string): Promise<Record<string, unknown>> {
+    const res = await app.inject({ method: 'GET', url: `/api/workflows/${id}` });
+    return res.json<{ data: Record<string, unknown> }>().data;
+  }
+
+  it('--enabled true switches a workflow on with a PATCH of that field only', async () => {
+    const id = await createWorkflow('Aus', false);
+    const before = await stored(id);
+    requests.length = 0;
+    await run(['workflow', 'set', 'Aus', '--enabled', 'true']);
+    const patch = requests.find((r) => r.method === 'PATCH');
+    expect(patch?.path).toBe(`/api/workflows/${id}`);
+    expect(patch?.body).toEqual({ enabled: true });
+    const after = await stored(id);
+    expect(after['enabled']).toBe(true);
+    expect(after['steps']).toEqual(before['steps']);
+  });
+
+  it('--enabled false switches it off; a bad value or no change is refused', async () => {
+    const id = await createWorkflow('An', true);
+    await run(['workflow', 'set', id, '--enabled', 'false']);
+    expect((await stored(id))['enabled']).toBe(false);
+    requests.length = 0;
+    await runFails(['workflow', 'set', 'An', '--enabled', 'maybe']);
+    await runFails(['workflow', 'set', 'An']);
+    expect(requests.some((r) => r.method === 'PATCH')).toBe(false);
+  });
+});
+
 // ── job set ──────────────────────────────────────────────────────────────
 
 describe('syncvault job set', () => {

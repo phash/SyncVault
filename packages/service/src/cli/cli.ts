@@ -1827,8 +1827,10 @@ export async function chooseDesktopMigration(
           ? await readDesktopDbCopy(dbPath, (p) => foreignDbOnNetworkPath(p))
           : readDesktopConfig(dbPath);
       // R1: any other database than this user's own app database is FOREIGN —
-      // it vouches for nothing (see `foreignMigrationStep`).
-      const foreign = typeof flag === 'string' && !ownDefault && !sameFile(dbPath, getAppDbPath());
+      // it vouches for nothing (see `foreignMigrationStep`). Round 4, U7: an
+      // explicit path other than the own one is vetted into the import folder
+      // above, so it can never be the own database by another name.
+      const foreign = typeof flag === 'string' && !ownDefault;
       return foreign ? { ...config, foreign: true, effectiveRoots: [] } : { ...config, foreign };
     } catch (err) {
       console.error(
@@ -1991,7 +1993,7 @@ export interface ForeignImportDeps {
 }
 
 export const foreignDbImport: ForeignImportDeps = {
-  programData: machineProgramData,
+  programData: () => machineProgramData(),
   prepare: (dir) => {
     if (process.platform === 'win32') {
       const deps = adminOnlyDirDeps();
@@ -2104,7 +2106,8 @@ async function vetForeignImport(raw: string): Promise<void> {
     refuse(
       'a database other than your own desktop app database is read only from the import ' +
         'folder — anywhere else (a user folder, a network path, a link) opening it could log ' +
-        'this administrator on to another computer.',
+        'this administrator on to another computer. For your own desktop app database pass ' +
+        'no path: syncvault service install --migrate-desktop-jobs.',
     );
   }
   try {
@@ -2131,26 +2134,51 @@ async function vetForeignImport(raw: string): Promise<void> {
   }
 }
 
+export interface MachineProgramDataHost {
+  platform: NodeJS.Platform;
+  /** Never read for the folder (U6) — present so specs prove that. */
+  env: NodeJS.ProcessEnv;
+  /** `[Environment]::GetFolderPath('CommonApplicationData')`. */
+  knownFolder: () => string;
+  /** The real form of a drive root (a mapped network drive answers UNC). */
+  driveRoot: (root: string) => string;
+}
+
+const nodeMachineProgramDataHost = (): MachineProgramDataHost => ({
+  platform: process.platform,
+  env: process.env,
+  knownFolder: () =>
+    execFileSync(
+      windowsPowerShell(),
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "[Console]::Out.Write([Environment]::GetFolderPath('CommonApplicationData'))",
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+    ).trim(),
+  driveRoot: (root) => realpathSyncImmediate.native(root),
+});
+
 /**
- * ProgramData: the setup hands the known folder over as SV_MACHINE_DATA_DIR;
- * by hand it is asked from Windows (CSIDL_COMMON_APPDATA, not `%ProgramData%`,
- * which HKCU\Environment can point anywhere). Off Windows: the data dir's parent.
+ * ProgramData, always asked from Windows (CSIDL_COMMON_APPDATA). Round 4, U6:
+ * never `SV_MACHINE_DATA_DIR` or `%ProgramData%` — HKCU\Environment can set
+ * either for the elevated administrator, and the import folder below it is
+ * the one place a foreign database is trusted from. A known folder on a
+ * mapped network drive is refused. Off Windows: the data dir's parent.
+ * Exported for specs.
  */
-function machineProgramData(): string {
-  if (process.platform !== 'win32') return path.dirname(resolveDataDir());
-  const handed = process.env['SV_MACHINE_DATA_DIR'];
-  if (handed !== undefined && /^[A-Za-z]:\\/.test(handed)) return handed;
-  const out = execFileSync(
-    windowsPowerShell(),
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      "[Console]::Out.Write([Environment]::GetFolderPath('CommonApplicationData'))",
-    ],
-    { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
-  ).trim();
+export function machineProgramData(
+  host: MachineProgramDataHost = nodeMachineProgramDataHost(),
+): string {
+  if (host.platform !== 'win32') return path.dirname(resolveDataDir());
+  const out = host.knownFolder();
   if (!/^[A-Za-z]:\\/.test(out)) throw new Error('ProgramData could not be determined');
+  const root = host.driveRoot(`${out.charAt(0).toUpperCase()}:\\`);
+  if (root.startsWith('\\\\') || root.startsWith('//')) {
+    throw new Error(`ProgramData (${shown(out)}) lies on a network drive — refused`);
+  }
   return out;
 }
 
@@ -2223,20 +2251,6 @@ export function importFileFactsScript(): string {
     `$i = Get-Item -LiteralPath $env:${ACL_TARGET_ENV} -Force`,
     "'OWNER ' + $i.GetAccessControl().GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
   ].join('; ');
-}
-
-/** R1: `a` and `b` name the same file (canonical, case-insensitive on Windows). */
-function sameFile(a: string, b: string): boolean {
-  const canonical = (p: string): string => {
-    let out: string;
-    try {
-      out = realpathSyncImmediate.native(p);
-    } catch {
-      out = path.resolve(p);
-    }
-    return process.platform === 'win32' ? out.toLowerCase() : out;
-  };
-  return canonical(a) === canonical(b);
 }
 
 /** `whoami /user` of this (elevated) prompt: the account that installs. */
@@ -2493,7 +2507,6 @@ export async function foreignMigrationStep(
   deps: ForeignMigrationDeps,
 ): Promise<{ lines: string[]; incomplete: boolean; allowed: string[] }> {
   const toEnableAll = pending.enable ?? [];
-  const grantsAll = await deps.previewGrants(toEnableAll.flatMap((e) => e.folders));
   const refused: string[] = [];
   const keep = <T>(
     list: readonly T[],
@@ -2505,13 +2518,25 @@ export async function foreignMigrationStep(
       refused.push(label(item));
       return false;
     });
+  const toEnable = keep(
+    toEnableAll,
+    (e) => [e.name, ...e.folders],
+    (e) => `switch on ${e.kind} ${shown(e.name)} (${e.folders.map(shown).join(', ')})`,
+  );
+  // Round 4, U4: a refused entry is never switched on — its folders are
+  // neither allowed (unless a kept entry uses them too) nor previewed for a grant.
+  const refusedFolders = toEnableAll
+    .filter((e) => !toEnable.includes(e))
+    .flatMap((e) => e.folders)
+    .filter((f) => !toEnable.some((e) => e.folders.some((k) => sameEntry(k, f))));
+  const grantsAll = await deps.previewGrants(toEnable.flatMap((e) => e.folders));
   const roots = keep(
     pending.roots,
     (r) => [r],
     (r) => `allow ${shown(r)}`,
   );
   const folders = keep(
-    pending.folders,
+    pending.folders.filter((f) => !refusedFolders.some((r) => sameEntry(r, f))),
     (f) => [f],
     (f) => `allow ${shown(f)}`,
   );
@@ -2519,11 +2544,6 @@ export async function foreignMigrationStep(
     grantsAll,
     (g) => [g.folder],
     (g) => `grant on ${shown(g.folder)}`,
-  );
-  const toEnable = keep(
-    toEnableAll,
-    (e) => [e.name, ...e.folders],
-    (e) => `switch on ${e.kind} ${shown(e.name)} (${e.folders.map(shown).join(', ')})`,
   );
   const refusedLines =
     refused.length === 0
@@ -2564,7 +2584,8 @@ export async function foreignMigrationStep(
         ...items.map((item) => `          not done: ${item}`),
         ...refusedLines,
         '          Once you trust them: syncvault allow "<folder>", switch the entries on (app, ' +
-          'or syncvault job set <job> --enabled true), then "syncvault service reconfigure" ' +
+          'syncvault job set <job> --enabled true or syncvault workflow set <workflow> ' +
+          '--enabled true), then "syncvault service reconfigure" ' +
           'grants the folders.',
       ],
       incomplete: true,
@@ -3294,7 +3315,15 @@ async function readRegisteredShares(dbPath: string = getDbPath()): Promise<Regis
  * Modify.
  */
 /** Round 3, T2: the rights switched-on entries need (a switched-off one raises none). */
-export async function readFolderRights(dbPath: string = getDbPath()): Promise<FolderRights> {
+/**
+ * The right each folder of the service's SWITCHED-ON entries needs (T2).
+ * Round 4, U5: `{ all: true }` reads every entry — for the `--read-only`
+ * refusal, which must also see a writer that is off for now.
+ */
+export async function readFolderRights(
+  dbPath: string = getDbPath(),
+  opts: { all?: boolean } = {},
+): Promise<FolderRights> {
   const { existsSync } = await import('node:fs');
   if (!existsSync(dbPath)) return new Map();
   const { default: Database } = await import('better-sqlite3');
@@ -3303,14 +3332,18 @@ export async function readFolderRights(dbPath: string = getDbPath()): Promise<Fo
     let jobs: unknown[];
     try {
       jobs = db
-        .prepare(`SELECT type, source, destination FROM jobs${switchedOnFilter(db, 'jobs')}`)
+        .prepare(
+          `SELECT type, source, destination FROM jobs${opts.all === true ? '' : switchedOnFilter(db, 'jobs')}`,
+        )
         .all();
     } catch {
       return new Map();
     }
     const workflows = (
       db
-        .prepare(`SELECT steps_json FROM workflows${switchedOnFilter(db, 'workflows')}`)
+        .prepare(
+          `SELECT steps_json FROM workflows${opts.all === true ? '' : switchedOnFilter(db, 'workflows')}`,
+        )
         .all() as Array<{
         steps_json: string;
       }>
@@ -4434,13 +4467,22 @@ async function grantServiceFolders(
     );
     rights = new Map();
   }
+  // Round 4, U5: the refusal sees every entry, a switched-off writer too.
+  let allRights: FolderRights = rights;
+  if (opts.readOnly === true) {
+    try {
+      allRights = await readFolderRights(getDbPath(), { all: true });
+    } catch {
+      allRights = rights;
+    }
+  }
   let failures = 0;
   for (const folder of folders) {
     try {
       const role = rightFor(folder, rights);
-      if (opts.readOnly === true && writtenByJobs(folder, rights)) {
+      if (opts.readOnly === true && writtenByJobs(folder, allRights)) {
         throw new Error(
-          `${rightReason(folder, rights)} — read-only access would make it fail; ` +
+          `${rightReason(folder, allRights)} — read-only access would make it fail; ` +
             'grant without --read-only',
         );
       }
@@ -5485,7 +5527,7 @@ export async function migrateDesktopConfig(config: DesktopConfig): Promise<Migra
 }
 
 // ---------------------------------------------------------------------------
-// Job management: job add | remove | set | show, workflow remove
+// Job management: job add | remove | set | show, workflow remove | set
 // ---------------------------------------------------------------------------
 // Field feedback 2026-12 (WP5): an admin on a server without a logged-in user
 // could list, run, export and import — but not create, delete or switch off a
@@ -6013,6 +6055,40 @@ async function setJob(ref: string, opts: JobSetOptions): Promise<void> {
   }
 }
 
+/**
+ * `syncvault workflow set <workflow> --enabled true|false` (round 4, U9) —
+ * PATCH /api/workflows/:id with that one field. The foreign-migration
+ * summary points here to switch a workflow on; folders it needs are then
+ * granted by `service reconfigure` (switched-on entries only, T2).
+ */
+async function setWorkflow(ref: string, opts: { enabled?: string }): Promise<void> {
+  if (opts.enabled !== 'true' && opts.enabled !== 'false') {
+    console.error(
+      chalk.red(
+        opts.enabled === undefined
+          ? 'Error: nothing to change — give --enabled true or false.'
+          : 'Error: --enabled takes true or false.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  const enabled = opts.enabled === 'true';
+  const target = await resolveEntry('workflow', ref);
+  const res = await apiFetch(`/api/workflows/${encodeURIComponent(target.id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  });
+  if (res.error !== undefined) {
+    printApiError(res);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(
+    chalk.green(
+      `Workflow ${enabled ? 'switched on' : 'switched off'}: ${shown(target.name)} (${target.id})`,
+    ),
+  );
+}
+
 /** `syncvault job show` — the job as the API returns it (credentials redacted there). */
 async function showJob(ref: string): Promise<void> {
   const target = await resolveEntry('job', ref);
@@ -6234,7 +6310,7 @@ function generateCompletion(shell: string): void {
           '  $words = @($commandAst.CommandElements | ForEach-Object { $_.ToString() })',
           "  $sub = $words.Count -gt 2 -or ($words.Count -eq 2 -and $wordToComplete -eq '')",
           "  if ($sub -and $words[1] -eq 'job') { $commands = @('add', 'remove', 'set', 'show') }",
-          "  elseif ($sub -and $words[1] -eq 'workflow') { $commands = @('remove') }",
+          "  elseif ($sub -and $words[1] -eq 'workflow') { $commands = @('remove', 'set') }",
           '  $commands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {',
           "    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)",
           '  }',
@@ -6350,9 +6426,16 @@ export function createProgram(): Command {
       await showJob(ref);
     });
 
-  program
-    .command('workflow')
-    .description('Manage workflows (Sicherungen)')
+  const workflow = program.command('workflow').description('Manage workflows (Sicherungen)');
+  workflow
+    .command('set')
+    .description('Switch a workflow (Sicherung) on or off')
+    .argument('<workflow>', 'Workflow id or exact name')
+    .option('--enabled <true|false>', 'Switch the workflow on or off')
+    .action(async (ref: string, opts: { enabled?: string }) => {
+      await setWorkflow(ref, opts);
+    });
+  workflow
     .command('remove')
     .description('Delete a workflow (asks first; --yes on a non-interactive console)')
     .argument('<workflow>', 'Workflow id or exact name')

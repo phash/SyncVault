@@ -45,6 +45,7 @@ In a dev checkout: `npm run build && npm link packages/service`.
 | `job set <job> [--enabled …] [--cron …] [--name …]`         | Switch a job on/off, change its schedule or name                                                          |
 | `job show <job>`                                            | Print a job as JSON                                                                                       |
 | `workflow remove <workflow> [--yes] [--keep-undo]`          | Delete a workflow (Sicherung) and its undo trash                                                          |
+| `workflow set <workflow> --enabled true\|false`             | Switch a workflow (Sicherung) on or off                                                                   |
 | `status`                                                    | Who answers on 7432 (service, app, nothing), job count, last run                                          |
 | `logs [--job <id>] [--limit <n>]`                           | Recent log entries (default 20)                                                                           |
 | `export [--output <file>]`                                  | All jobs and workflows as JSON (stdout without `--output`)                                                |
@@ -264,9 +265,12 @@ window onto the service.
    nothing is deleted for you). Its jobs and
    workflows are imported **switched off**; its folders, the entries to switch
    on and the NTFS grants are listed (names shown escaped; an entry with
-   control or direction characters is refused) and applied only after `y` at
-   an interactive console. Without that, nothing is switched on, allowed or
-   granted, and the install ends with exit 10.
+   control or direction characters is refused, and so are the folders only it
+   uses) and applied only after `y` at an interactive console. Without that,
+   nothing is switched on, allowed or granted, and the install ends with exit
+   10 (switch entries on later with `job set <job> --enabled true` /
+   `workflow set <workflow> --enabled true`). The import folder is always the
+   machine's ProgramData known folder — never an environment variable.
    `--migrate-desktop-jobs-if-present` (what the setup's "Als Windows-Dienst
    einrichten" option runs) takes them over the same way, but a missing app
    database is no error — a fresh install has none.

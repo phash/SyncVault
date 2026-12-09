@@ -830,7 +830,8 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   listed item with a control/bidi character is refused, never applied. A DB
   on a network path (UNC, a link onto a share, a mapped drive: drive root
   resolved first, T3) is refused unread; a foreign DB is read ONLY as
-  `<ProgramData>\SyncVault-import\<name>.db` (`foreignDbImport`: lexical
+  `<ProgramData>\SyncVault-import\<name>.db` (ProgramData = the known folder,
+  never an env var, refused on a network drive — U6; `foreignDbImport`: lexical
   check with no I/O first — anything else is refused untouched, the open
   itself follows a planted junction; then `prepareAdminOnlyDir`, then a
   regular admin-owned file, no reparse point, no `-wal`/`-shm`; never a
