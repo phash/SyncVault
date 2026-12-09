@@ -715,6 +715,57 @@ describe('our own mapping left behind (review round 2, N3)', () => {
     expect(disconnects).toBe(1);
   });
 
+  // Round 4, U2: an idle SMB connection is closed by Windows while the
+  // mapping stays — the query then names no account. That proves nothing
+  // about a stranger: the mark stays and the connect adopts the mapping. It
+  // used to drop the mark, so every later run failed with 1219 until restart.
+  it('a left-behind mapping whose connection went idle stays ours (U2)', async () => {
+    let disconnects = 0;
+    let connects = 0;
+    const { run, calls } = recordingRunner((c) => {
+      if (c.script === 'connect') {
+        connects += 1;
+        return { code: 0, stdout: connects === 1 ? 'SV-SMB created' : 'SV-SMB existing ' };
+      }
+      if (c.script === 'query') return { code: 0, stdout: 'SV-SMB existing ' };
+      disconnects += 1;
+      // The first removal and the one ending run 2 fail; run 3's succeeds.
+      return disconnects === 1 || disconnects === 2
+        ? { code: 2, stdout: 'SV-SMB error 121 timeout' }
+        : { code: 0, stdout: 'SV-SMB removed' };
+    });
+    const c = connector(run, [NAS]);
+    await (await c.acquireForPaths(['\\\\nas\\backup\\x'])).release();
+    const second = await c.acquireForPaths(['\\\\nas\\backup\\x']);
+    expect(second.reused).toBe(true);
+    await second.release();
+    // Run 3: the failed removal left it behind again — still adopted, not 1219.
+    const third = await c.acquireForPaths(['\\\\nas\\backup\\x']);
+    await third.release();
+    expect(calls.map((x) => x.script)).toEqual([
+      'connect',
+      'disconnect', // failed: left behind
+      'query', // no account named: idle
+      'connect', // existing, adopted
+      'disconnect', // failed again: left behind again
+      'query',
+      'connect',
+      'disconnect',
+    ]);
+  });
+
+  it('an existing mapping naming no account is still refused when it is not ours (U2)', async () => {
+    const { run } = recordingRunner((c) => ({
+      code: 0,
+      stdout: c.script === 'connect' ? 'SV-SMB existing ' : 'SV-SMB removed',
+    }));
+    const c = connector(run, [NAS]);
+    await expect(c.acquireForPaths(['\\\\nas\\backup\\x'])).rejects.toMatchObject({
+      code: 'NETWORK_SHARE_AUTH_FAILED',
+      win32Code: 1219,
+    });
+  });
+
   it('a left-behind mapping that is gone meanwhile is simply forgotten (T7)', async () => {
     let disconnects = 0;
     const { run, calls } = recordingRunner((c) => {

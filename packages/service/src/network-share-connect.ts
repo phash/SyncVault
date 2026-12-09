@@ -485,15 +485,20 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
     // (the connect then reports it, 1219); one that is gone is forgotten.
     if (registry.isLeftBehind(key)) {
       const owner = await mappingUser(creds.uncRoot);
+      // Round 4, U2: '' = the SMB connection went idle (Windows closed it,
+      // the mapping stays) — no account to compare, nothing removed first,
+      // the mark stays and the connect below adopts the mapping.
       if (owner === null) {
         registry.forgetLeftBehind(key);
+      } else if (owner === '') {
+        // keep the mark
       } else if (owner !== undefined && !sameShareAccount(owner, creds.username)) {
         registry.forgetLeftBehind(key);
       } else if (owner !== undefined && (await disconnect(creds.uncRoot))) {
         registry.forgetLeftBehind(key);
       }
     }
-    let outcome = await connectOnce(creds);
+    let outcome = await connectOnce(creds, registry.isLeftBehind(key));
     if (outcome === 'existing' && registry.isLeftBehind(key)) {
       // Still there (the removal failed again): ours, removed at the end.
       registry.forgetLeftBehind(key);
@@ -523,7 +528,11 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
       1219,
     );
 
-  const connectOnce = async (creds: ShareCredentials): Promise<ConnectOutcome> => {
+  /** `leftBehind`: an existing mapping naming no account (idle, U2) is ours. */
+  const connectOnce = async (
+    creds: ShareCredentials,
+    leftBehind = false,
+  ): Promise<ConnectOutcome> => {
     const refused = serverRefusal(creds.uncRoot, await checkServer(creds.uncRoot));
     if (refused !== undefined) throw refused;
     const secrets = [creds.password];
@@ -545,7 +554,9 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
     const out = scrubSecrets(res.stdout.trim(), secrets);
     const m = MARKER.exec(out);
     if (res.code === 0 && m?.[1]?.startsWith('existing') === true) {
-      if (!sameShareAccount(m[2] ?? '', creds.username)) throw otherUser(creds.uncRoot);
+      const user = m[2] ?? '';
+      const idleOurs = leftBehind && user.trim() === '';
+      if (!idleOurs && !sameShareAccount(user, creds.username)) throw otherUser(creds.uncRoot);
       return 'existing';
     }
     if (res.code === 0 && m?.[1] === 'created') return 'created';

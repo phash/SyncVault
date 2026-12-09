@@ -1025,7 +1025,8 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   and failed to remove: the registry remembers it, removes it before the next
   connect or adopts it (`reused`, removed at the end) (round 2, N3) — only
   while it still runs as the registered account (`SMB_MAPPING_USER_SCRIPT`;
-  another account = a stranger's now, T7), also after a failed removal
+  another account = a stranger's now, T7; an idle one naming no account
+  keeps the mark and is adopted — dropping it failed every run with 1219, U2), also after a failed removal
   following the A8 refusal (T6); removal takes only the
   mapping without `LocalPath` (never the user's `M:`, A3). The name is
   resolved again right after the mapping (A8; mapped IPv4 unmapped). A module-level registry counts holders per share:
