@@ -33,16 +33,45 @@ export interface DriveLimiter {
   run<T>(path: string, lookup: () => Promise<T>): Promise<T>;
 }
 
+/** Round 4, U1: a watch-root lookup that did not answer in time (or a drive in cooldown). */
+export class WatchRootLookupTimeoutError extends Error {
+  readonly code = 'WATCH_ROOT_LOOKUP_TIMEOUT';
+  constructor(readonly path: string) {
+    super(`Watch folder ${path} could not be checked in time — it is not watched`);
+    this.name = 'WatchRootLookupTimeoutError';
+  }
+}
+
+export interface DriveLimits {
+  total: number;
+  perDrive: number;
+  /** U1: every `run` answers within this (from the call, queue wait included). */
+  timeoutMs?: number;
+  /** U1: after a timeout, lookups on that drive are rejected at once for this long. */
+  cooldownMs?: number;
+}
+
 /**
  * Round 3, T5: every policy lookup is a chain of libuv thread-pool calls (4
  * threads for the whole process). Started all at once, lookups hanging on a
  * sleeping NAS behind a mapped drive took the whole pool, and every other fs
  * call of the app / service waited behind them. At most `total` lookups run
  * at a time, at most `perDrive` on one drive letter (POSIX paths share one
- * key); the rest wait in order, a waiting lookup on a free drive going first.
+ * key); the rest wait in order (FIFO), a waiting lookup on a free drive going
+ * first — with `perDrive` 1 that never delays a waiter blocked by its own
+ * drive: the release of that drive frees a total slot, and the queue is served
+ * in order.
+ *
+ * Round 4, U1: a hanging lookup held its slot forever (two sleeping drives
+ * and no other root of the process was resolved again). Each `run` now
+ * rejects with {@link WatchRootLookupTimeoutError} after `timeoutMs`; the
+ * drive is skipped for `cooldownMs`. The total slot is freed at the timeout,
+ * the drive's own slot only when the hung call really settles — it still
+ * holds a thread, and a second one on the same drive must not join it.
  */
-export function createDriveLimiter(limits: { total: number; perDrive: number }): DriveLimiter {
+export function createDriveLimiter(limits: DriveLimits): DriveLimiter {
   const busy = new Map<string, number>();
+  const cooledUntil = new Map<string, number>();
   let running = 0;
   const queue: Array<{ drive: string; start: () => void }> = [];
   const driveOf = (p: string): string => (/^[A-Za-z]:/.test(p) ? p.charAt(0).toUpperCase() : '/');
@@ -57,39 +86,72 @@ export function createDriveLimiter(limits: { total: number; perDrive: number }):
       next.start();
     }
   };
-  /** Resolves once a slot on `drive` is taken. */
-  const admit = (drive: string): Promise<void> =>
-    new Promise<void>((resolve) => {
-      queue.push({
+  const coolDown = (drive: string): void => {
+    if (limits.cooldownMs !== undefined) cooledUntil.set(drive, Date.now() + limits.cooldownMs);
+  };
+  const runOnce = <T>(p: string, drive: string, lookup: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      let settled = false;
+      let holdsTotal = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const entry = {
         drive,
-        start: () => {
+        start: (): void => {
           running += 1;
+          holdsTotal = true;
           busy.set(drive, (busy.get(drive) ?? 0) + 1);
-          resolve();
+          void (async (): Promise<void> => {
+            try {
+              const value = await lookup();
+              if (!settled) resolve(value);
+            } catch (err) {
+              if (!settled) reject(err instanceof Error ? err : new Error(String(err)));
+            } finally {
+              settled = true;
+              if (timer !== undefined) clearTimeout(timer);
+              if (holdsTotal) running -= 1;
+              holdsTotal = false;
+              busy.set(drive, (busy.get(drive) ?? 1) - 1);
+              pump();
+            }
+          })();
         },
-      });
+      };
+      if (limits.timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          const queued = queue.indexOf(entry);
+          if (queued >= 0) queue.splice(queued, 1);
+          if (holdsTotal) running -= 1;
+          holdsTotal = false;
+          coolDown(drive);
+          reject(new WatchRootLookupTimeoutError(p));
+          pump();
+        }, limits.timeoutMs);
+      }
+      queue.push(entry);
       pump();
     });
-  const release = (drive: string): void => {
-    running -= 1;
-    busy.set(drive, (busy.get(drive) ?? 1) - 1);
-    pump();
-  };
   return {
-    async run<T>(p: string, lookup: () => Promise<T>): Promise<T> {
+    run<T>(p: string, lookup: () => Promise<T>): Promise<T> {
       const drive = driveOf(p);
-      await admit(drive);
-      try {
-        return await lookup();
-      } finally {
-        release(drive);
+      const until = cooledUntil.get(drive);
+      if (until !== undefined && Date.now() < until) {
+        return Promise.reject(new WatchRootLookupTimeoutError(p));
       }
+      return runOnce(p, drive, lookup);
     },
   };
 }
 
-/** T5: the one limiter every watch-root lookup of the process goes through. */
-const watchRootLookups = createDriveLimiter({ total: 2, perDrive: 1 });
+/** T5: the one limiter every watch-root lookup of the process goes through (U1: 20 s, 60 s). */
+const watchRootLookups = createDriveLimiter({
+  total: 2,
+  perDrive: 1,
+  timeoutMs: 20_000,
+  cooldownMs: 60_000,
+});
 
 /**
  * The path policy's async resolve of a watch root (or a folder compared with

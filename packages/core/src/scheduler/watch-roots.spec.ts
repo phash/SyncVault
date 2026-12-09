@@ -9,7 +9,7 @@
 // one that resolves onto a share is not watched.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -190,5 +190,90 @@ describe('watch-root lookups are limited (T5)', () => {
       limiter.run('D:\\b', () => Promise.resolve('b')),
     ]);
     expect(local).toEqual(['a', 'b']);
+  });
+});
+
+// Round 4, U1: a lookup hanging on a sleeping NAS held its slot forever —
+// two such drives and no other watch root of the process was ever resolved.
+// Every lookup now answers within `timeoutMs` (rejected: unwatchable, the
+// caller reports it); the drive is then skipped for `cooldownMs`. Its slot in
+// the total is freed at once, but the drive stays busy until the hung call
+// really settles (it still holds a libuv thread).
+describe('watch-root lookups time out (U1)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const hang = (): Promise<string> => new Promise<string>(() => undefined);
+
+  it('a hanging lookup is rejected after the timeout and frees its total slot', async () => {
+    vi.useFakeTimers();
+    const limiter = createDriveLimiter({
+      total: 2,
+      perDrive: 1,
+      timeoutMs: 20_000,
+      cooldownMs: 60_000,
+    });
+    const m = limiter.run('M:\\nas', hang);
+    const n = limiter.run('N:\\nas', hang);
+    const c = limiter.run('C:\\a', () => Promise.resolve('a'));
+    const mErr = expect(m).rejects.toMatchObject({ code: 'WATCH_ROOT_LOOKUP_TIMEOUT' });
+    const nErr = expect(n).rejects.toMatchObject({ code: 'WATCH_ROOT_LOOKUP_TIMEOUT' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await mErr;
+    await nErr;
+    await expect(c).resolves.toBe('a');
+  });
+
+  it('a drive that timed out is skipped for the cooldown, then tried again', async () => {
+    vi.useFakeTimers();
+    const limiter = createDriveLimiter({
+      total: 2,
+      perDrive: 1,
+      timeoutMs: 20_000,
+      cooldownMs: 60_000,
+    });
+    let release: (v: string) => void = () => undefined;
+    const first = limiter.run('M:\\nas', () => new Promise<string>((r) => (release = r)));
+    const firstErr = expect(first).rejects.toMatchObject({ code: 'WATCH_ROOT_LOOKUP_TIMEOUT' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await firstErr;
+    const lookup = vi.fn(() => Promise.resolve('m'));
+    await expect(limiter.run('m:\\nas2', lookup)).rejects.toMatchObject({
+      code: 'WATCH_ROOT_LOOKUP_TIMEOUT',
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    release('late'); // the hung call settles; the drive is free again
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(limiter.run('M:\\nas3', lookup)).resolves.toBe('m');
+  });
+
+  it('a waiter blocked by its own drive starts the moment that drive frees (FIFO)', async () => {
+    const limiter = createDriveLimiter({
+      total: 2,
+      perDrive: 1,
+      timeoutMs: 20_000,
+      cooldownMs: 60_000,
+    });
+    const started: string[] = [];
+    const done = new Map<string, () => void>();
+    const run = (p: string, hangs = false): Promise<string> =>
+      limiter.run(p, () => {
+        started.push(p);
+        return hangs ? hang() : new Promise<string>((r) => done.set(p, () => r(p)));
+      });
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    void run('C:\\1');
+    void run('D:\\1');
+    void run('c:\\2');
+    void run('M:\\1', true).catch(() => undefined);
+    void run('N:\\1', true).catch(() => undefined);
+    await tick();
+    done.get('D:\\1')?.();
+    await tick();
+    expect(started).toEqual(['C:\\1', 'D:\\1', 'M:\\1']);
+    done.get('C:\\1')?.();
+    await tick();
+    // The waiter on C: goes first, never the later N:.
+    expect(started).toEqual(['C:\\1', 'D:\\1', 'M:\\1', 'c:\\2']);
   });
 });

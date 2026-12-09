@@ -947,7 +947,7 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   never call the sync policy there (the temp sweeps included, T4: drive probe
   first). Watch-root lookups go through ONE limiter (`resolveWatchRootLimited`:
   2 at a time, 1 per drive — hanging lookups took the 4-thread libuv pool,
-  T5). A watcher is armed after its lookup, per
+  T5; each answers within 20 s, a drive that timed out is skipped 60 s, U1). A watcher is armed after its lookup, per
   generation (a job / workflow removed meanwhile gets none; specs await
   `watchersSettled()`). Guards: `file-path-policy-async.spec.ts`,
   `job-scheduler.spec.ts` "review N1", `sync-engine-service.triggers.spec.ts`. Guards: `unc-connections.spec.ts`,
