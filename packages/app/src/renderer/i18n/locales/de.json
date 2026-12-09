@@ -671,7 +671,7 @@
       "rootLabel": "Freigabe",
       "rootHint": "Nur Server und Freigabe, z. B. \\\\nas\\daten",
       "userLabel": "Benutzer",
-      "userHint": "Benutzer des NAS, z. B. NAS\\benutzer oder benutzer",
+      "userHint": "Benutzer des NAS, z. B. backup oder NAS\\backup – ein Name ohne Server gilt als Server\\Name",
       "passwordLabel": "Passwort",
       "newPasswordLabel": "Neues Passwort",
       "userColumn": "Benutzer: {{user}}",

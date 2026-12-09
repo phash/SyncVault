@@ -14,6 +14,7 @@ import {
   SMB_CONNECT_SCRIPT,
   SMB_DISCONNECT_SCRIPT,
   SMB_MAPPING_USER_SCRIPT,
+  qualifiedShareUser,
   sameShareAccount,
   scrubSecrets,
   type SmbRunner,
@@ -458,6 +459,16 @@ describe('connect errors', () => {
     expect(err.message).toMatch(/mapped drive/i);
   });
 
+  // VM finding: a bare user name in a service logon session (1312) — also
+  // with a wrong password, which it masks. Never "unreachable".
+  it('Win32 1312 is NETWORK_SHARE_AUTH_FAILED and asks for SERVER\\user or DOMAIN\\user', async () => {
+    const err = await failWith('SV-SMB error 1312 A specified logon session does not exist.');
+    expect(err.code).toBe('NETWORK_SHARE_AUTH_FAILED');
+    expect(err.win32Code).toBe(1312);
+    expect(err.message).toContain('SERVER\\user');
+    expect(err.message).toContain('DOMAIN\\user');
+  });
+
   it.each([53, 67, 1231, 64])('Win32 %i is NETWORK_SHARE_UNREACHABLE', async (win32) => {
     const err = await failWith(`SV-SMB error ${win32} The network path was not found.`);
     expect(err.code).toBe('NETWORK_SHARE_UNREACHABLE');
@@ -503,6 +514,70 @@ describe('connect errors', () => {
 // Review A3 / D5: an existing mapping under ANOTHER user was reused silently —
 // the run then wrote as that user, and a password that was never checked
 // counted as working. It is reused only when its user is the registered one.
+// VM finding before 0.12.0 (real Samba, local user `svsmb`): in the hardened
+// service (`NT SERVICE\\syncvault.exe`) and as SYSTEM, `New-SmbMapping -UserName
+// svsmb` failed with Win32 1312 (STATUS_NO_SUCH_LOGON_SESSION) — a bare name
+// in a service logon session is resolved against the session's own authority,
+// which has no credentials. `<server>\\svsmb` connected. The STORED name stays
+// what the user typed; only the name handed to Windows is qualified.
+describe('the user name handed to New-SmbMapping (VM finding, 1312)', () => {
+  it.each([
+    ['backup', '\\\\nas\\backup', 'nas\\backup'],
+    ['backup', '\\\\NAS-01\\Daten', 'NAS-01\\backup'],
+    ['svsmb', '\\\\172.17.0.3\\share', '172.17.0.3\\svsmb'],
+    [' backup ', '\\\\nas\\backup', 'nas\\backup'],
+    ['NAS\\backup', '\\\\nas\\backup', 'NAS\\backup'],
+    ['WORKGROUP\\svsmb', '\\\\nas\\backup', 'WORKGROUP\\svsmb'],
+    ['backup@praxis.local', '\\\\nas\\backup', 'backup@praxis.local'],
+  ])('%s on %s → %s', (user, root, sent) => {
+    expect(qualifiedShareUser(user, root)).toBe(sent);
+  });
+
+  it('a run connects a bare stored name as <server>\\name and leaves the stored value alone', async () => {
+    const bare = share('s5', '\\\\NAS\\backup', { username: 'backup', blob: 'BLOB5' });
+    const { run, calls } = recordingRunner();
+    const lease = await connector(run, [bare]).acquireForPaths(['\\\\nas\\backup\\x']);
+    expect(calls[0]?.env['SV_SMB_USER']).toBe('NAS\\backup');
+    expect(bare.username).toBe('backup');
+    await lease.release();
+  });
+
+  it.each([['NAS\\backup'], ['backup@praxis.local']])(
+    'a qualified stored name (%s) is sent unchanged',
+    async (username) => {
+      const q = share('s6', '\\\\nas\\backup', { username, blob: 'BLOB6' });
+      const { run, calls } = recordingRunner();
+      const lease = await connector(run, [q]).acquireForPaths(['\\\\nas\\backup\\x']);
+      expect(calls[0]?.env['SV_SMB_USER']).toBe(username);
+      await lease.release();
+    },
+  );
+
+  it('an existing mapping Windows reports as <server>\\name is the bare registered name', async () => {
+    const bare = share('s5', '\\\\nas\\backup', { username: 'backup', blob: 'BLOB5' });
+    const { run, calls } = recordingRunner((c) => ({
+      code: 0,
+      stdout: c.script === 'connect' ? 'SV-SMB existing NAS\\backup' : 'SV-SMB removed',
+    }));
+    const lease = await connector(run, [bare]).acquireForPaths(['\\\\nas\\backup\\x']);
+    expect(lease.reused).toBe(true);
+    await lease.release();
+    expect(calls.map((x) => x.script)).toEqual(['connect']);
+  });
+
+  it('an existing mapping under <server>\\another is still a stranger', async () => {
+    const bare = share('s5', '\\\\nas\\backup', { username: 'backup', blob: 'BLOB5' });
+    const { run } = recordingRunner((c) => ({
+      code: 0,
+      stdout: c.script === 'connect' ? 'SV-SMB existing NAS\\admin' : 'SV-SMB removed',
+    }));
+    const err = await connector(run, [bare])
+      .acquireForPaths(['\\\\nas\\backup\\x'])
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'NETWORK_SHARE_AUTH_FAILED', win32Code: 1219 });
+  });
+});
+
 describe('an existing mapping (review A3 / D5)', () => {
   const existing = (user: string): ReturnType<typeof recordingRunner> =>
     recordingRunner((c) => ({
@@ -591,7 +666,7 @@ describe('acquireCredentials (the unsaved test)', () => {
     expect(calls.map((x) => x.script)).toEqual(['connect', 'disconnect']);
     expect(calls[0]?.env).toEqual({
       SV_SMB_ROOT: '\\\\nas\\backup',
-      SV_SMB_USER: 'u',
+      SV_SMB_USER: 'nas\\u',
       SV_SMB_PASSWORD: 'pw',
     });
   });
@@ -829,6 +904,11 @@ describe('sameShareAccount (review round 2, N3)', () => {
     ['PRAXIS\\admin', 'backup@praxis.local', false],
     ['backup@other.local', 'backup@praxis.local', false],
     ['', 'backup@praxis.local', false],
+    // VM finding: Windows reports the qualified name of a bare registration.
+    ['NAS\\backup', 'backup', true],
+    ['172.17.0.3\\svsmb', 'svsmb', true],
+    ['nas\\Backup', 'BACKUP', true],
+    ['NAS\\admin', 'backup', false],
   ])('%s vs %s → %s', (existing, registered, same) => {
     expect(sameShareAccount(existing, registered)).toBe(same);
   });

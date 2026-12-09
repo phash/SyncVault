@@ -1030,8 +1030,11 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   test, `PUT` cannot clear them, 400 `credentials-required`; a row without
   one fails the run `NETWORK_SHARE_CREDENTIALS_MISSING` before any connect):
   `New-SmbMapping` without `-LocalPath`,
-  `-Persistent $false`, values ONLY as env vars; a mapping of ANY status that
-  exists is never ours, never removed, and reused only under the registered
+  `-Persistent $false`, values ONLY as env vars; a stored user name without
+  `\` / `@` goes in as `<server>\name` (`qualifiedShareUser`; the stored value
+  stays) — in the service / SYSTEM session a bare name fails Win32 1312 and
+  masks 1326 (VM, Samba, 0.12.0; 1312 = AUTH_FAILED with a hint); a mapping
+  of ANY status that exists is never ours, never removed, and reused only under the registered
   user (UPN and `DOMAIN\user` compared as one account; else 1219-like
   `NETWORK_SHARE_AUTH_FAILED`) — except a drive-less mapping THIS process made
   and failed to remove: the registry remembers it, removes it before the next

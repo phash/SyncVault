@@ -519,7 +519,11 @@
         wird einmal unter <em>Einstellungen › Ordner &amp; Zugriff ›
         Netzwerkfreigaben</em> eingerichtet: Freigabe, Benutzer des NAS
         (<code>NAS\benutzer</code> oder <code>benutzer</code>) und Passwort –
-        beide sind Pflicht. „Verbindung testen“ prüft vor dem Speichern, ob
+        beide sind Pflicht. Ein Benutzername ohne Server wird als
+        <code>server\benutzer</code> angemeldet (bei
+        <code>\\nas\daten</code> also <code>nas\benutzer</code>); ein
+        Domänenkonto geben Sie als <code>DOMÄNE\benutzer</code> ein.
+        „Verbindung testen“ prüft vor dem Speichern, ob
         SyncVault (im Dienstbetrieb: der Dienst) die Freigabe mit diesen Daten
         erreicht und dort schreiben darf. Danach können Ordner darunter, z. B.
         <code>\\nas\daten\praxis</code>, in Aufträgen und Sicherungen wie jeder

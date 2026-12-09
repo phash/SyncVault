@@ -143,7 +143,7 @@ describe('NetworkSharesSettings', () => {
     expect(password).toHaveValue('');
     expect(password).toHaveAttribute('autocomplete', 'new-password');
     const user = screen.getByLabelText('Benutzer');
-    expect(user).toHaveAccessibleDescription(/NAS\\benutzer oder benutzer/);
+    expect(user).toHaveAccessibleDescription(/backup oder NAS\\backup.*Server\\Name/);
     expect(screen.getByLabelText('Freigabe')).toBeInTheDocument();
   });
 

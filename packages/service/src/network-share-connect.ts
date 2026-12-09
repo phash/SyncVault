@@ -177,6 +177,9 @@ function accountParts(raw: string): { user: string; domain: string | null; upn: 
  * name are the same account when the user names match and the NetBIOS
  * domain is the first label of the UPN's DNS domain (`PRAXIS\backup` /
  * `backup@praxis.local`). An unknown account (empty) is never the same.
+ * A bare registered name is connected as `<server>\\name`
+ * ({@link qualifiedShareUser}); Windows reports that form, equal here by the
+ * no-domain rule.
  */
 export function sameShareAccount(existing: string, registered: string): boolean {
   const a = accountParts(existing);
@@ -189,6 +192,21 @@ export function sameShareAccount(existing: string, registered: string): boolean 
   const dns = a.upn ? a.domain : b.domain;
   const netbios = a.upn ? b.domain : a.domain;
   return dns.split('.')[0] === netbios;
+}
+
+/**
+ * The user name handed to `New-SmbMapping` (VM finding before 0.12.0): a name
+ * without `\\` or `@` becomes `<server>\\<name>`, the server exactly as in
+ * `uncRoot`. In a service logon session (`NT SERVICE\\syncvault.exe`, SYSTEM)
+ * Windows resolves a bare name against the session's own authority, which
+ * has no credentials: Win32 1312, also masking a wrong password (1326). The
+ * stored name is never changed; `DOMAIN\\user` and UPNs pass unchanged.
+ */
+export function qualifiedShareUser(username: string, uncRoot: string): string {
+  const user = username.trim();
+  if (user === '' || user.includes('\\') || user.includes('@')) return user;
+  const parsed = parseUncRoot(uncRoot);
+  return parsed.ok ? `${parsed.value.server}\\${user}` : user;
 }
 
 /** `text` with every non-empty secret replaced by `***`. */
@@ -429,6 +447,15 @@ function connectError(
       win32Code,
     );
   }
+  if (win32Code === 1312) {
+    return new NetworkShareConnectError(
+      'NETWORK_SHARE_AUTH_FAILED',
+      `Network share ${uncRoot}: Windows could not log on with this user name (error 1312) — ` +
+        `enter it as SERVER\\user or DOMAIN\\user, and check the password${suffix}`,
+      uncRoot,
+      win32Code,
+    );
+  }
   if (win32Code !== undefined && AUTH_CODES.has(win32Code)) {
     return new NetworkShareConnectError(
       'NETWORK_SHARE_AUTH_FAILED',
@@ -542,7 +569,7 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
         SMB_CONNECT_SCRIPT,
         {
           SV_SMB_ROOT: creds.uncRoot,
-          SV_SMB_USER: creds.username,
+          SV_SMB_USER: qualifiedShareUser(creds.username, creds.uncRoot),
           SV_SMB_PASSWORD: creds.password,
         },
         timeoutMs,

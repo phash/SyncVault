@@ -681,7 +681,7 @@
       "rootLabel": "Recurso compartido",
       "rootHint": "Solo servidor y recurso, p. ej., \\\\nas\\datos",
       "userLabel": "Usuario",
-      "userHint": "El usuario del NAS, p. ej., NAS\\usuario o usuario",
+      "userHint": "El usuario del NAS, p. ej., backup o NAS\\backup – un nombre sin servidor se usa como servidor\\nombre",
       "passwordLabel": "Contraseña",
       "newPasswordLabel": "Nueva contraseña",
       "userColumn": "Usuario: {{user}}",

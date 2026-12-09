@@ -671,7 +671,7 @@
       "rootLabel": "Share",
       "rootHint": "Server and share only, e.g. \\\\nas\\data",
       "userLabel": "User",
-      "userHint": "The NAS user, e.g. NAS\\user or user",
+      "userHint": "The NAS user, e.g. backup or NAS\\backup – a name without a server is used as server\\name",
       "passwordLabel": "Password",
       "newPasswordLabel": "New password",
       "userColumn": "User: {{user}}",

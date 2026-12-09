@@ -302,6 +302,9 @@ passwords** are not taken over either (a share password belongs to the app
 user's Windows account and the service cannot read it): the summary names the
 shares the migrated jobs use — register each one in the service (app:
 `Einstellungen › Ordner & Zugriff › Netzwerkfreigaben`), or those jobs fail.
+A share user name without `\` or `@` is connected as `<server>\<name>`
+(`backup` on `\\nas\daten` → `nas\backup`; a service session cannot log on
+with a bare name); enter a domain account as `DOMAIN\user` or `user@domain`.
 The service token and pairing are the service's own. If some entries could not be taken over, a folder
 is still outside the service's list or only its owner can grant it, or a step
 failed, the install ends with exit 10 after the pairing and the summary (the

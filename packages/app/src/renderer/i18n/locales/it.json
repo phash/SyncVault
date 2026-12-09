@@ -681,7 +681,7 @@
       "rootLabel": "Condivisione",
       "rootHint": "Solo server e condivisione, ad es. \\\\nas\\dati",
       "userLabel": "Utente",
-      "userHint": "L’utente del NAS, ad es. NAS\\utente o utente",
+      "userHint": "L’utente del NAS, ad es. backup o NAS\\backup – un nome senza server vale come server\\nome",
       "passwordLabel": "Password",
       "newPasswordLabel": "Nuova password",
       "userColumn": "Utente: {{user}}",
