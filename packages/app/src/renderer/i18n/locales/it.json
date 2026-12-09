@@ -724,6 +724,7 @@
         "invalidRoot": "Indica solo server e condivisione, ad es. \\\\nas\\dati (senza sottocartella).",
         "exists": "Questa condivisione è già configurata.",
         "duplicate": "Questa condivisione è già configurata con un altro nome di server (ad esempio come indirizzo IP invece del nome).",
+        "identityUnresolved": "Una condivisione con questo nome è configurata con un altro nome di server che al momento non può essere risolto – SyncVault non può stabilire se sia la stessa. Riprova quando il server è raggiungibile.",
         "save": "Impossibile salvare la condivisione.",
         "load": "Impossibile caricare le condivisioni di rete.",
         "remove": "Impossibile rimuovere la condivisione.",

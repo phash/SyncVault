@@ -227,6 +227,24 @@ describe('Network share routes', () => {
       );
       expect((await register({ uncRoot: '\\\\files\\backup', ...CREDS })).statusCode).toBe(201);
     });
+
+    // Review round 2, A5-rest: an existing share whose server name does not
+    // resolve now could be this very share under another name — the check
+    // fails closed instead of skipping it.
+    it('refuses with 409 share-identity-unresolved when an existing same-name share does not resolve', async () => {
+      expect((await register({ uncRoot: SHARE, ...CREDS })).statusCode).toBe(201);
+      app.networkShareServerAddresses = vi.fn(async (uncRoot: string) =>
+        /\\\\nas\\/i.test(uncRoot) ? undefined : ['192.168.1.5'],
+      );
+      const res = await register({ uncRoot: '\\\\192.168.1.5\\backup', ...CREDS });
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ code: 'share-identity-unresolved', existing: SHARE });
+      expect(app.repos.networkShares.findAll()).toHaveLength(1);
+      // No existing share with that share name: nothing to compare, fine.
+      expect((await register({ uncRoot: '\\\\192.168.1.5\\other', ...CREDS })).statusCode).toBe(
+        201,
+      );
+    });
   });
 
   describe('GET /api/network-shares', () => {
@@ -575,6 +593,23 @@ describe('Network share routes', () => {
       expect(res.json()).toMatchObject({ data: { result: 'unreachable' } });
       expect(fake.calls).toEqual([['credentials', SHARE, 'NAS\\backup', 'geheim']]);
       expect(res.body).not.toContain('geheim');
+    });
+
+    // Review round 2, R2: the unsaved test on a REGISTERED root would take
+    // that share's registry entry with the body's credentials — a concurrent
+    // run then reused a connection made with values nobody saved.
+    it('the unsaved test refuses a registered root with 409 share-exists, without connecting', async () => {
+      app.repos.networkShares.create({ uncRoot: SHARE, username: 'u', secretBlob: 'BLOB' });
+      const fake = fakeConnector();
+      app.networkShareConnector = fake;
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/network-shares/test',
+        payload: { uncRoot: SHARE.toLowerCase(), ...CREDS },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ code: 'share-exists' });
+      expect(fake.calls).toEqual([]);
     });
 
     it('the unsaved test refuses a password without a user name and a root below a share', async () => {

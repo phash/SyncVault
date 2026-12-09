@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1398 keys per locale;
+i18n: German (default), English, Italian, French, Spanish (1399 keys per locale;
 it/fr/es add a `_many` plural form next to each of the 21 `_other` keys).
 
 ## Monorepo Structure
@@ -965,8 +965,11 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `NETWORK_SHARE_SECRET_UNREADABLE` before any unprotect (A4).
   One share under two server names (`\\nas\s`, `\\192.168.1.5\s`): POST
   refuses 409 `share-duplicate` (same share name, a resolved address in
-  common); at run time `uncAliasRefusal` compares the resolved identity and
-  refuses a deleting run when a name does not resolve (A5).
+  common) and 409 `share-identity-unresolved` while an existing same-name
+  share's server name does not resolve (fails closed, round 2); at run time
+  `uncAliasRefusal` (jobs) and `workflowUncAliasRefusal` (Sicherungen: any
+  target folder that is a source under another name) compare the resolved
+  identity and refuse a deleting run when a name does not resolve (A5).
   Off Windows registration answers 400 `platform-unsupported`.
   A share on THIS machine (localhost, 127/8, 0.0.0.0, ::1 in every spelling,
   own names/addresses, `\\.\`, `\\?\`) is refused at POST/PUT/test with
@@ -987,7 +990,10 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `New-SmbMapping` without `-LocalPath`,
   `-Persistent $false`, values ONLY as env vars; a mapping of ANY status that
   exists is never ours, never removed, and reused only under the registered
-  user (else 1219-like `NETWORK_SHARE_AUTH_FAILED`); removal takes only the
+  user (UPN and `DOMAIN\user` compared as one account; else 1219-like
+  `NETWORK_SHARE_AUTH_FAILED`) — except a drive-less mapping THIS process made
+  and failed to remove: the registry remembers it, removes it before the next
+  connect or adopts it (`reused`, removed at the end) (round 2, N3); removal takes only the
   mapping without `LocalPath` (never the user's `M:`, A3). The name is
   resolved again right after the mapping (A8; mapped IPv4 unmapped). A module-level registry counts holders per share:
   one connect, removal after the last holder, a new connect waits for a
@@ -1000,7 +1006,9 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   field the collector misses is a share never connected. The workflow staging
   probe skips every share path (asked by the executor after connect).
   `POST /api/network-shares/:id/test` and `/test` (unsaved) run connect, list,
-  `wx` probe file, release in the engine process (10/min). An existing
+  `wx` probe file, release in the engine process (10/min). The unsaved test
+  refuses a registered root with 409 `share-exists` (round 2, R2: it took over
+  that share's registry entry under a concurrent run). An existing
   connection is no proof (A7): saved → `ok` + `already-connected-not-verified`,
   unsaved → `already-connected`. A workflow run closes its row and emits
   `workflow:finished` BEFORE it lets the share go (C5). Guards:

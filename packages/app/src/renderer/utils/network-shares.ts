@@ -66,6 +66,8 @@ export function shareErrorKey(err: unknown, fallback: string): { key: string; ma
       return { key: 'settings.shares.error.exists' };
     case 'share-duplicate':
       return { key: 'settings.shares.error.duplicate' };
+    case 'share-identity-unresolved':
+      return { key: 'settings.shares.error.identityUnresolved' };
     case 'platform-unsupported':
       return { key: 'settings.shares.platformNote' };
     case 'secret-protect-failed':

@@ -202,6 +202,8 @@ describe('NetworkSharesSettings', () => {
       409,
       'unter einem anderen Servernamen',
     ],
+    // Review round 2, A5-rest: an existing same-name share does not resolve.
+    [{ code: 'share-identity-unresolved', existing: '\\\\nas\\daten' }, 409, 'nicht feststellen'],
     [{ code: 'credentials-required' }, 400, 'Bitte Benutzer und Passwort angeben.'],
     [{ error: 'Too many' }, 429, 'Zu viele Versuche'],
   ])('a refused save (%j) says why in German', async (body, status, text) => {

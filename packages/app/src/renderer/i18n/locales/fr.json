@@ -724,6 +724,7 @@
         "invalidRoot": "Indiquez uniquement le serveur et le partage, par ex. \\\\nas\\donnees (sans sous-dossier).",
         "exists": "Ce partage est déjà configuré.",
         "duplicate": "Ce partage est déjà configuré sous un autre nom de serveur (par exemple une adresse IP au lieu du nom).",
+        "identityUnresolved": "Un partage portant ce nom est configuré sous un autre nom de serveur qui ne peut pas être résolu pour l'instant – SyncVault ne peut pas déterminer s'il s'agit du même. Réessayez lorsque ce serveur sera joignable.",
         "save": "Le partage n’a pas pu être enregistré.",
         "load": "Les partages réseau n’ont pas pu être chargés.",
         "remove": "Le partage n’a pas pu être supprimé.",

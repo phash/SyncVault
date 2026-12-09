@@ -23,6 +23,9 @@
 //   user's reconnects on access) is never ours and never removed. It is
 //   reused only when it runs as the registered user; under another (or an
 //   unknown) user the connect fails like Win32 1219 (review A3 / D5).
+//   Round 2 (N3): except a drive-less mapping THIS process created and then
+//   failed to remove — the registry remembers it; the next connect removes
+//   it first (or, failing that, takes it over and removes it at the end).
 // - We map WITHOUT a drive letter and remove only the mapping without one
 //   (`Remove-SmbMapping -RemotePath` alone took the user's `M:` too).
 // - The server name is resolved again right after the mapping (review A8):
@@ -136,21 +139,35 @@ export const SMB_CONNECT_TIMEOUT_MS = 45_000;
 const SMB_DISCONNECT_TIMEOUT_MS = 20_000;
 const MARKER = /^SV-SMB (existing(?: (.*))?|created|removed|error (-?\d+) ?(.*))$/s;
 
+/** An account name split into user and domain (`null`: no domain given). */
+function accountParts(raw: string): { user: string; domain: string | null; upn: boolean } {
+  const x = raw.trim().toLowerCase();
+  const slash = x.lastIndexOf('\\');
+  if (slash >= 0) return { user: x.slice(slash + 1), domain: x.slice(0, slash), upn: false };
+  const at = x.lastIndexOf('@');
+  if (at > 0) return { user: x.slice(0, at), domain: x.slice(at + 1), upn: true };
+  return { user: x, domain: null, upn: false };
+}
+
 /**
  * True when the account an existing connection runs as is the registered
  * one: equal ignoring case, or equal by name when one side has no domain
- * (`backup` / `NAS\backup`). An unknown account (empty) is never the same.
+ * (`backup` / `NAS\backup`). Review round 2 (N3): a UPN and a down-level
+ * name are the same account when the user names match and the NetBIOS
+ * domain is the first label of the UPN's DNS domain (`PRAXIS\backup` /
+ * `backup@praxis.local`). An unknown account (empty) is never the same.
  */
 export function sameShareAccount(existing: string, registered: string): boolean {
-  const a = existing.trim().toLowerCase();
-  const b = registered.trim().toLowerCase();
-  if (a === '' || b === '') return false;
-  if (a === b) return true;
-  if (a.includes('@') || b.includes('@')) return false;
-  // One side without a domain: compare the names. Two domains: equal above.
-  if (a.includes('\\') && b.includes('\\')) return false;
-  const name = (x: string): string => x.slice(x.lastIndexOf('\\') + 1);
-  return name(a) === name(b);
+  const a = accountParts(existing);
+  const b = accountParts(registered);
+  if (a.user === '' || b.user === '') return false;
+  if (a.user !== b.user) return false;
+  // One side without a domain: compare the names.
+  if (a.domain === null || b.domain === null) return true;
+  if (a.upn === b.upn) return a.domain === b.domain;
+  const dns = a.upn ? a.domain : b.domain;
+  const netbios = a.upn ? b.domain : a.domain;
+  return dns.split('.')[0] === netbios;
 }
 
 /** `text` with every non-empty secret replaced by `***`. */
@@ -183,8 +200,13 @@ function defaultRunner(): SmbRunner {
 // Registry: one connection per share, shared by every run that needs it
 // ---------------------------------------------------------------------------
 
-/** What a connect found: a mapping WE created (removed later) or one that existed. */
-export type ConnectOutcome = 'created' | 'existing';
+/**
+ * What a connect found: a mapping WE created (removed later), one that
+ * existed (a stranger's: never removed), or — review round 2, N3 — one this
+ * process created earlier and failed to remove (`adopted`: ours, removed
+ * later, but it proves nothing about the credentials).
+ */
+export type ConnectOutcome = 'created' | 'existing' | 'adopted';
 
 interface Entry {
   count: number;
@@ -199,6 +221,8 @@ interface Entry {
 export class ShareConnectionRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly removals = new Map<string, Promise<void>>();
+  /** N3: shares whose mapping we created and could not remove. */
+  private readonly leftBehind = new Set<string>();
 
   /** `gate`: where a held share is marked (10c) — the process gate by default. */
   constructor(private readonly gate: UncConnectionGate = uncConnections) {}
@@ -206,6 +230,16 @@ export class ShareConnectionRegistry {
   /** True when the share is held (by a run or a test) right now. */
   isHeld(key: string): boolean {
     return this.entries.has(key);
+  }
+
+  /** N3: true when this process created the share's mapping and failed to remove it. */
+  isLeftBehind(key: string): boolean {
+    return this.leftBehind.has(key);
+  }
+
+  /** N3: the left-behind mapping is gone (removed) or taken over by a new holder. */
+  forgetLeftBehind(key: string): void {
+    this.leftBehind.delete(key);
   }
 
   /**
@@ -237,12 +271,16 @@ export class ShareConnectionRegistry {
       }
       // Connected with credentials: from now on this process may touch it.
       if (this.entries.get(key) === entry) this.gate.markConnected(key);
-      return { reused: outcome === 'existing' };
+      return { reused: outcome !== 'created' };
     }
   }
 
-  /** Never throws: `disconnect` failures are the caller's to log. */
-  async release(key: string, disconnect: () => Promise<void>): Promise<void> {
+  /**
+   * Never throws: `disconnect` failures are the caller's to log. A
+   * `disconnect` that answers `false` did not remove the mapping: the share
+   * is remembered as left behind (N3) and the next connect removes it first.
+   */
+  async release(key: string, disconnect: () => Promise<boolean | void>): Promise<void> {
     const entry = this.entries.get(key);
     if (entry === undefined) return;
     entry.count -= 1;
@@ -256,7 +294,12 @@ export class ShareConnectionRegistry {
     // and then lose its fresh mapping to this removal.
     const removal: Promise<void> = entry.ready
       .then(
-        (outcome) => (outcome === 'created' ? disconnect() : undefined),
+        async (outcome) => {
+          if (outcome === 'existing') return;
+          const removed = await disconnect();
+          if (removed === false) this.leftBehind.add(key);
+          else this.leftBehind.delete(key);
+        },
         () => undefined,
       )
       .catch(() => undefined)
@@ -408,12 +451,22 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
   };
 
   /** @throws NetworkShareConnectError (scrubbed). */
-  const connect = async (creds: ShareCredentials): Promise<ConnectOutcome> => {
-    const outcome = await connectOnce(creds);
+  const connect = async (creds: ShareCredentials, key: string): Promise<ConnectOutcome> => {
+    // Review round 2, N3: a mapping we made and failed to remove is ours —
+    // removed first and made again, so it carries the current credentials.
+    if (registry.isLeftBehind(key) && (await disconnect(creds.uncRoot))) {
+      registry.forgetLeftBehind(key);
+    }
+    let outcome = await connectOnce(creds);
+    if (outcome === 'existing' && registry.isLeftBehind(key)) {
+      // Still there (the removal failed again): ours, removed at the end.
+      registry.forgetLeftBehind(key);
+      outcome = 'adopted';
+    }
     // Review A8: DNS may have changed while the mapping was made.
     const after = serverRefusal(creds.uncRoot, await checkServer(creds.uncRoot));
     if (after !== undefined) {
-      if (outcome === 'created') await disconnect(creds.uncRoot);
+      if (outcome !== 'existing') await disconnect(creds.uncRoot);
       throw after;
     }
     return outcome;
@@ -474,7 +527,8 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
     );
   };
 
-  const disconnect = async (uncRoot: string): Promise<void> => {
+  /** True when the mapping without a drive letter is gone. Never throws. */
+  const disconnect = async (uncRoot: string): Promise<boolean> => {
     try {
       const res = await run(
         SMB_DISCONNECT_SCRIPT,
@@ -486,12 +540,15 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
           uncRoot,
           exit: res.code,
         });
+        return false;
       }
+      return true;
     } catch (err) {
       deps.onWarn?.('Could not remove a network share connection', {
         uncRoot,
         error: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
   };
 
@@ -506,7 +563,7 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
       );
     }
     const key = parsed.value.key;
-    const { reused } = await registry.acquire(key, () => connect(creds));
+    const { reused } = await registry.acquire(key, () => connect(creds, key));
     let released = false;
     return {
       reused,

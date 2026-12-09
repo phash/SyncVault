@@ -714,6 +714,7 @@
         "invalidRoot": "Bitte nur Server und Freigabe angeben, z. B. \\\\nas\\daten (ohne Unterordner).",
         "exists": "Diese Freigabe ist schon eingerichtet.",
         "duplicate": "Diese Freigabe ist schon unter einem anderen Servernamen eingerichtet (z. B. als IP-Adresse statt Name).",
+        "identityUnresolved": "Eine Freigabe mit diesem Namen ist unter einem anderen Servernamen eingerichtet, der gerade nicht aufgelöst werden kann – SyncVault kann nicht feststellen, ob es dieselbe ist. Bitte später erneut versuchen, wenn der Server erreichbar ist.",
         "save": "Die Freigabe konnte nicht gespeichert werden.",
         "load": "Die Netzwerkfreigaben konnten nicht geladen werden.",
         "remove": "Die Freigabe konnte nicht entfernt werden.",

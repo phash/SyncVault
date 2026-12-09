@@ -13,6 +13,7 @@ import {
   ShareConnectionRegistry,
   SMB_CONNECT_SCRIPT,
   SMB_DISCONNECT_SCRIPT,
+  sameShareAccount,
   scrubSecrets,
   type SmbRunner,
 } from './network-share-connect.js';
@@ -603,5 +604,83 @@ describe('acquireCredentials (the unsaved test)', () => {
 describe('scrubSecrets', () => {
   it('replaces every occurrence and ignores empty secrets', () => {
     expect(scrubSecrets('a pw b pw', ['pw', ''])).toBe('a *** b ***');
+  });
+});
+
+// Review round 2, N3: a mapping this process created and then failed to
+// remove (the disconnect timed out, the server went away) was treated as a
+// stranger's at the next run: reused under whatever user it had, never
+// removed again — and with the account compared literally, a UPN against a
+// DOMAIN\user spelling failed every run with 1219 until a restart.
+describe('our own mapping left behind (review round 2, N3)', () => {
+  it('is removed and made again at the next run', async () => {
+    let disconnects = 0;
+    const { run, calls } = recordingRunner((c) => {
+      if (c.script === 'connect') return { code: 0, stdout: 'SV-SMB created' };
+      disconnects += 1;
+      return disconnects === 1
+        ? { code: 2, stdout: 'SV-SMB error 121 The semaphore timeout period has expired.' }
+        : { code: 0, stdout: 'SV-SMB removed' };
+    });
+    const c = connector(run, [NAS]);
+    await (await c.acquireForPaths(['\\\\nas\\backup\\x'])).release();
+    const second = await c.acquireForPaths(['\\\\nas\\backup\\x']);
+    expect(second.reused).toBe(false);
+    await second.release();
+    expect(calls.map((x) => x.script)).toEqual([
+      'connect',
+      'disconnect', // failed: left behind
+      'disconnect', // the next run removes it first
+      'connect',
+      'disconnect',
+    ]);
+  });
+
+  it('still ours when it could not be removed first: reused, then removed at the end', async () => {
+    let disconnects = 0;
+    let connects = 0;
+    const { run, calls } = recordingRunner((c) => {
+      if (c.script === 'connect') {
+        connects += 1;
+        // The second connect finds the mapping the failed removals left.
+        return {
+          code: 0,
+          stdout: connects === 1 ? 'SV-SMB created' : 'SV-SMB existing NAS\\backup',
+        };
+      }
+      disconnects += 1;
+      return disconnects <= 2
+        ? { code: 2, stdout: 'SV-SMB error 121 timeout' }
+        : { code: 0, stdout: 'SV-SMB removed' };
+    });
+    const c = connector(run, [NAS]);
+    await (await c.acquireForPaths(['\\\\nas\\backup\\x'])).release();
+    const second = await c.acquireForPaths(['\\\\nas\\backup\\x']);
+    // Ours, not a stranger's: it proves nothing about the password (reused)
+    // but is removed when the run ends.
+    expect(second.reused).toBe(true);
+    await second.release();
+    expect(calls.map((x) => x.script)).toEqual([
+      'connect',
+      'disconnect',
+      'disconnect',
+      'connect',
+      'disconnect',
+    ]);
+  });
+});
+
+describe('sameShareAccount (review round 2, N3)', () => {
+  it.each([
+    ['PRAXIS\\backup', 'backup@praxis.local', true],
+    ['backup@praxis.local', 'praxis\\Backup', true],
+    ['BACKUP@Praxis.Local', 'backup@praxis.local', true],
+    ['backup', 'backup@praxis.local', true],
+    ['OTHER\\backup', 'backup@praxis.local', false],
+    ['PRAXIS\\admin', 'backup@praxis.local', false],
+    ['backup@other.local', 'backup@praxis.local', false],
+    ['', 'backup@praxis.local', false],
+  ])('%s vs %s → %s', (existing, registered, same) => {
+    expect(sameShareAccount(existing, registered)).toBe(same);
   });
 });

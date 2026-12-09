@@ -22,7 +22,9 @@
 // The server name is resolved too: a name pointing at this machine is
 // `loopback-share`, one that does not resolve `share-unresolvable`.
 // Review A5: a share already registered under another server name (same
-// share name, a resolved address in common) is 409 `share-duplicate`.
+// share name, a resolved address in common) is 409 `share-duplicate`; one
+// whose server name does not resolve now is 409 `share-identity-unresolved`
+// (round 2). The unsaved test refuses a registered root (409 `share-exists`).
 // Review C4: the allowlist is read again inside the registration's
 // transaction, after the password was protected.
 // ---------------------------------------------------------------------------
@@ -213,13 +215,13 @@ export default function networkShareRoutes(app: FastifyInstance): void {
    * Review A5: a registered share with the same share name on a server that
    * shares an address with `uncRoot`'s (`\\nas\s` / `\\192.168.1.5\s`) —
    * one share under two names, which the lexical overlap guard reads as two.
-   * `unresolvable`: the new server name does not resolve. A registered share
-   * whose name does not resolve now is skipped (the run-time check fails
-   * closed for it).
+   * `unresolvable`: the new server name does not resolve. Review round 2
+   * (A5-rest): a registered same-name share whose server name does not
+   * resolve now may be this very share — `{ unresolved }` (fails closed).
    */
   const sameShareElsewhere = async (
     uncRoot: string,
-  ): Promise<NetworkShare | 'unresolvable' | undefined> => {
+  ): Promise<NetworkShare | 'unresolvable' | { unresolved: NetworkShare } | undefined> => {
     const parsed = parseUncRoot(uncRoot);
     if (!parsed.ok) return undefined;
     const candidates = networkShares.findAll().filter((s) => {
@@ -233,11 +235,13 @@ export default function networkShareRoutes(app: FastifyInstance): void {
     if (candidates.length === 0) return undefined;
     const mine = await app.networkShareServerAddresses(uncRoot);
     if (mine === undefined) return 'unresolvable';
+    let unresolved: NetworkShare | undefined;
     for (const candidate of candidates) {
       const theirs = await app.networkShareServerAddresses(candidate.uncRoot);
-      if (theirs?.some((a) => mine.includes(a)) === true) return candidate;
+      if (theirs === undefined) unresolved ??= candidate;
+      else if (theirs.some((a) => mine.includes(a))) return candidate;
     }
-    return undefined;
+    return unresolved === undefined ? undefined : { unresolved };
   };
 
   // ── GET /network-shares ──────────────────────────────────────────────────
@@ -288,6 +292,16 @@ export default function networkShareRoutes(app: FastifyInstance): void {
       }
       const duplicate = await sameShareElsewhere(root.value.root);
       if (duplicate === 'unresolvable') return reply.status(400).send(shareUnresolvable);
+      if (duplicate !== undefined && 'unresolved' in duplicate) {
+        return reply.status(409).send({
+          error:
+            'A share with this name is registered under another server name that cannot be ' +
+            'resolved right now, so SyncVault cannot tell whether it is the same share — try ' +
+            'again when that server is reachable',
+          code: 'share-identity-unresolved',
+          existing: duplicate.unresolved.uncRoot,
+        });
+      }
       if (duplicate !== undefined) {
         return reply.status(409).send({
           error: 'This share is registered already under another server name',
@@ -439,6 +453,15 @@ export default function networkShareRoutes(app: FastifyInstance): void {
         return reply.status(400).send(credentialsRequired);
       }
       const uncRoot = root.value.root;
+      // Review round 2, R2: a registered root is tested through its
+      // registration (`/:id/test`) — the unsaved values would take over the
+      // share's connection entry for a run holding it at the same time.
+      if (networkShares.findByRoot(uncRoot) !== null) {
+        return reply.status(409).send({
+          error: 'This share is registered already — test it from its entry in the list',
+          code: 'share-exists',
+        });
+      }
       const verdict = await app.networkShareServerCheck(uncRoot);
       if (verdict === 'this-machine') return reply.status(400).send(loopbackShare);
       if (verdict === 'unresolvable') {

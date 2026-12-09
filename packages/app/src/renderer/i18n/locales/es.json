@@ -724,6 +724,7 @@
         "invalidRoot": "Indica solo servidor y recurso, p. ej., \\\\nas\\datos (sin subcarpeta).",
         "exists": "Este recurso ya está configurado.",
         "duplicate": "Este recurso ya está configurado con otro nombre de servidor (por ejemplo, como dirección IP en lugar del nombre).",
+        "identityUnresolved": "Un recurso con este nombre está configurado con otro nombre de servidor que ahora no se puede resolver – SyncVault no puede saber si es el mismo. Vuelva a intentarlo cuando ese servidor esté accesible.",
         "save": "No se pudo guardar el recurso compartido.",
         "load": "No se pudieron cargar los recursos compartidos de red.",
         "remove": "No se pudo quitar el recurso compartido.",

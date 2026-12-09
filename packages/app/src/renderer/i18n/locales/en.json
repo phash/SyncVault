@@ -714,6 +714,7 @@
         "invalidRoot": "Please enter server and share only, e.g. \\\\nas\\data (no subfolder).",
         "exists": "This share is set up already.",
         "duplicate": "This share is set up already under another server name (for example as an IP address instead of the name).",
+        "identityUnresolved": "A share with this name is set up under another server name that cannot be resolved right now – SyncVault cannot tell whether it is the same share. Please try again when that server is reachable.",
         "save": "The share could not be saved.",
         "load": "The network shares could not be loaded.",
         "remove": "The share could not be removed.",
