@@ -104,6 +104,8 @@ export {
   isNetworkPath,
   watchableRoot,
   resolveWatchRoots,
+  resolveWatchRootLimited,
+  createDriveLimiter,
   networkWatchRoot,
   hasFileEventTrigger,
   WATCH_ON_NETWORK_SHARE_CODE,

@@ -29,6 +29,7 @@ import {
   createWorkflowWatchIgnore,
   watchSourceRoots,
   resolveWatchRoots,
+  resolveWatchRootLimited,
   sweepExecutorTempFiles,
   findSyncRootOverlap,
   findUncAliasOverlap,
@@ -203,7 +204,8 @@ export async function ownWriteRootsInside(
   steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
   // Review N1: asynchronous — a sleeping NAS behind a mapped drive must not
   // block the event loop (the Electron main process in embedded mode).
-  resolve: (p: string) => string | Promise<string> = (p) => resolveSafePathAsync(p),
+  // Round 3, T5: through the process-wide watch-root limiter.
+  resolve: (p: string) => string | Promise<string> = resolveWatchRootLimited,
 ): Promise<string[]> {
   // `pack` (legacy) writes its archive into its own `destDir` too.
   const keyOf = (type: string): string | null =>
@@ -1757,20 +1759,28 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private async sweepQueuedTempAfterConnect(entry: string): Promise<void> {
     try {
       if (!this.readTempSweepPending().includes(entry)) return;
-      const allowedRoots = resolveAllowedRootsForSync(
+      const configuredRoots = resolveAllowedRootsForSync(
         this.repos.settings.get('file_path_allowed_roots'),
       );
+      const roots = this.tempSweepRootsOf(entry);
+      // Round 3, T4: like the start-up sweep (#0) — ask the drives first and
+      // resolve without blocking (N1). An allowed root on a silent drive is
+      // left out of the allowlist; a folder on one is not walked and the
+      // entry stays queued.
+      const drives = await this.rootProber(roots, { optional: configuredRoots });
+      if (this.stopped) return;
+      const allowedRoots = configuredRoots.filter((root) => drives.isReachable(root));
       let finished = true;
-      for (const root of this.tempSweepRootsOf(entry)) {
+      for (const root of roots) {
         if (this.stopped) return;
-        if (!uncAccessPermitted(root)) {
+        if (!uncAccessPermitted(root) || !drives.isReachable(root)) {
           finished = false;
           continue;
         }
         if (!(await pathExists(root))) continue;
         let canonical: string;
         try {
-          canonical = resolveSafePath(root, { allowedRoots });
+          canonical = await resolveSafePathAsync(root, { allowedRoots });
         } catch {
           continue; // outside the allowlist: not ours to clean
         }
@@ -1877,7 +1887,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         }
         if (!(await pathExists(root))) continue;
         try {
-          const canonical = resolveSafePath(root, { allowedRoots });
+          // Round 3, T4: without blocking the event loop (N1).
+          const canonical = await resolveSafePathAsync(root, { allowedRoots });
           const owners = safe.get(canonical) ?? new Set<string>();
           for (const id of ownersOf(root)) owners.add(id);
           safe.set(canonical, owners);

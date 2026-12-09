@@ -22,6 +22,7 @@ import {
   WATCH_ON_NETWORK_SHARE_CODE,
 } from './watch-roots.js';
 import { createPathPolicy, type PathPolicyHost } from '../models/file-path-policy.js';
+import { createDriveLimiter } from './watch-roots.js';
 
 const noIgnore = (): (() => boolean) => () => false;
 
@@ -131,5 +132,63 @@ describe('networkWatchRoot / hasFileEventTrigger (review C1)', () => {
 
   it('has a stable run code', () => {
     expect(WATCH_ON_NETWORK_SHARE_CODE).toBe('WATCH_ON_NETWORK_SHARE');
+  });
+});
+
+// Round 3, T5: every watch-root lookup is a chain of libuv thread-pool calls
+// (4 threads). Started all at once (Promise.all), lookups hanging on a
+// sleeping NAS occupied the whole pool and froze every other fs call of the
+// process. At most 2 lookups run at a time, at most 1 per drive.
+describe('watch-root lookups are limited (T5)', () => {
+  it('runs at most two at a time and one per drive, in order, and finishes all', async () => {
+    const limiter = createDriveLimiter({ total: 2, perDrive: 1 });
+    const running = new Map<string, () => void>();
+    const started: string[] = [];
+    let maxTotal = 0;
+    const lookup = (p: string): Promise<string> =>
+      limiter.run(p, () => {
+        started.push(p);
+        maxTotal = Math.max(maxTotal, running.size + 1);
+        const drives = [...running.keys(), p].map((x) => x.slice(0, 2).toUpperCase());
+        expect(new Set(drives).size).toBe(drives.length);
+        return new Promise<string>((resolve) => running.set(p, () => resolve(p)));
+      });
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const all = Promise.all(['C:\\a', 'c:\\b', 'D:\\a', 'E:\\a', 'M:\\nas'].map((p) => lookup(p)));
+    await tick();
+    expect(started).toEqual(['C:\\a', 'D:\\a']);
+    const finish = async (p: string): Promise<void> => {
+      const done = running.get(p);
+      running.delete(p);
+      done?.();
+      await tick();
+    };
+    await finish('C:\\a');
+    expect(started).toEqual(['C:\\a', 'D:\\a', 'c:\\b']);
+    await finish('D:\\a');
+    await finish('c:\\b');
+    await finish('E:\\a');
+    await finish('M:\\nas');
+    expect(await all).toEqual(['C:\\a', 'c:\\b', 'D:\\a', 'E:\\a', 'M:\\nas']);
+    expect(maxTotal).toBe(2);
+  });
+
+  it('a lookup that fails frees its slot', async () => {
+    const limiter = createDriveLimiter({ total: 1, perDrive: 1 });
+    await expect(limiter.run('C:\\x', () => Promise.reject(new Error('EIO')))).rejects.toThrow(
+      'EIO',
+    );
+    await expect(limiter.run('C:\\y', () => Promise.resolve('ok'))).resolves.toBe('ok');
+  });
+
+  it('a lookup on a hanging drive leaves the other slot to the other drives', async () => {
+    const limiter = createDriveLimiter({ total: 2, perDrive: 1 });
+    void limiter.run('M:\\nas', () => new Promise<string>(() => undefined));
+    void limiter.run('m:\\nas2', () => new Promise<string>(() => undefined));
+    const local = await Promise.all([
+      limiter.run('C:\\a', () => Promise.resolve('a')),
+      limiter.run('D:\\b', () => Promise.resolve('b')),
+    ]);
+    expect(local).toEqual(['a', 'b']);
   });
 });

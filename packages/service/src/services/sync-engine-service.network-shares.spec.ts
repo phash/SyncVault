@@ -320,6 +320,31 @@ describe('SyncEngineService — network shares around runs (WP10 10b)', () => {
       expect(pending()).toEqual([]);
     });
 
+    // Round 3, T4: the after-connect sweep resolved its folders synchronously
+    // against EVERY allowed root — a silent drive in the allowlist froze the
+    // event loop. It asks the drive probe first and resolves asynchronously;
+    // a folder on a silent drive is left (and stays queued).
+    it('asks the drive probe first: a silent folder is not walked and stays queued (T4)', async () => {
+      const id = job();
+      const stale = plantStale(dst);
+      app.repos.settings.set('temp_sweep_full_done', '1');
+      app.repos.settings.set('temp_sweep_pending_jobs', JSON.stringify([id]));
+      const probes: Array<{ paths: string[]; optional: readonly string[] }> = [];
+      app.syncEngine.useRootProber(async (paths, request) => {
+        probes.push({ paths: [...paths], optional: request?.optional ?? [] });
+        const silent = probes.length === 1 ? dst : null;
+        return {
+          unreachable: silent === null ? [] : [silent],
+          isReachable: (p: string) => silent === null || !p.startsWith(silent),
+        };
+      });
+      await runJob(id);
+      expect(probes[0]?.paths).toEqual([dst]);
+      expect(probes[0]?.optional.length).toBeGreaterThan(0);
+      expect(existsSync(stale)).toBe(true);
+      expect(pending()).toEqual([id]);
+    });
+
     it('a job that is not queued is not walked', async () => {
       const id = job();
       const stale = plantStale(dst);

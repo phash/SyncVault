@@ -28,7 +28,77 @@ import { linkLeadsOntoShareAsync, resolveSafePathAsync } from '../models/file-pa
 /** Resolves a watch root through the path policy; rejects when it is refused. */
 export type WatchRootResolver = (root: string) => Promise<string>;
 
-const policyResolve: WatchRootResolver = (root) => resolveSafePathAsync(root);
+/** Runs async lookups with bounded concurrency (see {@link createDriveLimiter}). */
+export interface DriveLimiter {
+  run<T>(path: string, lookup: () => Promise<T>): Promise<T>;
+}
+
+/**
+ * Round 3, T5: every policy lookup is a chain of libuv thread-pool calls (4
+ * threads for the whole process). Started all at once, lookups hanging on a
+ * sleeping NAS behind a mapped drive took the whole pool, and every other fs
+ * call of the app / service waited behind them. At most `total` lookups run
+ * at a time, at most `perDrive` on one drive letter (POSIX paths share one
+ * key); the rest wait in order, a waiting lookup on a free drive going first.
+ */
+export function createDriveLimiter(limits: { total: number; perDrive: number }): DriveLimiter {
+  const busy = new Map<string, number>();
+  let running = 0;
+  const queue: Array<{ drive: string; start: () => void }> = [];
+  const driveOf = (p: string): string => (/^[A-Za-z]:/.test(p) ? p.charAt(0).toUpperCase() : '/');
+  const pump = (): void => {
+    for (let i = 0; i < queue.length && running < limits.total;) {
+      const next = queue[i];
+      if (next === undefined || (busy.get(next.drive) ?? 0) >= limits.perDrive) {
+        i += 1;
+        continue;
+      }
+      queue.splice(i, 1);
+      next.start();
+    }
+  };
+  /** Resolves once a slot on `drive` is taken. */
+  const admit = (drive: string): Promise<void> =>
+    new Promise<void>((resolve) => {
+      queue.push({
+        drive,
+        start: () => {
+          running += 1;
+          busy.set(drive, (busy.get(drive) ?? 0) + 1);
+          resolve();
+        },
+      });
+      pump();
+    });
+  const release = (drive: string): void => {
+    running -= 1;
+    busy.set(drive, (busy.get(drive) ?? 1) - 1);
+    pump();
+  };
+  return {
+    async run<T>(p: string, lookup: () => Promise<T>): Promise<T> {
+      const drive = driveOf(p);
+      await admit(drive);
+      try {
+        return await lookup();
+      } finally {
+        release(drive);
+      }
+    },
+  };
+}
+
+/** T5: the one limiter every watch-root lookup of the process goes through. */
+const watchRootLookups = createDriveLimiter({ total: 2, perDrive: 1 });
+
+/**
+ * The path policy's async resolve of a watch root (or a folder compared with
+ * one), through the process-wide limiter (T5).
+ */
+export const resolveWatchRootLimited: WatchRootResolver = (root) =>
+  watchRootLookups.run(root, () => resolveSafePathAsync(root));
+
+const policyResolve: WatchRootResolver = resolveWatchRootLimited;
 
 /**
  * WP10 10c: `\\server\share\…` (or `//…`). Never watched: a watcher's SMB
