@@ -503,6 +503,14 @@
         die Option „Als Windows-Dienst einrichten (empfohlen für Server)“ an
         (auf Windows Server vorausgewählt; unbeaufsichtigt mit
         <code>/S /SERVICE=1</code>); ein Update ändert am Dienst nichts.
+        Auf derselben Seite trägt „SyncVault-Befehl zur PATH-Variable
+        hinzufügen“ (nicht vorausgewählt; unbeaufsichtigt
+        <code>/PATH=1</code>) den Installationsordner in den System-PATH ein,
+        sodass in einer neuen Konsole einfach <code>syncvault …</code>
+        genügt. Wer die App schon ohne Dienst genutzt hat, übernimmt ihre
+        Jobs beim Einrichten des Dienstes mit
+        <code>syncvault service install --migrate-desktop-jobs</code>
+        (die Setup-Option tut das automatisch).
       </p>
       <h3>Netzwerkfreigaben (NAS)</h3>
       <p>
@@ -693,6 +701,33 @@
         <li>Exportiert werden immer alle Jobs und Workflows, keine Auswahl.</li>
         <li>Läuft nur die App (ohne Dienst), verweigert die Kommandozeile den
           Export. Nutzen Sie dann die Konfigurationssicherung.</li>
+      </ul>
+
+      <h3>Den Dienst von der Kommandozeile steuern</h3>
+      <p>
+        Im Dienstbetrieb lassen sich die häufigsten Aufgaben auch ohne App
+        erledigen (PowerShell als Administrator; alle Befehle und Optionen
+        zeigt <code>syncvault &lt;befehl&gt; --help</code>):
+      </p>
+      <ul>
+        <li><code>syncvault status</code> — wer auf dem Rechner antwortet
+          (Dienst, App oder niemand), Anzahl der Jobs, letzter Lauf.</li>
+        <li><code>syncvault run "&lt;Job&gt;"</code> — einen Job sofort starten
+          (Name oder ID).</li>
+        <li><code>syncvault job add</code>, <code>job set</code>,
+          <code>job show</code>, <code>job remove</code> — Jobs anlegen,
+          ein-/ausschalten, Zeitplan oder Namen ändern, anzeigen, löschen;
+          <code>workflow set</code> / <code>workflow remove</code> für
+          Sicherungen.</li>
+        <li><code>syncvault allow "&lt;Ordner&gt;"</code>,
+          <code>allow --list</code>, <code>disallow "&lt;Ordner&gt;"</code> —
+          die Ordnerliste des Dienstes (wie <em>Einstellungen › Ordner &amp;
+          Zugriff</em>).</li>
+        <li><code>syncvault service grant "&lt;Ordner&gt;"</code> — dem
+          Dienstkonto Windows-Rechte auf einen Ordner geben: Lesen für
+          Ordner, aus denen Jobs nur lesen, Ändern für Ziele.</li>
+        <li><code>syncvault import &lt;datei&gt; --replace</code> — vorhandene
+          Jobs gleichen Namens beim Import ersetzen statt überspringen.</li>
       </ul>
 
       <h3>Auf einem neuen Rechner</h3>
