@@ -106,6 +106,27 @@ export const SMB_DISCONNECT_SCRIPT = [
   ...ERROR_TAIL,
 ].join('\n');
 
+/**
+ * Round 3, T7: in `SV_SMB_ROOT`. Changes nothing: names the account of the
+ * mapping WITHOUT a drive letter (the kind `SMB_CONNECT_SCRIPT` creates).
+ * Out: `SV-SMB existing <user>` (user may be empty: unknown), `SV-SMB none`
+ * or `SV-SMB error <win32> <message>`.
+ */
+export const SMB_MAPPING_USER_SCRIPT = [
+  ...PRELUDE,
+  'try {',
+  '  $ours = @(Get-SmbMapping -RemotePath $env:SV_SMB_ROOT -ErrorAction SilentlyContinue | Where-Object { [string]::IsNullOrEmpty($_.LocalPath) })',
+  "  if ($ours.Length -eq 0) { [Console]::Out.Write('SV-SMB none'); exit 0 }",
+  "  $user = ''",
+  '  try {',
+  "    $conn = @(Get-SmbConnection -ErrorAction SilentlyContinue | Where-Object { ('\\\\' + $_.ServerName + '\\' + $_.ShareName) -eq $env:SV_SMB_ROOT })",
+  '    if ($conn.Length -gt 0) { $user = [string]$conn[0].Credential }',
+  '  } catch {}',
+  "  [Console]::Out.Write('SV-SMB existing ' + $user)",
+  '  exit 0',
+  ...ERROR_TAIL,
+].join('\n');
+
 /** Runs `script` with `env` ADDED to the environment; exit code (null: killed / timed out) and stdout. */
 export type SmbRunner = (
   script: string,
@@ -137,7 +158,7 @@ const AUTH_CODES = new Set([5, 86, 1219, 1326, 1327, 1330, 1331, 1909, 2242]);
 
 export const SMB_CONNECT_TIMEOUT_MS = 45_000;
 const SMB_DISCONNECT_TIMEOUT_MS = 20_000;
-const MARKER = /^SV-SMB (existing(?: (.*))?|created|removed|error (-?\d+) ?(.*))$/s;
+const MARKER = /^SV-SMB (existing(?: (.*))?|created|removed|none|error (-?\d+) ?(.*))$/s;
 
 /** An account name split into user and domain (`null`: no domain given). */
 function accountParts(raw: string): { user: string; domain: string | null; upn: boolean } {
@@ -240,6 +261,11 @@ export class ShareConnectionRegistry {
   /** N3: the left-behind mapping is gone (removed) or taken over by a new holder. */
   forgetLeftBehind(key: string): void {
     this.leftBehind.delete(key);
+  }
+
+  /** T6: a mapping this process created could not be removed (outside `release`). */
+  markLeftBehind(key: string): void {
+    this.leftBehind.add(key);
   }
 
   /**
@@ -454,8 +480,18 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
   const connect = async (creds: ShareCredentials, key: string): Promise<ConnectOutcome> => {
     // Review round 2, N3: a mapping we made and failed to remove is ours —
     // removed first and made again, so it carries the current credentials.
-    if (registry.isLeftBehind(key) && (await disconnect(creds.uncRoot))) {
-      registry.forgetLeftBehind(key);
+    // Round 3, T7: only while it still runs as the registered account. One
+    // under another account replaced ours meanwhile: a stranger's, left alone
+    // (the connect then reports it, 1219); one that is gone is forgotten.
+    if (registry.isLeftBehind(key)) {
+      const owner = await mappingUser(creds.uncRoot);
+      if (owner === null) {
+        registry.forgetLeftBehind(key);
+      } else if (owner !== undefined && !sameShareAccount(owner, creds.username)) {
+        registry.forgetLeftBehind(key);
+      } else if (owner !== undefined && (await disconnect(creds.uncRoot))) {
+        registry.forgetLeftBehind(key);
+      }
     }
     let outcome = await connectOnce(creds);
     if (outcome === 'existing' && registry.isLeftBehind(key)) {
@@ -466,7 +502,11 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
     // Review A8: DNS may have changed while the mapping was made.
     const after = serverRefusal(creds.uncRoot, await checkServer(creds.uncRoot));
     if (after !== undefined) {
-      if (outcome !== 'existing') await disconnect(creds.uncRoot);
+      // Round 3, T6: a mapping we made and could not remove is left behind —
+      // the next connect removes it first (N3).
+      if (outcome !== 'existing' && !(await disconnect(creds.uncRoot))) {
+        registry.markLeftBehind(key);
+      }
       throw after;
     }
     return outcome;
@@ -525,6 +565,27 @@ export function createShareConnector(deps: ShareConnectorDeps): ShareConnector {
       `Network share ${creds.uncRoot} could not be connected (exit ${String(res.code)})`,
       creds.uncRoot,
     );
+  };
+
+  /**
+   * T7: the account of the drive-less mapping of `uncRoot` — null when there
+   * is none, undefined when it could not be read (then nothing is removed).
+   * Never throws.
+   */
+  const mappingUser = async (uncRoot: string): Promise<string | null | undefined> => {
+    try {
+      const res = await run(
+        SMB_MAPPING_USER_SCRIPT,
+        { SV_SMB_ROOT: uncRoot },
+        SMB_DISCONNECT_TIMEOUT_MS,
+      );
+      const m = MARKER.exec(res.stdout.trim());
+      if (res.code !== 0 || m === null) return undefined;
+      if (m[1] === 'none') return null;
+      return m[1]?.startsWith('existing') === true ? (m[2] ?? '') : undefined;
+    } catch {
+      return undefined;
+    }
   };
 
   /** True when the mapping without a drive letter is gone. Never throws. */

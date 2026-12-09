@@ -13,6 +13,7 @@ import {
   ShareConnectionRegistry,
   SMB_CONNECT_SCRIPT,
   SMB_DISCONNECT_SCRIPT,
+  SMB_MAPPING_USER_SCRIPT,
   sameShareAccount,
   scrubSecrets,
   type SmbRunner,
@@ -59,7 +60,7 @@ const secrets = {
 };
 
 interface Call {
-  script: 'connect' | 'disconnect';
+  script: 'connect' | 'disconnect' | 'query';
   env: Record<string, string>;
 }
 
@@ -67,13 +68,23 @@ interface Call {
 function recordingRunner(
   answer: (call: Call) => { code: number | null; stdout: string } = (c) => ({
     code: 0,
-    stdout: c.script === 'connect' ? 'SV-SMB created' : 'SV-SMB removed',
+    stdout:
+      c.script === 'connect'
+        ? 'SV-SMB created'
+        : c.script === 'query'
+          ? 'SV-SMB existing NAS\\backup'
+          : 'SV-SMB removed',
   }),
 ): { run: SmbRunner; calls: Call[] } {
   const calls: Call[] = [];
   const run: SmbRunner = async (script, env) => {
     const call: Call = {
-      script: script === SMB_CONNECT_SCRIPT ? 'connect' : 'disconnect',
+      script:
+        script === SMB_CONNECT_SCRIPT
+          ? 'connect'
+          : script === SMB_MAPPING_USER_SCRIPT
+            ? 'query'
+            : 'disconnect',
       env,
     };
     calls.push(call);
@@ -106,7 +117,10 @@ describe('the SMB scripts', () => {
     expect(SMB_CONNECT_SCRIPT).toContain('$env:SV_SMB_PASSWORD');
     expect(SMB_DISCONNECT_SCRIPT).toContain('$env:SV_SMB_ROOT');
     expect(SMB_DISCONNECT_SCRIPT).not.toContain('SV_SMB_PASSWORD');
-    for (const script of [SMB_CONNECT_SCRIPT, SMB_DISCONNECT_SCRIPT]) {
+    expect(SMB_MAPPING_USER_SCRIPT).toContain('$env:SV_SMB_ROOT');
+    expect(SMB_MAPPING_USER_SCRIPT).not.toContain('SV_SMB_PASSWORD');
+    expect(SMB_MAPPING_USER_SCRIPT).not.toContain('Remove-SmbMapping');
+    for (const script of [SMB_CONNECT_SCRIPT, SMB_DISCONNECT_SCRIPT, SMB_MAPPING_USER_SCRIPT]) {
       expect(script).toContain("$ErrorActionPreference = 'Stop'");
       expect(script).not.toMatch(/\$\{|%s|\{0\}/);
     }
@@ -617,6 +631,7 @@ describe('our own mapping left behind (review round 2, N3)', () => {
     let disconnects = 0;
     const { run, calls } = recordingRunner((c) => {
       if (c.script === 'connect') return { code: 0, stdout: 'SV-SMB created' };
+      if (c.script === 'query') return { code: 0, stdout: 'SV-SMB existing NAS\\backup' };
       disconnects += 1;
       return disconnects === 1
         ? { code: 2, stdout: 'SV-SMB error 121 The semaphore timeout period has expired.' }
@@ -630,6 +645,7 @@ describe('our own mapping left behind (review round 2, N3)', () => {
     expect(calls.map((x) => x.script)).toEqual([
       'connect',
       'disconnect', // failed: left behind
+      'query', // T7: still under the registered account?
       'disconnect', // the next run removes it first
       'connect',
       'disconnect',
@@ -648,6 +664,7 @@ describe('our own mapping left behind (review round 2, N3)', () => {
           stdout: connects === 1 ? 'SV-SMB created' : 'SV-SMB existing NAS\\backup',
         };
       }
+      if (c.script === 'query') return { code: 0, stdout: 'SV-SMB existing NAS\\backup' };
       disconnects += 1;
       return disconnects <= 2
         ? { code: 2, stdout: 'SV-SMB error 121 timeout' }
@@ -663,7 +680,88 @@ describe('our own mapping left behind (review round 2, N3)', () => {
     expect(calls.map((x) => x.script)).toEqual([
       'connect',
       'disconnect',
+      'query',
       'disconnect',
+      'connect',
+      'disconnect',
+    ]);
+  });
+
+  // Round 3, T7: the left-behind mapping may have been replaced meanwhile —
+  // by someone else's connection under another account. It is no longer
+  // ours: never removed, and the run reports the other user (1219).
+  it('a left-behind mapping now under another account is not removed (T7)', async () => {
+    let disconnects = 0;
+    let connects = 0;
+    const { run, calls } = recordingRunner((c) => {
+      if (c.script === 'connect') {
+        connects += 1;
+        return {
+          code: 0,
+          stdout: connects === 1 ? 'SV-SMB created' : 'SV-SMB existing PRAXIS\\fremd',
+        };
+      }
+      if (c.script === 'query') return { code: 0, stdout: 'SV-SMB existing PRAXIS\\fremd' };
+      disconnects += 1;
+      return { code: 2, stdout: 'SV-SMB error 121 timeout' };
+    });
+    const c = connector(run, [NAS]);
+    await (await c.acquireForPaths(['\\\\nas\\backup\\x'])).release();
+    await expect(c.acquireForPaths(['\\\\nas\\backup\\x'])).rejects.toMatchObject({
+      code: 'NETWORK_SHARE_AUTH_FAILED',
+      win32Code: 1219,
+    });
+    expect(calls.map((x) => x.script)).toEqual(['connect', 'disconnect', 'query', 'connect']);
+    expect(disconnects).toBe(1);
+  });
+
+  it('a left-behind mapping that is gone meanwhile is simply forgotten (T7)', async () => {
+    let disconnects = 0;
+    const { run, calls } = recordingRunner((c) => {
+      if (c.script === 'connect') return { code: 0, stdout: 'SV-SMB created' };
+      if (c.script === 'query') return { code: 0, stdout: 'SV-SMB none' };
+      disconnects += 1;
+      return disconnects === 1
+        ? { code: 2, stdout: 'SV-SMB error 121 timeout' }
+        : { code: 0, stdout: 'SV-SMB removed' };
+    });
+    const c = connector(run, [NAS]);
+    await (await c.acquireForPaths(['\\\\nas\\backup\\x'])).release();
+    await (await c.acquireForPaths(['\\\\nas\\backup\\x'])).release();
+    expect(calls.map((x) => x.script)).toEqual([
+      'connect',
+      'disconnect',
+      'query',
+      'connect',
+      'disconnect',
+    ]);
+  });
+});
+
+// Round 3, T6: the A8 refusal removes the mapping it made; when that removal
+// fails, the mapping is ours and left behind — the next run removes it first.
+describe('a failed removal after the A8 refusal (T6)', () => {
+  it('is remembered as left behind and removed by the next run', async () => {
+    let disconnects = 0;
+    const { run, calls } = recordingRunner((c) => {
+      if (c.script === 'connect') return { code: 0, stdout: 'SV-SMB created' };
+      if (c.script === 'query') return { code: 0, stdout: 'SV-SMB existing NAS\\backup' };
+      disconnects += 1;
+      return disconnects === 1
+        ? { code: 2, stdout: 'SV-SMB error 121 timeout' }
+        : { code: 0, stdout: 'SV-SMB removed' };
+    });
+    const verdicts: ServerVerdict[] = ['remote', 'this-machine'];
+    const c = connector(run, [NAS], undefined, async () => verdicts.shift() ?? 'remote');
+    await expect(c.acquireForPaths(['\\\\nas\\backup\\x'])).rejects.toMatchObject({
+      code: 'NETWORK_SHARE_UNREACHABLE',
+    });
+    await (await c.acquireForPaths(['\\\\nas\\backup\\x'])).release();
+    expect(calls.map((x) => x.script)).toEqual([
+      'connect',
+      'disconnect', // failed after the refusal: left behind
+      'query',
+      'disconnect', // removed first
       'connect',
       'disconnect',
     ]);
