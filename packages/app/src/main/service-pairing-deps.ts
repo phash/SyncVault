@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
-import { readFile, writeFile, unlink, rm, stat, realpath } from 'node:fs/promises';
+import { readFile, writeFile, appendFile, unlink, rm, stat, realpath } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
@@ -67,10 +67,28 @@ function storePath(): string {
   return path.join(app.getPath('userData'), 'service-client.bin');
 }
 
-async function writeStoredClient(client: StoredClient): Promise<void> {
-  await writeFile(storePath(), await safeStorage.encryptStringAsync(JSON.stringify(client)), {
-    mode: 0o600,
-  });
+/**
+ * A stored token the app cannot read is logged to service-error.log — once
+ * per file and reason per process (the link supervisor asks on every retry).
+ * Never the token, never decrypted text: only the stage and the error kind.
+ */
+const loggedStoreProblems = new Set<string>();
+async function logStoreProblem(reason: string): Promise<void> {
+  const key = `${storePath()}|${reason}`;
+  if (loggedStoreProblems.has(key)) return;
+  loggedStoreProblems.add(key);
+  const line = `[${new Date().toISOString()}] Stored service client token (service-client.bin) not usable, pairing needed again: ${reason}\n`;
+  await appendFile(path.join(app.getPath('userData'), 'service-error.log'), line).catch(
+    () => undefined,
+  );
+}
+
+function errorKind(err: unknown): string {
+  if (err instanceof Error) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return typeof code === 'string' ? `${err.name} ${code}` : err.name;
+  }
+  return typeof err;
 }
 
 /**
@@ -98,31 +116,54 @@ export async function createPairingDeps(): Promise<PairingDeps> {
     verify: (baseUrl, clientId, token) => service.verifyServiceIdentity(baseUrl, clientId, token),
     parseRecord: (raw) => service.parsePairingRecord(raw),
 
-    // Electron 45 deprecates the synchronous safeStorage calls (removed in
-    // 46); the asynchronous decrypt also reads blobs the old one wrote.
+    // The synchronous safeStorage API on purpose: the 0.12.0 VM gate showed
+    // the async decrypt (Electron 44) cannot read the blobs 0.11.2 wrote with
+    // the sync one, and every paired user had to pair again. The switch waits
+    // for WP13 (Electron 45) and needs a fallback to the sync decrypt.
     readStoredClient: async (): Promise<StoredClient | null> => {
-      if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
+      if (!safeStorage.isEncryptionAvailable()) return null;
+      let blob: Buffer;
       try {
-        const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(
-          await readFile(storePath()),
-        );
-        const parsed: unknown = JSON.parse(result);
-        if (parsed === null || typeof parsed !== 'object') return null;
-        const v = parsed as Record<string, unknown>;
-        if (typeof v['clientId'] !== 'string' || typeof v['token'] !== 'string') return null;
-        const client = { clientId: v['clientId'], token: v['token'] };
-        // The key was rotated: store the client under the new one.
-        if (shouldReEncrypt) await writeStoredClient(client).catch(() => undefined);
-        return client;
-      } catch {
+        blob = await readFile(storePath());
+      } catch (err) {
+        // Never paired: no file, nothing to report.
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          await logStoreProblem(`read failed (${errorKind(err)})`);
+        }
         return null;
       }
+      let decrypted: string;
+      try {
+        decrypted = safeStorage.decryptString(blob);
+      } catch (err) {
+        // Electron's message names the failure, never the ciphertext.
+        const message = err instanceof Error ? err.message : String(err);
+        await logStoreProblem(`decrypt failed (${message})`);
+        return null;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(decrypted);
+      } catch {
+        // JSON.parse quotes its input: the message is not logged.
+        await logStoreProblem('decrypted content is not JSON');
+        return null;
+      }
+      const v =
+        parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+      if (typeof v['clientId'] !== 'string' || typeof v['token'] !== 'string') {
+        await logStoreProblem('decrypted content has no clientId/token');
+        return null;
+      }
+      return { clientId: v['clientId'], token: v['token'] };
     },
     // Never written in plaintext: without encryption the token lives in
     // memory for this session only, and the next start pairs again.
     storeClient: async (client) => {
-      if (!(await safeStorage.isAsyncEncryptionAvailable())) return;
-      await writeStoredClient(client);
+      if (!safeStorage.isEncryptionAvailable()) return;
+      await writeFile(storePath(), safeStorage.encryptString(JSON.stringify(client)), {
+        mode: 0o600,
+      });
     },
     forgetStoredClient: async () => {
       await rm(storePath(), { force: true });

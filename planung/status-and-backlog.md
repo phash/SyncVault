@@ -26,8 +26,11 @@ before release. User-visible changes: `CHANGELOG.md`.
   does not compile against Electron 45's V8 15.6. With 45 a sandboxed preload
   may `require` only `electron` (no `events`/`timers`/`url` shims, no
   `Buffer`/`setImmediate`) — add that rule to CLAUDE.md then; sync
-  `safeStorage` goes away in 46 (already async since WP12). Windows VM build
-  test.
+  `safeStorage` goes away in 46. The client token still uses the SYNC API:
+  WP12's switch to async was reverted after the 0.12.0 VM gate (async decrypt
+  could not read the 0.11.2 DPAPI blob → every paired user re-paired). The
+  switch needs a migration (try async, fall back to sync decrypt, re-encrypt)
+  proven in the VM by updating over a paired install. Windows VM build test.
 - **Windows VM checks still open** for WP7/8/9/10 and review fix B (installer
   service and PATH options, share connect under the virtual account, event log
   registration) — the lists in `planung/field-feedback-2026-12/plan.md`.

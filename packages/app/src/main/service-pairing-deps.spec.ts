@@ -12,24 +12,30 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const execFile = vi.hoisted(() => vi.fn());
 
 const userData = vi.hoisted(() => ({ path: '/tmp' }));
-// Electron 45 deprecates the synchronous safeStorage calls (removed in 46): a
-// call to one of them fails the test.
-const safeStorage = vi.hoisted(() => {
-  const deprecated = (): never => {
-    throw new Error('synchronous safeStorage call (deprecated in Electron 45)');
-  };
-  return {
-    isEncryptionAvailable: deprecated,
-    encryptString: deprecated,
-    decryptString: deprecated,
-    isAsyncEncryptionAvailable: vi.fn(async () => false),
-    encryptStringAsync: vi.fn(async (plain: string) => Buffer.from(`enc:${plain}`)),
-    decryptStringAsync: vi.fn(async (data: Buffer) => ({
-      result: data.toString().replace(/^enc:/, ''),
-      shouldReEncrypt: false,
-    })),
-  };
-});
+// The 0.12.0 Windows VM gate: the asynchronous decrypt could not read the
+// DPAPI blob 0.11.2 had written with the synchronous API, and every paired
+// user fell back to needs-pairing. The mock keeps the two formats apart, so
+// a switch to the async API without a fallback fails these tests.
+const safeStorage = vi.hoisted(() => ({
+  isEncryptionAvailable: vi.fn(() => false),
+  encryptString: vi.fn((plain: string) => Buffer.from(`sync:${plain}`)),
+  decryptString: vi.fn((data: Buffer) => {
+    const text = data.toString();
+    if (!text.startsWith('sync:')) {
+      throw new Error(
+        'Error while decrypting the ciphertext provided to safeStorage.decryptString.',
+      );
+    }
+    return text.slice('sync:'.length);
+  }),
+  isAsyncEncryptionAvailable: vi.fn(async () => true),
+  encryptStringAsync: vi.fn(async (plain: string) => Buffer.from(`async:${plain}`)),
+  decryptStringAsync: vi.fn(async (data: Buffer) => {
+    const text = data.toString();
+    if (!text.startsWith('async:')) throw new Error('async decrypt: unknown blob');
+    return { result: text.slice('async:'.length), shouldReEncrypt: false };
+  }),
+}));
 vi.mock('electron', () => ({
   app: { getPath: () => userData.path },
   safeStorage,
@@ -316,9 +322,9 @@ describe('pairing deps without a hand-over file', () => {
   });
 });
 
-// The stored client token goes through the asynchronous (Electron 44+)
-// safeStorage API; the synchronous one is deprecated and removed in 46.
-describe('stored client token (async safeStorage)', () => {
+// The stored client token stays on the synchronous safeStorage API until
+// WP13 (Electron 45) brings the async one WITH a fallback for old blobs.
+describe('stored client token (sync safeStorage)', () => {
   let dir = '';
   beforeEach(async () => {
     const { mkdtemp } = await import('node:fs/promises');
@@ -326,48 +332,81 @@ describe('stored client token (async safeStorage)', () => {
     const path = await import('node:path');
     dir = await mkdtemp(path.join(tmpdir(), 'sv-pairing-store-'));
     userData.path = dir;
-    safeStorage.isAsyncEncryptionAvailable.mockResolvedValue(true);
-    safeStorage.encryptStringAsync.mockClear();
-    safeStorage.decryptStringAsync.mockClear();
+    safeStorage.isEncryptionAvailable.mockReturnValue(true);
+    safeStorage.encryptString.mockClear();
+    safeStorage.decryptString.mockClear();
   });
   afterEach(async () => {
     const { rm } = await import('node:fs/promises');
     await rm(dir, { recursive: true, force: true });
     userData.path = '/tmp';
-    safeStorage.isAsyncEncryptionAvailable.mockResolvedValue(false);
+    safeStorage.isEncryptionAvailable.mockReturnValue(false);
+  });
+
+  async function storeFile(): Promise<string> {
+    const path = await import('node:path');
+    return path.join(dir, 'service-client.bin');
+  }
+  async function errorLog(): Promise<string> {
+    const { readFile } = await import('node:fs/promises');
+    const path = await import('node:path');
+    return readFile(path.join(dir, 'service-error.log'), 'utf8').catch(() => '');
+  }
+
+  it('reads a client token 0.11.2 stored with the synchronous API', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(
+      await storeFile(),
+      safeStorage.encryptString(JSON.stringify({ clientId: 'c1', token: 't1' })),
+    );
+    const deps = await createPairingDeps();
+    expect(await deps.readStoredClient()).toEqual({ clientId: 'c1', token: 't1' });
   });
 
   it('stores the client encrypted and reads it back', async () => {
     const deps = await createPairingDeps();
     await deps.storeClient({ clientId: 'c1', token: 't1' });
     const { readFile } = await import('node:fs/promises');
-    const path = await import('node:path');
-    const raw = await readFile(path.join(dir, 'service-client.bin'), 'utf8');
-    expect(raw.startsWith('enc:')).toBe(true);
+    const raw = await readFile(await storeFile(), 'utf8');
+    expect(raw.startsWith('sync:')).toBe(true);
     expect(await deps.readStoredClient()).toEqual({ clientId: 'c1', token: 't1' });
-  });
-
-  it('re-encrypts a stored client when safeStorage asks for it', async () => {
-    const deps = await createPairingDeps();
-    await deps.storeClient({ clientId: 'c1', token: 't1' });
-    safeStorage.encryptStringAsync.mockClear();
-    safeStorage.decryptStringAsync.mockResolvedValueOnce({
-      result: JSON.stringify({ clientId: 'c1', token: 't1' }),
-      shouldReEncrypt: true,
-    });
-    expect(await deps.readStoredClient()).toEqual({ clientId: 'c1', token: 't1' });
-    expect(safeStorage.encryptStringAsync).toHaveBeenCalledTimes(1);
   });
 
   it('writes and reads nothing without encryption', async () => {
-    safeStorage.isAsyncEncryptionAvailable.mockResolvedValue(false);
+    safeStorage.isEncryptionAvailable.mockReturnValue(false);
     const deps = await createPairingDeps();
     await deps.storeClient({ clientId: 'c1', token: 't1' });
     const { stat } = await import('node:fs/promises');
-    const path = await import('node:path');
-    await expect(stat(path.join(dir, 'service-client.bin'))).rejects.toThrow();
+    await expect(stat(await storeFile())).rejects.toThrow();
     expect(await deps.readStoredClient()).toBeNull();
-    expect(safeStorage.encryptStringAsync).not.toHaveBeenCalled();
+    expect(safeStorage.encryptString).not.toHaveBeenCalled();
+  });
+
+  it('logs a stored token it cannot decrypt, without the token', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(await storeFile(), 'async:{"clientId":"c1","token":"secret-t1"}');
+    const deps = await createPairingDeps();
+    expect(await deps.readStoredClient()).toBeNull();
+    const log = await errorLog();
+    expect(log).toContain('service-client.bin');
+    expect(log).toContain('decrypt');
+    expect(log).not.toContain('secret-t1');
+  });
+
+  it('logs a decrypted token that is not valid JSON, without its text', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(await storeFile(), 'sync:secret-t1-not-json');
+    const deps = await createPairingDeps();
+    expect(await deps.readStoredClient()).toBeNull();
+    const log = await errorLog();
+    expect(log).toContain('service-client.bin');
+    expect(log).not.toContain('secret-t1');
+  });
+
+  it('logs nothing while no token was ever stored', async () => {
+    const deps = await createPairingDeps();
+    expect(await deps.readStoredClient()).toBeNull();
+    expect(await errorLog()).toBe('');
   });
 });
 
