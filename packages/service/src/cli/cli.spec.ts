@@ -29,7 +29,7 @@ import {
   EXIT_INSTALL_INCOMPLETE,
   EXIT_INSTALL_NOT_RUNNING,
   resourcesDirVetDeps,
-  foreignDbFolder,
+  foreignDbImport,
   pairingDirCleanup,
   revokeGrantsFs,
   serviceMainOverride,
@@ -3425,15 +3425,21 @@ describe('CLI', () => {
 
         it('--migrate-desktop-jobs=<path> reads that file', async () => {
           desktopAppWithJob();
-          const other = join(tmp, 'elsewhere.db');
-          renameSync(appDbFile, other);
-          // An administrators-only folder (security review on T3).
-          const trusted = foreignDbFolder.trusted;
-          foreignDbFolder.trusted = () => true;
+          // A foreign database is read only from the import folder (T3).
+          const saved = { ...foreignDbImport };
+          Object.assign(foreignDbImport, {
+            programData: () => join(tmp, 'programdata'),
+            prepare: (d: string) => mkdirSync(d, { recursive: true }),
+            facts: async () => ({ adminOwned: true, reparsePoint: false }),
+            win32: false,
+          });
+          const other = join(tmp, 'programdata', 'SyncVault-import', 'elsewhere.db');
           try {
+            mkdirSync(join(other, '..'), { recursive: true });
+            renameSync(appDbFile, other);
             await runCommand(['service', 'install', `--migrate-desktop-jobs=${other}`]);
           } finally {
-            foreignDbFolder.trusted = trusted;
+            Object.assign(foreignDbImport, saved);
           }
 
           expect(migrated[0]?.dbPath).toBe(other);

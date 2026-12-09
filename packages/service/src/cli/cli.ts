@@ -1800,6 +1800,12 @@ export async function chooseDesktopMigration(
     flag = true;
   }
   if (flag !== undefined && flag !== false) {
+    const dbPath = typeof flag === 'string' ? path.resolve(flag) : getAppDbPath();
+    const ownDefault = sameSpelling(dbPath, getAppDbPath());
+    // Security review on T3: a FOREIGN database is read only from the
+    // administrators-only import folder; any other path is refused before it
+    // is touched (opening follows a planted junction: NTLM to its target).
+    if (typeof flag === 'string' && !ownDefault) await vetForeignImport(flag);
     // Review round 2 (R1): a database on a network path is not even opened —
     // reading it would log this administrator on to that server (NTLM).
     if (typeof flag === 'string' && (await foreignDbOnNetworkPath(flag))) {
@@ -1813,13 +1819,6 @@ export async function chooseDesktopMigration(
       );
       process.exit(EXIT_ERROR);
     }
-    const dbPath = typeof flag === 'string' ? path.resolve(flag) : getAppDbPath();
-    // Security review on T3: opening a file follows a junction a user planted
-    // in a folder they can write — a check after the open is too late for
-    // the NTLM logon. Any other explicit path than this user's own default
-    // database is opened only from a folder chain no standard user can change.
-    const ownDefault = sameSpelling(dbPath, getAppDbPath());
-    if (typeof flag === 'string' && !ownDefault) refuseUntrustedDbFolder(dbPath);
     try {
       // Round 3, T3: an explicit path is read from a private copy made
       // through one handle, re-checked once open — never opened by path again.
@@ -1973,57 +1972,207 @@ function sameSpelling(a: string, b: string): boolean {
 }
 
 /**
- * Security review on T3: whether an explicit foreign database may be opened
- * from `folder` — the grant vetting's chain rule (`vetFolderForGrant`: the
- * folder and every ancestor owned by SYSTEM / Administrators /
- * TrustedInstaller, no one else may delete, re-own or re-permission them; no
- * link on the way), with the resources folder's deps (who can CHANGE it, not
- * whether a job may sync it). Off Windows there is no service install to
- * protect: accepted. Mutable only so specs can stand in a verdict.
+ * Security review on T3 (second pass): vetting an arbitrary folder chain kept
+ * leaking (a stat before the vetting, create-child rights on the folder, a
+ * planted `-wal`). A FOREIGN database is read ONLY from the administrators-
+ * only import folder `<ProgramData>\SyncVault-import`, prepared by
+ * `prepareAdminOnlyDir` before anything else is touched. Mutable only so
+ * specs can stand in the machine.
  */
-export const foreignDbFolder = {
-  trusted: (folder: string): boolean =>
-    process.platform !== 'win32' || vetFolderForGrant(folder, resourcesDirVetDeps()) === null,
+export interface ForeignImportDeps {
+  /** The machine's ProgramData (known folder, never the user's env var). */
+  programData: () => string;
+  /** Creates / verifies the import folder: admin-only, no link, owner checked. Throws. */
+  prepare: (dir: string) => void;
+  /** Owner and reparse state of `file`; null when they cannot be read. */
+  facts: (file: string) => Promise<{ adminOwned: boolean; reparsePoint: boolean } | null>;
+  /** Path syntax of the machine. */
+  win32: boolean;
+}
+
+export const foreignDbImport: ForeignImportDeps = {
+  programData: machineProgramData,
+  prepare: (dir) => {
+    if (process.platform === 'win32') {
+      prepareAdminOnlyDir(dir, adminOnlyDirDeps());
+      return;
+    }
+    mkdirSyncImmediate(dir, { recursive: true, mode: 0o700 });
+  },
+  facts: importFileFacts,
+  win32: process.platform === 'win32',
 };
 
-/** The administrators-only folder a foreign database is copied into first. */
-function foreignDbImportDir(): string {
-  return path.win32.join(process.env['ProgramData'] ?? 'C:\\ProgramData', 'SyncVault-import');
+/** The import folder below {@link ForeignImportDeps.programData}. */
+export function foreignDbImportDir(deps: ForeignImportDeps = foreignDbImport): string {
+  const join = deps.win32 ? path.win32.join : path.posix.join;
+  return join(deps.programData(), 'SyncVault-import');
 }
 
 /**
- * Refuses (exit 1, nothing opened) an explicit database whose folder chain a
- * standard user could change, or that is itself a link — and prepares the
- * administrators-only import folder to copy it into (Windows, best effort).
+ * Lexical only, no I/O: true when `raw` is exactly `<importDir>\<name>.db` —
+ * absolute, no UNC or device form, no `..` / `.` segment, no subfolder, a
+ * plain file name (no stream, no wildcard, no control character, no trailing
+ * dot or space).
  */
-function refuseUntrustedDbFolder(dbPath: string): void {
-  let isLink = false;
-  try {
-    isLink = lstatSyncImmediate(dbPath).isSymbolicLink();
-  } catch {
-    // Missing: the read below reports it.
+export function isForeignImportPath(raw: string, importDir: string, win32: boolean): boolean {
+  const p = win32 ? raw.replace(/\//g, '\\') : raw;
+  const sep = win32 ? '\\' : '/';
+  if (win32 ? !/^[A-Za-z]:\\/.test(p) : !p.startsWith('/') || p.startsWith('//')) return false;
+  const parts = p.split(sep);
+  if (parts.some((x, i) => x === '..' || x === '.' || (x === '' && i > 0))) return false;
+  const name = parts[parts.length - 1] ?? '';
+  if (!/^[^\\/:*?"<>|]+\.db$/i.test(name) || /[. ]$/.test(name) || hasUnsafeChars(name)) {
+    return false;
   }
-  if (!isLink && foreignDbFolder.trusted(path.dirname(dbPath))) return;
-  const importDir = foreignDbImportDir();
-  let prepared = false;
-  if (process.platform === 'win32') {
+  const folder = parts.slice(0, -1).join(sep);
+  const want = (win32 ? path.win32.normalize(importDir) : path.posix.normalize(importDir)).replace(
+    /[\\/]+$/,
+    '',
+  );
+  return win32 ? folder.toLowerCase() === want.toLowerCase() : folder === want;
+}
+
+/**
+ * Refuses (exit 1) a foreign database unless it is a closed, regular,
+ * administrator-owned `.db` file directly in the import folder. A path
+ * elsewhere is refused before it is touched at all.
+ */
+async function vetForeignImport(raw: string): Promise<void> {
+  const deps = foreignDbImport;
+  let importDir = '%ProgramData%\\SyncVault-import';
+  let known = true;
+  try {
+    importDir = foreignDbImportDir(deps);
+  } catch {
+    known = false;
+  }
+  const refuse = (why: string): never => {
+    console.error(
+      chalk.red(
+        `Refusing to read ${shown(raw)}: ${why} Copy the CLOSED database (no -wal / -shm file ` +
+          `beside it) into the administrators-only folder ${importDir}\\ and run again with that ` +
+          'path. Nothing was changed.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  };
+  if (!known) refuse('the ProgramData folder of this computer could not be determined.');
+  if (!isForeignImportPath(raw, importDir, deps.win32)) {
+    // Windows: our own folder, so the copy instruction works; the foreign
+    // path is not touched.
+    if (deps.win32) {
+      try {
+        deps.prepare(importDir);
+      } catch {
+        // Named anyway.
+      }
+    }
+    refuse(
+      'a database other than your own desktop app database is read only from the import ' +
+        'folder — anywhere else (a user folder, a network path, a link) opening it could log ' +
+        'this administrator on to another computer.',
+    );
+  }
+  try {
+    deps.prepare(importDir);
+  } catch (err) {
+    refuse(
+      `the import folder could not be prepared as administrators-only (${
+        err instanceof Error ? err.message : String(err)
+      }).`,
+    );
+  }
+  const facts = await deps.facts(raw);
+  if (facts === null) refuse('it is missing or its owner could not be read.');
+  else if (facts.reparsePoint) refuse('it is a link (reparse point).');
+  else if (!facts.adminOwned) refuse('it is not owned by SYSTEM or Administrators.');
+  const fsp = (await import('node:fs')).promises;
+  for (const side of ['-wal', '-shm', '-journal']) {
     try {
-      prepareAdminOnlyDir(importDir, adminOnlyDirDeps());
-      prepared = true;
+      await fsp.lstat(`${raw}${side}`);
+    } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'ENOENT') continue;
+    }
+    refuse(`a ${side} file lies beside it (the database is open or was not closed cleanly).`);
+  }
+}
+
+/**
+ * ProgramData: the setup hands the known folder over as SV_MACHINE_DATA_DIR;
+ * by hand it is asked from Windows (CSIDL_COMMON_APPDATA, not `%ProgramData%`,
+ * which HKCU\Environment can point anywhere). Off Windows: the data dir's parent.
+ */
+function machineProgramData(): string {
+  if (process.platform !== 'win32') return path.dirname(resolveDataDir());
+  const handed = process.env['SV_MACHINE_DATA_DIR'];
+  if (handed !== undefined && /^[A-Za-z]:\\/.test(handed)) return handed;
+  const out = execFileSync(
+    windowsPowerShell(),
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "[Console]::Out.Write([Environment]::GetFolderPath('CommonApplicationData'))",
+    ],
+    { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+  ).trim();
+  if (!/^[A-Za-z]:\\/.test(out)) throw new Error('ProgramData could not be determined');
+  return out;
+}
+
+/**
+ * Windows: owner (read from an open handle that does not follow a reparse
+ * point) and the ReparsePoint attribute; off Windows: lstat.
+ */
+async function importFileFacts(
+  file: string,
+): Promise<{ adminOwned: boolean; reparsePoint: boolean } | null> {
+  if (process.platform !== 'win32') {
+    try {
+      const st = await (await import('node:fs')).promises.lstat(file);
+      if (!st.isFile() && !st.isSymbolicLink()) return null;
+      return {
+        adminOwned: st.uid === 0 || st.uid === process.getuid?.(),
+        reparsePoint: st.isSymbolicLink(),
+      };
     } catch {
-      // Named anyway; the administrator can create it.
+      return null;
     }
   }
-  console.error(
-    chalk.red(
-      `Refusing to open ${shown(dbPath)}: it is not your own desktop app database, and ` +
-        (isLink ? 'it is a link' : 'a standard user can change its folder') +
-        ' — opening it could follow a link to another computer and log this administrator ' +
-        'on there. Copy the database into an administrators-only folder ' +
-        `(${prepared ? 'prepared: ' : 'e.g. '}${importDir}\\) and run again. Nothing was changed.`,
-    ),
-  );
-  process.exit(EXIT_ERROR);
+  try {
+    const out = execFileSync(
+      windowsPowerShell(),
+      ['-NoProfile', '-NonInteractive', '-Command', importFileFactsScript()],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 30_000,
+        env: { ...process.env, [ACL_TARGET_ENV]: file },
+      },
+    );
+    const attr = /^ATTR (\d+)$/m.exec(out)?.[1];
+    const owner = /^OWNER (S-[\d-]+)$/m.exec(out)?.[1];
+    if (attr === undefined || owner === undefined) return null;
+    // FILE_ATTRIBUTE_DIRECTORY 0x10, FILE_ATTRIBUTE_REPARSE_POINT 0x400.
+    if ((Number(attr) & 0x10) !== 0) return null;
+    return {
+      adminOwned: ['S-1-5-18', 'S-1-5-32-544'].includes(owner),
+      reparsePoint: (Number(attr) & 0x400) !== 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** In: `SV_ACL_TARGET`. Out: `ATTR <int>` and `OWNER <sid>`. Changes nothing. */
+function importFileFactsScript(): string {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$i = Get-Item -LiteralPath $env:${ACL_TARGET_ENV} -Force`,
+    "'ATTR ' + [int]$i.Attributes",
+    "'OWNER ' + $i.GetAccessControl().GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+  ].join('; ');
 }
 
 /** R1: `a` and `b` name the same file (canonical, case-insensitive on Windows). */

@@ -243,19 +243,23 @@ window onto the service.
    workflows; a script (no console) is never asked and only gets a hint.
    `--migrate-desktop-jobs=<path>` reads another `syncvault.db`. The default
    is `$env:APPDATA` of the account running the elevated prompt.
-   Another user's database (or any other file) is **foreign**: copy it first
-   into an administrators-only folder, e.g. `C:\ProgramData\SyncVault-import\`
-   (a refused run prepares that folder), and name it there:
+   Another user's database (or any other file) is **foreign** and is read
+   ONLY from the administrators-only folder `C:\ProgramData\SyncVault-import\`
+   (the machine's ProgramData; the CLI creates and locks it down, and a refused
+   run prepares it). Close that user's app first, then copy the database there
+   — the `.db` file alone, directly in that folder:
 
    ```powershell
    Copy-Item "C:\Users\<name>\AppData\Roaming\@syncvault\app\syncvault.db" C:\ProgramData\SyncVault-import\
    & "C:\Program Files\SyncVault\syncvault.cmd" service install --migrate-desktop-jobs=C:\ProgramData\SyncVault-import\syncvault.db
    ```
 
-   A foreign database in a folder a standard user can change (a user profile,
-   `C:\Temp`), on a network path or mapped drive, or that is a link, is
-   refused before it is opened — opening it could follow a planted link to
-   another computer and log the administrator on there. Its jobs and
+   Any other foreign path (a user folder, `C:\Temp`, a subfolder, a network
+   path or mapped drive) is refused before it is touched — opening it could
+   follow a planted link to another computer and log the administrator on
+   there. So is a file in the import folder that is a link (reparse point),
+   is not owned by SYSTEM or Administrators, or has a `-wal` / `-shm` file
+   beside it (copy a closed database). Its jobs and
    workflows are imported **switched off**; its folders, the entries to switch
    on and the NTFS grants are listed (names shown escaped; an entry with
    control or direction characters is refused) and applied only after `y` at

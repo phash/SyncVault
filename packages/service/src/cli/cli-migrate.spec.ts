@@ -12,14 +12,15 @@ import {
   copyFileSync,
   mkdtempSync,
   mkdirSync,
+  promises as fsPromises,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promises as fsPromises } from 'node:fs';
 import Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
 import {
@@ -38,7 +39,8 @@ import {
   cliPrompt,
   foreignMigrationStep,
   foreignDbOnNetworkPath,
-  foreignDbFolder,
+  foreignDbImport,
+  isForeignImportPath,
   migrateDesktopConfig,
   readDesktopDbCopy,
   type MigrationResult,
@@ -90,6 +92,36 @@ function dir(name: string): string {
   const p = join(tmp, name);
   mkdirSync(p, { recursive: true });
   return p;
+}
+
+const savedImport = { ...foreignDbImport };
+afterEach(() => {
+  Object.assign(foreignDbImport, savedImport);
+});
+
+/** The import folder, stood in below the temp dir; returns its path. */
+function useImportDir(over: Partial<typeof foreignDbImport> = {}): string {
+  Object.assign(foreignDbImport, {
+    programData: () => dir('programdata'),
+    prepare: (d: string) => mkdirSync(d, { recursive: true }),
+    facts: async () => ({ adminOwned: true, reparsePoint: false }),
+    win32: false,
+    ...over,
+  });
+  return join(tmp, 'programdata', 'SyncVault-import');
+}
+
+/** A foreign app database copied into the (stood-in) import folder. */
+function importDb(fill: (db: Database.Database) => void = () => undefined): string {
+  const file = join(useImportDir(), 'fremd.db');
+  mkdirSync(join(file, '..'), { recursive: true });
+  const db = createDatabase(file);
+  try {
+    fill(db);
+  } finally {
+    db.close();
+  }
+  return file;
 }
 
 /** A desktop app database as the app writes it: real schema, real repositories. */
@@ -587,7 +619,7 @@ describe('a foreign desktop database (review round 2, R1)', () => {
   it.skipIf(platform !== 'linux')(
     'an explicit path that is not the own app database is foreign; its roots are never effective',
     async () => {
-      const file = appDb((db) => {
+      const file = importDb((db) => {
         new SettingsRepository(db).set('file_path_allowed_roots', JSON.stringify(['/opt/x']));
       });
       const config = await chooseDesktopMigration(file);
@@ -601,11 +633,14 @@ describe('a foreign desktop database (review round 2, R1)', () => {
   );
 
   it('a UNC database path is refused before anything is read', async () => {
+    const facts = vi.fn(async () => ({ adminOwned: true, reparsePoint: false }));
+    useImportDir({ facts });
     for (const p of ['\\\\attacker\\share\\syncvault.db', '//attacker/share/syncvault.db']) {
       errors.length = 0;
       await expect(chooseDesktopMigration(p)).rejects.toThrow('process.exit called');
       expect(errors.join('\n')).toMatch(/network/i);
     }
+    expect(facts).not.toHaveBeenCalled();
   });
 
   it('imports the jobs of a foreign database but adds nothing to the allowlist', async () => {
@@ -939,21 +974,18 @@ describe('readDesktopDbCopy (T3)', () => {
   });
 });
 
-// Security review on T3: a check after the open cannot stop the NTLM leak —
-// the open itself follows a junction planted in a user-writable parent. An
-// explicit FOREIGN database is opened only from a folder whose whole chain
-// passes the grant vetting (`vetFolderForGrant`: owned by SYSTEM /
-// Administrators / TrustedInstaller, nobody else may change it). Otherwise it
-// is refused BEFORE any open, naming an administrators-only import folder.
-describe('foreign database folder vetting (T3, security review)', () => {
-  const savedTrusted = foreignDbFolder.trusted;
+// Security review on T3 (second pass): vetting an arbitrary folder chain kept
+// leaking — a stat before the vetting, create-child rights on the folder, a
+// planted -wal. A FOREIGN database is read ONLY from the administrators-only
+// `<ProgramData>\SyncVault-import`, prepared first; any other path is
+// refused before it is touched.
+describe('foreign database only from the import folder (T3, security review)', () => {
   let savedXdg: string | undefined;
   beforeEach(() => {
     savedXdg = process.env['XDG_CONFIG_HOME'];
     process.env['XDG_CONFIG_HOME'] = dir('xdg');
   });
   afterEach(() => {
-    foreignDbFolder.trusted = savedTrusted;
     if (savedXdg === undefined) delete process.env['XDG_CONFIG_HOME'];
     else process.env['XDG_CONFIG_HOME'] = savedXdg;
     vi.restoreAllMocks();
@@ -962,39 +994,118 @@ describe('foreign database folder vetting (T3, security review)', () => {
     });
   });
 
-  it('refuses a database in a user-writable folder before anything opens it', async () => {
-    const file = appDb((db) => {
-      new JobRepository(db).create(localJob('Fremd', dir('docs'), dir('backup')));
-    });
-    const asked: string[] = [];
-    foreignDbFolder.trusted = (folder) => {
-      asked.push(folder);
-      return false;
-    };
-    const open = vi.spyOn(fsPromises, 'open');
-    await expect(chooseDesktopMigration(file)).rejects.toThrow('process.exit called');
-    expect(asked).toEqual([join(file, '..')]);
-    expect(open).not.toHaveBeenCalled();
-    expect(errors.join('\n')).toMatch(/administrators-only folder/i);
-    expect(errors.join('\n')).toContain('SyncVault-import');
+  it('accepts exactly <import folder>\\<name>.db, lexically (Windows)', () => {
+    const dir = 'C:\\ProgramData\\SyncVault-import';
+    expect(isForeignImportPath(`${dir}\\fremd.db`, dir, true)).toBe(true);
+    expect(isForeignImportPath('c:/programdata/syncvault-import/Fremd.DB', dir, true)).toBe(true);
+    for (const bad of [
+      `${dir}\\sub\\fremd.db`,
+      `${dir}\\..\\SyncVault-import\\fremd.db`,
+      `${dir}\\.\\fremd.db`,
+      `${dir}\\\\fremd.db`,
+      `${dir}\\fremd.db:stream.db`,
+      `${dir}\\fremd.txt`,
+      `${dir}\\fremd.db.`,
+      `${dir}\\fre\u202emd.db`,
+      '\\\\?\\C:\\ProgramData\\SyncVault-import\\fremd.db',
+      '\\\\nas\\s\\SyncVault-import\\fremd.db',
+      'C:\\Users\\fremd\\AppData\\Roaming\\@syncvault\\app\\syncvault.db',
+      'SyncVault-import\\fremd.db',
+      'C:\\ProgramData\\SyncVault-import2\\fremd.db',
+    ]) {
+      expect(isForeignImportPath(bad, dir, true), bad).toBe(false);
+    }
   });
 
-  it('accepts a database in an administrators-only folder', async () => {
+  it('refuses a database elsewhere before touching it, naming the import folder', async () => {
     const file = appDb((db) => {
       new JobRepository(db).create(localJob('Fremd', dir('docs'), dir('backup')));
     });
-    foreignDbFolder.trusted = () => true;
+    const facts = vi.fn(async () => ({ adminOwned: true, reparsePoint: false }));
+    const importDir = useImportDir({ facts });
+    const open = vi.spyOn(fsPromises, 'open');
+    const lstat = vi.spyOn(fsPromises, 'lstat');
+    await expect(chooseDesktopMigration(file)).rejects.toThrow('process.exit called');
+    expect(facts).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(lstat).not.toHaveBeenCalled();
+    expect(errors.join('\n')).toContain(importDir);
+    expect(errors.join('\n')).toMatch(/closed database/i);
+  });
+
+  it('accepts a closed, administrator-owned database in the import folder, prepared first', async () => {
+    const order: string[] = [];
+    const file = importDb((db) => {
+      new JobRepository(db).create(localJob('Fremd', dir('docs'), dir('backup')));
+    });
+    const importDir = useImportDir({
+      prepare: (d) => {
+        order.push(`prepare ${d}`);
+        mkdirSync(d, { recursive: true });
+      },
+      facts: async (f) => {
+        order.push(`facts ${f}`);
+        return { adminOwned: true, reparsePoint: false };
+      },
+    });
     const config = await chooseDesktopMigration(file);
     expect(config?.foreign).toBe(true);
     expect(config?.jobs.map((j) => j.name)).toEqual(['Fremd']);
+    expect(order).toEqual([`prepare ${importDir}`, `facts ${file}`]);
+  });
+
+  it('refuses when the import folder cannot be prepared administrators-only', async () => {
+    const file = importDb();
+    const facts = vi.fn(async () => ({ adminOwned: true, reparsePoint: false }));
+    useImportDir({
+      prepare: () => {
+        throw new Error('owned by another user');
+      },
+      facts,
+    });
+    await expect(chooseDesktopMigration(file)).rejects.toThrow('process.exit called');
+    expect(facts).not.toHaveBeenCalled();
+    expect(errors.join('\n')).toMatch(/administrators-only/);
+  });
+
+  it('refuses a file not owned by SYSTEM / Administrators, a reparse point, a missing file', async () => {
+    const file = importDb();
+    for (const facts of [
+      { adminOwned: false, reparsePoint: false },
+      { adminOwned: true, reparsePoint: true },
+      null,
+    ]) {
+      errors.length = 0;
+      useImportDir({ facts: async () => facts });
+      const open = vi.spyOn(fsPromises, 'open');
+      await expect(chooseDesktopMigration(file)).rejects.toThrow('process.exit called');
+      expect(open).not.toHaveBeenCalled();
+      open.mockRestore();
+    }
+  });
+
+  it('refuses a database with a -wal or -shm file beside it: copy a closed database', async () => {
+    for (const side of ['-wal', '-shm']) {
+      const file = importDb();
+      writeFileSync(`${file}${side}`, 'planted');
+      errors.length = 0;
+      const open = vi.spyOn(fsPromises, 'open');
+      await expect(chooseDesktopMigration(file)).rejects.toThrow('process.exit called');
+      expect(open).not.toHaveBeenCalled();
+      expect(errors.join('\n')).toContain(side);
+      open.mockRestore();
+      rmSync(`${file}${side}`);
+    }
   });
 
   it("does not vet the installing user's own default app database", async () => {
     const own = join(dir('xdg/@syncvault/app'), 'syncvault.db');
     createDatabase(own).close();
-    foreignDbFolder.trusted = () => {
-      throw new Error('not asked for the own database');
-    };
+    useImportDir({
+      prepare: () => {
+        throw new Error('not asked for the own database');
+      },
+    });
     expect((await chooseDesktopMigration(own))?.foreign).toBe(false);
   });
 });
