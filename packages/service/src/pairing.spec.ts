@@ -17,7 +17,7 @@ import {
   IDENTITY_TIMEOUT_MS,
   type PairingDirDeps,
 } from './pairing.js';
-import type { AclReport } from './windows-acl.js';
+import { SecurityUnreadableError, type AclReport } from './windows-acl.js';
 import { createAuthTestServer } from './test-helpers.js';
 
 const SID = 'S-1-5-21-1004336348-1177238915-682003330-1001';
@@ -232,6 +232,22 @@ describe('preparePairingDir (F8)', () => {
     expect(() => preparePairingDir(DIR, stuck.d)).toThrow(/protected/);
   });
 
+  // VM smoke before 0.12.0: a read that timed out is not a foreign owner and
+  // not a failed lock-down — named as unreadable, with the cause.
+  it('names an unreadable ACL as such, before and after re-locking', () => {
+    const before = deps({ securityOf: () => null, securityFailure: () => 'timeout' });
+    expect(() => preparePairingDir(DIR, before.d)).toThrow(SecurityUnreadableError);
+    expect(() => preparePairingDir(DIR, before.d)).toThrow(/could not be read.*timeout/);
+    expect(() => preparePairingDir(DIR, before.d)).not.toThrow(ForeignOwnedAdminDirError);
+
+    let n = 0;
+    const after = deps({
+      securityOf: () => (++n === 1 ? { ...locked, protected: false } : null),
+      securityFailure: () => 'timeout',
+    });
+    expect(() => preparePairingDir(DIR, after.d)).toThrow(SecurityUnreadableError);
+  });
+
   // Review 2026-11-12 #163: a standard user who creates the folder first
   // blocks pairing for everyone. The refusal names the folder and the remedy
   // — nothing is taken over automatically (that would cross the privilege
@@ -285,11 +301,26 @@ describe('preparePairingDir (F8)', () => {
     expect(calls).toEqual([`remove ${planted}`, `remove ${link}`]);
   });
 
+  // VM smoke before 0.12.0: an entry whose owner could not be read (timeout)
+  // is neither trusted nor deleted — a real hand-over file must not vanish
+  // because the machine was slow. The pairing fails: try again.
+  it('neither keeps nor removes an entry whose owner could not be read', () => {
+    const slow = `${DIR}\\S-1-5-21-1-2-3-1005.json`;
+    const { d, calls } = deps({
+      list: () => [slow],
+      securityOf: (p) => (p === slow ? null : locked),
+      securityFailure: () => 'timeout',
+    });
+    expect(() => preparePairingDir(DIR, d)).toThrow(SecurityUnreadableError);
+    expect(calls).toEqual([]);
+  });
+
   it('fails when a planted entry cannot be removed', () => {
     const planted = `${DIR}\\x`;
     const { d } = deps({
       list: () => [planted],
-      securityOf: (p) => (p === planted ? null : locked),
+      securityOf: (p) =>
+        p === planted ? { owner: 'S-1-5-21-1-2-3-1001', protected: false, aces: [] } : locked,
       remove: () => {
         throw new Error('EPERM');
       },

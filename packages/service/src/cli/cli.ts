@@ -55,16 +55,16 @@ import {
 } from '../pairing.js';
 import {
   ACL_TARGET_ENV,
-  aclReadFailureCause,
   aclReportScript,
   createProtectedDirectoryScript,
   grantServiceAccessArgs,
   grantsModify,
-  parseAclReport,
   parseSubfolderReport,
   protectedDirectoryAclScript,
   protectedSubfolderScript,
+  readAclReportRetrying,
   revokeServiceAccessArgs,
+  SecurityUnreadableError,
   SERVICE_ACCOUNT,
   serviceSid,
   type AclReport,
@@ -2025,6 +2025,7 @@ export const foreignDbImport: ForeignImportDeps = {
         list: (d) => readdirSyncImmediate(d).map((name) => path.win32.join(d, name)),
         isLink: deps.isLink,
         ownerOf: (p) => deps.securityOf(p)?.owner ?? null,
+        readFailure: (p) => securityReadFailures.get(p) ?? null,
       });
       if (strangers.length > 0) {
         throw new Error(
@@ -2050,12 +2051,16 @@ export function importFolderStrangers(
     list: (dir: string) => string[];
     isLink: (p: string) => boolean;
     ownerOf: (p: string) => string | null;
+    /** Why the last `ownerOf(p)` was null (`timeout`, …), when known. */
+    readFailure?: (p: string) => string | null;
   },
 ): string[] {
   return deps.list(dir).filter((entry) => {
     if (deps.isLink(entry)) return true;
     const owner = deps.ownerOf(entry);
-    return owner === null || !['S-1-5-18', 'S-1-5-32-544'].includes(owner);
+    // VM smoke before 0.12.0: unreadable (timeout) is not a stranger's entry.
+    if (owner === null) throw new SecurityUnreadableError(entry, deps.readFailure?.(entry) ?? null);
+    return !['S-1-5-18', 'S-1-5-32-544'].includes(owner);
   });
 }
 
@@ -2704,7 +2709,10 @@ async function grantMigratedFolders(
     `subfolders with their own permissions, unreachable for ${SERVICE_ACCOUNT}`,
     readiness.protectedChildren,
   );
-  list('subfolders whose permissions could not be read', readiness.unchecked);
+  list(
+    'folders or subfolders whose permissions could not be read — try again',
+    readiness.unchecked,
+  );
   if (lines.length === 0) lines.push(`Rights:   ${SERVICE_ACCOUNT} can reach every job folder.`);
   // Review B3/B4: a folder only its owner can grant fails its jobs until then.
   return { lines, incomplete: readiness.needsUserGrant.length > 0 };
@@ -3109,27 +3117,26 @@ function readOwnerSid(p: string): string | null {
 /** Why the last {@link readSecurity} of a path failed (0.12.0 VM smoke). */
 const securityReadFailures = new Map<string, string>();
 
-/** Owner + ACEs of `p` via the Get-Acl report the service also uses. */
+/**
+ * Owner + ACEs of `p` via the Get-Acl report the service also uses — 90 s,
+ * one retry on a timeout (`readAclReportRetrying`), else null (fail closed).
+ */
 function readSecurity(p: string): AclReport | null {
-  try {
-    const out = execFileSync(
+  const { report, failure } = readAclReportRetrying((timeout) =>
+    execFileSync(
       windowsPowerShell(),
       ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
       {
         encoding: 'utf8',
         windowsHide: true,
-        timeout: 30_000,
+        timeout,
         env: { ...process.env, [ACL_TARGET_ENV]: p },
       },
-    );
-    const report = parseAclReport(out);
-    if (report === null) securityReadFailures.set(p, 'unreadable answer');
-    else securityReadFailures.delete(p);
-    return report;
-  } catch (err) {
-    securityReadFailures.set(p, aclReadFailureCause(err));
-    return null;
-  }
+    ),
+  );
+  if (failure === null) securityReadFailures.delete(p);
+  else securityReadFailures.set(p, failure);
+  return report;
 }
 
 /**
@@ -3201,6 +3208,7 @@ const winswLogFs = {
   read: (p: string): string => readFileSyncImmediate(p, 'utf8'),
   write: (p: string, content: string): void => writeFileSyncImmediate(p, content, 'utf8'),
   securityOf: readSecurity,
+  securityFailure: (p: string): string | null => securityReadFailures.get(p) ?? null,
 };
 
 /**
@@ -3888,7 +3896,11 @@ async function reconfigureService(
       );
     }
     for (const folder of readiness.unchecked) {
-      console.error(chalk.yellow(`  ! subfolder whose permissions could not be read: ${folder}`));
+      console.error(
+        chalk.yellow(
+          `  ! folder or subfolder whose permissions could not be read (try again): ${folder}`,
+        ),
+      );
     }
     if (readiness.protectedChildren.length > 0) {
       console.error(
@@ -4909,6 +4921,7 @@ function adminOnlyDirDeps(): import('../pairing.js').AdminOnlyDirDeps {
     isLink: (p) => lstatSyncImmediate(p).isSymbolicLink(),
     realpath: (p) => realpathSyncImmediate.native(p),
     securityOf: readSecurity,
+    securityFailure: (p) => securityReadFailures.get(p) ?? null,
   };
 }
 

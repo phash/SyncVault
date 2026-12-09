@@ -6,6 +6,7 @@
 // read without being written. The import goes through `fetch` bridged to a
 // REAL test server, so every body is judged by the real routes and schemas.
 
+import { SecurityUnreadableError } from '../windows-acl.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
@@ -1169,7 +1170,6 @@ describe('import folder probe and strangers (T3, security review)', () => {
       'D\\ok.db': 'S-1-5-32-544',
       'D\\sys.db': 'S-1-5-18',
       'D\\user.db': 'S-1-5-21-1-2-3-1001',
-      'D\\unknown.db': null,
       'D\\link.db': 'S-1-5-32-544',
     };
     expect(
@@ -1178,7 +1178,21 @@ describe('import folder probe and strangers (T3, security review)', () => {
         isLink: (p) => p.endsWith('link.db'),
         ownerOf: (p) => owners[p] ?? null,
       }),
-    ).toEqual(['D\\user.db', 'D\\unknown.db', 'D\\link.db']);
+    ).toEqual(['D\\user.db', 'D\\link.db']);
+  });
+
+  // VM smoke before 0.12.0: an owner that could not be read (timeout) is not
+  // "an entry another user placed — remove it". Still refused, named as such.
+  it('refuses an entry whose owner could not be read as unreadable, with the cause', () => {
+    const run = (): string[] =>
+      importFolderStrangers('D', {
+        list: () => ['D\\ok.db', 'D\\slow.db'],
+        isLink: () => false,
+        ownerOf: (p) => (p === 'D\\slow.db' ? null : 'S-1-5-32-544'),
+        readFailure: () => 'timeout',
+      });
+    expect(run).toThrow(SecurityUnreadableError);
+    expect(run).toThrow(/D\\slow\.db could not be read \(timeout\)/);
   });
 });
 

@@ -25,6 +25,7 @@ import { folderRights } from './folder-rights.js';
 import {
   parseSubfolderReport,
   protectedSubfolderScript,
+  SecurityUnreadableError,
   serviceSid,
   type AclReport,
 } from './windows-acl.js';
@@ -433,12 +434,20 @@ describe('vetFolderForGrant', () => {
         withOwner((p) => (p === 'D:\\' ? ti : 'S-1-5-18')),
       ),
     ).toBeNull();
+    // VM smoke before 0.12.0: an ACL that could not be read (timeout) is
+    // refused as such — never as a folder a standard user controls.
     expect(
       vetFolderForGrant(
         'D:\\Data',
         withOwner(() => null),
       ),
-    ).toBe('user-owned');
+    ).toBe('security-unreadable');
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner((p) => (p === 'D:\\' ? null : ADMINS)),
+      ),
+    ).toBe('security-unreadable');
   });
 
   // Security review: an Administrators-owned folder with an inherited
@@ -588,6 +597,32 @@ describe('pointWinswLogs', () => {
     expect(foreign.files.get(xmlPath)).toBe(original);
   });
 
+  // VM smoke before 0.12.0: under load the setup's `service install` said
+  // "resources\\daemon is not owned by SYSTEM or Administrators" — the read
+  // had timed out. Still refused, but named as unreadable, with the cause.
+  it.each([
+    ['C:\\Program Files\\SyncVault\\resources\\daemon'],
+    ['C:\\Program Files\\SyncVault\\resources\\daemon\\syncvault.xml'],
+    ['C:\\ProgramData\\SyncVault\\logs\\winsw'],
+  ])('an unreadable ACL on %s is refused as unreadable, not as a wrong owner', (target) => {
+    const { fs, files } = fakeFs({
+      securityOf: (p) =>
+        p === target ? null : { owner: 'S-1-5-32-544', protected: true, aces: [] },
+      securityFailure: (p) => (p === target ? 'timeout' : null),
+    });
+    let err: unknown;
+    try {
+      pointWinswLogs({ daemonDir, logDir, fs });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(SecurityUnreadableError);
+    expect((err as Error).message).toContain(target);
+    expect((err as Error).message).toContain('timeout');
+    expect((err as Error).message).not.toMatch(/not owned/);
+    expect(files.get(xmlPath)).toBe(original);
+  });
+
   // Security review: a recursive mkdir follows a junction planted at `logs`
   // (the service account may write the data dir) and the leaf check never
   // sees it. Each level is created on its own, and checked before descending.
@@ -677,6 +712,14 @@ describe('classifyFolders', () => {
     lstat: () => dir,
     realpath: (p: string) => p,
   };
+
+  // VM smoke before 0.12.0: a folder whose ACL could not be read is not
+  // "owned by a standard user" — it blocks as unchecked (try again).
+  it('puts a folder whose permissions could not be read under unchecked, not needsUserGrant', () => {
+    const result = classifyFolders(['D:\\Slow'], { ...base, securityOf: () => null }, sid);
+    expect(result.unchecked).toEqual(['D:\\Slow']);
+    expect(result.needsUserGrant).toEqual([]);
+  });
 
   it('separates granted, admin-grantable, user-owned and network folders', () => {
     const result = classifyFolders(
@@ -885,6 +928,15 @@ describe('ensureWinswLogDir', () => {
       securityOf: () => ({ owner: 'S-1-5-21-1-2-3-1001', protected: true, aces: [] }),
     });
     expect(() => ensureWinswLogDir({ logDir, fs: foreign.fs })).toThrow(/owned/);
+  });
+
+  it('refuses an unreadable ACL as unreadable (with the cause), not as a foreign owner', () => {
+    const { fs } = fakeFs({ securityOf: () => null, securityFailure: () => 'timeout' });
+    expect(() => ensureWinswLogDir({ logDir, fs })).toThrow(SecurityUnreadableError);
+    expect(() => ensureWinswLogDir({ logDir, fs })).toThrow(/could not be read.*timeout/);
+    // Without a known cause it still says what happened.
+    const bare = fakeFs({ securityOf: () => null });
+    expect(() => ensureWinswLogDir({ logDir, fs: bare.fs })).toThrow(/could not be read/);
   });
 });
 

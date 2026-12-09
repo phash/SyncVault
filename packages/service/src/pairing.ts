@@ -26,6 +26,7 @@ import {
   isLockedDown,
   isUserSid,
   SID_ADMINISTRATORS,
+  SecurityUnreadableError,
   SID_LOCAL_SYSTEM,
   type AclReport,
 } from './windows-acl.js';
@@ -64,6 +65,8 @@ export interface AdminOnlyDirDeps {
   isLink: (p: string) => boolean;
   realpath: (p: string) => string;
   securityOf: (p: string) => AclReport | null;
+  /** Why the last `securityOf(p)` was null (`timeout`, …), when known. */
+  securityFailure?: (p: string) => string | null;
 }
 
 /** What `preparePairingDir` needs on top of {@link AdminOnlyDirDeps}. */
@@ -112,14 +115,17 @@ export function prepareAdminOnlyDir(dir: string, deps: AdminOnlyDirDeps): void {
   let security = deps.securityOf(dir);
   // An owner that could not be read is a failure of its own — telling the
   // user "another user created it, delete it" would name the wrong remedy.
-  if (security === null) throw new Error(`The owner of ${dir} could not be read`);
+  if (security === null)
+    throw new SecurityUnreadableError(dir, deps.securityFailure?.(dir) ?? null);
   if (!ADMIN_OWNERS.has(security.owner)) {
     throw new ForeignOwnedAdminDirError(dir, security.owner);
   }
   if (!isLockedDown(security, allowed)) {
     deps.reapplyAcl(dir);
     security = deps.securityOf(dir);
-    if (security === null || !isLockedDown(security, allowed)) {
+    if (security === null)
+      throw new SecurityUnreadableError(dir, deps.securityFailure?.(dir) ?? null);
+    if (!isLockedDown(security, allowed)) {
       throw new Error(`${dir} could not be protected (administrators only)`);
     }
   }
@@ -143,6 +149,11 @@ export function preparePairingDir(dir: string, deps: PairingDirDeps): string[] {
   const removed: string[] = [];
   for (const entry of deps.list(dir)) {
     const entrySecurity = deps.isLink(entry) ? null : deps.securityOf(entry);
+    // VM smoke before 0.12.0: an owner that could not be read (timeout) is
+    // neither trusted nor deleted — a real hand-over file must not vanish.
+    if (!deps.isLink(entry) && entrySecurity === null) {
+      throw new SecurityUnreadableError(entry, deps.securityFailure?.(entry) ?? null);
+    }
     if (entrySecurity !== null && ADMIN_OWNERS.has(entrySecurity.owner)) continue;
     deps.remove(entry);
     removed.push(entry);

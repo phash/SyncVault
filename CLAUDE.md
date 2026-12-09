@@ -716,7 +716,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `SYNCVAULT_DATA_DIR`, and in service-main (LocalSystem, explicit dir only;
   `SYNCVAULT_TRUST_DATA_DIR=1` skips it). An ancestor whose ACL cannot be read
   (Get-Acl timeout under load) is refused as `security-unreadable` ("could not
-  read the permissions … try again"), never reported as `user-owned`. A MISSING ancestor is refused
+  read the permissions … try again"), never reported as `user-owned`. Every
+  security read (CLI and service-main) allows 90 s and retries a timeout once
+  (`readAclReportRetrying`); every caller turns a still-null read into
+  `security-unreadable` / `SecurityUnreadableError` with folder and cause, never
+  "not owned" (`vetFolderForGrant` → readiness `unchecked`, winsw log/daemon
+  checks, admin-only and pairing folders, import strangers — an unreadable
+  pairing entry is neither trusted nor deleted). A MISSING ancestor is refused
   (`missing`) unless the nearest existing one lets no unprivileged SID create
   entries (0x2/0x4, container-inheriting ACEs included); every existing
   ancestor must be its own realpath. `reconfigure` re-vets the chain

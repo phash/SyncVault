@@ -374,6 +374,52 @@ export function aclReadFailureCause(err: unknown): string {
   return 'error';
 }
 
+/**
+ * 0.12.0 VM smoke: the owner / ACEs of `folder` could not be read (a
+ * PowerShell timeout under load, an exit code). Fails closed like a wrong
+ * owner, but says what happened — a slow machine is not an insecure folder.
+ */
+export class SecurityUnreadableError extends Error {
+  readonly code = 'security-unreadable';
+  constructor(
+    readonly folder: string,
+    readonly readFailure: string | null = null,
+  ) {
+    super(
+      `The permissions of ${folder} could not be read` +
+        `${readFailure === null ? '' : ` (${readFailure})`} — try again`,
+    );
+    this.name = 'SecurityUnreadableError';
+  }
+}
+
+/** Time one Get-Acl read may take (VM before 0.12.0: 30 s timed out under host load). */
+export const ACL_READ_TIMEOUT_MS = 90_000;
+
+/**
+ * One Get-Acl report via `runOnce` (the PowerShell call, given its timeout),
+ * retried ONCE when it timed out — never after a real error or an unreadable
+ * answer. Fails closed: `report: null` plus the cause
+ * ({@link aclReadFailureCause}); the vetting then refuses
+ * (`security-unreadable`).
+ */
+export function readAclReportRetrying(
+  runOnce: (timeoutMs: number) => string,
+  timeoutMs: number = ACL_READ_TIMEOUT_MS,
+): { report: AclReport | null; failure: string | null } {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const report = parseAclReport(runOnce(timeoutMs));
+      return report === null
+        ? { report: null, failure: 'unreadable answer' }
+        : { report, failure: null };
+    } catch (err) {
+      const cause = aclReadFailureCause(err);
+      if (cause !== 'timeout' || attempt >= 2) return { report: null, failure: cause };
+    }
+  }
+}
+
 export function parseAclReport(out: string): AclReport | null {
   let owner: string | undefined;
   let isProtected: boolean | undefined;

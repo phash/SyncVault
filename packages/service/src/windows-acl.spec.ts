@@ -5,8 +5,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
+  ACL_READ_TIMEOUT_MS,
   aclReadFailureCause,
   aclReportScript,
+  readAclReportRetrying,
   ownedFileReadScript,
   parseOwnedFileRead,
   createProtectedDirectoryScript,
@@ -283,5 +285,66 @@ describe('aclReadFailureCause', () => {
   it('names a spawn error code, and falls back to "error"', () => {
     expect(aclReadFailureCause(Object.assign(new Error('x'), { code: 'ENOENT' }))).toBe('ENOENT');
     expect(aclReadFailureCause('weird')).toBe('error');
+  });
+});
+
+// VM before 0.12.0: under host load the 30 s Get-Acl read timed out, `service
+// install` refused the data dir (`security-unreadable`) and the service stayed
+// registered but stopped. 90 s and ONE retry on a timeout; still fails closed.
+describe('readAclReportRetrying', () => {
+  const REPORT = 'OWNER S-1-5-32-544\nPROTECTED True\nACE S-1-5-18 Allow 2032127 0 3\n';
+  const timedOut = (): never => {
+    throw Object.assign(new Error('spawnSync powershell.exe ETIMEDOUT'), {
+      code: 'ETIMEDOUT',
+      status: null,
+    });
+  };
+
+  it('allows each read 90 s', () => {
+    expect(ACL_READ_TIMEOUT_MS).toBe(90_000);
+    const seen: number[] = [];
+    readAclReportRetrying((t) => {
+      seen.push(t);
+      return REPORT;
+    });
+    expect(seen).toEqual([90_000]);
+  });
+
+  it('retries once after a timeout and accepts the second answer', () => {
+    let calls = 0;
+    const result = readAclReportRetrying(() => (++calls === 1 ? timedOut() : REPORT));
+    expect(calls).toBe(2);
+    expect(result.failure).toBeNull();
+    expect(result.report?.owner).toBe('S-1-5-32-544');
+  });
+
+  it('fails closed after two timeouts (the caller refuses: security-unreadable)', () => {
+    let calls = 0;
+    const result = readAclReportRetrying(() => {
+      calls++;
+      return timedOut();
+    });
+    expect(calls).toBe(2);
+    expect(result).toEqual({ report: null, failure: 'timeout' });
+  });
+
+  it('never retries a real error', () => {
+    let calls = 0;
+    const result = readAclReportRetrying(() => {
+      calls++;
+      throw Object.assign(new Error('failed'), { status: 1 });
+    });
+    expect(calls).toBe(1);
+    expect(result).toEqual({ report: null, failure: 'PowerShell exit 1' });
+  });
+
+  it('never retries an unreadable answer', () => {
+    let calls = 0;
+    const result = readAclReportRetrying(() => {
+      calls++;
+      return 'garbage';
+    });
+    expect(calls).toBe(1);
+    expect(result).toEqual({ report: null, failure: 'unreadable answer' });
   });
 });

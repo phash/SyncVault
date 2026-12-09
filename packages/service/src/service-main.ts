@@ -48,14 +48,13 @@ import { createServer } from './server.js';
 import { system32Binary, windowsPowerShell } from './windows-binaries.js';
 import {
   ACL_TARGET_ENV,
-  aclReadFailureCause,
   aclReportScript,
   grantsModify,
   grantsRepermission,
   isLockedDown,
-  parseAclReport,
   protectedDirectoryAclScript,
   psSingleQuoted,
+  readAclReportRetrying,
   SERVICE_ACCOUNT,
   serviceSid,
   SID_ADMINISTRATORS,
@@ -729,26 +728,22 @@ function readProcessSid(): string | null {
 const aclReadFailures = new Map<string, string>();
 
 function readAclReport(dir: string): AclReport | null {
-  try {
-    const report = parseAclReport(
-      execFileSync(
-        windowsPowerShell(),
-        ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
-        {
-          encoding: 'utf8',
-          windowsHide: true,
-          timeout: 15_000,
-          env: { ...process.env, [ACL_TARGET_ENV]: dir },
-        },
-      ),
-    );
-    if (report === null) aclReadFailures.set(dir, 'unreadable answer');
-    else aclReadFailures.delete(dir);
-    return report;
-  } catch (err) {
-    aclReadFailures.set(dir, aclReadFailureCause(err));
-    return null;
-  }
+  // 90 s, one retry on a timeout (VM: the read timed out under load).
+  const { report, failure } = readAclReportRetrying((timeout) =>
+    execFileSync(
+      windowsPowerShell(),
+      ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout,
+        env: { ...process.env, [ACL_TARGET_ENV]: dir },
+      },
+    ),
+  );
+  if (failure === null) aclReadFailures.delete(dir);
+  else aclReadFailures.set(dir, failure);
+  return report;
 }
 
 /** Thrown when the data directory could not be locked down. Code: `DATA_DIR_NOT_HARDENED`. */

@@ -20,6 +20,7 @@ import {
   grantsReplace,
   grantServiceAccessArgs,
   protectedDirectoryAclScript,
+  SecurityUnreadableError,
   SERVICE_ACCOUNT,
   SERVICE_KEY,
   serviceSid,
@@ -320,6 +321,8 @@ export function classifyFolders(
     const refusal = vetFolderForGrant(folder, deps);
     if (refusal === null) out.grantable.push(folder);
     else if (refusal === 'missing') out.missing.push(folder);
+    // Unreadable ACL (timeout): blocks like an unreadable subfolder — try again.
+    else if (refusal === 'security-unreadable') out.unchecked.push(folder);
     else out.needsUserGrant.push(folder);
   }
   // WP10 10d: decided lexically — nothing on a share is ever looked up here.
@@ -603,7 +606,9 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
   const target = path.win32.resolve(folder);
   for (let current = target; ;) {
     const security = deps.securityOf(current);
-    if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
+    // VM smoke before 0.12.0: unreadable (timeout) is not "user-owned".
+    if (security === null) return 'security-unreadable';
+    if (!PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
     const exposed = security.aces.some(
       (ace) =>
         grantsReplace(ace) &&
@@ -760,6 +765,8 @@ export interface WinswLogDirFs {
   /** One level, NOT recursive: a recursive mkdir follows a planted junction. */
   mkdir: (p: string) => void;
   securityOf: (p: string) => AclReport | null;
+  /** Why the last `securityOf(p)` was null (`timeout`, …), when known. */
+  securityFailure?: (p: string) => string | null;
 }
 
 export interface WinswLogFs extends WinswLogDirFs {
@@ -785,7 +792,9 @@ export function ensureWinswLogDir(opts: { logDir: string; fs: WinswLogDirFs }): 
     if (!fs.exists(level)) fs.mkdir(level);
     if (fs.isLink(level)) throw new Error(`${level} is a symbolic link`);
     const security = fs.securityOf(level);
-    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+    if (security === null)
+      throw new SecurityUnreadableError(level, fs.securityFailure?.(level) ?? null);
+    if (!SYSTEM_OR_ADMINS.has(security.owner)) {
       throw new Error(`${level} is not owned by SYSTEM or Administrators`);
     }
   }
@@ -815,7 +824,9 @@ export function pointWinswLogs(opts: {
   const sid = serviceSid();
   for (const target of [daemonDir, xmlPath]) {
     const security = fs.securityOf(target);
-    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+    if (security === null)
+      throw new SecurityUnreadableError(target, fs.securityFailure?.(target) ?? null);
+    if (!SYSTEM_OR_ADMINS.has(security.owner)) {
       throw new Error(`${target} is not owned by SYSTEM or Administrators`);
     }
     if (security.aces.some((ace) => ace.sid === sid)) {
