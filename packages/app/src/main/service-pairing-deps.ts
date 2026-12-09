@@ -67,6 +67,12 @@ function storePath(): string {
   return path.join(app.getPath('userData'), 'service-client.bin');
 }
 
+async function writeStoredClient(client: StoredClient): Promise<void> {
+  await writeFile(storePath(), await safeStorage.encryptStringAsync(JSON.stringify(client)), {
+    mode: 0o600,
+  });
+}
+
 /**
  * Review 2026-11-12 #21: the user's SID does not change while the process
  * lives. Cached across connects (createPairingDeps runs on every one); only
@@ -92,16 +98,22 @@ export async function createPairingDeps(): Promise<PairingDeps> {
     verify: (baseUrl, clientId, token) => service.verifyServiceIdentity(baseUrl, clientId, token),
     parseRecord: (raw) => service.parsePairingRecord(raw),
 
+    // Electron 45 deprecates the synchronous safeStorage calls (removed in
+    // 46); the asynchronous decrypt also reads blobs the old one wrote.
     readStoredClient: async (): Promise<StoredClient | null> => {
-      if (!safeStorage.isEncryptionAvailable()) return null;
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
       try {
-        const decrypted = safeStorage.decryptString(await readFile(storePath()));
-        const parsed: unknown = JSON.parse(decrypted);
+        const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(
+          await readFile(storePath()),
+        );
+        const parsed: unknown = JSON.parse(result);
         if (parsed === null || typeof parsed !== 'object') return null;
         const v = parsed as Record<string, unknown>;
-        return typeof v['clientId'] === 'string' && typeof v['token'] === 'string'
-          ? { clientId: v['clientId'], token: v['token'] }
-          : null;
+        if (typeof v['clientId'] !== 'string' || typeof v['token'] !== 'string') return null;
+        const client = { clientId: v['clientId'], token: v['token'] };
+        // The key was rotated: store the client under the new one.
+        if (shouldReEncrypt) await writeStoredClient(client).catch(() => undefined);
+        return client;
       } catch {
         return null;
       }
@@ -109,10 +121,8 @@ export async function createPairingDeps(): Promise<PairingDeps> {
     // Never written in plaintext: without encryption the token lives in
     // memory for this session only, and the next start pairs again.
     storeClient: async (client) => {
-      if (!safeStorage.isEncryptionAvailable()) return;
-      await writeFile(storePath(), safeStorage.encryptString(JSON.stringify(client)), {
-        mode: 0o600,
-      });
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return;
+      await writeStoredClient(client);
     },
     forgetStoredClient: async () => {
       await rm(storePath(), { force: true });

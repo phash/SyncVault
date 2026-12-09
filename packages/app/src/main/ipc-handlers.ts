@@ -571,13 +571,19 @@ export function registerIpcHandlers(
     return { success: true };
   });
 
+  // Electron 43: the dialog no longer remembers the last folder (it opens in
+  // Downloads). Start in Documents, then in the folder picked last.
+  let lastPickedFolder: string | null = null;
   ipcMainHandle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
     if (runMode.skipDialogs) return null;
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     const result = await dialog.showOpenDialog(win, {
       properties: ['openDirectory'],
+      defaultPath: lastPickedFolder ?? app.getPath('documents'),
     });
-    return result.canceled ? null : (result.filePaths[0] ?? null);
+    const picked = result.canceled ? null : (result.filePaths[0] ?? null);
+    if (picked !== null) lastPickedFolder = picked;
+    return picked;
   });
 
   // Review 2026-11-12 #78: in service mode the service cannot see a drive

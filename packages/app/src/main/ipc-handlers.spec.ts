@@ -724,6 +724,47 @@ describe('registerIpcHandlers', () => {
       expect(await (await getHandlerLatest('dialog:openDirectory'))()).toBeNull();
       expect(dialog.showOpenDialog).not.toHaveBeenCalled();
     });
+
+    // Electron 43: the open dialog no longer remembers the last folder and
+    // starts in Downloads. The picker starts in Documents, then in the folder
+    // picked last.
+    it('dialog:openDirectory starts in Documents, then in the folder picked last', async () => {
+      const { app, dialog } = await import('electron');
+      vi.mocked(app.getPath).mockImplementation((name: string) =>
+        name === 'documents' ? '/home/u/Documents' : '/tmp',
+      );
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+        ...stubHooks,
+        runMode: { dev: false, e2e: false, skipDialogs: false },
+      });
+      const pick = await getHandlerLatest('dialog:openDirectory');
+      const show = vi.mocked(dialog.showOpenDialog);
+      show.mockClear();
+      show.mockResolvedValueOnce({ canceled: false, filePaths: ['/data/projects'] });
+      expect(await pick()).toBe('/data/projects');
+      expect(show).toHaveBeenNthCalledWith(
+        1,
+        expect.anything(),
+        expect.objectContaining({ defaultPath: '/home/u/Documents' }),
+      );
+
+      show.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+      expect(await pick()).toBeNull();
+      expect(show).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        expect.objectContaining({ defaultPath: '/data/projects' }),
+      );
+
+      show.mockResolvedValueOnce({ canceled: false, filePaths: ['/data/other'] });
+      await pick();
+      expect(show).toHaveBeenNthCalledWith(
+        3,
+        expect.anything(),
+        expect.objectContaining({ defaultPath: '/data/projects' }),
+      );
+    });
   });
 
   // Review 2026-11-12 #1: the renderer's first requests asked for the token
