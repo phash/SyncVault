@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
+  aclReadFailureCause,
   aclReportScript,
   ownedFileReadScript,
   parseOwnedFileRead,
@@ -258,5 +259,29 @@ describe('ownedFileReadScript', () => {
     expect(parseOwnedFileRead('OWNER S-1-5-18\n')).toBeNull();
     expect(parseOwnedFileRead('CONTENT e30=\n')).toBeNull();
     expect(parseOwnedFileRead('')).toBeNull();
+  });
+});
+
+// 0.12.0 VM smoke: under load the Get-Acl PowerShell timed out and the data
+// dir was refused as "can be renamed … by a standard user". The cause is named.
+describe('aclReadFailureCause', () => {
+  it('names a timeout (execFileSync kills the child: ETIMEDOUT)', () => {
+    const err = Object.assign(new Error('spawnSync powershell.exe ETIMEDOUT'), {
+      code: 'ETIMEDOUT',
+      signal: 'SIGTERM',
+      status: null,
+    });
+    expect(aclReadFailureCause(err)).toBe('timeout');
+  });
+
+  it('names the PowerShell exit code', () => {
+    expect(aclReadFailureCause(Object.assign(new Error('failed'), { status: 1 }))).toBe(
+      'PowerShell exit 1',
+    );
+  });
+
+  it('names a spawn error code, and falls back to "error"', () => {
+    expect(aclReadFailureCause(Object.assign(new Error('x'), { code: 'ENOENT' }))).toBe('ENOENT');
+    expect(aclReadFailureCause('weird')).toBe('error');
   });
 });

@@ -534,6 +534,12 @@ export type GrantRefusal =
    */
   | 'user-owned'
   /**
+   * 0.12.0 VM smoke: the owner / ACEs of an ancestor could not be read (a
+   * PowerShell timeout under load). Refused all the same — but not reported
+   * as a folder a standard user controls.
+   */
+  | 'security-unreadable'
+  /**
    * WP10 10d: a UNC path. An NTFS grant on a NAS from this machine is never
    * made — a registered share is reached with its own user and password.
    */
@@ -546,6 +552,8 @@ export interface GrantVetDeps {
   realpath: (p: string) => string | null;
   /** Owner and ACEs of `p`, or null when they cannot be read. */
   securityOf: (p: string) => AclReport | null;
+  /** Why the last `securityOf(p)` was null (`timeout`, …), when known. */
+  securityFailure?: (p: string) => string | null;
 }
 
 /**
@@ -646,6 +654,22 @@ export function vetDataDirAncestors(
   deps: GrantVetDeps,
   options: DataDirVetOptions = {},
 ): GrantRefusal | null {
+  return findDataDirAncestorRefusal(dataDir, deps, options)?.refusal ?? null;
+}
+
+/** A refused data-dir chain: why, at which folder, and (unreadable ACL) the cause. */
+export interface DataDirAncestorRefusal {
+  refusal: GrantRefusal;
+  folder: string;
+  cause?: string;
+}
+
+/** {@link vetDataDirAncestors}, naming the folder (and cause) of the refusal. */
+export function findDataDirAncestorRefusal(
+  dataDir: string,
+  deps: GrantVetDeps,
+  options: DataDirVetOptions = {},
+): DataDirAncestorRefusal | null {
   const p = pathFlavor(dataDir);
   const fold = (s: string): string => (p === path.win32 ? s.toLowerCase() : s);
   const target = p.resolve(dataDir);
@@ -653,16 +677,28 @@ export function vetDataDirAncestors(
   for (let current = p.dirname(target); ;) {
     const stat = deps.lstat(current);
     if (stat === null) {
-      if (options.requireExisting === true) return 'missing';
+      if (options.requireExisting === true) return { refusal: 'missing', folder: current };
       missingBelow = true;
     } else {
-      if (stat.isSymbolicLink()) return 'link';
+      if (stat.isSymbolicLink()) return { refusal: 'link', folder: current };
       const real = deps.realpath(current);
-      if (real === null || fold(p.resolve(real)) !== fold(current)) return 'link-in-path';
+      if (real === null || fold(p.resolve(real)) !== fold(current)) {
+        return { refusal: 'link-in-path', folder: current };
+      }
       const security = deps.securityOf(current);
-      if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
-      if (security.aces.some((ace) => grantsReplace(ace) && !PRIVILEGED_OWNERS.has(ace.sid))) {
-        return 'user-owned';
+      if (security === null) {
+        const cause = deps.securityFailure?.(current) ?? null;
+        return {
+          refusal: 'security-unreadable',
+          folder: current,
+          ...(cause !== null ? { cause } : {}),
+        };
+      }
+      if (
+        !PRIVILEGED_OWNERS.has(security.owner) ||
+        security.aces.some((ace) => grantsReplace(ace) && !PRIVILEGED_OWNERS.has(ace.sid))
+      ) {
+        return { refusal: 'user-owned', folder: current };
       }
       // The nearest existing ancestor of a missing one: nobody else may
       // create entries in it (or in the folder the caller creates there).
@@ -675,7 +711,7 @@ export function vetDataDirAncestors(
             ace.sid !== SID_CREATOR_OWNER,
         )
       ) {
-        return 'missing';
+        return { refusal: 'missing', folder: current };
       }
       missingBelow = false;
     }
@@ -684,7 +720,7 @@ export function vetDataDirAncestors(
     current = parent;
   }
   // No existing ancestor at all (a drive that is not there): nothing vetted.
-  return missingBelow ? 'missing' : null;
+  return missingBelow ? { refusal: 'missing', folder: p.dirname(target) } : null;
 }
 
 /**

@@ -35,6 +35,7 @@ import {
   serviceMainOverride,
   serviceTiming,
   windowsServiceOptions,
+  dataDirAncestorRefusalText,
 } from './cli.js';
 import { challengeMac } from '../auth.js';
 import { ConflictStrategy, createDatabase, JobRepository, JobType } from '@syncvault/core';
@@ -4553,5 +4554,29 @@ describe('service pair refuses an unhardened service (#1)', () => {
 describe('resourcesDirVetDeps', () => {
   it('does not apply the path policy denylist', () => {
     expect(resourcesDirVetDeps().policyAllows('C:\\Program Files\\7-Zip')).toBe(true);
+  });
+});
+
+// 0.12.0 VM smoke: under load the Get-Acl of a folder above the data dir timed
+// out, and `service install` said a standard user could re-permission it.
+describe('dataDirAncestorRefusalText', () => {
+  it('says the permissions could not be read, with the cause, and to try again', () => {
+    const text = dataDirAncestorRefusalText('C:\\ProgramData\\SyncVault', {
+      refusal: 'security-unreadable',
+      folder: 'C:\\ProgramData',
+      cause: 'timeout',
+    });
+    expect(text).toContain('could not read the permissions of C:\\ProgramData (timeout)');
+    expect(text).toMatch(/try again/);
+    expect(text).not.toMatch(/standard user/);
+  });
+
+  it('keeps the standard-user text for a folder users may re-permission, naming it', () => {
+    const text = dataDirAncestorRefusalText('D:\\Daten\\SyncVault', {
+      refusal: 'user-owned',
+      folder: 'D:\\Daten',
+    });
+    expect(text).toContain('D:\\Daten');
+    expect(text).toMatch(/can be renamed or re-permissioned by a standard user/);
   });
 });

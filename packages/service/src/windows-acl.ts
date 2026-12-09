@@ -359,6 +359,21 @@ export function grantsRepermission(ace: AclReport['aces'][number]): boolean {
   return ace.type === 'Allow' && ((ace.rights ?? 0) & REPERMISSION_RIGHTS) !== 0;
 }
 
+/**
+ * 0.12.0 VM smoke: why a Get-Acl report could not be read — `timeout` (the
+ * `execFileSync` timeout kills the child: code ETIMEDOUT), the PowerShell exit
+ * code, or the spawn error code. Shown next to a refusal, so a slow machine
+ * is not reported as an insecure folder.
+ */
+export function aclReadFailureCause(err: unknown): string {
+  if (err === null || typeof err !== 'object') return 'error';
+  const e = err as { code?: unknown; status?: unknown };
+  if (e.code === 'ETIMEDOUT') return 'timeout';
+  if (typeof e.status === 'number') return `PowerShell exit ${e.status}`;
+  if (typeof e.code === 'string') return e.code;
+  return 'error';
+}
+
 export function parseAclReport(out: string): AclReport | null {
   let owner: string | undefined;
   let isProtected: boolean | undefined;

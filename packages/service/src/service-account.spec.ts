@@ -15,6 +15,7 @@ import {
   vetFolderForGrant,
   uncShareKey,
   vetDataDirAncestors,
+  findDataDirAncestorRefusal,
   winswLogDir,
   withWinswLogpath,
   assessSubfolders,
@@ -240,6 +241,35 @@ describe('vetDataDirAncestors (#62)', () => {
       aces: p.endsWith('SyncVault') ? [{ sid: 'S-1-5-32-545', type: 'Allow', rights: MODIFY }] : [],
     }));
     expect(vetDataDirAncestors('C:\\ProgramData\\SyncVault', deps)).toBeNull();
+  });
+
+  // 0.12.0 VM smoke: a Get-Acl that timed out under load read as "a standard
+  // user may rename it". Still refused (fail closed), under its own name.
+  it('refuses an ancestor whose permissions cannot be read as security-unreadable', () => {
+    const deps = {
+      ...chain((p) =>
+        p === 'D:\\Daten' ? null : { owner: 'S-1-5-32-544', protected: false, aces: [] },
+      ),
+      securityFailure: (p: string) => (p === 'D:\\Daten' ? 'timeout' : null),
+    };
+    expect(vetDataDirAncestors('D:\\Daten\\SyncVault', deps)).toBe('security-unreadable');
+    expect(findDataDirAncestorRefusal('D:\\Daten\\SyncVault', deps)).toEqual({
+      refusal: 'security-unreadable',
+      folder: 'D:\\Daten',
+      cause: 'timeout',
+    });
+  });
+
+  it('names the folder of every other refusal too', () => {
+    const deps = chain((p) => ({
+      owner: p === 'D:\\Daten' ? 'S-1-5-21-1-2-3-1001' : 'S-1-5-32-544',
+      protected: false,
+      aces: [],
+    }));
+    expect(findDataDirAncestorRefusal('D:\\Daten\\SyncVault', deps)).toEqual({
+      refusal: 'user-owned',
+      folder: 'D:\\Daten',
+    });
   });
 
   it('refuses an ancestor that is a link', () => {

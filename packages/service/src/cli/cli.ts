@@ -55,6 +55,7 @@ import {
 } from '../pairing.js';
 import {
   ACL_TARGET_ENV,
+  aclReadFailureCause,
   aclReportScript,
   createProtectedDirectoryScript,
   grantServiceAccessArgs,
@@ -81,7 +82,8 @@ import {
   winswLogDir,
   pointWinswLogs,
   vetFolderForGrant,
-  vetDataDirAncestors,
+  findDataDirAncestorRefusal,
+  type DataDirAncestorRefusal,
   type DataDirVetOptions,
   VIRTUAL_TREE_RESET_MARKER,
   type FolderReadiness,
@@ -960,22 +962,41 @@ export function resourcesDirVetDeps(): GrantVetDeps {
  * and returns false when they are not.
  */
 function dataDirAncestorsSafe(dataDir: string, options: DataDirVetOptions = {}): boolean {
-  const verdict = vetDataDirAncestors(dataDir, resourcesDirVetDeps(), options);
+  const verdict = findDataDirAncestorRefusal(dataDir, resourcesDirVetDeps(), options);
   if (verdict === null) return true;
-  console.error(
-    chalk.red(
-      `Refusing: a folder above the data directory ${dataDir} ` +
-        (verdict === 'link' || verdict === 'link-in-path'
-          ? 'is, or passes through, a symbolic link or junction'
-          : verdict === 'missing'
-            ? 'does not exist yet, and a standard user may create it first (as a junction)'
-            : 'can be renamed or re-permissioned by a standard user') +
-        ', so the administrator permissions written to it could be redirected. Move the data ' +
-        'directory below an administrator-only folder (the default is %ProgramData%\\SyncVault), ' +
-        'or remove the Modify / Full control rights of Users and Authenticated Users on that folder.',
-    ),
-  );
+  console.error(chalk.red(dataDirAncestorRefusalText(dataDir, verdict)));
   return false;
+}
+
+/**
+ * The refusal {@link dataDirAncestorsSafe} prints (CLI output; the setup's
+ * service-install.log). 0.12.0 VM smoke: an ACL read that timed out under
+ * load is refused too, but said as such — not as a user-writable folder.
+ */
+export function dataDirAncestorRefusalText(
+  dataDir: string,
+  verdict: DataDirAncestorRefusal,
+): string {
+  if (verdict.refusal === 'security-unreadable') {
+    return (
+      `Refusing: could not read the permissions of ${verdict.folder}` +
+      (verdict.cause !== undefined ? ` (${verdict.cause})` : '') +
+      `, a folder above the data directory ${dataDir}, so it is not known whether the ` +
+      'administrator permissions written there could be redirected. Nothing was changed — ' +
+      'try again (once the machine is less busy).'
+    );
+  }
+  return (
+    `Refusing: a folder above the data directory ${dataDir} (${verdict.folder}) ` +
+    (verdict.refusal === 'link' || verdict.refusal === 'link-in-path'
+      ? 'is, or passes through, a symbolic link or junction'
+      : verdict.refusal === 'missing'
+        ? 'does not exist yet, and a standard user may create it first (as a junction)'
+        : 'can be renamed or re-permissioned by a standard user') +
+    ', so the administrator permissions written to it could be redirected. Move the data ' +
+    'directory below an administrator-only folder (the default is %ProgramData%\\SyncVault), ' +
+    'or remove the Modify / Full control rights of Users and Authenticated Users on that folder.'
+  );
 }
 
 /**
@@ -3073,6 +3094,7 @@ const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
   'link-in-path': 'passes through a symbolic link or junction',
   'user-owned':
     "belongs to a standard user — that user's SyncVault app grants it, without administrator rights",
+  'security-unreadable': 'its permissions could not be read — try again',
   'network-share':
     'is on a network share — no NTFS permission is granted on the NAS from here; register the ' +
     'share with its user and password in the SyncVault app (Settings › Folders & access › ' +
@@ -3083,6 +3105,9 @@ const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
 function readOwnerSid(p: string): string | null {
   return readSecurity(p)?.owner ?? null;
 }
+
+/** Why the last {@link readSecurity} of a path failed (0.12.0 VM smoke). */
+const securityReadFailures = new Map<string, string>();
 
 /** Owner + ACEs of `p` via the Get-Acl report the service also uses. */
 function readSecurity(p: string): AclReport | null {
@@ -3097,8 +3122,12 @@ function readSecurity(p: string): AclReport | null {
         env: { ...process.env, [ACL_TARGET_ENV]: p },
       },
     );
-    return parseAclReport(out);
-  } catch {
+    const report = parseAclReport(out);
+    if (report === null) securityReadFailures.set(p, 'unreadable answer');
+    else securityReadFailures.delete(p);
+    return report;
+  } catch (err) {
+    securityReadFailures.set(p, aclReadFailureCause(err));
     return null;
   }
 }
@@ -3136,6 +3165,7 @@ function grantVetDeps(): Promise<GrantVetDeps> {
 function grantVetDepsNow(): GrantVetDeps {
   return {
     securityOf: readSecurity,
+    securityFailure: (p) => securityReadFailures.get(p) ?? null,
     policyAllows: (p) => {
       try {
         resolveSafePath(p);

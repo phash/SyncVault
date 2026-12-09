@@ -48,6 +48,7 @@ import { createServer } from './server.js';
 import { system32Binary, windowsPowerShell } from './windows-binaries.js';
 import {
   ACL_TARGET_ENV,
+  aclReadFailureCause,
   aclReportScript,
   grantsModify,
   grantsRepermission,
@@ -64,7 +65,7 @@ import {
 import {
   TREE_HARDENED_MARKER,
   treeMarkerTrusted,
-  vetDataDirAncestors,
+  findDataDirAncestorRefusal,
   type GrantVetDeps,
 } from './service-account.js';
 import { getFileLogger, initFileLogger } from './logger.js';
@@ -147,7 +148,32 @@ export function assertDataDirAncestorsSafe(
   deps: GrantVetDeps,
 ): void {
   if (!env['SYNCVAULT_DATA_DIR'] || env['SYNCVAULT_TRUST_DATA_DIR'] === '1') return;
-  if (vetDataDirAncestors(dataDir, deps) !== null) throw new DataDirParentExposedError(dataDir);
+  const refusal = findDataDirAncestorRefusal(dataDir, deps);
+  if (refusal === null) return;
+  if (refusal.refusal === 'security-unreadable') {
+    throw new DataDirSecurityUnreadableError(dataDir, refusal.folder, refusal.cause);
+  }
+  throw new DataDirParentExposedError(dataDir);
+}
+
+/**
+ * 0.12.0 VM smoke: the permissions of a folder above an explicit data dir
+ * could not be read (a Get-Acl timeout under load). Refused like an exposed
+ * parent, but said as what it is. Code: `DATA_DIR_SECURITY_UNREADABLE`.
+ */
+export class DataDirSecurityUnreadableError extends SyncVaultError {
+  constructor(dir: string, folder: string, cause?: string) {
+    super(
+      `Refusing to start: could not read the permissions of "${folder}"` +
+        (cause !== undefined ? ` (${cause})` : '') +
+        `, a folder above the data directory "${dir}", so it is not known whether the ` +
+        'permissions the service writes there could be redirected. Try again (start the ' +
+        'service again once the machine is less busy).',
+      'DATA_DIR_SECURITY_UNREADABLE',
+      { dir, folder, ...(cause !== undefined ? { cause } : {}) },
+    );
+    this.name = 'DataDirSecurityUnreadableError';
+  }
 }
 
 /**
@@ -699,9 +725,12 @@ function readProcessSid(): string | null {
   }
 }
 
+/** Why the last {@link readAclReport} of a folder failed (0.12.0 VM smoke). */
+const aclReadFailures = new Map<string, string>();
+
 function readAclReport(dir: string): AclReport | null {
   try {
-    return parseAclReport(
+    const report = parseAclReport(
       execFileSync(
         windowsPowerShell(),
         ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
@@ -713,7 +742,11 @@ function readAclReport(dir: string): AclReport | null {
         },
       ),
     );
-  } catch {
+    if (report === null) aclReadFailures.set(dir, 'unreadable answer');
+    else aclReadFailures.delete(dir);
+    return report;
+  } catch (err) {
+    aclReadFailures.set(dir, aclReadFailureCause(err));
     return null;
   }
 }
@@ -915,6 +948,7 @@ export async function main(): Promise<void> {
           }
         },
         securityOf: readAclReport,
+        securityFailure: (p) => aclReadFailures.get(p) ?? null,
       });
     }
     // Ensure the data dir exists before Fastify tries to open the DB.
