@@ -1426,18 +1426,23 @@ function readScmRawState(name: string): string | null {
   }
 }
 
+/**
+ * Per attempt (two attempts). 30 s was too short: in the VM the setup's
+ * `service install` on a loaded host gave up twice and refused as "unknown".
+ */
+export const SERVICE_ACCOUNT_READ_TIMEOUT_MS = 90_000;
+
 /** Which account the service runs as, read BEFORE anything changes it. */
 function readServiceAccount(name: string): { kind: ServiceAccountKind; startName: string } {
   // Review 2026-11-12 #187: a slow WMI on a loaded domain controller must not
-  // turn into "unknown" — the same 30 s as the other PowerShell reads, and one
-  // retry before giving up.
+  // turn into "unknown" — 90 s per attempt, and one retry before giving up.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const out = String(
         execFileSync(windowsPowerShell(), serviceAccountCommand(name), {
           encoding: 'utf8',
           windowsHide: true,
-          timeout: 30_000,
+          timeout: SERVICE_ACCOUNT_READ_TIMEOUT_MS,
         }) ?? '',
       ).trim();
       return { kind: classifyServiceAccount(out), startName: out };

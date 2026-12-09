@@ -1550,9 +1550,9 @@ describe('CLI', () => {
         expect(calls.some((c) => /net\.exe$/i.test(c.file))).toBe(false);
         expect(calls.some((c) => c.args.some((a) => a.includes('CreateDirectory')))).toBe(false);
         expect(existsSync(join(tmp, 'data'))).toBe(false);
-        // One retry, with the same 30 s the other PowerShell reads get.
+        // One retry, 90 s each (the VM smoke gave up after 2 × 30 s on a loaded host).
         expect(startNameCalls()).toHaveLength(2);
-        expect(startNameCalls().every((o) => o.timeout === 30_000)).toBe(true);
+        expect(startNameCalls().every((o) => o.timeout === 90_000)).toBe(true);
       });
 
       it('reconfigure reads the account again once when the first read fails', async () => {
@@ -4387,6 +4387,11 @@ describe('Win32_Service queries', () => {
     expect(serviceAccountCommand('syncvault.exe').at(-1)).toMatch(/\.StartName$/);
     // Never a quoting scheme: a name that would need one is refused.
     expect(() => scmStateCommand("x' or Name like '%")).toThrow(/Not a service key/);
+  });
+
+  it('gives a slow WMI on a loaded host 90 s per account read (VM 0.12.0 smoke)', async () => {
+    const { SERVICE_ACCOUNT_READ_TIMEOUT_MS } = await import('./cli.js');
+    expect(SERVICE_ACCOUNT_READ_TIMEOUT_MS).toBeGreaterThanOrEqual(90_000);
   });
 });
 
