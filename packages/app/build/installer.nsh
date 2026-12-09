@@ -1485,6 +1485,12 @@ Var SvSavedProgramData
       System::Call 'kernel32::SetEnvironmentVariable(t "ProgramData", t "$SvMachineDir")i'
       System::Call 'kernel32::SetEnvironmentVariable(t "NODE_OPTIONS", p 0)i'
       System::Call 'kernel32::SetEnvironmentVariable(t "NODE_PATH", p 0)i'
+      ; Review round 2 (R4): nor the CLI's own variables from the user's
+      ; environment (another data dir, a token, a client id, a skipped check).
+      System::Call 'kernel32::SetEnvironmentVariable(t "SYNCVAULT_DATA_DIR", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SYNCVAULT_TOKEN", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SYNCVAULT_CLIENT_ID", p 0)i'
+      System::Call 'kernel32::SetEnvironmentVariable(t "SYNCVAULT_TRUST_DATA_DIR", p 0)i'
       System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")i'
       nsExec::Exec `"$SYSDIR\cmd.exe" /d /s /c ""$INSTDIR\SyncVault.exe" "$INSTDIR\resources\app.asar\node_modules\@syncvault\service\dist\cli\cli.js" service install --migrate-desktop-jobs-if-present <nul >"${SV_LOG_DIR}\service-install.log" 2>&1"`
       Pop $0

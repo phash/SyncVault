@@ -671,7 +671,9 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   checked on Windows Server: `ProductOptions\ProductType` ≠ `WinNT`) runs
   `service install --migrate-desktop-jobs-if-present` last in `customInstall`
   (stdin `nul`, output `$INSTDIR.setup-log\service-install.log`; exit ≠ 0 →
-  a box, the install stays). Silent: only `/SERVICE=1`, no OS default. Over an
+  a box, the install stays; the call runs without the user's `NODE_OPTIONS`,
+  `NODE_PATH` and `SYNCVAULT_DATA_DIR` / `_TOKEN` / `_CLIENT_ID` /
+  `_TRUST_DATA_DIR`, round 2 R4). Silent: only `/SERVICE=1`, no OS default. Over an
   existing installation (`isUpdated`, the exe in `$INSTDIR`, InstallLocation)
   or a registered service it is neither offered nor run — decided in
   `customInit` (.onInit) before files land. Without a service the app shows

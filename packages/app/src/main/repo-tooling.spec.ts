@@ -2502,6 +2502,17 @@ describe('build/installer.nsh service option on a fresh install (WP8)', () => {
     expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "NODE_OPTIONS", p 0\)/);
     expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "NODE_PATH", p 0\)/);
     expect(body.slice(0, run)).toMatch(/SetEnvironmentVariable\(t "ELECTRON_RUN_AS_NODE", t "1"\)/);
+    // Review round 2, R4: nor the CLI's own variables from the user's
+    // environment — another data dir, a token or client id for the elevated
+    // call, a skipped ancestor check.
+    for (const name of [
+      'SYNCVAULT_DATA_DIR',
+      'SYNCVAULT_TOKEN',
+      'SYNCVAULT_CLIENT_ID',
+      'SYNCVAULT_TRUST_DATA_DIR',
+    ]) {
+      expect(body.slice(0, run)).toContain(`SetEnvironmentVariable(t "${name}", p 0)`);
+    }
     // No console, no prompt: stdin is nul; the output goes to the admin-only log folder.
     const line = body.slice(body.lastIndexOf('\n', run), body.indexOf('\n', run));
     expect(line).toMatch(
