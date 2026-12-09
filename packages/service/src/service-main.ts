@@ -71,6 +71,7 @@ import { getFileLogger, initFileLogger } from './logger.js';
 import { consumePlannedStopMarker } from './planned-stop.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
 import { resolveDataDir } from './paths.js';
+import { SERVICE_VERSION } from './version.js';
 
 // ── Paths ────────────────────────────────────────────────────────────────
 
@@ -1044,6 +1045,8 @@ export async function main(): Promise<void> {
     app = await createServer({
       dbPath,
       mode: 'service',
+      // 0.12.0 VM smoke: without it `/health` answered version "unknown".
+      appVersion: SERVICE_VERSION,
       ...(isWindows ? { serviceAccount: identity } : {}),
       logger: { level: 'info' },
       logDir,

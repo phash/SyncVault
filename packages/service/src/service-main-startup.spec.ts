@@ -22,29 +22,34 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const fake = vi.hoisted(() => ({
+const fake = vi.hoisted((): { listens: number; starts: number; serverOptions: unknown } => ({
   listens: 0,
   starts: 0,
+  serverOptions: undefined,
 }));
 
 vi.mock('./server.js', () => ({
-  createServer: async () => ({
-    listen: async () => {
-      fake.listens += 1;
-    },
-    close: async () => undefined,
-    syncEngine: {
-      start: () => {
-        fake.starts += 1;
+  createServer: async (options: unknown) => {
+    fake.serverOptions = options;
+    return {
+      listen: async () => {
+        fake.listens += 1;
       },
-      stop: () => undefined,
-      runShutdownJobsWithDeadline: async () => undefined,
-    },
-  }),
+      close: async () => undefined,
+      syncEngine: {
+        start: () => {
+          fake.starts += 1;
+        },
+        stop: () => undefined,
+        runShutdownJobsWithDeadline: async () => undefined,
+      },
+    };
+  },
 }));
 
 const { main } = await import('./service-main.js');
 const { getFileLogger } = await import('./logger.js');
+const { SERVICE_VERSION } = await import('./version.js');
 
 const itPosix = process.platform !== 'win32' ? it : it.skip;
 
@@ -66,6 +71,7 @@ function dropSignalHandlers(): void {
 beforeEach(() => {
   fake.listens = 0;
   fake.starts = 0;
+  fake.serverOptions = undefined;
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-startup-'));
   dataDir = path.join(tmp, 'data');
   process.env['SYNCVAULT_DATA_DIR'] = dataDir;
@@ -82,6 +88,23 @@ afterEach(async () => {
   log.clear();
   await new Promise((resolve) => setTimeout(resolve, 20));
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+// 0.12.0 VM smoke: `/health` answered `version: "unknown"` in service mode —
+// main() passed no appVersion. The service package's own version (its
+// package.json ships beside dist/ in app.asar, as for `syncvault --version`).
+describe('main() tells the server its version', () => {
+  itPosix('passes the service package version as appVersion', async () => {
+    await main();
+    expect(SERVICE_VERSION).toMatch(/^\d+\.\d+\.\d+/);
+    // The release bumps every package.json together; /health must name the
+    // version the app shows.
+    const appPkg: unknown = JSON.parse(
+      fs.readFileSync(new URL('../../app/package.json', import.meta.url), 'utf8'),
+    );
+    expect(appPkg).toMatchObject({ version: SERVICE_VERSION });
+    expect(fake.serverOptions).toMatchObject({ mode: 'service', appVersion: SERVICE_VERSION });
+  });
 });
 
 describe('main() hardens the data directory (S3)', () => {
