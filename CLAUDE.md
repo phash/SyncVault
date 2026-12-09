@@ -918,14 +918,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   the answer (10d). Fail closed (review A1): only a relative target, a plain
   `X:\…` (after `\\?\` / `\??\` stripping) or a volume GUID is followed;
   `\Device\Mup`, `\GLOBAL??\`, `\??\GLOBALROOT`, a rooted target without
-  drive and an unreadable target are refused, never realpathed. A
-  one-shot policy lstat's every component on every call (A6); a run policy
-  (round 2, N2) walks the components of its ROOTS (allowed roots, write / read
-  root) once per run and those BELOW a root fresh on every call — a link
-  swapped in below a root mid-run is still seen at once, and the root
-  components are walked again before every delete batch (`refreshRootWalks`:
-  the sync executor's delete phase, the workflow delete steps). Guard:
-  `file-path-policy-run-walk.spec.ts`; numbers: `scripts/bench-path-policy.mjs`.
+  drive and an unreadable target are refused, never realpathed. Every
+  policy, the run policy too, lstat's every component on every call, the
+  root's own included (A6; S2 undid N2's once-per-run root walk, which let a
+  root swapped for a share link mid-run reach every later copy's realpath):
+  a mid-run link swap anywhere on the path is caught by the next call. Never
+  cache the walk. Guard: `file-path-policy-run-walk.spec.ts`; numbers:
+  `scripts/bench-path-policy.mjs`.
   Watch roots, `ownWriteRootsInside`, the save-time watch check and the temp
   sweep go through the policy (`watchableRoot`) and skip UNC / refused results
   (A2) — ASYNCHRONOUSLY (round 2, N1: `resolveSafePathAsync` /

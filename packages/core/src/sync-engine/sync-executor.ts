@@ -412,10 +412,6 @@ export class SyncExecutor extends EventEmitter {
 
     // -- Delete actions: bounded-concurrency pool ---------------------------
     if (!pauseController?.isPaused && !cancelled) {
-      // Review N2: the run policy walked the roots' components once at run
-      // start; walk them again before deleting — a root swapped for a link
-      // mid-run is the dangerous case for a mirror delete.
-      policy.refreshRootWalks();
       const inFlight = new Set<Promise<void>>();
       const runDelete = async (action: SyncDeleteAction): Promise<void> => {
         const relPath = action.fileInfo.relativePath;

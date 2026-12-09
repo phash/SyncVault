@@ -153,12 +153,6 @@ export interface PathPolicy {
   resolveSafeWritePath(input: string, options?: WritePathPolicyOptions): string;
   resolveSafeReadPath(input: string, options?: WritePathPolicyOptions): string;
   isPathWithinRoot(child: string, root: string): boolean;
-  /**
-   * Review N2: a run policy walks the components of its roots once; this
-   * makes the next call walk them again (the executors call it before every
-   * delete batch). A no-op for a one-shot policy, which walks every call.
-   */
-  refreshRootWalks(): void;
 }
 
 /** The real process host. Read live on every call — env can change in tests. */
@@ -564,30 +558,20 @@ function splitWin(abs: string): { root: string; rest: string[] } {
  * or cannot be read is answered as `REFUSED_LINK_PREFIX` + target — never
  * left to realpath, which would follow it through the redirector.
  */
-function walkLinks(
-  host: PathPolicyHost,
-  state: WalkState,
-  components: string[],
-  onBoundary?: (consumed: number, state: WalkState) => void,
-): WalkResult {
+function walkLinks(host: PathPolicyHost, state: WalkState, components: string[]): WalkResult {
   const linkTarget = host.linkTarget;
   if (linkTarget === undefined) return { kind: 'stopped' };
   const p = path.win32;
   let current = state.current;
   let rest = [...components];
   let hops = state.hops;
-  // How many of `components` are still ahead: the walk stands at the end of
-  // an input prefix whenever exactly that many entries are left in `rest`.
-  let ahead = components.length;
   while (rest.length > 0) {
-    if (rest.length === ahead) ahead -= 1;
     const segment = rest.shift() ?? '';
     const next = p.join(current, segment);
     const probe = linkTarget(next);
     if (probe.kind === 'missing') return { kind: 'stopped' };
     if (probe.kind === 'plain') {
       current = next;
-      if (rest.length === ahead) onBoundary?.(components.length - ahead, { current, hops });
       continue;
     }
     if (probe.target === null) {
@@ -606,16 +590,16 @@ function walkLinks(
     const there = splitWin(resolved);
     current = there.root;
     rest = [...there.rest, ...rest];
-    if (rest.length === ahead) onBoundary?.(components.length - ahead, { current, hops });
   }
   return { kind: 'done', state: { current, hops } };
 }
 
 /**
  * The whole walk of `lexical` from its drive root: the network hop, or null
- * when there is none. Review A6: in a one-shot policy every component is
- * lstat'ed on every call; a run policy (review N2) starts below a root it
- * walked before — see `createPathPolicy`.
+ * when there is none. Review A6 / S2: every component is lstat'ed on every
+ * call, in a run policy too — the root's own components included. A run-long
+ * memory of a root's walk (N2) let a root component swapped for a share link
+ * mid-run reach the realpath of every later copy.
  */
 function networkHopOf(host: PathPolicyHost, lexical: string): string | null {
   const start = splitWin(lexical);
@@ -707,7 +691,7 @@ export function createPathPolicy(
     const key = fold(
       host.platform === 'win32' && isUncForm(lexicalRoot)
         ? uncLexicalKey(lexicalRoot)
-        : canonicalOf(lexicalRoot, [root]),
+        : canonicalOf(lexicalRoot),
     );
     if (cache) rootKeys.set(root, key);
     return key;
@@ -770,12 +754,11 @@ export function createPathPolicy(
    * remote / remote-to-local evaluation is off by default), and every lstat
    * there would be a round trip.
    */
-  function dereference(lexical: string, roots: readonly string[] = []): string {
+  function dereference(lexical: string): string {
     if (host.platform === 'win32' && host.linkTarget !== undefined && !isUncForm(lexical)) {
       if (!onMappedDrive(lexical)) {
-        if (cache) for (const root of roots) primeRootWalk(root);
-        const result = walkBelowKnownRoot(lexical, false);
-        if (result.kind === 'hop') return result.hop;
+        const hop = networkHopOf(host, lexical);
+        if (hop !== null) return hop;
       }
     }
     return dereferenceSymlinks(host, lexical);
@@ -786,57 +769,9 @@ export function createPathPolicy(
     return drive !== null && (shareOf(drive)?.startsWith('\\\\') ?? false);
   }
 
-  // Review N2: in a run policy the walk state at the end of every prefix of a
-  // ROOT's components (allowed roots, the write / read root) is remembered,
-  // keyed by the folded lexical prefix; a checked path starts its walk at the
-  // longest remembered prefix and lstat's only the components below it —
-  // fresh on every call. Only root walks write here, so a component below a
-  // root is never taken from memory. `refreshRootWalks` forgets it all.
-  const prefixWalks = new Map<string, WalkState>();
-  const primedRoots = new Set<string>();
-
-  /** The link walk of `lexical`, from the longest remembered root prefix. */
-  function walkBelowKnownRoot(lexical: string, record: boolean): WalkResult {
-    const { root, rest } = splitWin(lexical);
-    let start = 0;
-    let state: WalkState = { current: root, hops: 0 };
-    if (cache) {
-      for (let i = rest.length; i > 0; i--) {
-        const hit = prefixWalks.get(fold(path.win32.join(root, ...rest.slice(0, i))));
-        if (hit !== undefined) {
-          start = i;
-          state = hit;
-          break;
-        }
-      }
-    }
-    const onBoundary =
-      cache && record
-        ? (consumed: number, reached: WalkState): void => {
-            prefixWalks.set(
-              fold(path.win32.join(root, ...rest.slice(0, start + consumed))),
-              reached,
-            );
-          }
-        : undefined;
-    return walkLinks(host, state, rest.slice(start), onBoundary);
-  }
-
-  /** Walks a root's components once per run (until `refreshRootWalks`). */
-  function primeRootWalk(root: string): void {
-    const lexicalRoot = path.win32.resolve(root);
-    const key = fold(lexicalRoot);
-    if (primedRoots.has(key)) return;
-    if (isUncForm(lexicalRoot) || !/^[A-Za-z]:\\/.test(lexicalRoot)) return;
-    if (onMappedDrive(lexicalRoot)) return;
-    // A root that is missing (not created yet) or leads onto a share is not
-    // marked: it is walked again on the next call.
-    if (walkBelowKnownRoot(lexicalRoot, true).kind === 'done') primedRoots.add(key);
-  }
-
   /** Symlink dereference (SEC-M4) in the form every comparison here uses. */
-  function canonicalOf(lexical: string, roots: readonly string[] = []): string {
-    return keepDriveForm(lexical, dereference(lexical, roots));
+  function canonicalOf(lexical: string): string {
+    return keepDriveForm(lexical, dereference(lexical));
   }
 
   /** Steps 1–2: structural checks only; returns the lexical absolute path. */
@@ -926,7 +861,6 @@ export function createPathPolicy(
 
   /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
   function canonicalise(input: string, options: PathPolicyOptions): string {
-    const roots = options.allowedRoots ?? [];
     const lexical = structural(input, options);
     if (!uncMayDereference(lexical, options)) return lexical;
 
@@ -936,7 +870,7 @@ export function createPathPolicy(
     // pointing at `C:\Windows` passed the lexical resolve AND the allowlist
     // check, then the scanner read the contents of the target. Realpath on
     // the longest existing ancestor also expands 8.3 short names.
-    const resolved = canonicalOf(lexical, roots);
+    const resolved = canonicalOf(lexical);
     refuseUncResult(input, lexical, resolved);
     return resolved;
   }
@@ -1003,11 +937,7 @@ export function createPathPolicy(
     const lexical = structural(input, options);
     const leaf = p.basename(lexical);
     const mayTouch = uncMayDereference(lexical, options);
-    const roots = [
-      ...(options.root === undefined ? [] : [options.root]),
-      ...(options.allowedRoots ?? []),
-    ];
-    const parent = mayTouch ? canonicalOf(p.dirname(lexical), roots) : p.dirname(lexical);
+    const parent = mayTouch ? canonicalOf(p.dirname(lexical)) : p.dirname(lexical);
     refuseUncResult(input, lexical, parent);
     const target = p.join(parent, leaf);
     assertAllowed(target, options);
@@ -1059,11 +989,6 @@ export function createPathPolicy(
       };
       return isWithinOrEqual(p, keyOf(child), keyOf(root));
     },
-
-    refreshRootWalks(): void {
-      prefixWalks.clear();
-      primedRoots.clear();
-    },
   };
 }
 
@@ -1077,9 +1002,9 @@ export function createPathPolicy(
  * drive re-pointed mid-run makes the fresh parent fall outside the cached
  * key and the path is refused. Create one per run, never share it across
  * runs (an allowlist change between runs must take effect).
- * Review N2: the link walk of each root's components is remembered too
- * (walked at the first call of the run, again after `refreshRootWalks`);
- * the components below a root are walked fresh on every call.
+ * Review S2: the link walk is NOT remembered — every call lstat's every
+ * component of the checked path, the root's own included, so a link swapped
+ * in anywhere mid-run is seen before the next realpath (copy or delete).
  */
 export function createRunPathPolicy(host: PathPolicyHost = nodePathPolicyHost()): PathPolicy {
   return createPathPolicy(host, { cacheRoots: true });

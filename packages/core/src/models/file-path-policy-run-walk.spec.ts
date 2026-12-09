@@ -1,14 +1,13 @@
 // ---------------------------------------------------------------------------
-// Run policy link walk — review round 2, N2
+// Run policy link walk — review round 2, N2 / security review S2
 // ---------------------------------------------------------------------------
-// A6 dropped every cache from the link walk: each validation lstat'ed every
-// component from the drive root down — depth × validations per copied file
-// (100k files × depth 6 × ~5 validations ≈ 3M lstat). Now a run policy walks
-// the components of its ROOTS (allowed roots, the write / read root) once per
-// run and only the components BELOW a root on every call. Links swapped in
-// below the root mid-run are still seen at once; the root components are
-// walked again whenever the executor calls `refreshRootWalks()` — before
-// every delete batch, where a swapped root would do the damage.
+// N2 had the run policy walk the components of its ROOTS once per run (again
+// only before a delete batch) and the components below a root on every call.
+// S2: a root component swapped for a link onto a share mid-run was then not
+// seen before the realpath of the next COPY — an SMB session as the machine
+// account for the rest of the run. Every call walks every component again,
+// the root's own included (they are few); a link swapped in anywhere on the
+// path mid-run is seen by the next call, copy or delete.
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
@@ -81,15 +80,15 @@ function host(): {
 const OPTS = { allowedRoots: [DOCS], root: DEST };
 
 describe('run policy link walk (review N2)', () => {
-  it('walks the root components once per run, the components below the root every call', () => {
+  it('walks every component on every call, the root components included (S2)', () => {
     const { host: h, lstats } = host();
     const policy = createRunPathPolicy(h);
     for (let i = 0; i < 100; i++) policy.resolveSafeWritePath(`${DEEP}\\f\\file${i}.txt`, OPTS);
-    // Above / at the root: once (the root's own walk).
-    expect(lstats.get('c:\\users')).toBe(1);
-    expect(lstats.get(DOCS.toLowerCase())).toBe(1);
-    expect(lstats.get(DEST.toLowerCase())).toBe(1);
-    // Below the root: fresh on every call.
+    // Above / at the root: fresh on every call.
+    expect(lstats.get('c:\\users')).toBeGreaterThanOrEqual(100);
+    expect(lstats.get(DOCS.toLowerCase())).toBeGreaterThanOrEqual(100);
+    expect(lstats.get(DEST.toLowerCase())).toBeGreaterThanOrEqual(100);
+    // Below the root: fresh on every call, once per call.
     expect(lstats.get(`${DEST}\\a`.toLowerCase())).toBe(100);
     expect(lstats.get(`${DEEP}\\f`.toLowerCase())).toBe(100);
   });
@@ -105,13 +104,20 @@ describe('run policy link walk (review N2)', () => {
     expect(contacted).toEqual([]);
   });
 
-  it('walks the root components again after refreshRootWalks (before a delete batch)', () => {
+  it('sees a ROOT component swapped for a share link mid-run on the next copy (S2)', () => {
     const { host: h, links, contacted } = host();
     const policy = createRunPathPolicy(h);
     policy.resolveSafeWritePath(`${DEEP}\\f\\x.txt`, OPTS);
+    policy.resolveSafeReadPath(`${DEEP}\\f\\x.txt`, OPTS);
+    // No refresh, no delete batch: the very next copy validation must walk it.
     links.set(DOCS.toLowerCase(), '\\\\evil\\x');
-    policy.refreshRootWalks();
-    expect(() => policy.resolveSafeWritePath(`${DEEP}\\f\\x.txt`, OPTS)).toThrow(
+    expect(() => policy.resolveSafeWritePath(`${DEEP}\\f\\y.txt`, OPTS)).toThrow(
+      PathTraversalError,
+    );
+    expect(() => policy.resolveSafeReadPath(`${DEEP}\\f\\y.txt`, OPTS)).toThrow(PathTraversalError);
+    links.clear();
+    links.set(DEST.toLowerCase(), '\\\\evil\\x');
+    expect(() => policy.resolveSafeWritePath(`${DEEP}\\f\\z.txt`, OPTS)).toThrow(
       PathTraversalError,
     );
     expect(contacted).toEqual([]);

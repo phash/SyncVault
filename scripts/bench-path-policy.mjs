@@ -1,15 +1,12 @@
 #!/usr/bin/env node
 // ---------------------------------------------------------------------------
-// SyncVault — run path policy micro-benchmark (review round 2, N2)
+// SyncVault — run path policy micro-benchmark (review round 2 N2, S2)
 // ---------------------------------------------------------------------------
 // Not a test and not run in CI. Measures how many link-walk lstat's (and how
 // much time) the run policy spends on a 6-deep tree × N files, the way the
-// sync executor validates a copy (read path, write path, parent check):
-//
-//   before — every component walked on every call (the A6 behaviour; emulated
-//            with `refreshRootWalks()` before each call)
-//   after  — the roots' components walked once per run, the components below
-//            the root on every call (N2)
+// sync executor validates a copy (read path, write path, parent check).
+// Since S2 every call walks every component, the root's own included (N2 had
+// walked the roots once per run: 18.0 lstat/file instead of 30.0 here).
 //
 // The host is a fake Windows filesystem (in memory) so the numbers count the
 // calls the policy makes; on a real disk each lstat is a syscall, on a NAS a
@@ -59,18 +56,15 @@ function makeHost(counter) {
   };
 }
 
-function run(label, refreshEveryCall) {
+function run(label) {
   const counter = { lstat: 0, realpath: 0, isLink: 0 };
   const policy = createRunPathPolicy(makeHost(counter));
   const allowedRoots = ['C:\\Users\\alice\\Documents'];
   const started = process.hrtime.bigint();
   for (let i = 0; i < files; i++) {
     const rel = `${SUB}\\file${i}.txt`;
-    if (refreshEveryCall) policy.refreshRootWalks();
     policy.resolveSafeReadPath(`${SRC}\\${rel}`, { allowedRoots, root: SRC });
-    if (refreshEveryCall) policy.refreshRootWalks();
     policy.resolveSafeWritePath(`${DEST}\\${rel}`, { allowedRoots, root: DEST });
-    if (refreshEveryCall) policy.refreshRootWalks();
     policy.resolveSafeWritePath(`${DEST}\\${rel}.svtmp`, { allowedRoots, root: DEST });
   }
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
@@ -78,9 +72,6 @@ function run(label, refreshEveryCall) {
     `${label.padEnd(7)} files=${files} lstat=${counter.lstat} (${(counter.lstat / files).toFixed(1)}/file)` +
       ` realpath=${counter.realpath} time=${ms.toFixed(0)} ms`,
   );
-  return counter.lstat;
 }
 
-const before = run('before', true);
-const after = run('after', false);
-console.log(`lstat calls: ${((1 - after / before) * 100).toFixed(0)} % fewer`);
+run('run');
