@@ -297,14 +297,14 @@ describe('database that cannot be opened or written (#30, #170)', () => {
       this: Database.Database,
       sql: string,
     ) {
-      if (sql.startsWith('CREATE TABLE IF NOT EXISTS network_shares')) {
+      if (sql.startsWith('ALTER TABLE network_shares ADD COLUMN secret_scope')) {
         throw new Database.SqliteError('database or disk is full', 'SQLITE_FULL');
       }
       return real.call(this, sql);
     });
-    // V18 (the latest step) creates the share table.
+    // V19 (the latest step) adds the share secret's scope.
     const drop = new Database(p);
-    drop.exec('DROP TABLE network_shares');
+    drop.exec('ALTER TABLE network_shares DROP COLUMN secret_scope');
     drop.close();
     let err: unknown;
     try {
