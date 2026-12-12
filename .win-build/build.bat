@@ -82,9 +82,11 @@ if errorlevel 1 ( >> "%LOG%" echo ERROR: installer is unsigned or the signer CN 
 
 >> "%LOG%" echo BUILD_RESULT=SUCCESS
 >> "%LOG%" echo End: %date% %time%
+> "%SHARE%\build-result.txt" echo BUILD_RESULT=SUCCESS
 goto :end
 :fail
 >> "%LOG%" echo BUILD_RESULT=FAILED
 >> "%LOG%" echo End: %date% %time%
+> "%SHARE%\build-result.txt" echo BUILD_RESULT=FAILED
 :end
 endlocal

@@ -13,7 +13,8 @@ SHARE="$HERE/share"
 REPORT_KEY_FILE="${SYNCVAULT_REPORT_KEY_FILE:-$HOME/.config/syncvault/report-key}"
 [ -f "$REPORT_KEY_FILE" ] || { echo "Missing report key at $REPORT_KEY_FILE — see docs/release-build.md." >&2; exit 1; }
 
-rm -rf "$SHARE/src"
+rm -rf "$SHARE/src" "$SHARE/out"
+rm -f "$SHARE/build-result.txt"
 mkdir -p "$SHARE/src" "$SHARE/out"
 
 echo "Staging source (git archive HEAD = $(git -C "$REPO" rev-parse --short HEAD)) ..."

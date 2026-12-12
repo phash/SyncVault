@@ -34,7 +34,9 @@ Build Tools via Chocolatey, drops a launcher into Startup, reboots → `build.ba
 (every boot) copies the source from the share, `npm install`, builds, and runs
 `electron-builder dist` (rebuilds native for Electron + signs via `CSC_LINK`).
 Artifacts land in `.win-build/share/out/` (`SyncVault Setup <v>.exe`, its
-`.blockmap`, `latest.yml`) and `build-log.txt` ends with `BUILD_RESULT=SUCCESS`.
+`.blockmap`, `latest.yml`) and `build-log.txt` ends with `BUILD_RESULT=SUCCESS`
+(the same line goes to `build-result.txt`, so a waiter can wait for that file:
+`tb-win run syncvault-build <dir>/.win-build --until build-result.txt` on testbox).
 
 ## Iterate (no Windows reinstall)
 
