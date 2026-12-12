@@ -24,14 +24,24 @@ export interface ReportInput {
   description: string;
   contact?: string;
   includedIds: string[];
+  /** mrd-report-1 `kind`; default `bug`. */
+  kind?: 'bug' | 'feedback';
 }
 
 export type ReportSendResult =
   | { ok: true; id: string }
   | {
       ok: false;
-      reason: 'offline' | 'rate-limited' | 'too-large' | 'rejected' | 'server';
+      reason:
+        | 'offline'
+        | 'rate-limited'
+        | 'too-large'
+        | 'rejected'
+        | 'server'
+        | 'outdated'
+        | 'not-configured';
       retryAfterSec?: number;
+      detail?: string;
     };
 
 export type ReportSaveResult = { saved: true } | { saved: false; reason: 'cancelled' | 'invalid' };

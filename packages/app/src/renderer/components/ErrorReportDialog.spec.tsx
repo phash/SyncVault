@@ -206,6 +206,7 @@ describe('ErrorReportDialog', () => {
       description: 'Das Update bricht ab.',
       contact: 'me@example.org',
       includedIds: ['meta'],
+      kind: 'bug',
     };
     await waitFor(() => expect(report.save).toHaveBeenCalledWith(expected));
     await user.click(screen.getByRole('button', { name: 'Senden' }));
@@ -298,5 +299,62 @@ describe('ErrorReportDialog', () => {
     finish({ saved: true });
     expect(await screen.findByRole('status')).toHaveTextContent(/gespeichert/);
     expect(save).toHaveAttribute('aria-disabled', 'false');
+  });
+  // 0.12.1: the report goes to the central MRD intake (mrd-report-1).
+  it('sends the chosen kind (Fehler is the default)', async () => {
+    const user = userEvent.setup();
+    const report = stubReport();
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    expect(screen.getByRole('radio', { name: 'Fehler' })).toBeChecked();
+    await user.click(screen.getByRole('radio', { name: /Feedback/ }));
+    await fillValid(user);
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() =>
+      expect(report.send).toHaveBeenCalledWith(expect.objectContaining({ kind: 'feedback' })),
+    );
+  });
+
+  it("shows the receiver's own detail under the message", async () => {
+    const user = userEvent.setup();
+    stubReport({
+      send: vi.fn().mockResolvedValue({
+        ok: false,
+        reason: 'rejected',
+        detail: "Feld 'title' ist zu lang (max. 200)",
+      }),
+    });
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await fillValid(user);
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/abgelehnt/);
+    expect(alert).toHaveTextContent("Feld 'title' ist zu lang (max. 200)");
+  });
+
+  it.each([
+    ['not-configured', /als Datei/],
+    ['outdated', /aktualisieren/],
+  ])('%s says what to do instead', async (reason, re) => {
+    const user = userEvent.setup();
+    stubReport({ send: vi.fn().mockResolvedValue({ ok: false, reason }) });
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await fillValid(user);
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(re);
+    expect(screen.getByRole('button', { name: 'Als Datei speichern' })).toBeEnabled();
+  });
+
+  it('links the known problems and names the report host', async () => {
+    stubReport();
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    expect(screen.getByRole('link', { name: /Bekannte Probleme/ })).toHaveAttribute(
+      'href',
+      'https://praxiszeit.mr-development.de/app/bugs?product=syncvault',
+    );
+    expect(screen.getByText(/report\.mr-development\.de/)).toBeInTheDocument();
   });
 });

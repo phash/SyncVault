@@ -1632,7 +1632,7 @@
     "unavailable": "non disponible",
     "alwaysSent": "toujours envoyé",
     "consent": "J'ai vérifié ce qui sera envoyé.",
-    "privacyNote": "Les chemins et noms d'ordinateur restent visibles ; les mots de passe et clés sont supprimés.",
+    "privacyNote": "Les noms d'utilisateur, adresses IP et e-mail, mots de passe et clés sont supprimés ; les chemins et noms d'ordinateur restent sinon visibles.",
     "target": "Destination : {{host}}",
     "privacy": "Confidentialité",
     "send": "Envoyer",
@@ -1663,7 +1663,14 @@
       "missing": "absent",
       "unreadable": "illisible",
       "unreachable": "service injoignable"
-    }
+    },
+    "kind": "Type de signalement",
+    "kindBug": "Erreur",
+    "kindFeedback": "Avis ou demande",
+    "knownIssues": "Voir les problèmes connus",
+    "serverSays": "Réponse du serveur : {{detail}}",
+    "errOutdated": "Cette version ne peut plus envoyer de rapports. Mettez SyncVault à jour ou enregistrez le rapport dans un fichier.",
+    "errNotConfigured": "Cette version ne peut pas envoyer de rapports. Enregistrez le rapport dans un fichier et envoyez-le par e-mail."
   },
   "retention": {
     "unboundedWarning": "Les anciennes sauvegardes ne sont jamais supprimées – la destination grossit à chaque sauvegarde jusqu’à être pleine.",

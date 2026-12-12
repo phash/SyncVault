@@ -7,7 +7,6 @@ import {
   readTail,
   collectReportItems,
   buildReportPayload,
-  sendReport,
   ReportInputError,
   ITEM_TAIL_BYTES,
   PAYLOAD_MAX_BYTES,
@@ -329,50 +328,6 @@ describe('buildReportPayload', () => {
     expect(p.contact).toBe('me@example.org');
     expect(Object.keys(p.meta).length).toBe(30);
     expect(String(p.meta['k0']).length).toBe(500);
-  });
-});
-
-describe('sendReport', () => {
-  const payload = buildReportPayload([], [], 'something went wrong', undefined, {
-    version: '9.9.9',
-  });
-  const res = (status: number, body: unknown = {}, headers: Record<string, string> = {}) =>
-    new Response(JSON.stringify(body), { status, headers });
-
-  it('posts JSON with the expected request shape', async () => {
-    const f = vi.fn(async () => res(201, { id: 'SV-1' }));
-    const r = await sendReport(payload, f, 'https://x.test/api/report');
-    expect(r).toEqual({ ok: true, id: 'SV-1' });
-    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://x.test/api/report');
-    expect(init.method).toBe('POST');
-    expect(init.redirect).toBe('error');
-    expect(init.signal).toBeInstanceOf(AbortSignal);
-    const h = new Headers(init.headers);
-    expect(h.get('content-type')).toBe('application/json');
-    expect(h.get('x-syncvault-version')).toBe('9.9.9');
-    expect(JSON.parse(init.body as string)).toEqual(payload);
-  });
-
-  it.each([
-    [429, { ok: false, reason: 'rate-limited', retryAfterSec: 120 }],
-    [413, { ok: false, reason: 'too-large' }],
-    [400, { ok: false, reason: 'rejected' }],
-    [408, { ok: false, reason: 'offline' }],
-    [500, { ok: false, reason: 'server' }],
-  ])('maps status %i', async (status, expected) => {
-    const f = async () => res(status, {}, { 'retry-after': '120' });
-    expect(await sendReport(payload, f as unknown as typeof fetch, 'u')).toEqual(expected);
-  });
-
-  it('maps a throwing fetch to offline', async () => {
-    const f = async () => {
-      throw new TypeError('fetch failed');
-    };
-    expect(await sendReport(payload, f as unknown as typeof fetch, 'u')).toEqual({
-      ok: false,
-      reason: 'offline',
-    });
   });
 });
 

@@ -34,7 +34,6 @@ const DESCRIPTION_MIN = 10;
 const DESCRIPTION_MAX = 5000;
 const CONTACT_MAX = 200;
 const RUN_ROWS = 20;
-const SEND_TIMEOUT_MS = 30_000;
 
 // C0 controls except \t \n \r, and DEL: the receiver refuses them (validate.mjs).
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
@@ -411,57 +410,21 @@ export function buildReportPayload(
   return payload;
 }
 
-// ── Transport ───────────────────────────────────────────────────────────────
+// ── Result of a send (transport: mrd-report/send.ts) ────────────────────────
 
 export type SendResult =
   | { ok: true; id: string }
   | {
       ok: false;
-      reason: 'offline' | 'rate-limited' | 'too-large' | 'rejected' | 'server';
+      reason:
+        | 'offline'
+        | 'rate-limited'
+        | 'too-large'
+        | 'rejected'
+        | 'server'
+        | 'outdated'
+        | 'not-configured';
       retryAfterSec?: number;
+      /** The receiver's own text (German), shown under the generic message. */
+      detail?: string;
     };
-
-export async function sendReport(
-  payload: ReportPayload,
-  fetchImpl: typeof fetch,
-  url: string,
-): Promise<SendResult> {
-  let res: Response;
-  try {
-    res = await fetchImpl(url, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-      headers: {
-        'content-type': 'application/json',
-        'x-syncvault-version': String(
-          payload.meta['version'] ?? payload.meta['appVersion'] ?? 'unknown',
-        ),
-      },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    return { ok: false, reason: 'offline' };
-  }
-  if (res.status === 201 || res.status === 200) {
-    try {
-      const body: unknown = await res.json();
-      const id = isRecord(body) ? body['id'] : undefined;
-      if (typeof id === 'string') return { ok: true, id };
-    } catch {
-      /* fall through */
-    }
-    return { ok: false, reason: 'server' };
-  }
-  if (res.status === 429) {
-    const n = Number(res.headers.get('retry-after'));
-    return Number.isFinite(n) && n > 0
-      ? { ok: false, reason: 'rate-limited', retryAfterSec: n }
-      : { ok: false, reason: 'rate-limited' };
-  }
-  if (res.status === 413) return { ok: false, reason: 'too-large' };
-  // The receiver's body timeout: a slow uplink, not a bad report.
-  if (res.status === 408) return { ok: false, reason: 'offline' };
-  if (res.status >= 400 && res.status < 500) return { ok: false, reason: 'rejected' };
-  return { ok: false, reason: 'server' };
-}

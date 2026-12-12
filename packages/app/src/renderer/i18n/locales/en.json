@@ -1611,7 +1611,7 @@
     "unavailable": "not available",
     "alwaysSent": "always sent",
     "consent": "I have checked what will be sent.",
-    "privacyNote": "Paths and computer names stay visible; passwords and keys are removed.",
+    "privacyNote": "User names, IP and e-mail addresses, passwords and keys are removed; paths and computer names otherwise stay visible.",
     "target": "Destination: {{host}}",
     "privacy": "Privacy",
     "send": "Send",
@@ -1642,7 +1642,14 @@
       "missing": "not present",
       "unreadable": "not readable",
       "unreachable": "service not reachable"
-    }
+    },
+    "kind": "Type of report",
+    "kindBug": "Bug",
+    "kindFeedback": "Feedback or request",
+    "knownIssues": "View known problems",
+    "serverSays": "Server answer: {{detail}}",
+    "errOutdated": "This version can no longer send reports. Please update SyncVault or save the report as a file.",
+    "errNotConfigured": "This version cannot send reports. Save the report as a file and send it by e-mail."
   },
   "retention": {
     "unboundedWarning": "Old backups are never deleted – the destination grows with every backup until it is full.",

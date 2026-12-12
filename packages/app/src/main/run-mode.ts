@@ -19,7 +19,8 @@ export interface RunMode {
   readonly skipDialogs: boolean;
   /**
    * 0.11.2 e2e: where "Fehler an den Entwickler schicken" posts instead of
-   * the project receiver. Only `SYNCVAULT_REPORT_URL` naming plain http on
+   * the MRD report intake (only its origin counts: the app posts to
+   * `<origin>/v1/reports`). Only `SYNCVAULT_REPORT_URL` naming plain http on
    * 127.0.0.1 with a port counts — a packaged app never redirects a report.
    */
   readonly reportUrl?: string;

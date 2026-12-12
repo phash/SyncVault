@@ -1632,7 +1632,7 @@
     "unavailable": "non disponibile",
     "alwaysSent": "sempre inviato",
     "consent": "Ho controllato cosa verrà inviato.",
-    "privacyNote": "Percorsi e nomi dei computer restano visibili; password e chiavi vengono rimosse.",
+    "privacyNote": "Nomi utente, indirizzi IP ed e-mail, password e chiavi vengono rimossi; percorsi e nomi dei computer restano altrimenti visibili.",
     "target": "Destinazione: {{host}}",
     "privacy": "Privacy",
     "send": "Invia",
@@ -1663,7 +1663,14 @@
       "missing": "non presente",
       "unreadable": "non leggibile",
       "unreachable": "servizio non raggiungibile"
-    }
+    },
+    "kind": "Tipo di segnalazione",
+    "kindBug": "Errore",
+    "kindFeedback": "Feedback o richiesta",
+    "knownIssues": "Vedi problemi noti",
+    "serverSays": "Risposta del server: {{detail}}",
+    "errOutdated": "Questa versione non può più inviare segnalazioni. Aggiorna SyncVault o salva la segnalazione come file.",
+    "errNotConfigured": "Questa versione non può inviare segnalazioni. Salva la segnalazione come file e inviala per e-mail."
   },
   "retention": {
     "unboundedWarning": "I backup vecchi non vengono mai eliminati – la destinazione cresce a ogni backup finché non è piena.",

@@ -1113,8 +1113,24 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
 - **Error reports are built and sent by Electron main only**
   (`error-report.ts` / `error-report-session.ts`). Text is scrubbed when
   collected, so the preview equals what is sent; the renderer never fetches
-  the internet and never supplies log text. `website/report-api/validate.mjs`
-  is the contract — `error-report.contract.spec.ts` ties the two together.
+  the internet and never supplies log text. Since 0.12.1 they go to the
+  central MRD intake (pzweb, protocol `mrd-report-1`, product `syncvault`,
+  `main/mrd-report/`): `POST https://report.mr-development.de/v1/reports`
+  as multipart, the chosen items as ONE `syncvault-bericht.txt` attachment,
+  the fallback host `praxiszeit.mr-development.de` tried once and only on a
+  DNS/TLS error, the answer's `ref` (`syncvault-N`) shown as the number.
+  The protocol's cleaning (`sanitize.ts`) runs on the items AT COLLECT, over
+  a copy of pzweb's `sanitize-vectors.json`; `sanitize.spec.ts` runs every
+  case of it — when pzweb ships new vectors, copy the file and rerun.
+  The report key `mrk_syncvault_…` is baked in by predist
+  (`write-report-config.mjs` → `dist/report-config.json`, from env
+  `SYNCVAULT_REPORT_KEY` or `~/.config/syncvault/report-key`; the Windows VM
+  build gets it via `.win-build/share/report-key.txt`). No key = predist
+  fails (`SYNCVAULT_REPORT_KEY_OPTIONAL=1` for local test packages); never
+  check it in, never log it. Keys are issued in pzweb `/admin/meldeschluessel`
+  (max. 2 active). The old receiver (`website/report-api`, container
+  `syncvault-report`) still takes reports from ≤ 0.12.0; the save-as-file
+  JSON keeps its schema (`error-report.contract.spec.ts`).
 - **Rate limiting** is global at 100/min via `@fastify/rate-limit`. Sensitive
   routes override with stricter limits (AI chat 10/min, test-email 5/min,
   job run 20/min). Pagination handlers clamp `limit` to `MAX_PAGE_LIMIT = 200`.

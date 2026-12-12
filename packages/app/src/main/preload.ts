@@ -261,18 +261,28 @@ contextBridge.exposeInMainWorld('syncvault', {
       description: string;
       contact?: string;
       includedIds: string[];
+      kind?: 'bug' | 'feedback';
     }): Promise<
       | { ok: true; id: string }
       | {
           ok: false;
-          reason: 'offline' | 'rate-limited' | 'too-large' | 'rejected' | 'server';
+          reason:
+            | 'offline'
+            | 'rate-limited'
+            | 'too-large'
+            | 'rejected'
+            | 'server'
+            | 'outdated'
+            | 'not-configured';
           retryAfterSec?: number;
+          detail?: string;
         }
     > => ipcRenderer.invoke('report:send', input),
     save: (input: {
       description: string;
       contact?: string;
       includedIds: string[];
+      kind?: 'bug' | 'feedback';
     }): Promise<{ saved: true } | { saved: false; reason: 'cancelled' | 'invalid' }> =>
       ipcRenderer.invoke('report:save', input),
   },

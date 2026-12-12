@@ -52,7 +52,8 @@ import {
   updateStartupPrefs,
 } from './startup-mode.js';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
-import { PROJECT_REPORT_URL } from '../shared/project-links.js';
+import { loadInstallId, REPORT_CONFIG_FILE, resolveReportCredential } from './mrd-report/config.js';
+import { REPORT_DEFAULT_BASE, REPORT_FALLBACK_BASE } from './mrd-report/send.js';
 import { collectReportItems } from './error-report.js';
 import {
   buildReportMeta,
@@ -671,7 +672,28 @@ export function registerIpcHandlers(
     meta: reportMeta,
     // net.fetch follows the system (Windows) proxy; Node's fetch does not.
     fetchImpl: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
-    url: runMode.reportUrl ?? PROJECT_REPORT_URL,
+    mrd: {
+      // Baked in at build time (dist/report-config.json); an unpackaged app
+      // also reads SYNCVAULT_REPORT_KEY. Never logged.
+      credential: () =>
+        resolveReportCredential({
+          isPackaged: app.isPackaged,
+          env: process.env,
+          configFile: path.join(app.getAppPath(), 'dist', REPORT_CONFIG_FILE),
+        }),
+      installId: () => loadInstallId(path.join(app.getPath('userData'), 'report-install-id')),
+      context: () => ({
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        osRelease: os.release(),
+        arch: process.arch,
+        mode: String(reportMeta()['mode'] ?? ''),
+      }),
+      // e2e: a loopback stub (unpackaged only, run-mode.ts); never a fallback then.
+      base:
+        runMode.reportUrl !== undefined ? new URL(runMode.reportUrl).origin : REPORT_DEFAULT_BASE,
+      fallbackBase: runMode.reportUrl !== undefined ? null : REPORT_FALLBACK_BASE,
+    },
     chooseSaveFile: async (defaultName) => {
       const result = await dialog.showSaveDialog(mainWindow, {
         defaultPath: path.join(app.getPath('documents'), defaultName),

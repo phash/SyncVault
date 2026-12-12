@@ -1,3 +1,4 @@
+// @vitest-environment node
 // ---------------------------------------------------------------------------
 // SyncVault — error report session (0.11.2): what the IPC channels run
 // ---------------------------------------------------------------------------
@@ -25,14 +26,21 @@ const ITEMS: ReportItem[] = [
   },
 ];
 
-function bodyOf(init: RequestInit | undefined): string {
-  return typeof init?.body === 'string' ? init.body : '';
+const KEY = 'mrk_syncvault_abcdefghijklmnopqrstuvwxyz012345';
+const INSTALL = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+/** The multipart form the session posted. */
+async function formOf(init: RequestInit | undefined): Promise<FormData> {
+  const headers = new Headers(init?.headers);
+  return new Response(init?.body as BodyInit, {
+    headers: { 'content-type': headers.get('content-type') ?? '' },
+  }).formData();
 }
 
 const META = { version: '0.11.2', platform: 'win32' };
 
-function okResponse(id = 'SV-20261115-7K3QXZ'): Response {
-  return new Response(JSON.stringify({ id }), { status: 201 });
+function okResponse(ref = 'syncvault-7'): Response {
+  return new Response(JSON.stringify({ id: 'uuid', ref, status: 'received' }), { status: 201 });
 }
 
 function makeDeps() {
@@ -40,7 +48,19 @@ function makeDeps() {
     collect: vi.fn<() => Promise<ReportItem[]>>().mockResolvedValue(ITEMS),
     meta: vi.fn<() => Record<string, string | number>>().mockReturnValue(META),
     fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(okResponse()),
-    url: 'https://example.invalid/api/report',
+    mrd: {
+      credential: vi.fn<() => string | null>().mockReturnValue(KEY),
+      installId: vi.fn<() => Promise<string>>().mockResolvedValue(INSTALL),
+      context: () => ({
+        appVersion: '0.12.1',
+        platform: 'win32',
+        osRelease: '10.0.26100',
+        arch: 'x64',
+        mode: 'app',
+      }),
+      base: 'https://report.example',
+      fallbackBase: null,
+    },
     chooseSaveFile: vi.fn<(name: string) => Promise<string | null>>().mockResolvedValue('/x.json'),
     writeFile: vi.fn<(file: string, text: string) => Promise<void>>().mockResolvedValue(undefined),
     now: (): Date => new Date('2026-11-15T10:00:00Z'),
@@ -62,7 +82,7 @@ describe('parseReportInput', () => {
         { description: 'abc', contact: 'a@b.de', includedIds: ['meta', 'evil'] },
         ITEMS,
       ),
-    ).toEqual({ description: 'abc', contact: 'a@b.de', includedIds: ['meta'] });
+    ).toEqual({ description: 'abc', contact: 'a@b.de', includedIds: ['meta'], kind: 'bug' });
   });
 
   it.each([
@@ -73,6 +93,7 @@ describe('parseReportInput', () => {
     { description: 'x', includedIds: [1] },
     { description: 'x', contact: 7, includedIds: [] },
     { description: 'x'.repeat(20_000), includedIds: [] },
+    { description: 'x', includedIds: [], kind: 'crash' },
     { description: 'x', includedIds: Array.from({ length: 100 }, () => 'meta') },
   ])('refuses %j', (input) => {
     expect(parseReportInput(input, ITEMS)).toBeNull();
@@ -89,35 +110,78 @@ describe('createReportSession', () => {
 
   it('send without a collect collects first', async () => {
     const { session, deps } = makeSession();
-    expect(await session.send(INPUT)).toEqual({ ok: true, id: 'SV-20261115-7K3QXZ' });
+    expect(await session.send(INPUT)).toEqual({ ok: true, id: 'syncvault-7' });
     expect(deps.collect).toHaveBeenCalledTimes(1);
   });
 
-  it('send posts the payload built from the snapshot and its meta', async () => {
+  it('send posts an mrd-report-1 form built from the snapshot', async () => {
     const { session, deps } = makeSession();
     await session.collect();
-    await session.send({ ...INPUT, contact: 'me@example.org' });
+    await session.send({ ...INPUT, contact: 'me@example.org', kind: 'feedback' });
     const [url, init] = deps.fetchImpl.mock.calls[0]!;
-    expect(url).toBe('https://example.invalid/api/report');
-    const body = JSON.parse(bodyOf(init)) as Record<string, unknown>;
-    expect(body).toMatchObject({
-      schema: 1,
-      description: 'Das Update bricht ab.',
-      contact: 'me@example.org',
-      meta: META,
+    expect(url).toBe('https://report.example/v1/reports');
+    const form = await formOf(init);
+    expect(form.get('protocol')).toBe('mrd-report-1');
+    expect(form.get('product')).toBe('syncvault');
+    expect(form.get('credential')).toBe(KEY);
+    expect(form.get('install_id')).toBe(INSTALL);
+    expect(form.get('kind')).toBe('feedback');
+    expect(form.get('title')).toBe('Das Update bricht ab.');
+    expect(form.get('description') as string).toMatch(/^Das Update bricht ab\.\n\n---- Kontext/);
+    expect(form.get('contact_email')).toBe('me@example.org');
+    const file = form.get('attachment') as File;
+    const text = await file.text();
+    expect(text).toContain('(meta)');
+    expect(text).toContain('(app-log)');
+    expect(text).not.toContain('(service-log)');
+  });
+
+  it('kind defaults to bug and anything else is refused', async () => {
+    const { session, deps } = makeSession();
+    await session.send(INPUT);
+    expect((await formOf(deps.fetchImpl.mock.calls[0]![1])).get('kind')).toBe('bug');
+    expect(await session.send({ ...INPUT, kind: 'crash' })).toEqual({
+      ok: false,
+      reason: 'rejected',
     });
-    expect((body['items'] as Array<{ id: string }>).map((i) => i.id)).toEqual(['meta', 'app-log']);
+  });
+
+  it('sends nothing without a report key', async () => {
+    const { session, deps } = makeSession((d) => d.mrd.credential.mockReturnValue(null));
+    expect(await session.send(INPUT)).toEqual({ ok: false, reason: 'not-configured' });
+    expect(deps.fetchImpl).not.toHaveBeenCalled();
+    expect(deps.mrd.installId).not.toHaveBeenCalled();
+  });
+
+  it('the preview items are cleaned by the protocol rules, and that text is sent', async () => {
+    const { session, deps } = makeSession((d) =>
+      d.collect.mockResolvedValue([
+        {
+          id: 'meta',
+          title: 'Programminfo',
+          available: true,
+          text: 'C:\\Users\\maxmuster\\AppData host 192.168.10.5',
+          truncated: false,
+        },
+      ]),
+    );
+    const [item] = await session.collect();
+    expect(item!.text).not.toContain('maxmuster');
+    expect(item!.text).not.toContain('192.168.10.5');
+    await session.send({ ...INPUT, includedIds: ['meta'] });
+    const sent = await (
+      (await formOf(deps.fetchImpl.mock.calls[0]![1])).get('attachment') as File
+    ).text();
+    expect(sent).toContain(item!.text);
   });
 
   it('meta is taken once per collect, so send carries what the preview showed', async () => {
     const { session, deps } = makeSession();
     await session.collect();
     deps.meta.mockReturnValue({ version: 'changed' });
-    await session.send(INPUT);
-    const body = JSON.parse(bodyOf(deps.fetchImpl.mock.calls[0]![1])) as {
-      meta: unknown;
-    };
-    expect(body.meta).toEqual(META);
+    expect(await session.save(INPUT)).toEqual({ saved: true });
+    const saved = JSON.parse(deps.writeFile.mock.calls[0]![1]) as { meta: unknown };
+    expect(saved.meta).toEqual(META);
   });
 
   it('a second send while one is in flight does not post again', async () => {
