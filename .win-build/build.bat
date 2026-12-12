@@ -34,6 +34,9 @@ copy /Y "%SHARE%\cert.pfx" C:\cert.pfx >nul
 set "CSC_LINK=C:\cert.pfx"
 set /p CSC_KEY_PASSWORD=<"%SHARE%\cert-pass.txt"
 set "CSC_IDENTITY_AUTO_DISCOVERY=false"
+REM mrd-report-1 key for the error report (predist: write-report-config.mjs).
+if not exist "%SHARE%\report-key.txt" ( >> "%LOG%" echo ERROR: report-key.txt missing in share & goto :fail )
+set /p SYNCVAULT_REPORT_KEY=<"%SHARE%\report-key.txt"
 REM Source is a git-archive extract (no .git) — keep husky from choking on install.
 set "HUSKY=0"
 

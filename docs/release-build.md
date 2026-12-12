@@ -15,6 +15,18 @@ npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```
 
+### Error report key (since 0.12.1)
+
+`predist` bakes the mrd-report-1 key into `dist/report-config.json`
+(`scripts/write-report-config.mjs`) and stops without one. It reads
+`SYNCVAULT_REPORT_KEY`, else `~/.config/syncvault/report-key` (one line
+`mrk_syncvault_…`, mode 0600, never committed). `.win-build/stage.sh` copies
+that file to `share/report-key.txt` for the Windows VM build. A lost key: issue
+a new one in pzweb `/admin/meldeschluessel` (max. 2 active per product; revoke
+the oldest only after no released build uses it). After a build, check it
+reached the package: `npx asar extract-file <app.asar> dist/report-config.json`
+(or list `dist/report-config.json` in the asar).
+
 ### Manual screenshots (before the build)
 
 The offline manual (`packages/app/docs/manual/`, opened from Hilfe ›

@@ -1649,12 +1649,18 @@ describe('report channels', () => {
     const { app, net } = await import('electron');
     vi.mocked(app.getPath).mockReturnValue(startupPrefsDir);
     vi.mocked(net.fetch).mockResolvedValue(
-      new Response(JSON.stringify({ id: 'SV-20261115-7K3QXZ' }), { status: 201 }),
+      new Response(JSON.stringify({ id: 'uuid', ref: 'syncvault-7', status: 'received' }), {
+        status: 201,
+      }),
     );
     // Never reach a real service on 7432 from a unit test.
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no service in unit tests')));
+    vi.stubEnv('SYNCVAULT_REPORT_KEY', 'mrk_syncvault_abcdefghijklmnopqrstuvwxyz012345');
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
   it('report:collect answers the preview items, meta first', async () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -1676,9 +1682,8 @@ describe('report channels', () => {
     expect(JSON.parse(items[0]!.text)).toMatchObject({ version: '1.0.0', mode: 'needs-pairing' });
   });
 
-  it('report:send posts through net.fetch to the project receiver in production', async () => {
+  it('report:send posts through net.fetch to the MRD report intake in production', async () => {
     const { net } = await import('electron');
-    const { PROJECT_REPORT_URL } = await import('../shared/project-links.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
       ...stubHooks,
@@ -1686,9 +1691,24 @@ describe('report channels', () => {
     });
     expect(await (await getHandler('report:send'))(undefined, REPORT_INPUT)).toEqual({
       ok: true,
-      id: 'SV-20261115-7K3QXZ',
+      id: 'syncvault-7',
     });
-    expect(vi.mocked(net.fetch).mock.calls[0]![0]).toBe(PROJECT_REPORT_URL);
+    expect(vi.mocked(net.fetch).mock.calls[0]![0]).toBe(
+      'https://report.mr-development.de/v1/reports',
+    );
+  });
+
+  it('report:send sends nothing without a report key', async () => {
+    vi.unstubAllEnvs();
+    vi.stubEnv('SYNCVAULT_REPORT_KEY', '');
+    const { net } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('report:send'))(undefined, REPORT_INPUT)).toEqual({
+      ok: false,
+      reason: 'not-configured',
+    });
+    expect(net.fetch).not.toHaveBeenCalled();
   });
 
   it('report:send uses the run mode override (unpackaged, loopback only)', async () => {
@@ -1706,7 +1726,7 @@ describe('report channels', () => {
     await (
       await getHandler('report:send')
     )(undefined, REPORT_INPUT);
-    expect(vi.mocked(net.fetch).mock.calls[0]![0]).toBe('http://127.0.0.1:4555/api/report');
+    expect(vi.mocked(net.fetch).mock.calls[0]![0]).toBe('http://127.0.0.1:4555/v1/reports');
   });
 
   it('report:send refuses a malformed input without a request', async () => {

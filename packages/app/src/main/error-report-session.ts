@@ -1,5 +1,6 @@
 // ---------------------------------------------------------------------------
 // Error report session (0.11.2): what `report:collect|send|save` run.
+// Since 0.12.1 `send` posts to the central MRD report intake (mrd-report-1).
 // ---------------------------------------------------------------------------
 // Main keeps the last collected items and the meta taken with them. `send`
 // and `save` build the payload from that snapshot — the renderer names only
@@ -11,16 +12,20 @@
 import {
   buildReportPayload,
   ReportInputError,
-  sendReport,
   type ReportItem,
   type ReportPayload,
   type SendResult,
 } from './error-report.js';
+import { sanitizeReportText } from './mrd-report/sanitize.js';
+import { buildMrdReport, sendMrdReport, type MrdReportContext } from './mrd-report/send.js';
+
+export type ReportKind = 'bug' | 'feedback';
 
 export interface ReportInput {
   description: string;
   contact?: string;
   includedIds: string[];
+  kind: ReportKind;
 }
 
 /** Generous bounds: `buildReportPayload` enforces the real limits. */
@@ -38,7 +43,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
  */
 export function parseReportInput(input: unknown, items: ReportItem[]): ReportInput | null {
   if (!isRecord(input)) return null;
-  const { description, contact, includedIds } = input;
+  const { description, contact, includedIds, kind } = input;
+  if (kind !== undefined && kind !== 'bug' && kind !== 'feedback') return null;
   if (typeof description !== 'string' || description.length > MAX_DESCRIPTION_INPUT) return null;
   if (contact !== undefined && (typeof contact !== 'string' || contact.length > MAX_CONTACT_INPUT))
     return null;
@@ -49,6 +55,7 @@ export function parseReportInput(input: unknown, items: ReportItem[]): ReportInp
     description,
     ...(contact !== undefined ? { contact } : {}),
     includedIds: [...new Set(includedIds)].filter((id) => known.has(id)),
+    kind: kind ?? 'bug',
   };
 }
 
@@ -56,7 +63,14 @@ export interface ReportSessionDeps {
   collect: () => Promise<ReportItem[]>;
   meta: () => Record<string, string | number>;
   fetchImpl: typeof fetch;
-  url: string;
+  mrd: {
+    /** The baked-in report key, or null: then nothing is sent. */
+    credential: () => string | null;
+    installId: () => Promise<string>;
+    context: () => Omit<MrdReportContext, 'kind' | 'credential' | 'installId' | 'now'>;
+    base: string;
+    fallbackBase: string | null;
+  };
   /** The save dialog: the chosen file, or null when cancelled. */
   chooseSaveFile: (defaultName: string) => Promise<string | null>;
   writeFile: (file: string, text: string) => Promise<void>;
@@ -85,25 +99,32 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   async function collect(): Promise<ReportItem[]> {
     // The meta shown in the preview is the meta that is sent.
     const meta = deps.meta();
-    const items = await deps.collect();
+    // The protocol's cleaning (user names, IPs, secrets, e-mail) runs HERE, so
+    // the preview shows exactly the text that is sent.
+    const items = (await deps.collect()).map((i) =>
+      i.available ? { ...i, text: sanitizeReportText(i.text) } : i,
+    );
     snapshot = { items, meta };
     return items;
   }
 
-  async function payloadFor(input: unknown): Promise<ReportPayload | null> {
+  async function payloadFor(
+    input: unknown,
+  ): Promise<{ payload: ReportPayload; kind: ReportKind } | null> {
     if (snapshot === null) await collect();
     const snap = snapshot;
     if (snap === null) return null;
     const parsed = parseReportInput(input, snap.items);
     if (parsed === null) return null;
     try {
-      return buildReportPayload(
+      const payload = buildReportPayload(
         snap.items,
         parsed.includedIds,
         parsed.description,
         parsed.contact,
         snap.meta,
       );
+      return { payload, kind: parsed.kind };
     } catch (err) {
       if (err instanceof ReportInputError) return null;
       throw err;
@@ -114,9 +135,22 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     // One click = one request: a second send while one runs shares its answer.
     if (inFlight !== null) return inFlight;
     const run = (async (): Promise<SendResult> => {
-      const payload = await payloadFor(input);
-      if (payload === null) return { ok: false, reason: 'rejected' };
-      return sendReport(payload, deps.fetchImpl, deps.url);
+      const built = await payloadFor(input);
+      if (built === null) return { ok: false, reason: 'rejected' };
+      const credential = deps.mrd.credential();
+      if (credential === null) return { ok: false, reason: 'not-configured' };
+      const report = buildMrdReport(built.payload, {
+        ...deps.mrd.context(),
+        kind: built.kind,
+        credential,
+        installId: await deps.mrd.installId(),
+        now: deps.now?.() ?? new Date(),
+      });
+      return sendMrdReport(report, {
+        fetchImpl: deps.fetchImpl,
+        base: deps.mrd.base,
+        fallbackBase: deps.mrd.fallbackBase,
+      });
     })();
     inFlight = run;
     void run.then(
@@ -131,11 +165,11 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   }
 
   async function save(input: unknown): Promise<SaveResult> {
-    const payload = await payloadFor(input);
-    if (payload === null) return { saved: false, reason: 'invalid' };
+    const built = await payloadFor(input);
+    if (built === null) return { saved: false, reason: 'invalid' };
     const file = await deps.chooseSaveFile(reportFileName(deps.now?.() ?? new Date()));
     if (file === null) return { saved: false, reason: 'cancelled' };
-    await deps.writeFile(file, JSON.stringify(payload, null, 2));
+    await deps.writeFile(file, JSON.stringify(built.payload, null, 2));
     return { saved: true };
   }
 

@@ -5,6 +5,32 @@ All notable changes to SyncVault are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] — 2026-12-12
+
+Error reports and feedback now go to the central MR Development intake,
+where they are tracked together with the other products.
+
+### Changed
+
+- **Error reports go to the central intake.** "Fehler an den Entwickler
+  schicken" sends to `report.mr-development.de` (protocol `mrd-report-1`)
+  instead of SyncVault's own receiver; if that name cannot be resolved or its
+  TLS connection fails, `praxiszeit.mr-development.de` is tried once. The
+  chosen log items travel as one text attachment. The report number shown
+  after sending now reads `syncvault-N`.
+- **Fehler or Feedback.** The dialog asks whether you report a fault or give
+  feedback; the first line of the description becomes the title. A link
+  opens the public list of known problems.
+- **Stricter cleaning.** Before the preview, user names in paths, e-mail
+  and IP addresses, passwords, keys and tokens are removed with the intake's
+  shared rules — the preview still shows exactly what is sent.
+- **Clearer answers.** A too-old version, a refused or too-large report, too
+  many reports in a short time and an unavailable server each get their own
+  message, with the server's reason where it gives one.
+
+Reports from 0.12.0 and earlier still reach the old receiver. The privacy
+statement on the website describes both.
+
 ## [0.12.0] — 2026-12-09
 
 Feedback from a real installation — a Windows Server acting as domain

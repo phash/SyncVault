@@ -1,6 +1,6 @@
 {
   "name": "syncvault",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "private": true,
   "description": "SyncVault — Backup & Synchronisation for Windows",
   "workspaces": [

@@ -4,13 +4,19 @@
 // The user describes the problem, sees every item that leaves the machine
 // (the SCRUBBED text main will send), ticks consent and sends. The renderer
 // never fetches the internet: main collects, builds and posts the report;
-// this dialog names only the description, the reply address and the ids.
+// this dialog names only the kind, the description, the reply address and
+// the ids. Since 0.12.1 the report goes to the central MRD report intake
+// (mrd-report-1) and its number is the intake's `ref` (`syncvault-N`).
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Modal } from './ui/Modal.js';
-import { PROJECT_PRIVACY_URL, PROJECT_WEBSITE_URL } from '../../shared/project-links.js';
+import {
+  PROJECT_KNOWN_ISSUES_URL,
+  PROJECT_PRIVACY_URL,
+  PROJECT_REPORT_HOST,
+} from '../../shared/project-links.js';
 import type { ReportInput, ReportItemView, ReportSendResult } from '../../types/preload.js';
 
 export interface ErrorReportDialogProps {
@@ -24,6 +30,7 @@ const DESCRIPTION_MAX = 5000;
 const ALWAYS_SENT = 'meta';
 
 type FailureReason = Extract<ReportSendResult, { ok: false }>['reason'];
+type ReportKind = NonNullable<ReportInput['kind']>;
 
 const FAILURE_KEYS: Record<FailureReason, string> = {
   offline: 'errorReport.errOffline',
@@ -31,6 +38,8 @@ const FAILURE_KEYS: Record<FailureReason, string> = {
   'too-large': 'errorReport.errTooLarge',
   rejected: 'errorReport.errRejected',
   server: 'errorReport.errServer',
+  outdated: 'errorReport.errOutdated',
+  'not-configured': 'errorReport.errNotConfigured',
 };
 
 export function ErrorReportDialog({
@@ -47,6 +56,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   const [items, setItems] = useState<ReportItemView[] | null>(null);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [kind, setKind] = useState<ReportKind>('bug');
   const [description, setDescription] = useState('');
   const [contact, setContact] = useState('');
   const [consent, setConsent] = useState(false);
@@ -54,6 +64,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   const [saving, setSaving] = useState(false);
   const [sentId, setSentId] = useState<string | null>(null);
   const [failure, setFailure] = useState<FailureReason | null>(null);
+  const [failureDetail, setFailureDetail] = useState<string | null>(null);
   const [retryMinutes, setRetryMinutes] = useState(1);
   const [saveState, setSaveState] = useState<'saved' | 'invalid' | 'failed' | null>(null);
   const [copied, setCopied] = useState(false);
@@ -85,8 +96,9 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
       includedIds: (items ?? [])
         .filter((i) => i.available && (i.id === ALWAYS_SENT || !excluded.has(i.id)))
         .map((i) => i.id),
+      kind,
     };
-  }, [contact, description, excluded, items]);
+  }, [contact, description, excluded, items, kind]);
 
   const ready = items !== null && consent && description.trim().length >= DESCRIPTION_MIN;
 
@@ -95,6 +107,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
     busy.current = true;
     setSending(true);
     setFailure(null);
+    setFailureDetail(null);
     setSaveState(null);
     try {
       const result = await window.syncvault.report.send(input());
@@ -103,6 +116,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
         if (result.reason === 'rate-limited')
           setRetryMinutes(Math.max(1, Math.ceil((result.retryAfterSec ?? 60) / 60)));
         setFailure(result.reason);
+        setFailureDetail(result.detail ?? null);
       }
     } catch {
       setFailure('offline');
@@ -186,6 +200,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
     );
   }
 
+  const kindName = `${uid}-kind`;
   const descId = `${uid}-description`;
   const descHintId = `${uid}-description-hint`;
   const contactId = `${uid}-contact`;
@@ -193,6 +208,22 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
 
   return (
     <Modal open onClose={onClose} title={title} dismissOnOverlay={!touched}>
+      <fieldset className="sv-form-group sv-report-kind">
+        <legend className="sv-label">{t('errorReport.kind')}</legend>
+        {(['bug', 'feedback'] as const).map((k) => (
+          <label key={k} className="sv-checkbox-label">
+            <input
+              type="radio"
+              name={kindName}
+              value={k}
+              checked={kind === k}
+              onChange={() => setKind(k)}
+            />
+            {t(k === 'bug' ? 'errorReport.kindBug' : 'errorReport.kindFeedback')}
+          </label>
+        ))}
+      </fieldset>
+
       <div className="sv-form-group">
         <label htmlFor={descId} className="sv-label">
           {t('errorReport.describe')} <span aria-hidden="true">*</span>
@@ -307,9 +338,14 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
       </label>
 
       <p className="sv-help-text">
-        {t('errorReport.target', { host: new URL(PROJECT_WEBSITE_URL).host })} ·{' '}
+        {t('errorReport.target', { host: PROJECT_REPORT_HOST })} ·{' '}
         <a href={PROJECT_PRIVACY_URL} target="_blank" rel="noopener noreferrer">
           {t('errorReport.privacy')}
+          <span aria-hidden="true"> ↗</span>
+        </a>{' '}
+        ·{' '}
+        <a href={PROJECT_KNOWN_ISSUES_URL} target="_blank" rel="noopener noreferrer">
+          {t('errorReport.knownIssues')}
           <span aria-hidden="true"> ↗</span>
         </a>
       </p>
@@ -318,6 +354,14 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
         <div className="sv-status-message sv-status-message--error" role="alert">
           <span aria-hidden="true">✗ </span>
           {t(FAILURE_KEYS[failure], { minutes: retryMinutes })}
+          {failureDetail !== null && (
+            <>
+              <br />
+              <span className="sv-report-detail">
+                {t('errorReport.serverSays', { detail: failureDetail })}
+              </span>
+            </>
+          )}
         </div>
       )}
       {saveState === 'saved' && (

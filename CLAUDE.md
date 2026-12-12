@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1486 keys per locale;
+i18n: German (default), English, Italian, French, Spanish (1493 keys per locale;
 it/fr/es add a `_many` plural form next to each of the 24 `_other` keys).
 
 ## Monorepo Structure
@@ -63,7 +63,7 @@ website/
 npm install              # Install all deps (no peer-deps flag needed — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 8169 tests
+npm test                 # Run all tests (vitest) — 8549 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -1113,8 +1113,24 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
 - **Error reports are built and sent by Electron main only**
   (`error-report.ts` / `error-report-session.ts`). Text is scrubbed when
   collected, so the preview equals what is sent; the renderer never fetches
-  the internet and never supplies log text. `website/report-api/validate.mjs`
-  is the contract — `error-report.contract.spec.ts` ties the two together.
+  the internet and never supplies log text. Since 0.12.1 they go to the
+  central MRD intake (pzweb, protocol `mrd-report-1`, product `syncvault`,
+  `main/mrd-report/`): `POST https://report.mr-development.de/v1/reports`
+  as multipart, the chosen items as ONE `syncvault-bericht.txt` attachment,
+  the fallback host `praxiszeit.mr-development.de` tried once and only on a
+  DNS/TLS error, the answer's `ref` (`syncvault-N`) shown as the number.
+  The protocol's cleaning (`sanitize.ts`) runs on the items AT COLLECT, over
+  a copy of pzweb's `sanitize-vectors.json`; `sanitize.spec.ts` runs every
+  case of it — when pzweb ships new vectors, copy the file and rerun.
+  The report key `mrk_syncvault_…` is baked in by predist
+  (`write-report-config.mjs` → `dist/report-config.json`, from env
+  `SYNCVAULT_REPORT_KEY` or `~/.config/syncvault/report-key`; the Windows VM
+  build gets it via `.win-build/share/report-key.txt`). No key = predist
+  fails (`SYNCVAULT_REPORT_KEY_OPTIONAL=1` for local test packages); never
+  check it in, never log it. Keys are issued in pzweb `/admin/meldeschluessel`
+  (max. 2 active). The old receiver (`website/report-api`, container
+  `syncvault-report`) still takes reports from ≤ 0.12.0; the save-as-file
+  JSON keeps its schema (`error-report.contract.spec.ts`).
 - **Rate limiting** is global at 100/min via `@fastify/rate-limit`. Sensitive
   routes override with stricter limits (AI chat 10/min, test-email 5/min,
   job run 20/min). Pagination handlers clamp `limit` to `MAX_PAGE_LIMIT = 200`.
@@ -1217,7 +1233,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.12.0** on `master`. **8169 vitest tests** +
+Current release: **v0.12.1** on `master`. **8549 vitest tests** +
 **133 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 

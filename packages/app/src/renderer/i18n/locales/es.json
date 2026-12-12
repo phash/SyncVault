@@ -1632,7 +1632,7 @@
     "unavailable": "no disponible",
     "alwaysSent": "se envía siempre",
     "consent": "He comprobado lo que se enviará.",
-    "privacyNote": "Las rutas y los nombres de equipo siguen visibles; las contraseñas y claves se eliminan.",
+    "privacyNote": "Se eliminan nombres de usuario, direcciones IP y de correo, contraseñas y claves; las rutas y los nombres de equipo siguen visibles.",
     "target": "Destino: {{host}}",
     "privacy": "Privacidad",
     "send": "Enviar",
@@ -1663,7 +1663,14 @@
       "missing": "no existe",
       "unreadable": "no legible",
       "unreachable": "servicio no accesible"
-    }
+    },
+    "kind": "Tipo de aviso",
+    "kindBug": "Error",
+    "kindFeedback": "Comentario o petición",
+    "knownIssues": "Ver problemas conocidos",
+    "serverSays": "Respuesta del servidor: {{detail}}",
+    "errOutdated": "Esta versión ya no puede enviar informes. Actualiza SyncVault o guarda el informe como archivo.",
+    "errNotConfigured": "Esta versión no puede enviar informes. Guarda el informe como archivo y envíalo por correo electrónico."
   },
   "retention": {
     "unboundedWarning": "Las copias antiguas nunca se eliminan: el destino crece con cada copia hasta llenarse.",

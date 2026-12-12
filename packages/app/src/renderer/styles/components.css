@@ -5662,6 +5662,24 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ERROR REPORT DIALOG (0.11.2)
    ========================================================================== */
 
+.sv-report-kind {
+  border: none;
+  margin: 0 0 var(--sv-space-3);
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sv-space-2) var(--sv-space-4);
+}
+
+.sv-report-kind legend {
+  width: 100%;
+  padding: 0;
+}
+
+.sv-report-detail {
+  font-size: 0.9em;
+}
+
 .sv-report-heading {
   margin: var(--sv-space-2) 0 var(--sv-space-1) 0;
 }

@@ -1611,7 +1611,7 @@
     "unavailable": "nicht verfügbar",
     "alwaysSent": "wird immer gesendet",
     "consent": "Ich habe geprüft, was gesendet wird.",
-    "privacyNote": "Pfade und Rechnernamen bleiben sichtbar; Passwörter und Schlüssel werden entfernt.",
+    "privacyNote": "Benutzernamen, IP- und E-Mail-Adressen, Passwörter und Schlüssel werden entfernt; Pfade und Rechnernamen bleiben sonst sichtbar.",
     "target": "Ziel: {{host}}",
     "privacy": "Datenschutz",
     "send": "Senden",
@@ -1642,7 +1642,14 @@
       "missing": "nicht vorhanden",
       "unreadable": "nicht lesbar",
       "unreachable": "Dienst nicht erreichbar"
-    }
+    },
+    "kind": "Art der Meldung",
+    "kindBug": "Fehler",
+    "kindFeedback": "Feedback oder Wunsch",
+    "knownIssues": "Bekannte Probleme ansehen",
+    "serverSays": "Antwort des Servers: {{detail}}",
+    "errOutdated": "Diese Version kann keine Berichte mehr senden. Bitte SyncVault aktualisieren oder den Bericht als Datei speichern.",
+    "errNotConfigured": "Diese Version kann keine Berichte senden. Speichern Sie den Bericht als Datei und schicken Sie ihn per E-Mail."
   },
   "retention": {
     "unboundedWarning": "Alte Sicherungen werden nie gelöscht – das Ziel wächst mit jeder Sicherung, bis es voll ist.",

@@ -2,11 +2,12 @@
 // SyncVault E2E — "Fehler an den Entwickler schicken" (0.11.2)
 // ---------------------------------------------------------------------------
 // The real app with its embedded service: Hilfe → button → description,
-// consent, Senden. A local receiver on 127.0.0.1 stands in for the project
-// server (SYNCVAULT_REPORT_URL, honoured only unpackaged and only for plain
-// http on 127.0.0.1). The test holds the request the receiver got against
-// what the user typed — and checks that the app's own service token, which
-// the report's service items are fetched with, is not in it.
+// consent, Senden. A local stub on 127.0.0.1 stands in for the MRD report
+// intake (mrd-report-1, since 0.12.1; SYNCVAULT_REPORT_URL, honoured only
+// unpackaged and only for plain http on 127.0.0.1; SYNCVAULT_REPORT_KEY
+// likewise). The test holds the multipart form the stub got against what the
+// user typed — and checks that the app's own service token, which the
+// report's service items are fetched with, is not in it.
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '@playwright/test';
@@ -20,13 +21,14 @@ import {
   type RealSyncDirs,
 } from '../helpers/real-sync-helper.js';
 
-const REPORT_ID = 'SV-20261115-E2E7QZ';
+const REPORT_REF = 'syncvault-42';
+const REPORT_KEY = 'mrk_syncvault_e2eE2Ee2eE2Ee2eE2Ee2eE2E';
 
 interface Received {
   method: string;
   url: string;
   headers: http.IncomingHttpHeaders;
-  body: string;
+  body: Buffer;
 }
 
 let dirs: RealSyncDirs;
@@ -41,22 +43,21 @@ test.describe('Error report', () => {
   test.beforeEach(async () => {
     received = [];
     server = http.createServer((req, res) => {
-      let body = '';
-      req.setEncoding('utf8');
-      req.on('data', (chunk: string) => {
-        body += chunk;
-      });
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
       req.on('end', () => {
+        const body = Buffer.concat(chunks);
         received.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers, body });
-        res.writeHead(201, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ id: REPORT_ID }));
+        res.writeHead(201, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ id: 'e2e-uuid', ref: REPORT_REF, status: 'received' }));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as AddressInfo;
     dirs = makeRealSyncDirs('sv-error-report');
     ({ app, page } = await launchRealApp(dirs.userDataDir, {
-      SYNCVAULT_REPORT_URL: `http://127.0.0.1:${port}/api/report`,
+      SYNCVAULT_REPORT_URL: `http://127.0.0.1:${port}`,
+      SYNCVAULT_REPORT_KEY: REPORT_KEY,
     }));
   });
 
@@ -66,7 +67,7 @@ test.describe('Error report', () => {
     await cleanupRealSync(dirs);
   });
 
-  test('31.1 · Hilfe → send: the receiver gets the report, the app shows its id', async () => {
+  test('31.1 · Hilfe → send: the intake gets an mrd-report-1 form, the app shows its ref', async () => {
     const token = await page.evaluate(() => window.syncvault.service.getAuthToken());
     expect(token, 'the embedded service hands out a token').toBeTruthy();
 
@@ -88,27 +89,36 @@ test.describe('Error report', () => {
     await dialog.getByLabel(/Ich habe geprüft/).check();
     await send.click();
 
-    await expect(dialog.getByRole('status')).toContainText(REPORT_ID);
+    await expect(dialog.getByRole('status')).toContainText(REPORT_REF);
 
     expect(received).toHaveLength(1);
     const [request] = received;
     expect(request!.method).toBe('POST');
-    expect(request!.url).toBe('/api/report');
-    expect(request!.headers['content-type']).toContain('application/json');
-    expect(request!.headers['x-syncvault-version']).toMatch(/^\d+\.\d+\.\d+/);
-    const payload = JSON.parse(request!.body) as {
-      schema: number;
-      description: string;
-      contact?: string;
-      meta: Record<string, unknown>;
-      items: Array<{ id: string; text: string }>;
-    };
-    expect(payload.schema).toBe(1);
-    expect(payload.description).toBe(description);
-    expect(payload.contact).toBe('tester@example.org');
-    expect(payload.meta['mode']).toBe('app');
-    expect(payload.items.map((i) => i.id)).toEqual(expect.arrayContaining(['meta', 'recent-runs']));
+    expect(request!.url).toBe('/v1/reports');
+    const contentType = String(request!.headers['content-type']);
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=/);
+    // Node's own multipart parser reads the form back.
+    const form = await new Response(new Uint8Array(request!.body), {
+      headers: { 'content-type': contentType },
+    }).formData();
+    expect(form.get('protocol')).toBe('mrd-report-1');
+    expect(form.get('product')).toBe('syncvault');
+    expect(form.get('credential')).toBe(REPORT_KEY);
+    expect(String(form.get('install_id'))).toMatch(/^[0-9a-f-]{36}$/);
+    expect(form.get('kind')).toBe('bug');
+    expect(form.get('title')).toBe(description);
+    expect(String(form.get('description'))).toContain(
+      `${description}\n\n---- Kontext (automatisch) ----`,
+    );
+    expect(form.get('app_version')).toMatch(/^\d+\.\d+\.\d+/);
+    expect(form.get('component')).toBe('app');
+    expect(form.get('contact_email')).toBe('tester@example.org');
+    const attachment = form.get('attachment') as File;
+    expect(attachment.name).toBe('syncvault-bericht.txt');
+    const text = await attachment.text();
+    expect(text).toContain('(meta)');
+    expect(text).toContain('(recent-runs)');
     // The service's bearer token never leaves the machine.
-    expect(request!.body).not.toContain(token!);
+    expect(request!.body.toString('utf8')).not.toContain(token!);
   });
 });

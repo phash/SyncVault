@@ -23,8 +23,15 @@ export function projectReleaseUrl(version: string): string {
   return `${PROJECT_REPO_URL}/releases/tag/v${version}`;
 }
 
-/** Where the "report a problem" dialog posts its error report. */
-export const PROJECT_REPORT_URL = `${PROJECT_WEBSITE_URL}api/report`;
+/**
+ * Host of the central MRD report intake the error report goes to (0.12.1,
+ * mrd-report-1; the address itself lives in main/mrd-report/send.ts).
+ */
+export const PROJECT_REPORT_HOST = 'report.mr-development.de';
+
+/** Known problems of SyncVault on the MRD board (login required). */
+export const PROJECT_KNOWN_ISSUES_URL =
+  'https://praxiszeit.mr-development.de/app/bugs?product=syncvault';
 
 /** The privacy statement (its "Fehlerberichte aus der App" section). */
 export const PROJECT_PRIVACY_URL = `${PROJECT_WEBSITE_URL}datenschutz.html`;

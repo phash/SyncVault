@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/app",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "private": true,
   "description": "SyncVault — Backup and file synchronization desktop app",
   "homepage": "https://github.com/phash/SyncVault",
@@ -22,7 +22,7 @@
     "dev:vite": "vite",
     "dev:electron": "cross-env NODE_ENV=development electron .",
     "generate-icons": "node scripts/generate-icons.mjs",
-    "predist": "node scripts/generate-icons.mjs && vite build && node scripts/copy-workspace-deps.mjs && node scripts/fetch-7zip.mjs",
+    "predist": "node scripts/generate-icons.mjs && vite build && node scripts/copy-workspace-deps.mjs && node scripts/fetch-7zip.mjs && node scripts/write-report-config.mjs",
     "dist": "electron-builder --config electron-builder.yml",
     "predist:nsis": "npm run predist",
     "dist:nsis": "electron-builder --config electron-builder.yml --win nsis",
