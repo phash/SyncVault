@@ -24,7 +24,9 @@ echo "Staging signing cert + password + build.bat ..."
 cp "$CERTDIR/syncvault-codesign.pfx" "$SHARE/cert.pfx"
 cp "$CERTDIR/password.txt" "$SHARE/cert-pass.txt"
 cp "$REPORT_KEY_FILE" "$SHARE/report-key.txt"
-cp "$HERE/build.bat" "$SHARE/build.bat"
+# CRLF: cmd.exe misses a `goto` label in an LF-only batch file (the fail
+# path never ran and build-result.txt was never written, 0.12.1).
+sed "s/\r$//; s/$/\r/" "$HERE/build.bat" > "$SHARE/build.bat"
 
 echo "Staged into $SHARE:"
 ls -la "$SHARE"
