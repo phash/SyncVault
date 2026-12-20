@@ -2,6 +2,15 @@
 
 **Cross-platform desktop application for automated file backup and synchronization.**
 
+**Website & downloads:** [syncvault.mr-development.de](https://syncvault.mr-development.de) ·
+[Download](https://syncvault.mr-development.de/download.html) ·
+[Handbuch / Help](https://syncvault.mr-development.de/hilfe.html) ·
+[Changelog](https://syncvault.mr-development.de/changelog.html) ·
+License: [MIT](./LICENSE)
+
+Made by [phash.de](https://phash.de). Also from phash:
+[Auffi](https://auffi.app) — open-source screen sharing and remote support without installation.
+
 Primary target: Windows (with Windows Service wrapper + VSS shadow copy +
 shell extension). Linux build ships as beta (AppImage + deb) — everything
 except Windows-only native integration works identically.
