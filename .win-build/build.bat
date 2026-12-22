@@ -63,8 +63,19 @@ if errorlevel 1 ( >> "%LOG%" echo ERROR: tsc build failed & goto :fail )
 
 >> "%LOG%" echo [5/6] electron-builder dist (rebuilds native for Electron + signs) ...
 cd /d "%SRC%\packages\app"
+REM Three attempts: right after SyncVault.exe is written, another process (likely
+REM the virus scanner) can hold it and electron-builder stops with EBUSY / UNKNOWN
+REM (0.12.1, 0.12.2). A real error fails all three.
+set "TRY=0"
+:dist
+set /a TRY+=1
+>> "%LOG%" echo   dist attempt !TRY! of 3
 call npm run dist >> "%LOG%" 2>&1
-if errorlevel 1 ( >> "%LOG%" echo ERROR: electron-builder dist failed & goto :fail )
+if not errorlevel 1 goto :distok
+if !TRY! GEQ 3 ( >> "%LOG%" echo ERROR: electron-builder dist failed & goto :fail )
+timeout /t 20 /nobreak >nul 2>&1
+goto :dist
+:distok
 
 >> "%LOG%" echo [6/6] collect artifacts + verify ...
 if not exist "%SHARE%\out" mkdir "%SHARE%\out"
