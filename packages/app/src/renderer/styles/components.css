@@ -595,11 +595,12 @@
   table-layout: auto;
 }
 
-/* Nine columns fit the default 1200x800 window only with 12 px per side;
-   at 16 px the Verlauf scrolled sideways and cut off the log buttons. */
+/* Nine columns fit the default 1200x800 window only with 10 px per side; at
+   16 px the Verlauf scrolled sideways and cut off the log buttons, at 12 px it
+   still did with a wide system font (DejaVu Sans on Linux). */
 .sv-table--runs .sv-table__th,
 .sv-table--runs .sv-table__td {
-  padding-inline: var(--sv-space-3);
+  padding-inline: 10px;
 }
 
 .sv-table__th {

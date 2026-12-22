@@ -4,7 +4,7 @@
 // 0.10.7 added "Ø Geschwindigkeit" and the review added "Dauer". With the
 // generic 16 px cell padding the nine columns needed 935 px in a 910 px
 // card: the table scrolled sideways and cut the log button column off. The
-// run table keeps 12 px on each side of a cell, which (measured in the
+// run table keeps 10 px on each side of a cell, which (measured in the
 // Electron window) brings it back to 910 px. The Settings tab strip had the
 // same problem: the German labels needed 938 px of 912 and the last tab
 // ("Info") sat half outside a strip whose scrollbar is hidden. 12 px per
@@ -21,9 +21,9 @@ const rules = parseCssRules(readFileSync(path.join(__dirname, 'components.css'),
 
 describe('Verlauf run table layout', () => {
   it.each(['.sv-table--runs .sv-table__th', '.sv-table--runs .sv-table__td'])(
-    '%s keeps 12 px of padding on each side',
+    '%s keeps 10 px of padding on each side',
     (selector) => {
-      expect(declarationFor(rules, selector, 'padding-inline')).toBe('var(--sv-space-3)');
+      expect(declarationFor(rules, selector, 'padding-inline')).toBe('10px');
     },
   );
 });
