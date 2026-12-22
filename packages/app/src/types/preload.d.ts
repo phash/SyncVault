@@ -29,11 +29,14 @@ export interface ReportInput {
 }
 
 export type ReportSendResult =
-  | { ok: true; id: string }
+  /** `id` null: received, but without a number. */
+  | { ok: true; id: string | null }
   | {
       ok: false;
       reason:
         | 'offline'
+        /** No answer in time — it may have arrived. */
+        | 'timeout'
         | 'rate-limited'
         | 'too-large'
         | 'rejected'
@@ -200,6 +203,8 @@ export interface SyncVaultAPI {
   /** 0.11.2 "Fehler an den Entwickler schicken" — main collects and sends. */
   report: {
     collect: () => Promise<ReportItemView[]>;
+    /** Every field as it would be sent (the report key masked); null: invalid input. */
+    preview: (input: ReportInput) => Promise<string | null>;
     send: (input: ReportInput) => Promise<ReportSendResult>;
     /** `invalid`: main refused the input (e.g. the reply address). */
     save: (input: ReportInput) => Promise<ReportSaveResult>;

@@ -203,6 +203,94 @@ describe('createReportSession', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('a different report sent meanwhile is posted too, after the first', async () => {
+    const release: Array<(r: Response) => void> = [];
+    const { session, deps } = makeSession((d) =>
+      d.fetchImpl.mockImplementation(() => new Promise<Response>((r) => release.push(r))),
+    );
+    await session.collect();
+    const a = session.send(INPUT);
+    const b = session.send({ ...INPUT, description: 'Ein ganz anderer Fehler.' });
+    await vi.waitFor(() => expect(release).toHaveLength(1));
+    release[0]!(okResponse('syncvault-1'));
+    expect(await a).toEqual({ ok: true, id: 'syncvault-1' });
+    await vi.waitFor(() => expect(release).toHaveLength(2));
+    release[1]!(okResponse('syncvault-2'));
+    expect(await b).toEqual({ ok: true, id: 'syncvault-2' });
+    expect((await formOf(deps.fetchImpl.mock.calls[1]![1])).get('title')).toBe(
+      'Ein ganz anderer Fehler.',
+    );
+  });
+
+  it('the preview is what is sent, whatever changed since the collect', async () => {
+    const { session, deps } = makeSession();
+    let mode = 'app';
+    const context = deps.mrd.context;
+    deps.mrd.context = () => ({ ...context(), mode });
+    let clock = new Date('2026-11-15T10:00:00Z');
+    deps.now = () => clock;
+    await session.collect();
+    const input = { ...INPUT, description: 'password=hunter2 geht nicht', contact: 'me@x.org' };
+    const text = (await session.preview(input))!;
+    mode = 'unreachable';
+    clock = new Date('2026-11-15T11:00:00Z');
+    await session.send(input);
+    const form = await formOf(deps.fetchImpl.mock.calls[0]![1]);
+    expect(text).not.toContain('hunter2');
+    expect(text).not.toContain(KEY);
+    for (const [name, value] of form.entries()) {
+      if (typeof value === 'string' && name !== 'credential') expect(text).toContain(value);
+    }
+    expect(form.get('component')).toBe('app');
+    expect(await session.preview({ ...input, contact: 'keine-adresse' })).toBeNull();
+  });
+
+  it('cleaned text is sent as previewed, not cleaned a second time', async () => {
+    const { session, deps } = makeSession((d) =>
+      d.collect.mockResolvedValue([{ ...ITEMS[1]!, text: 'password=hunter2' }]),
+    );
+    const [item] = await session.collect();
+    expect(item!.text).not.toContain('hunter2');
+    await session.send({ ...INPUT, includedIds: ['app-log'] });
+    const form = await formOf(deps.fetchImpl.mock.calls[0]![1]);
+    expect(await (form.get('attachment') as File).text()).toContain(`=====\n${item!.text}\n`);
+  });
+
+  it('an item over the limit is shortened before the preview and marked', async () => {
+    const { session } = makeSession((d) =>
+      d.collect.mockResolvedValue([{ ...ITEMS[1]!, text: 'zeile eins\n'.repeat(40_000) }]),
+    );
+    const [item] = await session.collect();
+    expect(item!.truncated).toBe(true);
+    expect(Buffer.byteLength(item!.text)).toBeLessThanOrEqual(200 * 1024);
+  });
+
+  it('a slow older collect does not replace a newer snapshot', async () => {
+    let finishOld!: (items: ReportItem[]) => void;
+    const { session, deps } = makeSession((d) =>
+      d.collect
+        .mockReturnValueOnce(
+          new Promise((r) => {
+            finishOld = r;
+          }),
+        )
+        .mockResolvedValueOnce([{ ...ITEMS[1]!, text: 'neu' }]),
+    );
+    const old = session.collect();
+    await session.collect();
+    finishOld([{ ...ITEMS[1]!, text: 'alt' }]);
+    await old;
+    await session.send({ ...INPUT, includedIds: ['app-log'] });
+    const form = await formOf(deps.fetchImpl.mock.calls[0]![1]);
+    expect(await (form.get('attachment') as File).text()).toContain('neu');
+  });
+
+  it('a saved report holds the cleaned description', async () => {
+    const { session, deps } = makeSession();
+    await session.save({ ...INPUT, description: 'password=hunter2 geht nicht' });
+    expect(deps.writeFile.mock.calls[0]![1]).not.toContain('hunter2');
+  });
+
   it('invalid input is rejected without a request', async () => {
     const { session, deps } = makeSession();
     expect(await session.send({ description: 'kurz', includedIds: [] })).toEqual({

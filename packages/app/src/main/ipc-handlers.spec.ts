@@ -308,8 +308,9 @@ describe('registerIpcHandlers', () => {
     // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92),
     // update:getAutoCheck + update:setAutoCheck (#153), service:hardeningOffer (#15),
     // app:setUiLanguage (#54). 0.11.2: report:collect, report:send, report:save.
+    // Review 2026-12-22: report:preview.
     // WP8: service:installOffer.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(40);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(41);
   });
 
   // WP8: the "backups only run while this app is open" notice and the
@@ -1597,7 +1598,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(40);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(41);
   });
 
   it('removes each expected channel', async () => {
@@ -1630,6 +1631,7 @@ describe('removeIpcHandlers', () => {
       'dialog:openDirectory',
       'backup:restore',
       'report:collect',
+      'report:preview',
       'report:send',
       'report:save',
     ];
@@ -1696,6 +1698,16 @@ describe('report channels', () => {
     expect(vi.mocked(net.fetch).mock.calls[0]![0]).toBe(
       'https://report.mr-development.de/v1/reports',
     );
+  });
+
+  it('report:preview shows the fields without the report key and sends nothing', async () => {
+    const { net } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const text = await (await getHandler('report:preview'))(undefined, REPORT_INPUT);
+    expect(text).toContain('title: Das Update bricht ab.');
+    expect(text).not.toContain('mrk_syncvault_');
+    expect(net.fetch).not.toHaveBeenCalled();
   });
 
   it('report:send sends nothing without a report key', async () => {

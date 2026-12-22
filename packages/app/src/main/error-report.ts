@@ -360,6 +360,47 @@ function trimOldest(text: string, excess: number): string {
   return `${TRUNCATION_MARK}\n${rest.toString('utf8')}`;
 }
 
+/** Room for description, address and meta beside the items in a payload. */
+const PAYLOAD_RESERVE_BYTES = 150 * 1024;
+
+/** Trims the largest of `items` until `excess()` is satisfied (bounded). */
+function trimLargest(items: Array<{ text: string }>, excess: () => number): void {
+  for (let guard = 0; guard < 50; guard++) {
+    const over = excess();
+    if (over <= 0) return;
+    let largest = items[0];
+    for (const it of items)
+      if (largest === undefined || it.text.length > largest.text.length) largest = it;
+    if (largest === undefined || largest.text.length === 0) return;
+    largest.text = trimOldest(largest.text, over);
+  }
+}
+
+/** Every item is capped like a log tail: the receiver refuses larger ones. */
+function capText(text: string): string {
+  const over = Buffer.byteLength(text, 'utf8') - ITEM_TAIL_BYTES;
+  return over > 0 ? trimOldest(text, over) : text;
+}
+
+/**
+ * Applies the size limits when the items are COLLECTED, so that the preview
+ * already shows the shortened text and nothing is cut afterwards.
+ */
+export function capReportItems(items: ReportItem[]): ReportItem[] {
+  const out = items.map((i) => ({ ...i, text: capText(i.text) }));
+  trimLargest(
+    out,
+    () =>
+      Buffer.byteLength(JSON.stringify(out), 'utf8') - (PAYLOAD_MAX_BYTES - PAYLOAD_RESERVE_BYTES),
+  );
+  return out.map((o, n) => (o.text === items[n]?.text ? o : { ...o, truncated: true }));
+}
+
+/**
+ * The payload of the chosen items. Their text goes in as collected: it was
+ * cleaned then, and cleaning it again made the sent text differ from the
+ * preview. The size limits are a backstop here (see {@link capReportItems}).
+ */
 export function buildReportPayload(
   items: ReportItem[],
   includedIds: string[],
@@ -386,38 +427,24 @@ export function buildReportPayload(
     meta: clampMeta(meta),
     items: items
       .filter((i) => includedIds.includes(i.id) && i.available)
-      .map((i) => {
-        const text = scrubReportText(i.text, keep);
-        const over = Buffer.byteLength(text, 'utf8') - ITEM_TAIL_BYTES;
-        // Every item is capped like a log tail: the receiver refuses larger ones.
-        return {
-          id: i.id,
-          title: stripControls(i.title),
-          text: over > 0 ? trimOldest(text, over) : text,
-        };
-      }),
+      .map((i) => ({ id: i.id, title: stripControls(i.title), text: capText(i.text) })),
   };
 
-  for (let guard = 0; guard < 50; guard++) {
-    const excess = size(payload) - PAYLOAD_MAX_BYTES;
-    if (excess <= 0) break;
-    let largest = payload.items[0];
-    for (const it of payload.items)
-      if (largest === undefined || it.text.length > largest.text.length) largest = it;
-    if (largest === undefined || largest.text.length === 0) break;
-    largest.text = trimOldest(largest.text, excess);
-  }
+  trimLargest(payload.items, () => size(payload) - PAYLOAD_MAX_BYTES);
   return payload;
 }
 
 // ── Result of a send (transport: mrd-report/send.ts) ────────────────────────
 
 export type SendResult =
-  | { ok: true; id: string }
+  /** `id` null: received, but the answer named no number. */
+  | { ok: true; id: string | null }
   | {
       ok: false;
       reason:
         | 'offline'
+        /** No answer in time — the report may have arrived. */
+        | 'timeout'
         | 'rate-limited'
         | 'too-large'
         | 'rejected'

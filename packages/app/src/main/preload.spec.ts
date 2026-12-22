@@ -373,6 +373,7 @@ describe('preload report bridge', () => {
 
   it.each([
     ['collect', 'report:collect', []],
+    ['preview', 'report:preview', [INPUT]],
     ['send', 'report:send', [INPUT]],
     ['save', 'report:save', [INPUT]],
   ] as const)('report.%s invokes %s', async (method, channel, args) => {
@@ -390,7 +391,7 @@ describe('preload report bridge', () => {
     const block = /\n {2}report: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
     const declared = [...block.matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]).sort();
     const report = (ipc.exposed.value as { report?: Record<string, unknown> }).report ?? {};
-    expect(declared).toEqual(['collect', 'save', 'send']);
+    expect(declared).toEqual(['collect', 'preview', 'save', 'send']);
     expect(Object.keys(report).sort()).toEqual(declared);
   });
 });

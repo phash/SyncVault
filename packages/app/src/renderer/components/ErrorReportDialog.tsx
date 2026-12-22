@@ -26,6 +26,8 @@ export interface ErrorReportDialogProps {
 
 const DESCRIPTION_MIN = 10;
 const DESCRIPTION_MAX = 5000;
+/** The preview follows the typing, not every key. */
+const PREVIEW_DELAY_MS = 250;
 /** Always sent: the receiver needs version and platform to read a report. */
 const ALWAYS_SENT = 'meta';
 
@@ -34,6 +36,7 @@ type ReportKind = NonNullable<ReportInput['kind']>;
 
 const FAILURE_KEYS: Record<FailureReason, string> = {
   offline: 'errorReport.errOffline',
+  timeout: 'errorReport.errTimeout',
   'rate-limited': 'errorReport.errRateLimited',
   'too-large': 'errorReport.errTooLarge',
   rejected: 'errorReport.errRejected',
@@ -62,7 +65,8 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   const [consent, setConsent] = useState(false);
   const [sending, setSending] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [sentId, setSentId] = useState<string | null>(null);
+  const [sent, setSent] = useState<{ id: string | null } | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
   const [failure, setFailure] = useState<FailureReason | null>(null);
   const [failureDetail, setFailureDetail] = useState<string | null>(null);
   const [retryMinutes, setRetryMinutes] = useState(1);
@@ -72,6 +76,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   // send again.
   const busy = useRef(false);
   const copyRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -100,6 +105,27 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
     };
   }, [contact, description, excluded, items, kind]);
 
+  // Title, cleaned text, context and all other fields exactly as main sends
+  // them: main builds the preview from the report itself.
+  useEffect(() => {
+    if (items === null) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      window.syncvault.report
+        .preview(input())
+        .then((text): void => {
+          if (!cancelled) setPreview(text);
+        })
+        .catch((): void => {
+          if (!cancelled) setPreview(null);
+        });
+    }, PREVIEW_DELAY_MS);
+    return (): void => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [input, items]);
+
   const ready = items !== null && consent && description.trim().length >= DESCRIPTION_MIN;
 
   const handleSend = useCallback(async () => {
@@ -111,7 +137,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
     setSaveState(null);
     try {
       const result = await window.syncvault.report.send(input());
-      if (result.ok) setSentId(result.id);
+      if (result.ok) setSent({ id: result.id });
       else {
         if (result.reason === 'rate-limited')
           setRetryMinutes(Math.max(1, Math.ceil((result.retryAfterSec ?? 60) / 60)));
@@ -145,19 +171,19 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   }, [input, ready]);
 
   const handleCopy = useCallback(async () => {
-    if (sentId === null) return;
+    if (sent === null || sent.id === null) return;
     try {
-      await navigator.clipboard.writeText(sentId);
+      await navigator.clipboard.writeText(sent.id);
       setCopied(true);
     } catch {
       setCopied(false);
     }
-  }, [sentId]);
+  }, [sent]);
 
   // The form that had focus is gone: the success view takes it (M1).
   useEffect(() => {
-    if (sentId !== null) copyRef.current?.focus();
-  }, [sentId]);
+    if (sent !== null) (copyRef.current ?? closeRef.current)?.focus();
+  }, [sent]);
 
   const toggle = (id: string): void => {
     setExcluded((prev) => {
@@ -175,24 +201,28 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   // drops focus to <body>) but do nothing: aria-disabled + the busy guard.
   const pending = sending || saving;
 
-  if (sentId !== null) {
+  if (sent !== null) {
     return (
       <Modal open onClose={onClose} title={title}>
         <div className="sv-status-message sv-status-message--success" role="status">
           <span aria-hidden="true">✓ </span>
-          {t('errorReport.success', { id: sentId })}
+          {sent.id === null
+            ? t('errorReport.successNoId')
+            : t('errorReport.success', { id: sent.id })}
         </div>
-        <p className="sv-help-text">{t('errorReport.successHint')}</p>
+        {sent.id !== null && <p className="sv-help-text">{t('errorReport.successHint')}</p>}
         <div className="sv-btn-group sv-report-actions">
-          <button
-            ref={copyRef}
-            type="button"
-            className="sv-btn sv-btn--secondary"
-            onClick={() => void handleCopy()}
-          >
-            {copied ? t('errorReport.copied') : t('errorReport.copyId')}
-          </button>
-          <button type="button" className="sv-btn sv-btn--primary" onClick={onClose}>
+          {sent.id !== null && (
+            <button
+              ref={copyRef}
+              type="button"
+              className="sv-btn sv-btn--secondary"
+              onClick={() => void handleCopy()}
+            >
+              {copied ? t('errorReport.copied') : t('errorReport.copyId')}
+            </button>
+          )}
+          <button ref={closeRef} type="button" className="sv-btn sv-btn--primary" onClick={onClose}>
             {t('errorReport.close')}
           </button>
         </div>
@@ -203,6 +233,7 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
   const kindName = `${uid}-kind`;
   const descId = `${uid}-description`;
   const descHintId = `${uid}-description-hint`;
+  const previewHeadingId = `${uid}-preview-heading`;
   const contactId = `${uid}-contact`;
   const contactHintId = `${uid}-contact-hint`;
 
@@ -328,6 +359,23 @@ function ErrorReportBody({ onClose }: { onClose: () => void }): React.JSX.Elemen
             );
           })}
         </ul>
+      )}
+
+      <h3 id={previewHeadingId} className="sv-label sv-report-heading">
+        {t('errorReport.previewTitle')}
+      </h3>
+      {preview === null ? (
+        <p className="sv-help-text">{t('errorReport.previewHint')}</p>
+      ) : (
+        <pre
+          className="sv-report-preview"
+          role="region"
+          aria-labelledby={previewHeadingId}
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable preview must be reachable by keyboard
+          tabIndex={0}
+        >
+          {preview}
+        </pre>
       )}
 
       <p className="sv-help-text">{t('errorReport.privacyNote')}</p>

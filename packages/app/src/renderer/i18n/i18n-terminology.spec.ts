@@ -38,10 +38,12 @@ describe('"Freigabe" means an SMB share only (#160)', () => {
   it('the folder notices use it only for a network share', () => {
     const offenders = [...DE]
       .filter(
-        // `networkPath` and the WP10 `networkShare*` notices are about SMB shares.
+        // `networkPath`, the WP10 `networkShare*` notices and the mapped-drive
+        // notice (it points to the network shares) are about SMB shares.
         ([key]) =>
           key.startsWith('simpleJob.access.') &&
           key !== 'simpleJob.access.networkPath' &&
+          key !== 'simpleJob.access.serviceCannotSeeDrive' &&
           !key.startsWith('simpleJob.access.networkShare'),
       )
       .filter(([, text]) => FREIGABE.test(text))
@@ -146,18 +148,17 @@ describe('no text recommends a UNC path the path policy refuses', () => {
   });
 });
 
-// Review 2026-11-12 #36 (owner decision R3 #36): the service cannot use the
-// user's network drives, and there is no supported way to "set one up for the
-// service". The texts used to send the user to an administrator with no steps
-// — they now say plainly that it is not supported and recommend SyncVault
-// without the service (as an app) for a NAS destination.
+// Review 2026-11-12 #36: the service cannot use the user's network drives, and
+// the texts say so plainly. Since 0.12.0 (WP10) a NAS works in service mode
+// through a registered network share, so they name that way — they used to send
+// NAS users away from the service.
 describe('service mode and network drives (#36)', () => {
   const KEYS = [
     'simpleJob.access.serviceCannotSeeDrive',
     'serviceHardening.state.mappedDrive',
     'help.body.service.p2',
   ];
-  // The word for "administrator" and for "without the Windows service".
+  // "administrator", and the former advice "without the Windows service".
   const WORDS = {
     de: { admin: /administrator/i, appMode: /ohne Windows-Dienst/ },
     en: { admin: /administrator/i, appMode: /without the Windows service/ },
@@ -173,7 +174,10 @@ describe('service mode and network drives (#36)', () => {
       const text = map.get(key) ?? '';
       expect(text, key).not.toBe('');
       expect(text, key).not.toMatch(WORDS[lng].admin);
-      expect(text, key).toMatch(WORDS[lng].appMode);
+      expect(text, key).not.toMatch(WORDS[lng].appMode);
+      expect(text, key).toContain(
+        `${map.get('settings.paths.tab')} › ${map.get('settings.shares.title')}`,
+      );
     }
   });
 });

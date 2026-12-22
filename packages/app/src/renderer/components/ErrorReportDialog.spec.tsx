@@ -35,6 +35,7 @@ const ITEMS = [
 
 type Bridge = {
   collect: ReturnType<typeof vi.fn>;
+  preview: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
   save: ReturnType<typeof vi.fn>;
 };
@@ -42,6 +43,7 @@ type Bridge = {
 function stubReport(overrides: Partial<Bridge> = {}): Bridge {
   const report: Bridge = {
     collect: vi.fn().mockResolvedValue(ITEMS),
+    preview: vi.fn().mockResolvedValue('title: Das Update bricht ab.'),
     send: vi.fn().mockResolvedValue({ ok: true, id: 'SV-20261115-7K3QXZ' }),
     save: vi.fn().mockResolvedValue({ saved: true }),
     ...overrides,
@@ -300,6 +302,36 @@ describe('ErrorReportDialog', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/gespeichert/);
     expect(save).toHaveAttribute('aria-disabled', 'false');
   });
+
+  it('shows the report as main will send it, following the input', async () => {
+    const user = userEvent.setup();
+    const report = stubReport({ preview: vi.fn().mockResolvedValue(null) });
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    expect(screen.getByText(/Erscheint, sobald die Beschreibung/)).toBeInTheDocument();
+    report.preview.mockResolvedValue('title: password=<secret>');
+    await fillValid(user);
+    const region = await screen.findByRole('region', { name: /wie sie gesendet wird/ });
+    expect(region).toHaveTextContent('title: password=<secret>');
+    expect(report.preview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        description: 'Das Update bricht ab.',
+        includedIds: ['meta', 'app-log'],
+      }),
+    );
+  });
+
+  it('a report received without a number says so and offers no copy button', async () => {
+    const user = userEvent.setup();
+    stubReport({ send: vi.fn().mockResolvedValue({ ok: true, id: null }) });
+    renderOpen();
+    await screen.findByLabelText(/Programm-Protokoll/);
+    await fillValid(user);
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/angekommen/);
+    expect(screen.queryByRole('button', { name: /Nummer kopieren/ })).toBeNull();
+  });
+
   // 0.12.1: the report goes to the central MRD intake (mrd-report-1).
   it('sends the chosen kind (Fehler is the default)', async () => {
     const user = userEvent.setup();
@@ -336,6 +368,7 @@ describe('ErrorReportDialog', () => {
   it.each([
     ['not-configured', /als Datei/],
     ['outdated', /aktualisieren/],
+    ['timeout', /möglicherweise trotzdem angekommen/],
   ])('%s says what to do instead', async (reason, re) => {
     const user = userEvent.setup();
     stubReport({ send: vi.fn().mockResolvedValue({ ok: false, reason }) });

@@ -164,7 +164,7 @@
       "sourceMissing": "This folder does not exist. Please check the spelling or choose the folder with “Browse”.",
       "driveUnreachable": "This folder’s drive is not answering right now. Please check that the network drive is connected and the device is switched on, then click “Check again”.",
       "recheck": "Check again",
-      "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). The service cannot use the network drives of your sign-in, not even with access granted. Choose a folder on a local drive. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in.",
+      "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). The service cannot use the network drives of your sign-in, not even with access granted. Choose a folder on a local drive. If your destination is on a NAS, set up the share under Settings › Folders & access › Network shares.",
       "serviceGrantRefused": "Grant refused: SyncVault does not grant this folder to the service automatically, for example because the path runs through a link, other users can replace the folder, or it is missing or protected. Trying again will not help. An administrator can see the reason by running “syncvault service grant <folder>” in a console, or give “NT SERVICE\\syncvault.exe” access in the folder's properties.",
       "networkShareRegister": "This network share is not set up yet. Set it up once with the NAS user and password.",
       "networkShareSetUp": "Set up share",
@@ -1345,7 +1345,7 @@
       },
       "service": {
         "p1": "As a Windows service, SyncVault backs up even when nobody is signed in. The app controls the service only after an administrator has paired this computer once – this hands over control of all of the service's jobs, not just your own.",
-        "p2": "In service mode every folder of a job must be allowed (Settings › Folders & access). The service cannot use the network drives of your sign-in (e.g. M:) – this is not supported. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in: network drives work there, and backups run while you are signed in.",
+        "p2": "In service mode every folder of a job must be allowed (Settings › Folders & access). The service cannot use the network drives of your sign-in (e.g. M:) – this is not supported. If your destination is on a NAS, set up the share with user and password under Settings › Folders & access › Network shares, then choose a folder such as \\\\nas\\data.",
         "p3": "“Harden the service” moves the service from the system account to its own restricted account. After that it reaches only the folders you allowed."
       }
     },
@@ -1535,7 +1535,7 @@
       "network": "Network path without a share set up – prevents the switch. Set up the share with user and password under Settings › Folders & access › Network shares.",
       "networkShare": "Network share with credentials – the service signs in as the stored user, no access grant needed. Check it with “Test connection” under Settings › Folders & access › Network shares.",
       "networkSharePassword": "Network share whose password was saved under another Windows account – enter the password again after hardening (Settings › Folders & access › Network shares). This does not block the switch.",
-      "mappedDrive": "Mapped network drive – the service cannot use the network drives of your sign-in. Choose a folder on a local drive in the job. If your destination is on a NAS, use SyncVault without the Windows service, as an app in your sign-in."
+      "mappedDrive": "Mapped network drive – the service cannot use the network drives of your sign-in. Choose a folder on a local drive in the job. If your destination is on a NAS, set up the share under Settings › Folders & access › Network shares."
     },
     "grant": "Grant selected ({{count}})",
     "harden": "Harden now",
@@ -1649,7 +1649,11 @@
     "knownIssues": "View known problems",
     "serverSays": "Server answer: {{detail}}",
     "errOutdated": "This version can no longer send reports. Please update SyncVault or save the report as a file.",
-    "errNotConfigured": "This version cannot send reports. Save the report as a file and send it by e-mail."
+    "errNotConfigured": "This version cannot send reports. Save the report as a file and send it by e-mail.",
+    "previewTitle": "Your report as it will be sent",
+    "previewHint": "Appears once the description has at least 10 characters and the e-mail address is valid or empty.",
+    "successNoId": "Thank you! The report has arrived. The server did not give a report number.",
+    "errTimeout": "The server did not answer in time. The report may have arrived anyway. You can send it again or save it as a file."
   },
   "retention": {
     "unboundedWarning": "Old backups are never deleted – the destination grows with every backup until it is full.",

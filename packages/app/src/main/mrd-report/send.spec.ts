@@ -5,6 +5,7 @@ import {
   buildMrdReport,
   encodeMultipart,
   isDnsOrTlsError,
+  previewMrdReport,
   reportTitle,
   sendMrdReport,
   type MrdReportContext,
@@ -47,6 +48,13 @@ describe('reportTitle', () => {
     expect(reportTitle('\n\n  Sicherung hängt  \nmehr')).toBe('Sicherung hängt');
   });
 
+  it('is cleaned, and never cut inside an emoji', () => {
+    expect(reportTitle('Login password=hunter2 klappt nicht')).not.toContain('hunter2');
+    const t = reportTitle('😀'.repeat(300));
+    expect([...t]).toHaveLength(200);
+    expect(Buffer.from(t, 'utf8').toString('utf8')).toBe(t);
+  });
+
   it('is cut to 200 characters with a mark', () => {
     const t = reportTitle('x'.repeat(500));
     expect(t.length).toBeLessThanOrEqual(200);
@@ -80,6 +88,20 @@ describe('buildMrdReport', () => {
     expect(d.length).toBeLessThanOrEqual(20_000);
   });
 
+  it('cleans the finished description (§10.2)', () => {
+    const d = field(
+      buildMrdReport(
+        payload({ description: 'password=hunter2 auf 192.168.10.5\nC:\\Users\\maxmuster\\x' }),
+        ctx(),
+      ),
+      'description',
+    )!;
+    for (const secret of ['hunter2', '192.168.10.5', 'maxmuster']) expect(d).not.toContain(secret);
+    expect(d).toContain('Produkt: SyncVault 0.12.1 (stable)');
+    expect(d).toContain('System: win32 10.0.26100/x64');
+    expect(d).toContain('Zeit: 2026-12-12T12:00:00.000Z');
+  });
+
   it('marks a prerelease as beta', () => {
     const r = buildMrdReport(payload(), ctx({ appVersion: '0.13.0-beta.1' }));
     expect(field(r, 'channel')).toBe('beta');
@@ -106,6 +128,19 @@ describe('buildMrdReport', () => {
     const r = buildMrdReport(payload(), ctx());
     expect(field(r, 'description')).not.toContain(KEY);
     expect(r.attachment!.text).not.toContain(KEY);
+  });
+});
+
+describe('previewMrdReport', () => {
+  it('shows every field and the attachment name, the key only masked', () => {
+    const r = buildMrdReport(payload(), ctx());
+    const text = previewMrdReport(r);
+    for (const [name, value] of r.fields) {
+      expect(text).toContain(name);
+      if (name !== 'credential') expect(text).toContain(value);
+    }
+    expect(text).toContain('attachment: syncvault-bericht.txt');
+    expect(text).not.toContain(KEY);
   });
 });
 
@@ -141,6 +176,8 @@ describe('encodeMultipart', () => {
 describe('isDnsOrTlsError', () => {
   it.each([
     new TypeError('net::ERR_NAME_NOT_RESOLVED'),
+    new TypeError('net::ERR_DNS_TIMED_OUT'),
+    new TypeError('net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH'),
     new TypeError('net::ERR_CERT_AUTHORITY_INVALID'),
     new TypeError('net::ERR_SSL_PROTOCOL_ERROR'),
     Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }),
@@ -156,6 +193,8 @@ describe('isDnsOrTlsError', () => {
   it.each([
     new TypeError('net::ERR_CONNECTION_REFUSED'),
     new TypeError('net::ERR_CONNECTION_RESET'),
+    // After the handshake: the report may already have arrived.
+    new TypeError('net::ERR_SSL_BAD_RECORD_MAC_ALERT'),
     Object.assign(new Error('timeout'), { name: 'TimeoutError' }),
     Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }),
   ])('%s is not', (err) => {
@@ -205,13 +244,15 @@ describe('sendMrdReport', () => {
   });
 
   it('does not try the fallback after a refused connection or a timeout', async () => {
-    for (const err of [
-      new TypeError('net::ERR_CONNECTION_REFUSED'),
-      Object.assign(new Error('t'), { name: 'TimeoutError' }),
-    ]) {
+    for (const [err, reason] of [
+      [new TypeError('net::ERR_CONNECTION_REFUSED'), 'offline'],
+      // Not "offline": the report may have arrived.
+      [Object.assign(new Error('t'), { name: 'TimeoutError' }), 'timeout'],
+      [Object.assign(new Error('t'), { name: 'AbortError' }), 'timeout'],
+    ] as const) {
       const fetchImpl = vi.fn().mockRejectedValue(err);
       const res = await sendMrdReport(report, opts(fetchImpl));
-      expect(res).toEqual({ ok: false, reason: 'offline' });
+      expect(res).toEqual({ ok: false, reason });
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     }
   });
@@ -263,12 +304,14 @@ describe('sendMrdReport', () => {
     });
   });
 
-  it('treats a 201 without ref as a server error', async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse(201, { id: 'x' }));
-    expect(await sendMrdReport(report, opts(fetchImpl as unknown as typeof fetch))).toEqual({
-      ok: false,
-      reason: 'server',
-    });
+  it('a 201 is final: without a readable ref it is received, without a number', async () => {
+    for (const res of [jsonResponse(201, { id: 'x' }), new Response('<html>', { status: 201 })]) {
+      const fetchImpl = vi.fn(async () => res);
+      expect(await sendMrdReport(report, opts(fetchImpl as unknown as typeof fetch))).toEqual({
+        ok: true,
+        id: null,
+      });
+    }
   });
 
   it('has no fallback when none is configured', async () => {

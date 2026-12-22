@@ -167,7 +167,7 @@
       "sourceMissing": "Esta carpeta no existe. Comprueba cómo está escrita o elige la carpeta con «Examinar».",
       "driveUnreachable": "La unidad de esta carpeta no responde en este momento. Comprueba que la unidad de red esté conectada y el dispositivo encendido, y haz clic en «Comprobar de nuevo».",
       "recheck": "Comprobar de nuevo",
-      "serviceCannotSeeDrive": "El servicio SyncVault no ve esta unidad: solo está conectada en tu sesión de Windows (p. ej., una unidad de red). El servicio no puede usar las unidades de red de tu sesión, ni siquiera con una autorización. Elige una carpeta en una unidad local. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión.",
+      "serviceCannotSeeDrive": "El servicio SyncVault no ve esta unidad: solo está conectada en tu sesión de Windows (p. ej., una unidad de red). El servicio no puede usar las unidades de red de tu sesión, ni siquiera con una autorización. Elige una carpeta en una unidad local. Si tu destino está en un NAS, configura el recurso compartido en Configuración › Carpetas y acceso › Recursos compartidos de red.",
       "serviceGrantRefused": "Acceso denegado: SyncVault no concede esta carpeta al servicio automáticamente, por ejemplo porque la ruta pasa por un enlace, otros usuarios pueden reemplazar la carpeta, o falta o está protegida. Volver a intentarlo no ayudará. Un administrador puede ver el motivo ejecutando «syncvault service grant <carpeta>» en una consola, o dar acceso a «NT SERVICE\\syncvault.exe» en las propiedades de la carpeta.",
       "networkShareRegister": "Este recurso compartido de red aún no está configurado. Configúralo una vez con el usuario y la contraseña del NAS.",
       "networkShareSetUp": "Configurar recurso",
@@ -1365,7 +1365,7 @@
       },
       "service": {
         "p1": "Como servicio de Windows, SyncVault hace copias aunque nadie haya iniciado sesión. La aplicación controla el servicio solo después de que un administrador haya emparejado este equipo una vez; así se controlan todas las tareas del servicio, no solo las propias.",
-        "p2": "En modo servicio, cada carpeta de una tarea debe estar permitida (Ajustes › Carpetas y acceso). El servicio no puede usar las unidades de red de tu sesión (p. ej. M:): no está admitido. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión: allí las unidades de red funcionan y las copias se ejecutan mientras tengas la sesión iniciada.",
+        "p2": "En modo servicio, cada carpeta de una tarea debe estar permitida (Configuración › Carpetas y acceso). El servicio no puede usar las unidades de red de tu sesión (p. ej. M:): no está admitido. Si tu destino está en un NAS, configura el recurso compartido con usuario y contraseña en Configuración › Carpetas y acceso › Recursos compartidos de red y elige después una carpeta como \\\\nas\\datos.",
         "p3": "«Reforzar el servicio» cambia el servicio de la cuenta del sistema a una cuenta propia y restringida. Después solo accede a las carpetas que hayas permitido."
       }
     },
@@ -1556,7 +1556,7 @@
       "network": "Ruta de red sin recurso compartido configurado – impide el cambio. Configura el recurso con usuario y contraseña en Configuración › Carpetas y acceso › Recursos compartidos de red.",
       "networkShare": "Recurso compartido de red con credenciales – el servicio inicia sesión con el usuario guardado, no hace falta autorización. Compruébalo con «Probar conexión» en Configuración › Carpetas y acceso › Recursos compartidos de red.",
       "networkSharePassword": "Recurso compartido de red cuya contraseña se guardó con otra cuenta de Windows – vuelve a introducir la contraseña después de reforzar el servicio (Configuración › Carpetas y acceso › Recursos compartidos de red). Esto no bloquea el cambio.",
-      "mappedDrive": "Unidad de red asignada – el servicio no puede usar las unidades de red de tu sesión. Elige en el trabajo una carpeta en una unidad local. Si tu destino está en un NAS, usa SyncVault sin el servicio de Windows, como aplicación en tu sesión."
+      "mappedDrive": "Unidad de red asignada – el servicio no puede usar las unidades de red de tu sesión. Elige en el trabajo una carpeta en una unidad local. Si tu destino está en un NAS, configura el recurso compartido en Configuración › Carpetas y acceso › Recursos compartidos de red."
     },
     "grant": "Autorizar seleccionadas ({{count}})",
     "harden": "Reforzar ahora",
@@ -1670,7 +1670,11 @@
     "knownIssues": "Ver problemas conocidos",
     "serverSays": "Respuesta del servidor: {{detail}}",
     "errOutdated": "Esta versión ya no puede enviar informes. Actualiza SyncVault o guarda el informe como archivo.",
-    "errNotConfigured": "Esta versión no puede enviar informes. Guarda el informe como archivo y envíalo por correo electrónico."
+    "errNotConfigured": "Esta versión no puede enviar informes. Guarda el informe como archivo y envíalo por correo electrónico.",
+    "previewTitle": "Tu informe tal como se enviará",
+    "previewHint": "Aparece cuando la descripción tiene al menos 10 caracteres y la dirección de correo es válida o está vacía.",
+    "successNoId": "¡Gracias! El informe ha llegado. El servidor no indicó un número de informe.",
+    "errTimeout": "El servidor no respondió a tiempo. Es posible que el informe haya llegado de todos modos. Puedes enviarlo de nuevo o guardarlo como archivo."
   },
   "retention": {
     "unboundedWarning": "Las copias antiguas nunca se eliminan: el destino crece con cada copia hasta llenarse.",

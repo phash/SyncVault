@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import { PROJECT_REPORT_HOST } from '../../shared/project-links.js';
 import type { ReportPayload, SendResult } from '../error-report.js';
+import { sanitizeReportText } from './sanitize.js';
 
 export const REPORT_PROTOCOL = 'mrd-report-1';
 export const REPORT_PRODUCT = 'syncvault';
@@ -41,14 +42,16 @@ export interface MrdReport {
   attachment: { name: string; text: string } | null;
 }
 
-/** First non-empty line of the description, at most 200 characters. */
+/** First non-empty line of the description, cleaned, at most 200 characters. */
 export function reportTitle(description: string): string {
   const line =
     description
       .split('\n')
       .map((l) => l.trim())
       .find((l) => l !== '') ?? '';
-  return line.length <= TITLE_MAX ? line : `${line.slice(0, TITLE_MAX - 1)}…`;
+  // Cut by code points: half an emoji is no valid text.
+  const chars = [...sanitizeReportText(line)];
+  return chars.length <= TITLE_MAX ? chars.join('') : `${chars.slice(0, TITLE_MAX - 1).join('')}…`;
 }
 
 function channelOf(version: string): string {
@@ -57,16 +60,19 @@ function channelOf(version: string): string {
 
 export function buildMrdReport(payload: ReportPayload, ctx: MrdReportContext): MrdReport {
   const channel = channelOf(ctx.appVersion);
-  const description = [
-    payload.description,
-    '',
-    '---- Kontext (automatisch) ----',
-    `Produkt: SyncVault ${ctx.appVersion} (${channel})`,
-    `System: ${ctx.platform} ${ctx.osRelease}/${ctx.arch}, Installationsart: desktop`,
-    `Modus: ${ctx.mode}`,
-    `Zeit: ${ctx.now.toISOString()}`,
-    `Protokoll (bereinigt): Anhang ${REPORT_ATTACHMENT_NAME}`,
-  ].join('\n');
+  // Protocol §10.2: assemble first, then clean the finished text once.
+  const description = sanitizeReportText(
+    [
+      payload.description,
+      '',
+      '---- Kontext (automatisch) ----',
+      `Produkt: SyncVault ${ctx.appVersion} (${channel})`,
+      `System: ${ctx.platform} ${ctx.osRelease}/${ctx.arch}, Installationsart: desktop`,
+      `Modus: ${ctx.mode}`,
+      `Zeit: ${ctx.now.toISOString()}`,
+      `Protokoll (bereinigt): Anhang ${REPORT_ATTACHMENT_NAME}`,
+    ].join('\n'),
+  );
 
   const fields: [string, string][] = [
     ['protocol', REPORT_PROTOCOL],
@@ -93,6 +99,20 @@ export function buildMrdReport(payload: ReportPayload, ctx: MrdReportContext): M
             .join('\n'),
         };
   return { fields, attachment };
+}
+
+/**
+ * The preview (§7): every field as it is sent, the description last. Built
+ * from the finished report, so it cannot differ from it. The report key is
+ * named, never shown.
+ */
+export function previewMrdReport(report: MrdReport): string {
+  const lines = report.fields
+    .filter(([name]) => name !== 'description')
+    .map(([name, value]) => `${name}: ${name === 'credential' ? '***' : value}`);
+  if (report.attachment !== null) lines.push(`attachment: ${report.attachment.name}`);
+  const description = report.fields.find(([name]) => name === 'description')?.[1] ?? '';
+  return `${lines.join('\n')}\n\ndescription:\n${description}`;
 }
 
 // ── multipart/form-data ─────────────────────────────────────────────────────
@@ -129,8 +149,10 @@ export function encodeMultipart(
 
 // ── Transport ───────────────────────────────────────────────────────────────
 
+// Of the ERR_SSL_ family only what fails the HANDSHAKE: a broken record later
+// (ERR_SSL_BAD_RECORD_MAC_ALERT) may follow a report that already arrived.
 const DNS_TLS =
-  /ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|ERR_CERT_|ERR_SSL_|ERR_BAD_SSL|ENOTFOUND|EAI_AGAIN|CERT_|ERR_TLS_|UNABLE_TO_VERIFY|SELF_SIGNED|DEPTH_ZERO/;
+  /ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|ERR_DNS_|ERR_CERT_|ERR_SSL_(?:PROTOCOL_ERROR|VERSION_|UNRECOGNIZED_NAME|SERVER_CERT|OBSOLETE_|KEY_USAGE|WEAK_|WRONG_VERSION|TLSV1_ALERT_PROTOCOL|SSLV3_ALERT_HANDSHAKE)|ERR_BAD_SSL|ENOTFOUND|EAI_AGAIN|CERT_|ERR_TLS_|UNABLE_TO_VERIFY|SELF_SIGNED|DEPTH_ZERO/;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null;
@@ -181,9 +203,10 @@ async function answer(res: Response): Promise<SendResult> {
       const ref = isRecord(body) ? body['ref'] : undefined;
       if (typeof ref === 'string' && ref !== '') return { ok: true, id: ref };
     } catch {
-      /* fall through */
+      /* no readable answer */
     }
-    return { ok: false, reason: 'server' };
+    // A 201 is final (§3): sending again would only make a duplicate.
+    return { ok: true, id: null };
   }
   const detail = await detailOf(res);
   if (res.status === 400) return failure('outdated', detail);
@@ -204,6 +227,14 @@ export interface SendOptions {
   fallbackBase: string | null;
 }
 
+function noAnswer(err: unknown): SendResult {
+  const name = isRecord(err) ? err['name'] : undefined;
+  return {
+    ok: false,
+    reason: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'offline',
+  };
+}
+
 export async function sendMrdReport(report: MrdReport, opts: SendOptions): Promise<SendResult> {
   const { body, contentType } = encodeMultipart(report.fields, report.attachment);
   const post = (base: string): Promise<Response> =>
@@ -219,12 +250,11 @@ export async function sendMrdReport(report: MrdReport, opts: SendOptions): Promi
   try {
     res = await post(opts.base);
   } catch (err) {
-    if (opts.fallbackBase === null || !isDnsOrTlsError(err))
-      return { ok: false, reason: 'offline' };
+    if (opts.fallbackBase === null || !isDnsOrTlsError(err)) return noAnswer(err);
     try {
       res = await post(opts.fallbackBase);
-    } catch {
-      return { ok: false, reason: 'offline' };
+    } catch (fallbackErr) {
+      return noAnswer(fallbackErr);
     }
   }
   return answer(res);

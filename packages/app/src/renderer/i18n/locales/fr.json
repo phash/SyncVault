@@ -167,7 +167,7 @@
       "sourceMissing": "Ce dossier n’existe pas. Vérifiez l’orthographe ou choisissez le dossier avec « Parcourir ».",
       "driveUnreachable": "Le lecteur de ce dossier ne répond pas pour le moment. Vérifiez que le lecteur réseau est connecté et que l’appareil est allumé, puis cliquez sur « Vérifier à nouveau ».",
       "recheck": "Vérifier à nouveau",
-      "serviceCannotSeeDrive": "Le service SyncVault ne voit pas ce lecteur : il n’est connecté que dans votre session Windows (par ex. un lecteur réseau). Le service ne peut pas utiliser les lecteurs réseau de votre session, même avec une autorisation. Choisissez un dossier sur un lecteur local. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session.",
+      "serviceCannotSeeDrive": "Le service SyncVault ne voit pas ce lecteur : il n’est connecté que dans votre session Windows (par ex. un lecteur réseau). Le service ne peut pas utiliser les lecteurs réseau de votre session, même avec une autorisation. Choisissez un dossier sur un lecteur local. Si votre destination est sur un NAS, configurez le partage dans Paramètres › Dossiers et accès › Partages réseau.",
       "serviceGrantRefused": "Accès refusé : SyncVault n’accorde pas automatiquement ce dossier au service, par exemple parce que le chemin passe par un lien, que d’autres utilisateurs peuvent remplacer le dossier, ou qu’il est absent ou protégé. Réessayer n’y changera rien. Un administrateur peut voir la raison en exécutant « syncvault service grant <dossier> » dans une console, ou donner l’accès à « NT SERVICE\\syncvault.exe » dans les propriétés du dossier.",
       "networkShareRegister": "Ce partage réseau n’est pas encore configuré. Configurez-le une fois avec l’utilisateur et le mot de passe du NAS.",
       "networkShareSetUp": "Configurer le partage",
@@ -1365,7 +1365,7 @@
       },
       "service": {
         "p1": "En tant que service Windows, SyncVault sauvegarde même sans session ouverte. L'application ne pilote le service qu'après qu'un administrateur a appairé cet ordinateur une fois – ce qui donne la main sur toutes les tâches du service, pas seulement les vôtres.",
-        "p2": "En mode service, chaque dossier d'une tâche doit être autorisé (Paramètres › Dossiers et accès). Le service ne peut pas utiliser les lecteurs réseau de votre session (p. ex. M:) – ce n’est pas pris en charge. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session : les lecteurs réseau y fonctionnent, et les sauvegardes s’exécutent tant que vous êtes connecté.",
+        "p2": "En mode service, chaque dossier d'une tâche doit être autorisé (Paramètres › Dossiers et accès). Le service ne peut pas utiliser les lecteurs réseau de votre session (p. ex. M:) – ce n’est pas pris en charge. Si votre destination est sur un NAS, configurez le partage avec utilisateur et mot de passe dans Paramètres › Dossiers et accès › Partages réseau, puis choisissez un dossier comme \\\\nas\\donnees.",
         "p3": "« Renforcer le service » fait passer le service du compte système à un compte restreint qui lui est propre. Il n'accède ensuite plus qu'aux dossiers que vous avez autorisés."
       }
     },
@@ -1556,7 +1556,7 @@
       "network": "Chemin réseau sans partage configuré – empêche le changement. Configurez le partage avec utilisateur et mot de passe dans Paramètres › Dossiers et accès › Partages réseau.",
       "networkShare": "Partage réseau avec identifiants – le service se connecte avec l’utilisateur enregistré, aucune autorisation nécessaire. Vérifiez-le avec « Tester la connexion » dans Paramètres › Dossiers et accès › Partages réseau.",
       "networkSharePassword": "Partage réseau dont le mot de passe a été enregistré sous un autre compte Windows – saisissez à nouveau le mot de passe après le renforcement (Paramètres › Dossiers et accès › Partages réseau). Cela ne bloque pas le changement.",
-      "mappedDrive": "Lecteur réseau mappé – le service ne peut pas utiliser les lecteurs réseau de votre session. Choisissez dans la tâche un dossier sur un lecteur local. Si votre destination est sur un NAS, utilisez SyncVault sans le service Windows, comme application dans votre session."
+      "mappedDrive": "Lecteur réseau mappé – le service ne peut pas utiliser les lecteurs réseau de votre session. Choisissez dans la tâche un dossier sur un lecteur local. Si votre destination est sur un NAS, configurez le partage dans Paramètres › Dossiers et accès › Partages réseau."
     },
     "grant": "Autoriser la sélection ({{count}})",
     "harden": "Renforcer maintenant",
@@ -1670,7 +1670,11 @@
     "knownIssues": "Voir les problèmes connus",
     "serverSays": "Réponse du serveur : {{detail}}",
     "errOutdated": "Cette version ne peut plus envoyer de rapports. Mettez SyncVault à jour ou enregistrez le rapport dans un fichier.",
-    "errNotConfigured": "Cette version ne peut pas envoyer de rapports. Enregistrez le rapport dans un fichier et envoyez-le par e-mail."
+    "errNotConfigured": "Cette version ne peut pas envoyer de rapports. Enregistrez le rapport dans un fichier et envoyez-le par e-mail.",
+    "previewTitle": "Votre rapport tel qu'il sera envoyé",
+    "previewHint": "S'affiche dès que la description compte au moins 10 caractères et que l'adresse e-mail est valide ou vide.",
+    "successNoId": "Merci ! Le rapport est arrivé. Le serveur n'a pas indiqué de numéro de rapport.",
+    "errTimeout": "Le serveur n'a pas répondu à temps. Le rapport est peut-être quand même arrivé. Vous pouvez l'envoyer à nouveau ou l'enregistrer dans un fichier."
   },
   "retention": {
     "unboundedWarning": "Les anciennes sauvegardes ne sont jamais supprimées – la destination grossit à chaque sauvegarde jusqu’à être pleine.",

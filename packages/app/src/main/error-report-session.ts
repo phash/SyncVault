@@ -11,13 +11,20 @@
 
 import {
   buildReportPayload,
+  capReportItems,
   ReportInputError,
   type ReportItem,
   type ReportPayload,
   type SendResult,
 } from './error-report.js';
 import { sanitizeReportText } from './mrd-report/sanitize.js';
-import { buildMrdReport, sendMrdReport, type MrdReportContext } from './mrd-report/send.js';
+import {
+  buildMrdReport,
+  previewMrdReport,
+  sendMrdReport,
+  type MrdReport,
+  type MrdReportContext,
+} from './mrd-report/send.js';
 
 export type ReportKind = 'bug' | 'feedback';
 
@@ -82,6 +89,8 @@ export type SaveResult = { saved: true } | { saved: false; reason: 'cancelled' |
 
 export interface ReportSession {
   collect: () => Promise<ReportItem[]>;
+  /** The text of every field `send` would post for this input; null: invalid input. */
+  preview: (input: unknown) => Promise<string | null>;
   send: (input: unknown) => Promise<SendResult>;
   save: (input: unknown) => Promise<SaveResult>;
 }
@@ -92,25 +101,60 @@ export function reportFileName(date: Date): string {
   return `syncvault-bericht-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}.json`;
 }
 
+interface Snapshot {
+  items: ReportItem[];
+  meta: Record<string, string | number>;
+  context: ReturnType<ReportSessionDeps['mrd']['context']>;
+  now: Date;
+}
+
+interface BuiltPayload {
+  payload: ReportPayload;
+  kind: ReportKind;
+  snap: Snapshot;
+}
+
+/** Identical inputs have one key; an input JSON cannot hold is never shared. */
+function inputKey(input: unknown): string | null {
+  try {
+    return JSON.stringify(input) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function createReportSession(deps: ReportSessionDeps): ReportSession {
-  let snapshot: { items: ReportItem[]; meta: Record<string, string | number> } | null = null;
-  let inFlight: Promise<SendResult> | null = null;
+  let snapshot: Snapshot | null = null;
+  let collects = 0;
+  let snapshotOf = 0;
+  /** Sends not answered yet, by input; `lastSend` is the newest of them. */
+  const inFlight = new Map<string, Promise<SendResult>>();
+  let lastSend: Promise<unknown> = Promise.resolve();
 
   async function collect(): Promise<ReportItem[]> {
-    // The meta shown in the preview is the meta that is sent.
-    const meta = deps.meta();
-    // The protocol's cleaning (user names, IPs, secrets, e-mail) runs HERE, so
-    // the preview shows exactly the text that is sent.
-    const items = (await deps.collect()).map((i) =>
-      i.available ? { ...i, text: sanitizeReportText(i.text) } : i,
+    const nr = ++collects;
+    // Meta, context and time of the preview are the ones that are sent.
+    const taken = {
+      meta: deps.meta(),
+      context: deps.mrd.context(),
+      now: deps.now?.() ?? new Date(),
+    };
+    // The protocol's cleaning (user names, IPs, secrets, e-mail) and the size
+    // limits run HERE, once: the preview shows exactly the text that is sent.
+    const items = capReportItems(
+      (await deps.collect()).map((i) =>
+        i.available ? { ...i, text: sanitizeReportText(i.text) } : i,
+      ),
     );
-    snapshot = { items, meta };
+    // A slow collect of a dialog closed since must not replace a newer one.
+    if (nr > snapshotOf) {
+      snapshotOf = nr;
+      snapshot = { items, ...taken };
+    }
     return items;
   }
 
-  async function payloadFor(
-    input: unknown,
-  ): Promise<{ payload: ReportPayload; kind: ReportKind } | null> {
+  async function payloadFor(input: unknown): Promise<BuiltPayload | null> {
     if (snapshot === null) await collect();
     const snap = snapshot;
     if (snap === null) return null;
@@ -124,43 +168,54 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
         parsed.contact,
         snap.meta,
       );
-      return { payload, kind: parsed.kind };
+      return { payload, kind: parsed.kind, snap };
     } catch (err) {
       if (err instanceof ReportInputError) return null;
       throw err;
     }
   }
 
+  async function reportOf(built: BuiltPayload, credential: string): Promise<MrdReport> {
+    return buildMrdReport(built.payload, {
+      ...built.snap.context,
+      kind: built.kind,
+      credential,
+      installId: await deps.mrd.installId(),
+      now: built.snap.now,
+    });
+  }
+
+  async function preview(input: unknown): Promise<string | null> {
+    // The key itself never reaches the renderer.
+    const built = await payloadFor(input);
+    return built === null ? null : previewMrdReport(await reportOf(built, ''));
+  }
+
   function send(input: unknown): Promise<SendResult> {
-    // One click = one request: a second send while one runs shares its answer.
-    if (inFlight !== null) return inFlight;
+    // One click = one request: the same report sent again while it is on its
+    // way shares the answer. A different one is a report of its own and waits.
+    const key = inputKey(input);
+    const same = key === null ? undefined : inFlight.get(key);
+    if (same !== undefined) return same;
+    const before = lastSend;
     const run = (async (): Promise<SendResult> => {
       const built = await payloadFor(input);
       if (built === null) return { ok: false, reason: 'rejected' };
       const credential = deps.mrd.credential();
       if (credential === null) return { ok: false, reason: 'not-configured' };
-      const report = buildMrdReport(built.payload, {
-        ...deps.mrd.context(),
-        kind: built.kind,
-        credential,
-        installId: await deps.mrd.installId(),
-        now: deps.now?.() ?? new Date(),
-      });
+      const report = await reportOf(built, credential);
+      await before;
       return sendMrdReport(report, {
         fetchImpl: deps.fetchImpl,
         base: deps.mrd.base,
         fallbackBase: deps.mrd.fallbackBase,
       });
     })();
-    inFlight = run;
-    void run.then(
-      () => {
-        inFlight = null;
-      },
-      () => {
-        inFlight = null;
-      },
-    );
+    if (key !== null) inFlight.set(key, run);
+    const done = (): void => {
+      if (key !== null) inFlight.delete(key);
+    };
+    lastSend = run.then(done, done);
     return run;
   }
 
@@ -169,11 +224,16 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     if (built === null) return { saved: false, reason: 'invalid' };
     const file = await deps.chooseSaveFile(reportFileName(deps.now?.() ?? new Date()));
     if (file === null) return { saved: false, reason: 'cancelled' };
-    await deps.writeFile(file, JSON.stringify(built.payload, null, 2));
+    // Checked as typed, saved cleaned — as `send` cleans it.
+    const payload = {
+      ...built.payload,
+      description: sanitizeReportText(built.payload.description),
+    };
+    await deps.writeFile(file, JSON.stringify(payload, null, 2));
     return { saved: true };
   }
 
-  return { collect, send, save };
+  return { collect, preview, send, save };
 }
 
 const SERVICE_REQUEST_TIMEOUT_MS = 10_000;

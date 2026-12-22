@@ -257,17 +257,25 @@ contextBridge.exposeInMainWorld('syncvault', {
         note?: string;
       }>
     > => ipcRenderer.invoke('report:collect'),
+    /** Every field as it would be sent (the report key masked); null: invalid input. */
+    preview: (input: {
+      description: string;
+      contact?: string;
+      includedIds: string[];
+      kind?: 'bug' | 'feedback';
+    }): Promise<string | null> => ipcRenderer.invoke('report:preview', input),
     send: (input: {
       description: string;
       contact?: string;
       includedIds: string[];
       kind?: 'bug' | 'feedback';
     }): Promise<
-      | { ok: true; id: string }
+      | { ok: true; id: string | null }
       | {
           ok: false;
           reason:
             | 'offline'
+            | 'timeout'
             | 'rate-limited'
             | 'too-large'
             | 'rejected'

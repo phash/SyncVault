@@ -129,6 +129,7 @@ const CHANNELS = [
   'fs:existsForUser',
   'backup:restore',
   'report:collect',
+  'report:preview',
   'report:send',
   'report:save',
 ] as const;
@@ -705,6 +706,7 @@ export function registerIpcHandlers(
   });
 
   ipcMainHandle('report:collect', () => reportSession.collect());
+  ipcMainHandle('report:preview', (_event, input: unknown) => reportSession.preview(input));
   ipcMainHandle('report:send', (_event, input: unknown) => reportSession.send(input));
   ipcMainHandle('report:save', (_event, input: unknown) => reportSession.save(input));
 

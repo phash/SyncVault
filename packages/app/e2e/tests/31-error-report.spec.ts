@@ -84,9 +84,15 @@ test.describe('Error report', () => {
     const description = 'E2E: Das Update bricht mit einer Meldung ab.';
     await dialog.getByLabel(/Was ist passiert/).fill(description);
     await dialog.getByLabel(/Antwort an/).fill('tester@example.org');
+    // The preview is the report itself: same fields, report key masked.
+    const preview = dialog.getByRole('region', { name: /wie sie gesendet wird/ });
+    await expect(preview).toContainText(`title: ${description}`);
+    await expect(preview).toContainText('---- Kontext (automatisch) ----');
+    await expect(preview).not.toContainText(REPORT_KEY);
     const send = dialog.getByRole('button', { name: 'Senden' });
     await expect(send).toBeDisabled();
     await dialog.getByLabel(/Ich habe geprüft/).check();
+    const previewText = (await preview.textContent()) ?? '';
     await send.click();
 
     await expect(dialog.getByRole('status')).toContainText(REPORT_REF);
@@ -110,6 +116,7 @@ test.describe('Error report', () => {
     expect(String(form.get('description'))).toContain(
       `${description}\n\n---- Kontext (automatisch) ----`,
     );
+    expect(previewText).toContain(String(form.get('description')));
     expect(form.get('app_version')).toMatch(/^\d+\.\d+\.\d+/);
     expect(form.get('component')).toBe('app');
     expect(form.get('contact_email')).toBe('tester@example.org');

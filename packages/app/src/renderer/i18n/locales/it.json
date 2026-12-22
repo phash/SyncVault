@@ -167,7 +167,7 @@
       "sourceMissing": "Questa cartella non esiste. Controlla come è scritta o scegli la cartella con «Sfoglia».",
       "driveUnreachable": "L’unità di questa cartella al momento non risponde. Controlla che l’unità di rete sia collegata e il dispositivo acceso, poi fai clic su “Controlla di nuovo”.",
       "recheck": "Controlla di nuovo",
-      "serviceCannotSeeDrive": "Il servizio SyncVault non vede questa unità: è collegata solo nella tua sessione di Windows (ad es. un’unità di rete). Il servizio non può usare le unità di rete del tuo accesso, nemmeno con un’autorizzazione. Scegli una cartella su un’unità locale. Se la destinazione è su un NAS, usa SyncVault senza il servizio Windows, come app nel tuo accesso.",
+      "serviceCannotSeeDrive": "Il servizio SyncVault non vede questa unità: è collegata solo nella tua sessione di Windows (ad es. un’unità di rete). Il servizio non può usare le unità di rete del tuo accesso, nemmeno con un’autorizzazione. Scegli una cartella su un’unità locale. Se la destinazione è su un NAS, configura la condivisione in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
       "serviceGrantRefused": "Accesso rifiutato: SyncVault non concede automaticamente questa cartella al servizio, ad esempio perché il percorso passa per un collegamento, altri utenti possono sostituire la cartella, oppure manca o è protetta. Riprovare non serve. Un amministratore può vedere il motivo eseguendo “syncvault service grant <cartella>” in una console, oppure dare accesso a “NT SERVICE\\syncvault.exe” nelle proprietà della cartella.",
       "networkShareRegister": "Questa condivisione di rete non è ancora configurata. Configurala una volta con utente e password del NAS.",
       "networkShareSetUp": "Configura condivisione",
@@ -1365,7 +1365,7 @@
       },
       "service": {
         "p1": "Come servizio Windows, SyncVault esegue i backup anche quando nessuno ha effettuato l'accesso. L'app controlla il servizio solo dopo che un amministratore ha associato questo computer una volta: così si controllano tutti i lavori del servizio, non solo i propri.",
-        "p2": "In modalità servizio ogni cartella di un lavoro deve essere consentita (Impostazioni › Cartelle e accessi). Il servizio non può usare le unità di rete del tuo accesso (es. M:): non è supportato. Se la destinazione è su un NAS, usa SyncVault senza il servizio Windows, come app nel tuo accesso: lì le unità di rete funzionano e i backup vengono eseguiti finché sei connesso.",
+        "p2": "In modalità servizio ogni cartella di un lavoro deve essere consentita (Impostazioni › Cartelle e accessi). Il servizio non può usare le unità di rete del tuo accesso (es. M:): non è supportato. Se la destinazione è su un NAS, configura la condivisione con utente e password in Impostazioni › Cartelle e accessi › Condivisioni di rete, poi scegli una cartella come \\\\nas\\dati.",
         "p3": "“Proteggi il servizio” sposta il servizio dall'account di sistema a un proprio account limitato. Da quel momento raggiunge solo le cartelle consentite."
       }
     },
@@ -1556,7 +1556,7 @@
       "network": "Percorso di rete senza condivisione configurata – impedisce il passaggio. Configura la condivisione con utente e password in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
       "networkShare": "Condivisione di rete con credenziali – il servizio accede con l’utente memorizzato, non serve alcuna autorizzazione. Verificala con “Prova connessione” in Impostazioni › Cartelle e accessi › Condivisioni di rete.",
       "networkSharePassword": "Condivisione di rete la cui password è stata salvata con un altro account Windows – reinserisci la password dopo la protezione del servizio (Impostazioni › Cartelle e accessi › Condivisioni di rete). Questo non blocca il passaggio.",
-      "mappedDrive": "Unità di rete mappata – il servizio non può usare le unità di rete del tuo accesso. Scegli nel job una cartella su un’unità locale. Se la destinazione è su un NAS, usa SyncVault senza il servizio Windows, come app nel tuo accesso."
+      "mappedDrive": "Unità di rete mappata – il servizio non può usare le unità di rete del tuo accesso. Scegli nel job una cartella su un’unità locale. Se la destinazione è su un NAS, configura la condivisione in Impostazioni › Cartelle e accessi › Condivisioni di rete."
     },
     "grant": "Autorizza le selezionate ({{count}})",
     "harden": "Proteggi ora",
@@ -1670,7 +1670,11 @@
     "knownIssues": "Vedi problemi noti",
     "serverSays": "Risposta del server: {{detail}}",
     "errOutdated": "Questa versione non può più inviare segnalazioni. Aggiorna SyncVault o salva la segnalazione come file.",
-    "errNotConfigured": "Questa versione non può inviare segnalazioni. Salva la segnalazione come file e inviala per e-mail."
+    "errNotConfigured": "Questa versione non può inviare segnalazioni. Salva la segnalazione come file e inviala per e-mail.",
+    "previewTitle": "La tua segnalazione come verrà inviata",
+    "previewHint": "Compare quando la descrizione ha almeno 10 caratteri e l'indirizzo e-mail è valido o vuoto.",
+    "successNoId": "Grazie! La segnalazione è arrivata. Il server non ha indicato un numero di segnalazione.",
+    "errTimeout": "Il server non ha risposto in tempo. La segnalazione potrebbe essere arrivata comunque. Puoi inviarla di nuovo o salvarla come file."
   },
   "retention": {
     "unboundedWarning": "I backup vecchi non vengono mai eliminati – la destinazione cresce a ogni backup finché non è piena.",
