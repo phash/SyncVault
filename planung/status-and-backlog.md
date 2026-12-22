@@ -114,14 +114,13 @@ e2e (job created via the builder UI actually copies to disk).
 
 ## Current version
 
-**v0.11.0** is the current release (review branch `review/2026-11-12`,
-merged to `master` with the release).
+**v0.12.1** is the current release.
 
 **Totals:**
 
-- **7266 vitest tests** — all green locally (`npm run ci:local`)
-- **128 Playwright e2e tests** — all green locally
-- **1365 i18n keys** per locale (de, en, it, fr, es)
+- **8582 vitest tests** — all green locally (`npm run ci:local`)
+- **133 Playwright e2e tests** — all green locally
+- **1497 i18n keys** per locale (de, en; it, fr, es add 24 `_many` forms)
 - Path-policy tests are platform-aware via `itWin` helper + `ABS()` —
   the same spec runs green on both Windows and Linux hosts.
 
@@ -151,11 +150,10 @@ v0.1.9 is split across four waves, summarised in
   `disabled_manually`, `scripts/ci/*.sh` mirrors every remote
   check. See the "CI — local-first" hard rule in CLAUDE.md.
 
-**Phase 3 backlog remaining** (v0.3.0+ — see `phase-3-backlog.md`)
+**Phase 3 backlog remaining** (v0.3.0+ — see `phase-3-backlog.md`).
+SEC-M1 is done (`sandbox: true` is on); SEC-M3 and SEC-L09 are obsolete
+(no PBKDF2 key derivation left, relay removed).
 
-- SEC-M1: Electron `sandbox: true` retest (MEDIUM)
-- SEC-M3: PBKDF2 → Argon2id (MEDIUM, crypto migration)
-- SEC-L09: Relay peer identity via ed25519 (LOW, mitigated)
 - TEST-T2: `@fast-check` fuzzing for FilePathPolicy + workflow
 - PERF-A1/A2: bare HTTP layer, single-process IPC
 

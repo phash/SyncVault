@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (1493 keys per locale;
+i18n: German (default), English, Italian, French, Spanish (1497 keys per locale;
 it/fr/es add a `_many` plural form next to each of the 24 `_other` keys).
 
 ## Monorepo Structure
@@ -63,7 +63,7 @@ website/
 npm install              # Install all deps (no peer-deps flag needed — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 8549 tests
+npm test                 # Run all tests (vitest) — 8582 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -262,17 +262,16 @@ Full runbook, verification commands, `gh release upload` gotchas:
 
 ## CI — local-first (HARD RULE)
 
-The GitHub Actions workflows under `.github/workflows/` are
-**intentionally disabled** (`gh workflow list --all` shows
-`disabled_manually`). They had been silently red on master for
+The GitHub Actions workflows are **intentionally disabled**: they live in
+`.github/workflows-disabled/`, where GitHub does not discover them. They had been silently red on master for
 weeks due to an ABI / libsecret drift that we chose to sidestep by
 moving the gate local. The decision stands until explicitly
 reversed.
 
 **Do not under any circumstances:**
 
-- re-enable any workflow via `gh workflow enable` without explicit
-  user approval
+- move a workflow back to `.github/workflows/` or enable one without
+  explicit user approval
 - push to `master` or a PR branch as a way to "trigger CI" — there
   is no CI to trigger, and a push is a shared-state change that
   still costs blast radius (deploys, notifications, artifacts)
@@ -301,7 +300,7 @@ and optional tooling; `scripts/ci/*.sh` contains the implementations.
 The bundled `all.sh` prints a per-job and final summary; exit code
 is 0 iff every non-optional step passed.
 
-**`lint-staged` v16 + Windows Git CRLF footgun.** If `git commit`
+**`lint-staged` + Windows Git CRLF footgun.** If `git commit`
 fails with `fatal: Needed a single revision` from lint-staged's
 `git stash create`, set `git config --local core.safecrlf false`.
 The CRLF warning text Git writes to stderr contaminates
@@ -484,7 +483,7 @@ the user first. The re-enable commands are documented in
   (`fs.copyFile`, `fs.mkdir`, `fs.rename`). Using the raw client
   input after validation re-opens the SEC-M4 symlink race — an
   attacker with local FS write can plant a symlink between
-  pre-flight and operation. Reference: `photo-routes.ts:96-170`
+  pre-flight and operation. Reference: the execute route in `photo-routes.ts`
   (`resolved[]` carries `{from, to, safeFrom, safeTo}`). Re-validate
   after `mkdir(..., {recursive:true})` in particular — that call
   can resolve through a freshly-planted symlink.
@@ -1019,6 +1018,10 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `uncAliasRefusal` (jobs) and `workflowUncAliasRefusal` (Sicherungen: any
   target folder that is a source under another name) compare the resolved
   identity and refuse a deleting run when a name does not resolve (A5).
+  A mapped drive is compared by its UNC target (`network-drive-target.ts`:
+  async, limited, 10 s; no answer = unresolved): `M:\praxis\docs` mirrored
+  into `\\192.168.1.5\data\praxis` deleted its own source until 0.12.1.
+  Never compare raw UNC spellings only.
   A source step's folder is read ONLY via core `sourceStepPath`
   (`path ?? localPath`): the alias check missed a legacy `localPath` source
   and a move onto it ran (T8; drift guards in `local-paths.spec.ts`,
@@ -1127,6 +1130,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   The protocol's cleaning (`sanitize.ts`) runs on the items AT COLLECT, over
   a copy of pzweb's `sanitize-vectors.json`; `sanitize.spec.ts` runs every
   case of it — when pzweb ships new vectors, copy the file and rerun.
+  Title and finished description (context block included) are cleaned in
+  `buildMrdReport`; size limits apply at collect (`capReportItems`); nothing is
+  cleaned or cut after that. `report:preview` renders the very fields `send`
+  posts (key masked), with meta, context and time from the collect snapshot.
+  Only an IDENTICAL input shares a running send. A 201 without `ref` is a
+  success (`id: null`); a timeout is `timeout` ("may have arrived"), never
+  `offline`.
   The report key `mrk_syncvault_…` is baked in by predist
   (`write-report-config.mjs` → `dist/report-config.json`, from env
   `SYNCVAULT_REPORT_KEY` or `~/.config/syncvault/report-key`; the Windows VM
@@ -1238,7 +1248,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.12.1** on `master`. **8549 vitest tests** +
+Current release: **v0.12.1** on `master`. **8582 vitest tests** +
 **133 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 

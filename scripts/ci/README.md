@@ -4,8 +4,8 @@ Scripts in this directory mirror the GitHub Actions workflows so we can run
 the exact same checks on a developer workstation — no network round-trip,
 no opaque runners, no waiting for a green checkmark on github.com.
 
-The GitHub workflows under `.github/workflows/` are currently **disabled**
-(see `gh workflow list --all`). This local pipeline is the authoritative
+The GitHub workflows are **disabled**: they were moved to
+`.github/workflows-disabled/`. This local pipeline is the authoritative
 pre-merge gate.
 
 ## Files
@@ -13,9 +13,9 @@ pre-merge gate.
 | File          | Mirrors                    | What it does                                                                                        |
 | ------------- | -------------------------- | --------------------------------------------------------------------------------------------------- |
 | `lib.sh`      | —                          | Shared helpers: colour output, `run_step`, `run_step_fatal`, `run_step_optional`, `ci_summary`      |
-| `ci.sh`       | `.github/workflows/ci.yml` | typecheck → lint → vitest → build → Vite renderer build → bundle-size guard                         |
+| `ci.sh`       | `.github/workflows/ci.yml` | typecheck → lint → vitest → report-api tests → build → Vite renderer build → bundle-size guard      |
 | `security.sh` | `security.yml`             | `check-npm-audit.mjs`: HIGH+ in all deps, MODERATE+ in shipped deps (blocking) + Semgrep (optional) |
-| `e2e.sh`      | `e2e.yml`                  | Build workspaces → Vite → Playwright Electron e2e (53 tests)                                        |
+| `e2e.sh`      | `e2e.yml`                  | Build workspaces → Vite → Playwright Electron e2e                                                   |
 | `all.sh`      | all three                  | Runs ci → security → e2e sequentially with a final aggregated summary                               |
 
 ## Quick reference
@@ -25,7 +25,7 @@ npm run ci:local           # full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # ci + security only, skip e2e + heavy build (~1 min)
 npm run ci:local:ci        # just the ci.sh job (typecheck + lint + test + build)
 npm run ci:local:security  # just security checks
-npm run ci:local:e2e       # just Playwright e2e (assumes build is fresh)
+npm run ci:local:e2e       # just Playwright e2e (builds first; CI_SKIP_BUILD=1 skips that)
 ```
 
 Environment overrides:
@@ -66,11 +66,5 @@ local means:
    a release is the same as what CI would do.
 
 When we're ready to re-enable GitHub workflows (for PRs from external
-contributors, for example), run:
-
-```bash
-gh workflow enable CI
-gh workflow enable 'E2E Tests'
-gh workflow enable Security
-gh workflow enable Release
-```
+contributors, for example), ask the owner first, then follow
+`.github/workflows-disabled/README.md`.

@@ -9,7 +9,7 @@
 # xorg-server-xvfb first.
 #
 # Usage:
-#   bash scripts/ci/e2e.sh                 # full 53-test suite
+#   bash scripts/ci/e2e.sh                 # full suite
 #   E2E_SPEC='06-real-sync*' bash scripts/ci/e2e.sh   # filter
 #   USE_XVFB=1 bash scripts/ci/e2e.sh      # wrap in xvfb-run
 #   CI_SKIP_BUILD=1 bash scripts/ci/e2e.sh # skip the build phase

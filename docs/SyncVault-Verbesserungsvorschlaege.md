@@ -1,5 +1,8 @@
 # SyncVault 0.11.2 – Verbesserungsvorschläge aus einer echten Installation
 
+> Bericht zum Stand 0.11.2. Registrierte Netzwerkfreigaben gibt es seit 0.12.0; der Text
+> beschreibt den damaligen Stand.
+
 Umgebung: Windows Server 2019 Essentials (Domänencontroller), Arztpraxis.
 Ziel: zwei Ordner nachts um 01:00 auf ein NAS (`\\192.168.178.44\backup`, SMB, Arbeitsgruppe,
 eigener NAS-Benutzer) sichern, **als Dienst ohne angemeldeten Benutzer**.

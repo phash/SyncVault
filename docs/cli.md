@@ -33,7 +33,7 @@ variable `Path` → New → `C:\Program Files\SyncVault\bin`. (Not `setx` — it
 not `[Environment]::SetEnvironmentVariable`, which stores `PATH` as REG_SZ
 with every `%SystemRoot%` already expanded.)
 
-In a dev checkout: `npm run build && npm link packages/service`.
+In a dev checkout: `npm run build`, then `node packages/service/dist/cli/cli.js <command>`.
 
 ## Commands
 
@@ -81,32 +81,31 @@ $sv = "C:\Program Files\SyncVault\syncvault.cmd"
 app's job builder uses for a new job (one definition in core,
 `NEW_JOB_DEFAULTS` in `packages/core/src/models/types.ts`):
 
-| Option                                       | Default                                                                                      |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `--type backup\|sync-one\|sync-two`          | `backup` (copy, never deletes in the destination). `sync-one` = mirror, `sync-two` = two-way |
-| `--cron "<expr>"`                            | none: the job runs when a file in the source changes or is added                             |
-| `--conflict newer-wins\|source-wins\|manual` | `newer-wins`                                                                                 |
-| `--delete-orphans` / `--no-delete-orphans`   | on for `sync-one` (a mirror), off otherwise                                                  |
-| `--disabled`                                 | the job is created switched on                                                               |
+| Option                                       | Default                                                                                                    |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `--type backup\|sync-one\|sync-two`          | `backup` (copy, never deletes in the destination). `sync-one` = mirror, `sync-two` = two-way               |
+| `--cron "<expr>"`                            | none: the job runs when a file in the source changes or is added; required for a source on a network share |
+| `--conflict newer-wins\|source-wins\|manual` | `newer-wins`                                                                                               |
+| `--delete-orphans` / `--no-delete-orphans`   | on for `sync-one` (a mirror), off otherwise                                                                |
+| `--disabled`                                 | off: the job is created switched on                                                                        |
 
 Files and folders whose name starts with a dot are copied by `backup` and
 skipped by `sync-one` / `sync-two` (as in the app). The cron expression is
 checked with the scheduler's own validator before anything is sent. A job the
 service refuses (source and destination nested, a system or network path, a
-drive that does not answer) prints the service's message and code and exits
-
-1. After creating the job the command checks both folders: one outside the
-   service's folder list is named with the two commands that fix it:
-   `syncvault allow "<folder>"` and `syncvault service grant "<folder>"`
-   ([below](#folder-access-allow-vs-service-grant)) — without them the job
-   does not run.
+drive that does not answer) prints the service's message and code and exits with
+code 1. After creating the job the command checks both folders: one outside the
+service's folder list is named with the two commands that fix it:
+`syncvault allow "<folder>"` and `syncvault service grant "<folder>"`
+([below](#folder-access-allow-vs-service-grant)) — without them the job
+does not run.
 
 `job remove` and `workflow remove` ask `[y/N]`; without an interactive
 console (a script, a scheduled task) they refuse unless `--yes` is given. A
 running run of the job is stopped first; its run history goes with it, and so
 does its **undo trash** (the files its runs replaced or deleted — the question
 names how many). `--keep-undo` keeps the trash: its entries stay on the
-`Rückgängig` page without their job.
+`Wiederherstellen` page without their job.
 
 `job set` changes only what it is given. `--cron` replaces the job's schedule
 and keeps its other triggers (file events, system start); `--enabled false`
@@ -135,8 +134,9 @@ Two separate permissions; a job folder in service mode usually needs **both**:
   default; after it, the stored list.
 - Whether a folder is covered is the service's answer (the same check the
   app's job builder uses), not the CLI's. A folder inside an entry is already
-  allowed and is not added again. A system folder or a network path
-  (`\\server\share` — map it to a drive letter) is refused with the reason,
+  allowed and is not added again. A system folder, or a network path on a share
+  that is not registered (`Einstellungen → Ordner & Zugriff →
+Netzwerkfreigaben`), is refused with the reason,
   and nothing is changed when any named folder is refused.
 - `disallow` takes entries as `allow --list` prints them and names the jobs
   that used the removed entry — they stop running unless another entry covers
@@ -193,7 +193,7 @@ Job fields:
 | ------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`        | yes      | non-empty; also the duplicate key on import                                                                                                                                                           |
 | `type`        | yes      | `backup` (copy, never deletes in the destination), `sync-one` (one-way), `sync-two` (two-way)                                                                                                         |
-| `source`      | yes      | `{ "type": "local", "path": "…" }` — local folders and mapped drives only, no `\\server\share`                                                                                                        |
+| `source`      | yes      | `{ "type": "local", "path": "…" }` — local folders, mapped drives (not in service mode) or a folder on a registered network share                                                                     |
 | `destination` | yes      | as `source`; must not be the source or lie inside / around it                                                                                                                                         |
 | `options`     | yes      | `conflictStrategy`: `newer-wins` \| `source-wins` \| `manual`; `deleteOrphans`: `true` \| `false` (`sync-one` only: delete what is gone from the source); `verifyIntegrity` optional, default `false` |
 | `triggers`    | no       | default `[]` (start by hand only). `{ "type": "schedule", "cron": "…" }`, `file-watcher`, `file-added`, `file-deleted`, `system-start`, `system-shutdown`                                             |
@@ -385,7 +385,7 @@ the app) and the run history. It does **not** take over:
 - **AI API keys.** They are in the Windows keyring of the app's user; enter
   them again. The SMTP password comes along when you restore the app's
   `syncvault.db` directly, but not from a snapshot folder (snapshots drop
-  every password) — then enter it again under `Einstellungen → E-Mail`.
+  every password) — then enter it again under `Einstellungen → Benachrichtigungen`.
 - **Folder access.** In service mode the folder allowlist starts empty (it
   would resolve against the service's own profile): allow every source and
   destination folder with `& $sv allow "D:\Daten" "E:\Backup"` (or under

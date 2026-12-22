@@ -7,7 +7,7 @@
 #      tsconfig.json files so *.spec.ts / *.spec.tsx are type-checked too —
 #      the build configs exclude specs, so `tsc -b` alone never saw them)
 #   2. Lint (eslint)
-#   3. Unit tests (vitest, 1922 tests across 121 spec files)
+#   3. Unit tests (vitest)
 #   4. Build (workspace build)
 #   5. Vite renderer build
 #   6. Bundle-size guard (scripts/check-bundle-size.mjs)

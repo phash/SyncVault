@@ -74,7 +74,7 @@ that `predist` creates. Electron loads the physical copies at
 runtime (their location is closer in Node's module resolution than
 root), so both rebuild calls are required. Do NOT "simplify"
 `e2e.sh` by deleting the `copy-workspace-deps.mjs` invocation —
-you will re-introduce the silent "NODE_MODULE_VERSION X vs 143"
+you will re-introduce the silent "NODE_MODULE_VERSION X vs 149"
 dialog on every fresh e2e run on a host whose Node ABI does not
 already match Electron's.
 
@@ -92,19 +92,9 @@ gets re-introduced.
 copies `@syncvault/{core,service}` AND their native deps
 (`better-sqlite3`, `keytar`) into
 `packages/app/node_modules/` as PHYSICAL copies for electron-builder
-to pack. These stay on disk after the build and break subsequent
-`npm run dev` / e2e runs with a different error:
-
-```
-Could not locate the bindings file. Tried:
-  → packages/app/node_modules/better-sqlite3/build/better_sqlite3.node
-  → packages/app/node_modules/better-sqlite3/build/Debug/better_sqlite3.node
-  …
-```
-
-The `bindings` resolver finds the app-local `better-sqlite3/` (which
-has no compiled `.node` file because the predist excluded it) and
-stops walking before reaching the root `node_modules/`. Fix:
+to pack. These stay on disk after the build. Electron then keeps loading the
+packed `@syncvault/*` copies instead of your current workspace build, so a
+later `npm run dev` or e2e run shows old behaviour. Remove them:
 
 ```bash
 rm -rf packages/app/node_modules/@syncvault \

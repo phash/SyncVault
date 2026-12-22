@@ -306,20 +306,19 @@
       <h2>1. Einführung</h2>
       <p>
         SyncVault ist eine Windows-Desktop-Anwendung für Datei-Backup und
-        Synchronisierung. Sie besteht aus einem Windows-Hintergrunddienst,
-        der die eigentlichen Dateioperationen durchführt, und einer
-        Electron-basierten grafischen Benutzeroberfläche.
+        Synchronisierung. Ohne Windows-Dienst erledigt die App die Arbeit
+        selbst, solange sie geöffnet ist. Mit eingerichtetem Windows-Dienst
+        laufen Jobs auch, wenn niemand angemeldet ist.
       </p>
       <p>
         <strong>Jobs</strong> legen fest, was gesichert wird, wohin es gespeichert
-        wird und wann die Ausführung stattfinden soll. Jeder Job besteht aus
-        einer Pipeline von Knoten: einem oder mehreren Quellknoten, optionalen
-        Transformationsaktionen und einem oder mehreren Zielknoten.
+        wird und wann die Ausführung stattfinden soll. Jobs legen Sie
+        im einfachen Job-Assistenten an. Für besondere Abläufe gibt es den
+        erweiterten Pipeline-Editor.
       </p>
       <div class="note">
-        <strong>Hinweis:</strong> Für die Ausführung von Jobs muss der
-        SyncVault-Dienst gestartet sein. Sie können den Dienststatus in
-        der unteren linken Ecke der Sidebar überprüfen.
+        <strong>Hinweis:</strong> Ob SyncVault verbunden ist, sehen Sie unten links
+        in der Seitenleiste.
       </div>
     </section>
 
@@ -329,12 +328,12 @@
       <p>
         Das Dashboard bietet einen Überblick über Ihre Backup-Aktivitäten. Die
         Statistikleiste oben zeigt aktive Jobs, den letzten Ausführungszeitpunkt
-        und die Anzahl heutiger Fehler. Die Liste der letzten Aktivitäten darunter
-        zeigt die fünf neuesten Job-Läufe mit ihrem Ergebnis.
+        und „Probleme heute“. Die Liste der letzten Aktivitäten darunter
+        zeigt die acht neuesten Job-Läufe mit ihrem Ergebnis.
       </p>
       <p>
         Über den <strong>Starten</strong>-Button neben einem Job in der
-        Schnellstart-Liste können Sie diesen sofort ausführen, ohne zur
+        Liste „Jobs“ können Sie diesen sofort ausführen, ohne zur
         Jobs-Seite navigieren zu müssen.
       </p>
       <figure>
@@ -350,13 +349,15 @@
       <p>
         Die Jobs-Seite listet alle konfigurierten Jobs auf. Sie können nach
         Status (Alle / Aktiv / Deaktiviert) filtern und nach Name suchen. Jede
-        Zeile zeigt den Job-Typ, den Aktivierungsstatus, den letzten
+        Karte zeigt den Job-Typ, den Aktivierungsstatus, den letzten
         Ausführungszeitpunkt und den nächsten geplanten Trigger.
       </p>
       <h3>Aktionen pro Job</h3>
       <ul>
-        <li><strong>Ausführen</strong> — Job sofort starten</li>
-        <li><strong>Bearbeiten</strong> — Im Pipeline-Editor öffnen</li>
+        <li><strong>Starten</strong> — Job sofort starten</li>
+        <li><strong>Stoppen / Pausieren</strong> — während eines Laufs</li>
+        <li><strong>Vorschau</strong> — zeigt vorab, was ein Lauf kopieren oder löschen würde</li>
+        <li><strong>Bearbeiten</strong> — Im Job-Assistenten öffnen (bei besonderen Abläufen im Pipeline-Editor)</li>
         <li><strong>Löschen</strong> — Dauerhaft entfernen (mit Bestätigung)</li>
       </ul>
       <figure>
@@ -369,14 +370,34 @@
     <!-- 4. Einen Job erstellen -->
     <section id="create-job">
       <h2>4. Einen Job erstellen</h2>
-      <p>Führen Sie die folgenden Schritte aus, um einen neuen Job zu erstellen:</p>
+      <p>So legen Sie einen neuen Job an:</p>
+      <ol>
+        <li>Klicken Sie auf der Jobs-Seite auf „Neuer Job“.</li>
+        <li>Geben Sie einen Namen ein und wählen Sie die Ordner, die gesichert werden sollen.</li>
+        <li>Wählen Sie, was passieren soll (z. B. Sicherung oder Synchronisieren), und das Ziel.</li>
+        <li>Legen Sie fest, wann der Job läuft — bei Änderungen, nach Zeitplan oder nur manuell.</li>
+        <li>Speichern. Ein Hinweis unter jedem Ordnerfeld sagt sofort, ob SyncVault auf den Ordner zugreifen darf.</li>
+      </ol>
+    </section>
+
+    <!-- 5. Pipeline-Editor -->
+    <section id="pipeline">
+      <h2>5. Pipeline-Editor</h2>
+      <p>
+        Der Pipeline-Editor ist ein visueller Canvas, auf dem Sie den Datenfluss
+        für einen Job aufbauen. Knoten stellen Operationen dar; Kanten repräsentieren
+        den Dateifluss zwischen ihnen.
+      </p>
+      <h3>Knotenkategorien</h3>
+      <ul>
+        <li><strong>Quelle</strong> — Woher Dateien kommen (Lokaler Ordner)</li>
+        <li><strong>Aktion</strong> — Was mit Dateien geschieht (Filter, Kopieren, Verschieben, Löschen, Bedingtes Löschen, Packen, Sicherung, Aufbewahrung, Warten)</li>
+        <li><strong>Ziel</strong> — Wohin Dateien gehen (Lokaler Ordner)</li>
+      </ul>
+      <h3>Einen Job im Pipeline-Editor anlegen</h3>
       <ol>
         <li>
-          Klicken Sie auf <strong>Neuer Job</strong> auf der Jobs-Seite (oder
-          den <strong>+</strong>-Button in der Sidebar).
-        </li>
-        <li>
-          Der Pipeline-Editor öffnet sich. Geben Sie einen Job-Namen in der
+          Geben Sie einen Job-Namen in der
           Werkzeugleiste oben ein.
         </li>
         <li>
@@ -416,22 +437,6 @@
              alt="Pipeline-Editor mit hervorgehobenen Validierungsfehlern vor dem Speichern" />
         <figcaption>Pipeline-Editor — Validierungsfehler werden vor dem Speichern hervorgehoben</figcaption>
       </figure>
-    </section>
-
-    <!-- 5. Pipeline-Editor -->
-    <section id="pipeline">
-      <h2>5. Pipeline-Editor</h2>
-      <p>
-        Der Pipeline-Editor ist ein visueller Canvas, auf dem Sie den Datenfluss
-        für einen Job aufbauen. Knoten stellen Operationen dar; Kanten repräsentieren
-        den Dateifluss zwischen ihnen.
-      </p>
-      <h3>Knotenkategorien</h3>
-      <ul>
-        <li><strong>Quelle</strong> — Woher Dateien kommen (Lokaler Ordner)</li>
-        <li><strong>Aktion</strong> — Was mit Dateien geschieht (Filter, Kopieren, Verschieben, Löschen, Bedingtes Löschen, Packen, Sicherung, Aufbewahrung, Warten)</li>
-        <li><strong>Ziel</strong> — Wohin Dateien gehen (Lokaler Ordner)</li>
-      </ul>
       <h3>Validierungsregeln</h3>
       <ul>
         <li>Jede Pipeline muss mindestens einen Quellknoten haben.</li>
@@ -484,13 +489,16 @@
     <section id="settings">
       <h2>7. Einstellungen</h2>
       <p>
-        Die Einstellungsseite ist in vier Registerkarten unterteilt: Allgemein,
-        Dienst, Benachrichtigungen und Info.
+        Die Einstellungsseite ist in acht Registerkarten unterteilt:
       </p>
       <ul>
         <li><strong>Allgemein</strong> — Sprache und Theme-Auswahl</li>
-        <li><strong>Dienst</strong> — Windows-Hintergrunddienst starten, stoppen und neu starten; Autostart beim Booten aktivieren</li>
-        <li><strong>Benachrichtigungen</strong> — Desktop-Toast-Benachrichtigungen und E-Mail-Berichte konfigurieren (SMTP-Einstellungen)</li>
+        <li><strong>Dienst</strong> — Status, Neustart und Start bei der Anmeldung</li>
+        <li><strong>Benachrichtigungen</strong> — E-Mail-Berichte konfigurieren (SMTP-Einstellungen)</li>
+        <li><strong>Ordner &amp; Zugriff</strong> — Welche Ordner SyncVault verwenden darf; Netzwerkfreigaben</li>
+        <li><strong>KI-Backend</strong> — Anbieter für den KI-Job-Assistenten</li>
+        <li><strong>Pipeline</strong> — Erweiterte Auslöser und Aktionen im Pipeline-Editor einblenden</li>
+        <li><strong>Konfigurationssicherung</strong> — Jobs und Einstellungen sichern und wiederherstellen</li>
         <li><strong>Info</strong> — Version, Lizenz und Quellcode-Links</li>
       </ul>
       <p>
@@ -533,7 +541,7 @@
         selbst ein. Tippen oder wählen Sie einen Ordner auf einer noch nicht
         eingerichteten Freigabe, bietet SyncVault unter dem Feld „Freigabe
         einrichten“ an. Das Passwort wird verschlüsselt gespeichert und nie
-        angezeigt; nach einer Wiederherstellung muss es neu eingegeben werden.
+        angezeigt; nach einer Wiederherstellung auf einem anderen Rechner muss es neu eingegeben werden.
         Netzwerkfreigaben gibt es nur unter Windows – unter Linux und macOS
         binden Sie die Freigabe im System ein und wählen den eingebundenen
         Ordner.
@@ -552,7 +560,7 @@
         Foto-Sync liest EXIF-Metadaten aus Ihren Fotos und organisiert sie in
         datierte Ordnerstrukturen. Konfigurieren Sie ein Quellverzeichnis, ein
         Zielverzeichnis und ein Muster wie
-        <code>{'{year}/{month}/{filename}'}</code>.
+        <code>{year}/{month}/{filename}</code>.
       </p>
       <p>
         Klicken Sie auf <strong>Scannen</strong>, um eine Vorschau der
@@ -572,14 +580,13 @@
       <h2>9. KI-Job-Assistent</h2>
       <p>
         Der KI-Job-Assistent ermöglicht es Ihnen, eine Backup-Aufgabe in
-        normaler Sprache zu beschreiben, und SyncVault erstellt den Job
-        automatisch. Er unterstützt mehrere Backends: Anthropic API, Ollama
-        (lokal) und benutzerdefinierte OpenAI-kompatible Endpunkte.
+        normaler Sprache zu beschreiben, und schlägt einen Job vor. Gespeichert
+        wird er erst durch Sie. Unterstützt werden Ollama (lokal), Anthropic,
+        OpenAI, Mistral, Gemini und benutzerdefinierte Endpunkte.
       </p>
       <p>
-        Konfigurieren Sie das Backend unter <strong>Einstellungen → KI</strong>,
-        öffnen Sie dann den Assistenten über das Chat-Symbol auf der Jobs-Seite
-        oder dem Dashboard. Geben Sie Ihre Anfrage ein (z. B. &ldquo;Sichert
+        Konfigurieren Sie das Backend unter <strong>Einstellungen → KI-Backend</strong>,
+        öffnen Sie dann den Assistenten auf der Jobs-Seite. Geben Sie Ihre Anfrage ein (z. B. &ldquo;Sichert
         meinen Dokumentenordner täglich um 2 Uhr nachts nach D:\Backup&rdquo;)
         und der Assistent schlägt eine Job-Konfiguration zur Überprüfung vor.
       </p>
@@ -602,32 +609,40 @@
         </thead>
         <tbody>
           <tr>
-            <td><kbd>Alt</kbd> + <kbd>1</kbd></td>
-            <td>Zum Dashboard wechseln</td>
+            <td><kbd>Strg</kbd> + <kbd>1</kbd></td>
+            <td>Dashboard öffnen</td>
           </tr>
           <tr>
-            <td><kbd>Alt</kbd> + <kbd>2</kbd></td>
-            <td>Zu Jobs wechseln</td>
+            <td><kbd>Strg</kbd> + <kbd>2</kbd></td>
+            <td>Jobs öffnen</td>
           </tr>
           <tr>
-            <td><kbd>Alt</kbd> + <kbd>3</kbd></td>
-            <td>Zum Verlauf wechseln</td>
+            <td><kbd>Strg</kbd> + <kbd>3</kbd></td>
+            <td>Verlauf öffnen</td>
           </tr>
           <tr>
-            <td><kbd>Alt</kbd> + <kbd>4</kbd></td>
-            <td>Zu Einstellungen wechseln</td>
+            <td><kbd>Strg</kbd> + <kbd>4</kbd></td>
+            <td>Foto-Sync öffnen</td>
           </tr>
           <tr>
-            <td><kbd>?</kbd> oder <kbd>F1</kbd></td>
-            <td>Diese Hilfeseite öffnen</td>
+            <td><kbd>Strg</kbd> + <kbd>5</kbd></td>
+            <td>Wiederherstellen öffnen</td>
+          </tr>
+          <tr>
+            <td><kbd>Strg</kbd> + <kbd>6</kbd></td>
+            <td>Einstellungen öffnen</td>
+          </tr>
+          <tr>
+            <td><kbd>Strg</kbd> + <kbd>7</kbd></td>
+            <td>Updates öffnen</td>
+          </tr>
+          <tr>
+            <td><kbd>Strg</kbd> + <kbd>8</kbd></td>
+            <td>Hilfe öffnen</td>
           </tr>
           <tr>
             <td><kbd>Escape</kbd></td>
             <td>Panel schließen / Aktion abbrechen</td>
-          </tr>
-          <tr>
-            <td><kbd>Strg</kbd> + <kbd>S</kbd></td>
-            <td>Speichern (Pipeline-Editor)</td>
           </tr>
           <tr>
             <td><kbd>Entf</kbd></td>
@@ -636,6 +651,10 @@
           <tr>
             <td><kbd>Strg</kbd> + <kbd>Z</kbd></td>
             <td>Letzte Pipeline-Änderung rückgängig machen</td>
+          </tr>
+          <tr>
+            <td><kbd>Strg</kbd> + <kbd>Umschalt</kbd> + <kbd>Z</kbd> oder <kbd>Strg</kbd> + <kbd>Y</kbd></td>
+            <td>Pipeline-Änderung wiederholen</td>
           </tr>
         </tbody>
       </table>

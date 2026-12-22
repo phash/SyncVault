@@ -5,6 +5,38 @@ All notable changes to SyncVault are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A mirror no longer deletes its own source over a mapped drive.** When
+  source and destination were the same network share, once as a drive letter
+  and once under another server name (`M:\praxis\docs` with M: =
+  `\\nas\data`, into `\\192.168.1.5\data\praxis`), or two drive letters under
+  two server names, SyncVault did not notice the overlap: a mirror could
+  delete the source files as extra files and report success. Such jobs, and
+  backup jobs that write into their own source this way, are now refused
+  before any file is touched.
+- **Error report: your own text is cleaned too.** Passwords, user names and
+  addresses typed into the description were sent and saved unchanged, although
+  the dialog promised their removal. The dialog now also shows title,
+  description and all other fields exactly as they are sent.
+- **Error report: no lost second report.** A different report sent while the
+  first was still on its way was dropped and shown with the first one's
+  number. It is now sent after the first.
+- **Error report: honest result.** A report the server accepted without
+  naming a number counts as sent, and a missing answer says that the report
+  may have arrived instead of "server not reachable".
+- **`semver` 7.8.6.** The library in the updater had a denial-of-service flaw in
+  range parsing (GHSA-rfgr-cjwv-66j6).
+- **Help and manual match the app again.** The in-app help names registered
+  network shares as the way to a NAS in service mode. The offline manual
+  describes the simple job builder, all settings tabs and the real keyboard
+  shortcuts.
+- **NAS in service mode.** The notes under a folder field and in "Dienst
+  härten" no longer tell NAS users to give up the Windows service; they point
+  to Einstellungen › Ordner & Zugriff › Netzwerkfreigaben.
+
 ## [0.12.1] — 2026-12-12
 
 Error reports and feedback now go to the central MR Development intake,

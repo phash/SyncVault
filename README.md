@@ -11,8 +11,7 @@ License: [MIT](./LICENSE)
 Made by [phash.de](https://phash.de). Also from phash:
 [Auffi](https://auffi.app) — open-source screen sharing and remote support without installation.
 
-Primary target: Windows (with Windows Service wrapper + VSS shadow copy +
-shell extension). Linux build ships as beta (AppImage + deb) — everything
+Primary target: Windows (with Windows Service wrapper). Linux build ships as beta (AppImage + deb) — everything
 except Windows-only native integration works identically.
 
 SyncVault runs as a background service and provides a modern Electron/React GUI for managing backup jobs, viewing run history, organizing photos, and restoring files.
@@ -21,23 +20,23 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
 
 ## Features
 
-| Category                | Capabilities                                                             |
-| ----------------------- | ------------------------------------------------------------------------ |
-| **Sync modes**          | Backup (copy-only), One-way sync (mirror), Bidirectional sync            |
-| **Storage**             | Local folders, mapped network drives                                     |
-| **Scheduling**          | Cron, file watcher, drive connect, system startup, manual                |
-| **Photo Sync**          | EXIF-based organizer — sorts by year/month into optional dest folder     |
-| **Backup verification** | SHA-256 hash read-back after every job                                   |
-| **Undo / Restore**      | Per-file restore from any previous run                                   |
-| **Notifications**       | Desktop toast + email (SMTP) on job complete / error                     |
-| **Pipeline editor**     | Visual node-based job builder with inline config, auto-layout, undo/redo |
-| **CLI**                 | `syncvault` command with 8 sub-commands + shell completion               |
-| **i18n**                | 5 languages: German, English, Italian, French, Spanish                   |
-| **Security**            | OS keyring secrets, SFTP TOFU, CSP hardening, path allowlist, ReDoS safe |
-| **Accessibility**       | WCAG 2.1 AA, Windows High Contrast, keyboard navigation                  |
-| **Run-log viewer**      | Per-run log modal with per-file entries, error highlighting              |
-| **AI job creator**      | Chat-based job builder powered by Anthropic API (premium)                |
-| **Dark theme**          | n8n-inspired dark design system with CSS custom properties               |
+| Category                | Capabilities                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| **Sync modes**          | Backup (copy-only), One-way sync (mirror), Bidirectional sync                    |
+| **Storage**             | Local folders, mapped network drives, registered SMB shares (Windows)            |
+| **Scheduling**          | Cron, file watcher, system startup, system shutdown, manual                      |
+| **Photo Sync**          | EXIF-based organizer — sorts by year/month into a destination folder             |
+| **Backup verification** | SHA-256 read-back of packed backups; optional hash comparison for sync jobs      |
+| **Undo / Restore**      | Per-file restore from any previous run                                           |
+| **Notifications**       | Desktop toast on failed / warned runs; email (SMTP) on problems or every run     |
+| **Pipeline editor**     | Visual node-based job builder with inline config, auto-layout, undo/redo         |
+| **CLI**                 | `syncvault` command with 14 commands + shell completion                          |
+| **i18n**                | 5 languages: German, English, Italian, French, Spanish                           |
+| **Security**            | OS keyring secrets, CSP hardening, path allowlist, ReDoS safe                    |
+| **Accessibility**       | WCAG 2.1 AA, Windows High Contrast, keyboard navigation                          |
+| **Run-log viewer**      | Per-run log modal with per-file entries, error highlighting                      |
+| **AI job creator**      | Chat-based assistant: Ollama (local), Anthropic, OpenAI, Mistral, Gemini, custom |
+| **Dark theme**          | n8n-inspired dark design system with CSS custom properties                       |
 
 ---
 
@@ -52,7 +51,7 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
 │         Pipeline Editor · Update                    │
 └───────────────┬─────────────────────────────────────┘
                 │  REST + WebSocket
-                │  localhost:7432
+                │  127.0.0.1:7432
 ┌───────────────▼─────────────────────────────────────┐
 │  Windows Service  (packages/service)                │
 │  Fastify API · CLI · Email                          │
@@ -67,11 +66,11 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
 
 ### Monorepo packages
 
-| Package              | Description                                                                                    |
-| -------------------- | ---------------------------------------------------------------------------------------------- |
-| `@syncvault/core`    | Sync engine, SQLite repos, workflow executor, EXIF/photo-organizer, backup verifier            |
-| `@syncvault/service` | Fastify REST/WS API, Windows Service wrapper, CLI (8 commands), email service, shell extension |
-| `@syncvault/app`     | Electron main process, React UI, tray icon, auto-updater, deep links, visual pipeline editor   |
+| Package              | Description                                                                                  |
+| -------------------- | -------------------------------------------------------------------------------------------- |
+| `@syncvault/core`    | Sync engine, SQLite repos, workflow executor, EXIF/photo-organizer, backup verifier          |
+| `@syncvault/service` | Fastify REST/WS API, Windows Service wrapper, CLI (14 commands), email service               |
+| `@syncvault/app`     | Electron main process, React UI, tray icon, auto-updater, deep links, visual pipeline editor |
 
 ---
 
@@ -79,10 +78,8 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
 
 ### Prerequisites
 
-- **Node.js 22.12 or newer** (required for stable `require(esm)` support;
-  older versions fail at Electron launch)
-- **Windows 10 / 11** — primary target (Windows Service, VSS shadow copy,
-  Explorer shell extension all work here)
+- **Node.js 24.14.0 or newer** (`engines` in `package.json`)
+- **Windows 10 / 11** — primary target (Windows Service, network shares)
 - **Linux** (beta target) — any reasonably recent glibc distro for AppImage,
   or Debian/Ubuntu x86_64 for the `.deb` package. `libsecret-1-0` required
   for the keytar-backed secret store.
@@ -129,13 +126,13 @@ npm run storybook    # starts Storybook on http://localhost:6006
 ### Commands
 
 ```bash
-npm test                 # run all tests (vitest) — 1922 tests across 121 spec files
+npm test                 # run all tests (vitest)
 npm run test:core        # core package only
 npm run test:service     # service package only
 npm run test:app         # app package only (jsdom)
 npm run coverage         # tests + coverage report
 npm run typecheck        # tsc -b (strict, no emit)
-npm run lint             # ESLint 9
+npm run lint             # ESLint 10
 npm run lint:fix         # ESLint auto-fix
 npm run format           # Prettier
 npm run format:check     # Prettier check
@@ -152,22 +149,14 @@ pre-merge / pre-release gate is the local pipeline:
 npm run ci:local           # Full suite: ci + security + e2e  (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner dev loop  (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
-npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright Electron e2e (53 tests)
+npm run ci:local:security  # npm audit + (optional) semgrep
+npm run ci:local:e2e       # Playwright Electron e2e
 ```
 
-### Test counts (v0.2.1)
+### Tests
 
-| Package   | Tests                                      |
-| --------- | ------------------------------------------ |
-| core      | 640                                        |
-| service   | 409                                        |
-| app       | 873                                        |
-| **Total** | **1 922 unit tests across 121 spec files** |
-
-Plus **53 Playwright Electron e2e tests** across 13 spec files
-including real-sync integration suites that create two tmp dirs
-and assert on destination filesystem state.
+About 8,500 vitest tests and 133 Playwright Electron e2e tests. The real-sync
+e2e suites create two temporary folders and check the destination on disk.
 
 Coverage thresholds: branches ≥ 70 %, functions ≥ 75 %, lines ≥ 70 %.
 
@@ -197,8 +186,8 @@ chore:            dependencies, config
 ## CLI
 
 ```bash
-# Install globally from the service package
-npm run build && npm link packages/service
+# Installed app: C:\Program Files\SyncVault\syncvault.cmd (or `syncvault` with the PATH option)
+# Dev checkout:  npm run build, then node packages/service/dist/cli/cli.js <command>
 
 syncvault list                     # list all jobs
 syncvault run <job>                # trigger a job (id, id start or name)
@@ -219,39 +208,37 @@ and moving the desktop app's jobs into the service:
 
 ## REST API
 
-The service exposes a Fastify API on `http://localhost:7432`.
+The service exposes a Fastify API on `http://127.0.0.1:7432`.
 
-| Method   | Path                       | Description                           |
-| -------- | -------------------------- | ------------------------------------- |
-| `GET`    | `/api/jobs`                | List all jobs                         |
-| `POST`   | `/api/jobs`                | Create job                            |
-| `PATCH`  | `/api/jobs/:id`            | Update job                            |
-| `DELETE` | `/api/jobs/:id`            | Delete job                            |
-| `POST`   | `/api/jobs/:id/run`        | Trigger run                           |
-| `GET`    | `/api/runs`                | Run history                           |
-| `GET`    | `/api/runs/:id`            | Run details with per-file logs        |
-| `GET`    | `/api/settings`            | App settings                          |
-| `PATCH`  | `/api/settings`            | Update settings                       |
-| `POST`   | `/api/settings/test-email` | Send test email                       |
-| `POST`   | `/api/jobs/:id/compare`    | Dry-run diff                          |
-| `POST`   | `/api/jobs/:id/verify`     | Hash verification                     |
-| `GET`    | `/api/undo`                | Undo items                            |
-| `POST`   | `/api/undo/:id/restore`    | Restore file                          |
-| `POST`   | `/api/photo-sync/plan`     | EXIF organize plan (optional destDir) |
-| `GET`    | `/api/workflows`           | List workflows                        |
-| `POST`   | `/api/workflows`           | Create workflow                       |
-| `PATCH`  | `/api/workflows/:id`       | Update workflow                       |
-| `DELETE` | `/api/workflows/:id`       | Delete workflow                       |
-| `POST`   | `/api/workflows/:id/run`   | Trigger workflow run                  |
-| `WS`     | `/ws`                      | Live run events                       |
+| Method   | Path                                            | Description                           |
+| -------- | ----------------------------------------------- | ------------------------------------- |
+| `GET`    | `/api/jobs`                                     | List all jobs                         |
+| `POST`   | `/api/jobs`                                     | Create job                            |
+| `PUT`    | `/api/jobs/:id`                                 | Update job                            |
+| `DELETE` | `/api/jobs/:id`                                 | Delete job                            |
+| `POST`   | `/api/jobs/:id/run`                             | Trigger run                           |
+| `GET`    | `/api/runs`                                     | Run history                           |
+| `GET`    | `/api/runs/:id`                                 | Run details with per-file logs        |
+| `GET`    | `/api/settings`                                 | App settings                          |
+| `PUT`    | `/api/settings`                                 | Update settings                       |
+| `POST`   | `/api/settings/test-email`                      | Send test email                       |
+| `GET`    | `/api/jobs/:id/compare`                         | Dry-run diff                          |
+| `POST`   | `/api/workflows/:id/backups/:artifactId/verify` | Verify a stored backup                |
+| `GET`    | `/api/undo`                                     | Undo items                            |
+| `POST`   | `/api/undo/:id/restore`                         | Restore file                          |
+| `POST`   | `/api/photo-sync/plan`                          | EXIF organize plan (destDir required) |
+| `GET`    | `/api/workflows`                                | List workflows                        |
+| `POST`   | `/api/workflows`                                | Create workflow                       |
+| `PATCH`  | `/api/workflows/:id`                            | Update workflow                       |
+| `DELETE` | `/api/workflows/:id`                            | Delete workflow                       |
+| `POST`   | `/api/workflows/:id/run`                        | Trigger workflow run                  |
+| `WS`     | `/ws`                                           | Live run events                       |
 
 ---
 
 ## Project Status
 
-All development phases (0–8) are complete. The current focus is on
-the **v0.1.9 → v0.2.x audit waves**: security hardening, performance
-baselines, i18n expansion, and intensive real-sync integration tests.
+All development phases (0–8) are complete.
 
 | Phase | Description              | Status      |
 | ----- | ------------------------ | ----------- |
@@ -265,26 +252,24 @@ baselines, i18n expansion, and intensive real-sync integration tests.
 | 7     | Installer & Distribution | ✅ Complete |
 | 8     | Pro Features             | ✅ Complete |
 
-**Current version: v0.2.1** — see [`CHANGELOG.md`](CHANGELOG.md)
+**Current version: v0.12.1** — see [`CHANGELOG.md`](CHANGELOG.md)
 for the full change history.
 
 ### Highlights
 
 **Sync engine:**
 
-- All storage adapters: Local, FTP, SFTP, S3, OneDrive
+- Local folders, mapped drives and registered SMB network shares
 - Three sync modes: backup, one-way mirror, bidirectional merge (ENGINE-B1
   fixed in v0.2.1 — bidirectional merges now actually reverse-copy)
-- AES-256-GCM encryption with per-job keys
-- Backup verification with SHA-256 hash check
-- VSS shadow copy for open-file backup (Windows only)
+- Packed backups are verified with SHA-256 at the destination
 - Photo-sync: EXIF reader + date-based organizer
 - Filter rules: include/exclude globs, minSize/maxSize, hidden-file policy
 
 **Security (audited against OWASP Top 10):**
 
 - OS keyring for secrets via keytar (DPAPI on Windows, libsecret on Linux)
-- SFTP host key verification (TOFU) with audit logging
+- Network share passwords protected with Windows DPAPI
 - Path allowlist enforced at schema, adapter, engine and workflow layers
 - SSRF guard on AI custom provider URLs (rejects private IPs + cloud metadata)
 - CSP without `'unsafe-inline'` for `style-src` in production
@@ -295,15 +280,14 @@ for the full change history.
 **UX:**
 
 - Email notifications via SMTP with test-email endpoint
-- Shell extension for Windows Explorer context menu
-- CLI with 8 commands and shell completion (bash / zsh / PowerShell)
+- CLI with 14 commands and shell completion (bash / zsh / PowerShell)
 - Visual pipeline editor with inline node config, grid snap, auto-layout (dagre), undo/redo
 - Per-run log modal with file-level entries and error highlighting
-- AI job creator bot: chat-based job building via Anthropic API (premium)
-- 5 languages (de, en, it, fr, es) with 769 keys per locale
+- AI assistant: chat-based job planning with a local or cloud model
+- 5 languages (de, en, it, fr, es) with key parity checked by tests
 - Dark theme with CSS custom properties (n8n-inspired design system)
 - WCAG 2.1 AA verified with axe-core in CI
-- FotoSync with optional destination folder picker
+- Photo Sync with destination folder picker
 - SyncVault logo in titlebar, floating action buttons in pipeline editor
 
 **Distribution:**
@@ -326,7 +310,7 @@ for the full change history.
 - Monorepo with 3 workspaces (core, service, app)
 - TypeScript strict mode with `noUncheckedIndexedAccess`
 - Vitest 4 + @testing-library/react for unit tests
-- Playwright for Electron e2e with 53 tests including 25 real-sync suites
+- Playwright for Electron e2e, including real-sync suites
 - Local CI pipeline (`scripts/ci/*.sh`) — GH Actions disabled in favour
   of a faster local-first gate
 

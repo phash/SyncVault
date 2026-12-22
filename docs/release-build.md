@@ -47,7 +47,7 @@ pictures are the same image.
 
 **Windows:**
 
-- `packages/app/dist/installer/SyncVault Setup <version>.exe` (~109 MB)
+- `packages/app/dist/installer/SyncVault Setup <version>.exe` (~133 MB)
 - `packages/app/dist/installer/SyncVault Setup <version>.exe.blockmap` —
   deploy it to the download folder together with the installer, BEFORE
   `latest.yml`, and never delete an older release's `.blockmap` from the
@@ -61,8 +61,8 @@ pictures are the same image.
 
 **Linux:**
 
-- `SyncVault-<version>.AppImage` (~128 MB)
-- `SyncVault_<version>_amd64.deb` (~100 MB)
+- `SyncVault-<version>.AppImage` (~134 MB)
+- `SyncVault_<version>_amd64.deb` (~106 MB)
 
 The app never downloads or installs a Linux package itself (review
 2026-11-12 #27): nothing verifies a .deb / AppImage beyond the feed's own

@@ -80,7 +80,7 @@ it by key.
 ## Bundle-size guard
 
 `scripts/check-bundle-size.mjs` is the template for absolute (not
-percentage) budgets. When adding a new chunk via Vite `manualChunks`,
+percentage) budgets. When adding a new chunk via Vite `codeSplitting` groups,
 add a budget row at the same time. Budgets grow only with a commit
 message justifying the bump.
 
@@ -89,10 +89,10 @@ message justifying the bump.
 **German is bundled, the other four locales are lazy.** `i18n/index.ts`
 statically imports `locales/de.json` only and registers a tiny i18next
 backend plugin whose `read()` resolves `en` / `it` / `fr` / `es` through
-a `import('./locales/<lng>.json')` — one chunk per language, ~13 KB gzip
+a `import('./locales/<lng>.json')` — one chunk per language, ~30 KB gzip
 each, fetched the first time that language is selected. Bundling all
-five cost ~48 KB gzip in the page-load-critical entry chunk and blew the
-116 KB budget in `scripts/check-bundle-size.mjs` (each chunk now has its
+five would blow the page-load-critical entry chunk's budget
+in `scripts/check-bundle-size.mjs` (each chunk now has its
 own budget row there). Two rules follow:
 
 - **Never add a static `import … from './locales/<x>.json'`** for a
@@ -107,11 +107,12 @@ own budget row there). Two rules follow:
   the only always-in-memory locale — an `en` fallback would pull the
   English chunk in on every cold start.
 
-Startup ordering (START-02): `bootstrap()` in `main.tsx` mounts React
+Startup ordering (START-02): `bootstrap()` in `bootstrap.tsx` mounts React
 **immediately** with the bundled German while the splash is still up,
-and runs `waitReady()` + `applySavedLanguage()` concurrently in the
-background. `applySavedLanguage()` reads the persisted language from the
-service DB (`GET /api/settings` → `language` key) and awaits
+and loads the saved settings in the background (`startup-settings.ts`:
+`applyRememberedSettings()`, `loadStartupSettings()`). That reads the
+language — from the service DB (`GET /api/settings`), or this user's own
+choice when linked to the Windows service — and awaits
 `i18n.changeLanguage()`, which re-renders the tree once the locale chunk
 is in. Do not serialize the first paint behind that fetch.
 `SettingsPage.loadSettings()` and `handleSave()` also await
@@ -171,7 +172,7 @@ export), the mock factory must export it too. Otherwise the test
 crashes at runtime with `undefined is not a function` — there is
 NO TypeScript error because the source-level types still line up,
 the gap is visible only at import-evaluation. See
-`packages/service/src/routes/photo-routes.spec.ts:18-33` for the
+the mock at the top of `packages/service/src/routes/photo-routes.spec.ts` for the
 pattern. For path helpers that production code uses the RETURN
 value of (after audit A-1 canonicalisation), the mock must echo the
 input: `mockResolveSafePath.mockImplementation((p: string) => p)` —
