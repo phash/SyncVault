@@ -170,8 +170,13 @@ distinct from `.win-test/`, which only _verifies_ a prebuilt installer.
 silently, hardens, real-syncs, uninstalls). Run: copy the setup into
 `.win-test/share/`, `sed 's/$/\r/' .win-test/upgrade-test.bat >
 .win-test/share/run-test.bat`, copy `upgrade-checks.ps1` + `run-step.ps1`,
-`docker start syncvault-windows`, wait for `UPGRADE_VERDICT=` in
+rsync to testbox, then `ssh testbox "tb-win run SyncVault ~/work/SyncVault/.win-test
+--until <result file> --timeout <min>"`; `UPGRADE_VERDICT=` ends up in
 `share/upgrade-result.txt`; restore the original `run-test.bat` afterwards.
+The local VMs `syncvault-windows` / `syncvault-winbuild` and their disks were
+deleted on 2026-12-22. `tb-win run` starts from a fresh copy of the golden disk
+every time, so nothing persists between runs unless `--keep` is given (a kept
+container is `tbwin-<name>`). `docker start` / `docker stop` below mean that one.
 Second gate for installer changes: `.win-test/probe-blockers.ps1` (how to run
 it is in its header) drives the interactive setup against one and then two
 blocker processes and writes `BLOCKERS_VERDICT=` to
@@ -220,13 +225,13 @@ Waiters also watch for a stall: no growth of `share/*-result.txt` for 20 min
 = hung VM (seen after `service install`) → `docker stop`, set the partial
 result aside, `docker start` (the chain restarts from the top).
 Rerun one probe only: write a temporary `share/run-test.bat` (CRLF) with just
-that `powershell -File "\\host.lan\Data\probe-….ps1" <nul` line; the VM state
-persists between runs, so every probe must clean its own leftovers at start.
+that `powershell -File "\\host.lan\Data\probe-….ps1" <nul` line; a kept
+VM keeps its state, so every probe must clean its own leftovers at start.
 Build and VM-gate the release BRANCH before merge + tag (same tree): 0.10.3's
 first VM build failed in afterPack, before anything was tagged or pushed.
 A VM "hang" that ends as `Exited (137)` with `OOMKilled=false` was
 systemd-oomd (`journalctl | grep oomd`). See the VM screen with
-`docker exec syncvault-windows sh -c '(echo "screendump /tmp/s.ppm"; sleep 2) | nc -q 1 localhost 7100'`
+`docker exec tbwin-SyncVault sh -c '(echo "screendump /tmp/s.ppm"; sleep 2) | nc -q 1 localhost 7100'`
 and `docker cp` it out. Stage artifacts in git-ignored `release/<ver>/`,
 never the scratchpad (`/tmp` is a tmpfs, so it costs RAM).
 Linux `npm run dist -- --linux` with `TMPDIR=release/<ver>/tmp`: fpm's tar fills the
@@ -1253,3 +1258,38 @@ checklist: **see [`docs/patterns.md`](./docs/patterns.md)**.
   `await import('../../scripts/x.mjs')` plus a typed `x.d.mts` beside it;
   exercise an electron-builder hook for real with
   `npx electron-builder --linux dir -c.directories.output=release/x`.
+
+<!-- pindex:start -->
+
+## PindeX – Codebase Navigation
+
+Dieses Projekt ist mit PindeX indexiert.
+
+**PFLICHT-WORKFLOW** – bei jeder Codebase-Aufgabe:
+
+1. **Unbekannte Datei?** → `mcp__pindex__get_file_summary` ZUERST, dann ggf. `get_context`
+2. **Symbol suchen?** → `mcp__pindex__search_symbols`
+3. **Abhängigkeiten?** → `mcp__pindex__get_dependencies`
+4. **Wo wird etwas verwendet?** → `mcp__pindex__find_usages`
+5. **Wie hängen A und B zusammen?** → `mcp__pindex__get_call_path`
+6. **Projekt-Überblick?** → `mcp__pindex__get_project_overview`
+
+**VERBOTEN** (solange PindeX verfügbar):
+
+- `Read` auf Quellcode-Dateien ohne vorherigen `get_file_summary`-Aufruf
+- `Glob`/`Grep` zur Symbol-Suche statt `search_symbols`
+
+**Kontext auslagern:**
+
+- Wichtige Entscheidungen / Muster → `mcp__pindex__save_context` speichern
+- Zu Sessionbeginn → `mcp__pindex__search_docs` für gespeicherten Kontext
+
+**Fallback:** Liefert ein PindeX-Tool kein Ergebnis oder einen Fehler → `Read`/`Grep` als Fallback.
+<!-- pindex:end -->
+
+### PindeX in Subagents
+
+Subagents (Explore, general-purpose, Workflows) sehen die PindeX-Regeln oben nicht automatisch.
+Jeder Subagent-Prompt mit Code-Erkundung MUSS enthalten: "Nutze zuerst `mcp__pindex__get_file_summary`,
+`search_symbols`, `find_usages` und `get_context` (per ToolSearch laden). `Read`/`cat`/`sed -n`/`grep`
+auf Quellcode nur, wenn PindeX kein Ergebnis liefert."

@@ -23,6 +23,10 @@ Windows rejects at load).
 
 ## Run
 
+On testbox (the usual way — the local VM was deleted on 2026-12-22): stage, rsync,
+then `tb-win run syncvault-build ~/work/SyncVault/.win-build --until build-result.txt`.
+The commands below create a local VM from scratch (full Windows install).
+
 ```bash
 bash .win-build/stage.sh          # git-archive HEAD -> share/src, copy cert + build.bat
 docker compose -f .win-build/docker-compose.yml up -d
@@ -60,5 +64,5 @@ docker compose -f .win-build/docker-compose.yml restart
 
 If you also build Linux on the host (`electron-builder --linux`), the predist
 hook leaves Electron-ABI native modules in `packages/app/node_modules`. Restore
-the dev tree with `npm install --legacy-peer-deps` (recreates symlinks + host
+the dev tree with `npm install` (recreates symlinks + host
 ABI); `npm run ci:local:ci` self-heals the ABI for vitest.

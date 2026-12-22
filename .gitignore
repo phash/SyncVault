@@ -75,3 +75,6 @@ dev-auth-token
 # up itself; ignored as a safety net in case a crashed run leaves one behind)
 packages/app/.sv-fetch7z-fallback-*/
 .superpowers/
+
+# Claude Code local settings (PindeX hook with absolute paths)
+.claude/settings.local.json
