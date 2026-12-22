@@ -114,7 +114,7 @@ e2e (job created via the builder UI actually copies to disk).
 
 ## Current version
 
-**v0.12.1** is the current release.
+**v0.12.2** is the current release.
 
 **Totals:**
 

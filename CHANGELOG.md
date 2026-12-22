@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.2] — 2026-12-22
+
+A safety fix for mirrors onto network shares, and error reports that clean
+and show your own text too.
+
 ### Fixed
 
 - **A mirror no longer deletes its own source over a mapped drive.** When
@@ -27,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Error report: honest result.** A report the server accepted without
   naming a number counts as sent, and a missing answer says that the report
   may have arrived instead of "server not reachable".
+- **Verlauf without sideways scrolling.** With a wide system font (some Linux
+  desktops) the table no longer runs past the window edge.
 - **`semver` 7.8.6.** The library in the updater had a denial-of-service flaw in
   range parsing (GHSA-rfgr-cjwv-66j6).
 - **Help and manual match the app again.** The in-app help names registered
