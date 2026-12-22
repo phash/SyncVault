@@ -64,6 +64,11 @@ export const ALLOWLIST = new Map([
       'app-builder-lib 26.18 require tar@^7. Build-time only (native-module headers, ' +
       'Electron downloads), never shipped.',
   ]),
+  [
+    'GHSA-rwwr-mcmf-whxp',
+    'plist 3.1.0: fixed only in plist 5; app-builder-lib 26.18 (the newest) pins 3.1.0. ' +
+      'Build-time only, for macOS packages, which are not built; never shipped.',
+  ],
 ]);
 
 // Not in any list because the full-tree gate does not block MODERATE (2026-12, WP11):

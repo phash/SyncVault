@@ -106,7 +106,10 @@ export const BUDGETS = [
   // inlined for the first paint. 104.33 KB on testbox; the same file gzips
   // to 105.18 KB on the dev host (other zlib), hence the extra headroom.
   // Lazy-loading the form made the entry bigger, not smaller.
-  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 106 },
+  // 106 -> 108 — review 2026-12-22: four German error-report texts and longer
+  // NAS notices in the inlined locale. No new import in the entry. 106.08 KB
+  // on testbox, plus the same headroom for the dev host's zlib.
+  { name: 'index (main entry)', pattern: /^index\.js$/, sample: 'index.js', maxKbGzip: 108 },
 
   // Lazy page chunks (#124). Measured + ~2 KB headroom each.
   {
