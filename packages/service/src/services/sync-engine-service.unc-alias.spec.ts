@@ -24,6 +24,52 @@ const resolver =
     table[uncRoot.slice(2).split('\\')[0]?.toLowerCase() ?? ''];
 const NAS = { nas: ['192.168.1.5'], '192.168.1.5': ['192.168.1.5'] };
 
+/** `net use M: \\\\nas\\data`, `net use N: \\\\192.168.1.5\\data`, C: local, X: silent. */
+const drives = async (driveRoot: string): Promise<string | null | undefined> => {
+  if (driveRoot === 'M:\\') return '\\\\nas\\data\\';
+  if (driveRoot === 'N:\\') return '\\\\192.168.1.5\\data';
+  return driveRoot === 'X:\\' ? undefined : null;
+};
+
+// Review 2026-12-22: the check looked at UNC spellings only. A mirror from
+// `M:\praxis\docs` (M: = `\\nas\data`) into `\\192.168.1.5\data\praxis`
+// passed both guards and deleted its own source as orphans.
+describe('uncAliasRefusal with mapped drives', () => {
+  const MIRROR = { type: JobType.SyncOne, deleteOrphans: true };
+  const NAMES = resolver({ ...NAS, other: ['10.0.0.9'] });
+
+  it.each([
+    ['drive into UNC', 'M:\\praxis\\docs', '\\\\192.168.1.5\\data\\praxis'],
+    ['UNC into drive', '\\\\192.168.1.5\\data\\praxis', 'm:/praxis/copy'],
+    ['two drives, two names', 'M:\\docs', 'N:\\'],
+    ['the same folder', 'M:\\docs\\', 'N:\\docs'],
+  ])('refuses %s', async (_n, source, dest) => {
+    await expect(uncAliasRefusal(MIRROR, source, dest, NAMES, drives)).resolves.toMatchObject({
+      code: 'nested-sync-roots',
+    });
+  });
+
+  it.each([
+    ['a local source', 'C:\\docs', '\\\\192.168.1.5\\data'],
+    ['a local source and a silent drive', 'C:\\docs', 'X:\\data'],
+    ['disjoint folders', 'M:\\a', 'N:\\b'],
+    ['another server', 'M:\\a', '\\\\other\\data'],
+    ['one drive letter (the lexical guard decides)', 'M:\\a', 'M:\\a\\b'],
+  ])('lets %s through', async (_n, source, dest) => {
+    await expect(uncAliasRefusal(MIRROR, source, dest, NAMES, drives)).resolves.toBeUndefined();
+  });
+
+  it('a drive that does not say what it maps to refuses only a run that can delete', async () => {
+    const dest = '\\\\nas\\data';
+    await expect(uncAliasRefusal(MIRROR, 'X:\\a', dest, NAMES, drives)).resolves.toMatchObject({
+      code: UNC_IDENTITY_UNRESOLVED_CODE,
+    });
+    await expect(
+      uncAliasRefusal({ type: JobType.Backup, deleteOrphans: false }, 'X:\\a', dest, NAMES, drives),
+    ).resolves.toBeUndefined();
+  });
+});
+
 describe('uncAliasRefusal (review A5)', () => {
   it('refuses a mirror whose destination is its source under another name', async () => {
     const refusal = await uncAliasRefusal(
@@ -128,6 +174,52 @@ describe('workflowUncAliasRefusal (review round 2, A5-rest)', () => {
         resolver(NAS),
       ),
     ).resolves.toMatchObject({ code: UNC_IDENTITY_UNRESOLVED_CODE });
+  });
+
+  it('sees a mapped drive on either side (review 2026-12-22)', async () => {
+    const run = (source: string, type: string, destPath: string) =>
+      workflowUncAliasRefusal(
+        { steps: [step('s', 'source', { path: source }), step('t', type, { destPath })] },
+        resolver(NAS),
+        drives,
+      );
+    await expect(run('M:\\docs', 'move', '\\\\192.168.1.5\\data\\docs')).resolves.toMatchObject({
+      code: 'nested-sync-roots',
+    });
+    await expect(run('M:\\docs', 'copy', 'N:\\docs\\bak')).resolves.toMatchObject({
+      code: 'nested-sync-roots',
+    });
+    await expect(run('C:\\docs', 'move', 'N:\\docs')).resolves.toBeUndefined();
+    // Beside its source, as with one drive letter: harmless, keeps working.
+    await expect(run('M:\\docs', 'copy', 'N:\\')).resolves.toBeUndefined();
+  });
+
+  it('a workflow run asks the app what a drive maps to', async () => {
+    const app = await createTestServer();
+    try {
+      app.networkShareServerAddresses = async () => ['192.168.1.5'];
+      app.networkDriveTarget = drives;
+      app.syncEngine.useRootProber(async () => ({ unreachable: [], isReachable: () => true }));
+      const wf = app.repos.workflows.create({
+        name: 'Laufwerk-Verschieben',
+        description: '',
+        steps: [
+          { ...step('s', 'source', { path: 'M:\\docs' }), retryCount: 0, retryDelayMs: 0 },
+          { ...step('m', 'move', { destPath: 'N:\\docs' }), retryCount: 0, retryDelayMs: 0 },
+        ] as Parameters<typeof app.repos.workflows.create>[0]['steps'],
+        edges: [{ id: 'e', from: 's', to: 'm', condition: 'always' }],
+        triggers: [{ type: TriggerType.Manual }],
+        enabled: true,
+      });
+      const finished = new Promise<{ status: string }>((resolve) => {
+        app.syncEngine.once('workflow:finished', (e: { status: string }) => resolve(e));
+      });
+      const runId = await app.syncEngine.runWorkflow(wf.id);
+      expect((await finished).status).toBe(RunStatus.Error);
+      expect(app.repos.runs.findById(runId)?.errorCode).toBe('nested-sync-roots');
+    } finally {
+      await app.close();
+    }
   });
 
   it('resolves nothing for local folders or different share names', async () => {

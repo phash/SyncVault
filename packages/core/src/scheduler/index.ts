@@ -19,6 +19,7 @@ export {
   resolveWatchRoots,
   resolveWatchRootLimited,
   createDriveLimiter,
+  WatchRootLookupTimeoutError,
   type DriveLimiter,
   networkWatchRoot,
   hasFileEventTrigger,

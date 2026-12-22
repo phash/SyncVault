@@ -5,7 +5,7 @@
 
 import { EventEmitter } from 'node:events';
 import { lstat, stat, rm, rmdir } from 'node:fs/promises';
-import { dirname, join, relative, isAbsolute, resolve as resolvePath } from 'node:path';
+import { dirname, join, relative, isAbsolute, resolve as resolvePath, win32 } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import cron, { type ScheduledTask } from 'node-cron';
 import type { FSWatcher } from 'chokidar';
@@ -101,6 +101,7 @@ import { LiveLogLimiter } from './live-log-limiter.js';
 import { classifyDestinationRoot } from './destination-root.js';
 import { RUN_ID_PATTERN, isStrictlyInside, locateUndoBackup } from './undo-trash-path.js';
 import { NetworkShareConnectError, type ShareLease } from '../network-share-connect.js';
+import { networkDriveTarget, type NetworkDriveTarget } from '../network-drive-target.js';
 import { COMPARE_PREVIEW_MAX_ITEMS, SHUTDOWN_ROOT_PROBE_TIMEOUT_MS } from '../constants.js';
 
 // Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
@@ -255,6 +256,47 @@ export async function ownWriteRootsInside(
 /** Review A5: a run whose two share roots could not be compared by identity. */
 export const UNC_IDENTITY_UNRESOLVED_CODE = 'share-identity-unresolved';
 
+const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+
+/** False when `a` and `b` cannot be one share under two server names (no I/O). */
+function maybeShareAlias(a: string, b: string): boolean {
+  const network = (p: string): boolean => isNetworkPath(p) || DRIVE_PATH.test(p);
+  if (!network(a) || !network(b)) return false;
+  // One drive letter: the ordinary overlap guard already compared them.
+  return !(DRIVE_PATH.test(a) && DRIVE_PATH.test(b) && a[0]?.toLowerCase() === b[0]?.toLowerCase());
+}
+
+/** `p` as a UNC path: a mapped drive by its target; null: local; undefined: unknown. */
+async function uncFormOf(
+  p: string,
+  driveTarget: NetworkDriveTarget,
+): Promise<string | null | undefined> {
+  if (!DRIVE_PATH.test(p)) return p;
+  const target = await driveTarget(`${p.charAt(0).toUpperCase()}:\\`);
+  if (target === null || target === undefined) return target;
+  const rest = win32.normalize(p).slice(2);
+  return `${target.replace(/\\+$/, '')}${rest}`.replace(/\\+$/, '');
+}
+
+/**
+ * {@link findUncAliasOverlap} with mapped drives (review 2026-12-22): `M:\docs`
+ * is compared as `\\nas\data\docs`. Before, only UNC spellings were compared,
+ * and a mirror from a mapped drive into the same share under its IP address
+ * deleted its own source.
+ */
+async function findShareAliasOverlap(
+  source: string,
+  dest: string,
+  resolve: ShareAddressResolver,
+  driveTarget: NetworkDriveTarget,
+): Promise<Awaited<ReturnType<typeof findUncAliasOverlap>>> {
+  if (!maybeShareAlias(source, dest)) return undefined;
+  const [s, d] = await Promise.all([uncFormOf(source, driveTarget), uncFormOf(dest, driveTarget)]);
+  if (s === null || d === null) return undefined;
+  if (s === undefined || d === undefined) return 'unresolved';
+  return findUncAliasOverlap(s, d, resolve);
+}
+
 /**
  * Review A5: the run-time check for one share under two server names
  * (`\\nas\s`, `\\192.168.1.5\s`), which the lexical overlap guard reads as
@@ -267,8 +309,9 @@ export async function uncAliasRefusal(
   sourceRoot: string,
   destRoot: string,
   resolve: ShareAddressResolver,
+  driveTarget: NetworkDriveTarget = networkDriveTarget,
 ): Promise<{ message: string; code: string } | undefined> {
-  const overlap = await findUncAliasOverlap(sourceRoot, destRoot, resolve);
+  const overlap = await findShareAliasOverlap(sourceRoot, destRoot, resolve, driveTarget);
   if (overlap === undefined) return undefined;
   if (overlap === 'unresolved') {
     const canDelete =
@@ -310,8 +353,8 @@ const WORKFLOW_DELETING_STEPS: ReadonlySet<string> = new Set([
 
 /**
  * Review round 2 (A5-rest): every (source folder, target folder) pair of a
- * workflow where both are UNC paths — the only pairs that can be one share
- * under two server names. Synchronous, no I/O.
+ * workflow where both are UNC or drive paths — the only pairs that can be one
+ * share under two server names. Synchronous, no I/O.
  */
 export function workflowUncPairs(
   steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }>,
@@ -321,15 +364,16 @@ export function workflowUncPairs(
     .filter((s) => s.type === 'source')
     // Round 3, T8: the executor's own reading (`path ?? localPath`) — a
     // legacy `localPath` source was invisible here and a move onto it ran.
-    .map((s) => sourceStepPath(s.config).trim())
-    .filter((p) => isNetworkPath(p));
-  const targets = steps
-    .map((s) => {
-      const key = WORKFLOW_TARGET_KEY[s.type];
-      return key === undefined ? '' : str(s.config[key]);
-    })
-    .filter((p) => isNetworkPath(p));
-  return sources.flatMap((source) => targets.map((target): [string, string] => [source, target]));
+    .map((s) => sourceStepPath(s.config).trim());
+  const targets = steps.map((s) => {
+    const key = WORKFLOW_TARGET_KEY[s.type];
+    return key === undefined ? '' : str(s.config[key]);
+  });
+  return sources.flatMap((source) =>
+    targets
+      .filter((target) => maybeShareAlias(source, target))
+      .map((target): [string, string] => [source, target]),
+  );
 }
 
 /** A workflow run refused before its first step (review round 2, A5-rest). */
@@ -350,11 +394,17 @@ export class WorkflowRootsRefusedError extends SyncVaultError {
 export async function workflowUncAliasRefusal(
   workflow: { steps: ReadonlyArray<{ type: string; config: Record<string, unknown> }> },
   resolve: ShareAddressResolver,
+  driveTarget: NetworkDriveTarget = networkDriveTarget,
 ): Promise<{ message: string; code: string } | undefined> {
   const canDelete = workflow.steps.some((s) => WORKFLOW_DELETING_STEPS.has(s.type));
   for (const [source, target] of workflowUncPairs(workflow.steps)) {
-    const overlap = await findUncAliasOverlap(source, target, resolve);
+    const overlap = await findShareAliasOverlap(source, target, resolve, driveTarget);
     if (overlap === undefined) continue;
+    // A target ABOVE its source is allowed under one server name, and such a
+    // Sicherung on a mapped drive has always run: it stays allowed.
+    if (overlap === 'source-inside-dest' && !(isNetworkPath(source) && isNetworkPath(target))) {
+      continue;
+    }
     if (overlap === 'unresolved') {
       if (!canDelete) continue;
       return {
@@ -2560,11 +2610,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         : executor.execute(workflow, runId, abortController.signal);
     // Review round 2 (A5-rest): one share under two server names, as for a
     // job run — checked before any share is connected. Only workflows with
-    // a UNC source AND a UNC target resolve anything (the rest start as before).
+    // a UNC or drive path on both sides look anything up (the rest start as before).
     const executed =
       workflowUncPairs(workflow.steps).length > 0
-        ? workflowUncAliasRefusal(workflow, (uncRoot) =>
-            this.app.networkShareServerAddresses(uncRoot),
+        ? workflowUncAliasRefusal(
+            workflow,
+            (uncRoot) => this.app.networkShareServerAddresses(uncRoot),
+            this.app.networkDriveTarget,
           ).then((refusal) => {
             if (refusal !== undefined) {
               throw new WorkflowRootsRefusedError(refusal.message, refusal.code);
@@ -3461,12 +3513,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         code: SYNC_ROOTS_OVERLAP_CODE,
       };
     }
-    // Review A5: one share under two server names.
+    // Review A5: one share under two server names (mapped drives included).
     const alias = await uncAliasRefusal(
       { type: job.type, deleteOrphans: job.options.deleteOrphans },
       sourceRoot,
       destRoot,
       (uncRoot) => this.app.networkShareServerAddresses(uncRoot),
+      this.app.networkDriveTarget,
     );
     if (alias !== undefined) return { kind: 'refused', ...alias };
 

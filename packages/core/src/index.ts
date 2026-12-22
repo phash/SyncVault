@@ -106,6 +106,7 @@ export {
   resolveWatchRoots,
   resolveWatchRootLimited,
   createDriveLimiter,
+  WatchRootLookupTimeoutError,
   networkWatchRoot,
   hasFileEventTrigger,
   WATCH_ON_NETWORK_SHARE_CODE,

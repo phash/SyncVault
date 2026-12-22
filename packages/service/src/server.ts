@@ -54,6 +54,7 @@ import {
   resolveShareAddresses,
   type ServerVerdict,
 } from './network-share-self.js';
+import { networkDriveTarget, type NetworkDriveTarget } from './network-drive-target.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -103,6 +104,8 @@ declare module 'fastify' {
      * it does not) — the identity of one share under two names. A seam.
      */
     networkShareServerAddresses: (uncRoot: string) => Promise<string[] | undefined>;
+    /** The UNC target of a drive root, for the same check. A seam. */
+    networkDriveTarget: NetworkDriveTarget;
   }
 }
 
@@ -427,6 +430,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   app.decorate('networkShareSecrets', createSecretProtector());
   app.decorate('networkShareServerCheck', (uncRoot: string) => checkShareServer(uncRoot));
   app.decorate('networkShareServerAddresses', (uncRoot: string) => resolveShareAddresses(uncRoot));
+  app.decorate('networkDriveTarget', networkDriveTarget);
   app.decorate(
     'networkShareConnector',
     createShareConnector({
